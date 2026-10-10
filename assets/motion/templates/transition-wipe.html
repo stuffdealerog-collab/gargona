@@ -1,0 +1,55 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Wipe transition",
+  "description": "Layered slanted panels sweep across and fully cover the frame at the midpoint, then reveal. Put it on the top video track centred on a cut (start = cut - duration/2).",
+  "duration": 1.2,
+  "transparent": true,
+  "tags": ["transition", "wipe", "cut"],
+  "params": {
+    "colors": { "type": "json", "default": ["#c6ff3d", "#7c5cff", "#0b0b0c"], "description": "Panel colours, the last one covers the frame at the midpoint" },
+    "direction": { "type": "enum", "default": "right", "options": ["right", "left", "up", "down"] },
+    "angle": { "type": "number", "default": 14, "description": "Slant in degrees" },
+    "label": { "type": "string", "default": "", "description": "Optional word shown on the cover panel" },
+    "font": { "type": "font", "default": "Unbounded Variable" }
+  }
+}
+</script>
+<style>
+  .p { position: absolute; top: -50%; left: -50%; width: 200%; height: 200%; }
+  #lbl { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; color: #fff; letter-spacing: -0.02em; }
+</style>
+<div id="root"></div><div id="lbl"></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    const root = document.getElementById("root");
+    const colors = Array.isArray(P.colors) && P.colors.length ? P.colors : ["#ffffff", "#000000"];
+    const dir = P.direction || "right";
+    const horiz = dir === "right" || dir === "left";
+    const sign = dir === "right" || dir === "down" ? 1 : -1;
+    const panels = colors.map((c, i) => {
+      const d = document.createElement("div");
+      d.className = "p";
+      d.style.background = c;
+      d.style.transform = `rotate(${horiz ? P.angle : 90 + P.angle}deg)`;
+      root.appendChild(d);
+      return d;
+    });
+    const lbl = document.getElementById("lbl");
+    lbl.textContent = P.label || "";
+    Object.assign(lbl.style, { fontFamily: `"${P.font}"`, fontSize: 120 * u + "px" });
+    const span = horiz ? W : H;
+    const off = (k) => (horiz ? { x: k } : { y: k });
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+    const half = D / 2;
+    panels.forEach((p, i) => {
+      gsap.set(p, off(-sign * span * 1.6));
+      tl.to(p, { ...off(0), duration: half * 0.85, ease: "expo.inOut" }, i * half * 0.07);
+      tl.to(p, { ...off(sign * span * 1.6), duration: half * 0.85, ease: "expo.inOut" }, half + (panels.length - 1 - i) * half * 0.07);
+    });
+    if (P.label) tl.fromTo(lbl, { opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1, duration: half * 0.4, ease: "power2.out", yoyo: true, repeat: 1, repeatDelay: half * 0.25 }, half * 0.55);
+    tl.totalTime(0);
+  })();
+</script>

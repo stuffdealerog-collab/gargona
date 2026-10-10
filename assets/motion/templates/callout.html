@@ -1,0 +1,66 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Callout",
+  "description": "Draws attention to a region of the frame: stroke draws around it (box or circle), dims the rest, label pops next to it. Coordinates are 0..1 of the frame, like review-note regions.",
+  "duration": 3.5,
+  "transparent": true,
+  "tags": ["callout", "highlight", "tutorial", "annotation", "arrow"],
+  "params": {
+    "x": { "type": "number", "default": 0.56 },
+    "y": { "type": "number", "default": 0.3 },
+    "w": { "type": "number", "default": 0.22 },
+    "h": { "type": "number", "default": 0.26 },
+    "shape": { "type": "enum", "default": "box", "options": ["box", "circle"] },
+    "label": { "type": "string", "default": "Смотри сюда" },
+    "color": { "type": "color", "default": "#c6ff3d" },
+    "dim": { "type": "number", "default": 0.45, "description": "Darkening of the rest of the frame 0..1" },
+    "font": { "type": "font", "default": "Manrope Variable" }
+  }
+}
+</script>
+<style>
+  svg { position: absolute; inset: 0; }
+  #lab { position: absolute; font-weight: 800; color: #0b0b0c; border-radius: calc(var(--u) * 12px); white-space: nowrap; }
+</style>
+<svg id="s"><defs><mask id="m"><rect width="100%" height="100%" fill="#fff" /><rect id="hole" fill="#000" /></mask></defs><rect id="dim" width="100%" height="100%" fill="#000" mask="url(#m)" /><path id="stroke" fill="none" stroke-linecap="round" /></svg>
+<div id="lab"></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.documentElement.style.setProperty("--u", u);
+    const s = document.getElementById("s");
+    s.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    s.setAttribute("width", W);
+    s.setAttribute("height", H);
+    const x = P.x * W, y = P.y * H, w = P.w * W, h = P.h * H, pad = 14 * u, r = 22 * u;
+    const hole = document.getElementById("hole"), stroke = document.getElementById("stroke"), dim = document.getElementById("dim"), lab = document.getElementById("lab");
+    let d;
+    if (P.shape === "circle") {
+      const cx = x + w / 2, cy = y + h / 2, rx = w / 2 + pad, ry = h / 2 + pad;
+      d = `M ${cx} ${cy - ry} A ${rx} ${ry} 0 1 1 ${cx - 0.01} ${cy - ry}`;
+      Object.entries({ x: cx - rx, y: cy - ry, width: rx * 2, height: ry * 2, rx, ry }).forEach(([k, v]) => hole.setAttribute(k, v));
+    } else {
+      const X = x - pad, Y = y - pad, Wd = w + pad * 2, Hd = h + pad * 2;
+      d = `M ${X + r} ${Y} H ${X + Wd - r} Q ${X + Wd} ${Y} ${X + Wd} ${Y + r} V ${Y + Hd - r} Q ${X + Wd} ${Y + Hd} ${X + Wd - r} ${Y + Hd} H ${X + r} Q ${X} ${Y + Hd} ${X} ${Y + Hd - r} V ${Y + r} Q ${X} ${Y} ${X + r} ${Y} Z`;
+      Object.entries({ x: X, y: Y, width: Wd, height: Hd, rx: r }).forEach(([k, v]) => hole.setAttribute(k, v));
+    }
+    stroke.setAttribute("d", d);
+    stroke.setAttribute("stroke", P.color);
+    stroke.setAttribute("stroke-width", 7 * u);
+    dim.setAttribute("opacity", 0);
+    lab.textContent = P.label || "";
+    Object.assign(lab.style, { fontFamily: `"${P.font}"`, background: P.color, fontSize: 34 * u + "px", padding: `${12 * u}px ${22 * u}px` });
+    if (!P.label) lab.style.display = "none";
+    const below = y + h + pad + 90 * u < H;
+    lab.style.left = Math.min(W - 40 * u, Math.max(40 * u, x)) + "px";
+    lab.style.top = (below ? y + h + pad + 22 * u : y - pad - 80 * u) + "px";
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((t) => tl.totalTime(Math.min(t, tl.totalDuration())));
+    tl.to(dim, { attr: { opacity: P.dim }, duration: 0.5, ease: "power2.out" }, 0)
+      .from(stroke, { drawSVG: "0%", duration: 0.8, ease: "expo.inOut" }, 0.1)
+      .from(lab, { scale: 0.4, opacity: 0, transformOrigin: below ? "0% 0%" : "0% 100%", duration: 0.5, ease: "back.out(2.5)" }, 0.6);
+    if (D > 2) tl.to([stroke, lab], { opacity: 0, duration: 0.35 }, D - 0.4).to(dim, { attr: { opacity: 0 }, duration: 0.35 }, D - 0.4);
+    tl.totalTime(0);
+  })();
+</script>

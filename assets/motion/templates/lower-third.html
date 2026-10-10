@@ -1,0 +1,69 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Lower third",
+  "description": "Name + role plate: accent bar shoots in, glass panel wipes open, text slides out of masks, reverse outro.",
+  "duration": 5,
+  "transparent": true,
+  "tags": ["lower third", "name", "interview", "label"],
+  "params": {
+    "name": { "type": "string", "default": "Анна Смирнова" },
+    "role": { "type": "string", "default": "Creative director, Gargona" },
+    "font": { "type": "font", "default": "Manrope Variable" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "accent": { "type": "color", "default": "#7c5cff" },
+    "panel": { "type": "color", "default": "rgba(12,12,16,0.72)" },
+    "position": { "type": "enum", "default": "left", "options": ["left", "right", "center"] },
+    "y": { "type": "number", "default": 0.8, "description": "Vertical position 0..1" }
+  }
+}
+</script>
+<style>
+  #lt { position: absolute; display: flex; align-items: stretch; gap: calc(var(--u) * 18px); }
+  #bar { width: calc(var(--u) * 10px); border-radius: 99px; }
+  #panel { padding: calc(var(--u) * 22px) calc(var(--u) * 36px) calc(var(--u) * 24px); border-radius: calc(var(--u) * 18px); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.08); }
+  .m { overflow: hidden; display: block; }
+  .m > span { display: inline-block; }
+  #n { font-weight: 800; letter-spacing: -0.01em; line-height: 1.05; }
+  #r { font-weight: 500; opacity: 0.78; margin-top: calc(var(--u) * 6px); letter-spacing: 0.02em; }
+</style>
+<div id="lt"><div id="bar"></div><div id="panel"><span class="m"><span id="n"></span></span><span class="m"><span id="r"></span></span></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.documentElement.style.setProperty("--u", u);
+    const lt = document.getElementById("lt"), bar = document.getElementById("bar"), panel = document.getElementById("panel");
+    const n = document.getElementById("n"), r = document.getElementById("r");
+    n.textContent = P.name;
+    r.textContent = P.role || "";
+    if (!P.role) r.parentElement.style.display = "none";
+    Object.assign(lt.style, { fontFamily: `"${P.font}"`, color: P.color });
+    n.style.fontSize = 58 * u + "px";
+    r.style.fontSize = 30 * u + "px";
+    bar.style.background = P.accent;
+    panel.style.background = P.panel;
+    const margin = 110 * u;
+    const pos = P.position || "left";
+    lt.style.top = H * (P.y ?? 0.8) + "px";
+    lt.style.transform = "translateY(-50%)";
+    if (pos === "left") lt.style.left = margin + "px";
+    else if (pos === "right") { lt.style.right = margin + "px"; lt.style.flexDirection = "row-reverse"; panel.style.textAlign = "right"; }
+    else { lt.style.left = "50%"; lt.style.transform = "translate(-50%,-50%)"; panel.style.textAlign = "center"; }
+
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+    gargona.ready(document.fonts.load(`800 ${58 * u}px "${P.font}"`).then(build, build));
+    function build() {
+      const fromSide = pos === "right" ? "inset(0 0 0 100%)" : pos === "center" ? "inset(0 50% 0 50%)" : "inset(0 100% 0 0)";
+      tl.from(bar, { scaleY: 0, transformOrigin: "50% 100%", duration: 0.45, ease: "expo.out" }, 0)
+        .fromTo(panel, { clipPath: fromSide }, { clipPath: "inset(0 0% 0 0%)", duration: 0.7, ease: "expo.inOut" }, 0.12)
+        .from(n, { yPercent: 110, duration: 0.7, ease: "expo.out" }, 0.42)
+        .from(r, { yPercent: 120, duration: 0.7, ease: "expo.out" }, 0.52);
+      const at = Math.max(tl.duration() + 0.3, D - 0.7);
+      tl.to([n, r], { yPercent: -110, duration: 0.4, ease: "expo.in", stagger: 0.05 }, at)
+        .to(panel, { clipPath: fromSide, duration: 0.5, ease: "expo.inOut" }, at + 0.12)
+        .to(bar, { scaleY: 0, transformOrigin: "50% 0%", duration: 0.35, ease: "expo.in" }, at + 0.35);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

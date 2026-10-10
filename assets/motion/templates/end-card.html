@@ -1,0 +1,72 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "End card",
+  "description": "Closing screen with a headline, @handle and a pulsing call-to-action button over an animated gradient.",
+  "duration": 6,
+  "transparent": false,
+  "tags": ["outro", "cta", "subscribe", "end screen"],
+  "params": {
+    "headline": { "type": "string", "default": "Спасибо за просмотр" },
+    "handle": { "type": "string", "default": "@gargona.studio" },
+    "cta": { "type": "string", "default": "Подписаться" },
+    "font": { "type": "font", "default": "Unbounded Variable" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "accent": { "type": "color", "default": "#c6ff3d" },
+    "bg1": { "type": "color", "default": "#0b0b12" },
+    "bg2": { "type": "color", "default": "#2a1a6e" }
+  }
+}
+</script>
+<style>
+  #bg { position: absolute; inset: 0; }
+  .blob { position: absolute; border-radius: 50%; filter: blur(calc(var(--u) * 90px)); opacity: 0.75; }
+  #c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  #h { font-weight: 800; letter-spacing: -0.02em; line-height: 1.02; max-width: 86%; }
+  #hd { font-family: "Inter Variable"; font-weight: 600; opacity: 0.8; letter-spacing: 0.04em; }
+  #btn { position: relative; font-family: "Inter Variable"; font-weight: 800; border-radius: 999px; color: #0b0b0c; }
+  #ring { position: absolute; inset: 0; border-radius: 999px; border: calc(var(--u) * 4px) solid; }
+</style>
+<div id="bg"></div>
+<div id="c"><div id="h"></div><div id="hd"></div><div id="btn"><span id="bt"></span><div id="ring"></div></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.documentElement.style.setProperty("--u", u);
+    const bg = document.getElementById("bg");
+    bg.style.background = `linear-gradient(160deg, ${P.bg1}, ${P.bg2})`;
+    const rnd = gargona.random(11);
+    const blobs = [P.accent, P.bg2, "#ff5c8a"].map((c, i) => {
+      const b = document.createElement("div");
+      b.className = "blob";
+      const s = (420 + rnd() * 260) * u;
+      Object.assign(b.style, { width: s + "px", height: s + "px", background: c, left: W * (0.15 + 0.3 * i) - s / 2 + "px", top: H * (0.3 + 0.25 * (i % 2)) - s / 2 + "px", opacity: i === 0 ? 0.35 : 0.7 });
+      bg.appendChild(b);
+      return { b, ph: rnd() * 6.28, sp: 0.3 + rnd() * 0.4 };
+    });
+    const h = document.getElementById("h"), hd = document.getElementById("hd"), btn = document.getElementById("btn"), bt = document.getElementById("bt"), ring = document.getElementById("ring");
+    h.textContent = P.headline;
+    Object.assign(h.style, { fontFamily: `"${P.font}"`, fontSize: Math.min(110 * u, (W * 0.85) / Math.max(6, P.headline.length) * 1.7) + "px", color: P.color });
+    hd.textContent = P.handle || "";
+    Object.assign(hd.style, { color: P.color, fontSize: 38 * u + "px", margin: `${26 * u}px 0 ${48 * u}px` });
+    bt.textContent = P.cta || "";
+    Object.assign(btn.style, { background: P.accent, fontSize: 40 * u + "px", padding: `${24 * u}px ${64 * u}px` });
+    ring.style.borderColor = P.accent;
+    if (!P.cta) btn.style.display = "none";
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((t) => {
+      for (const o of blobs) o.b.style.transform = `translate(${Math.sin(t * o.sp + o.ph) * 60 * u}px, ${Math.cos(t * o.sp * 0.8 + o.ph) * 40 * u}px)`;
+      tl.totalTime(Math.min(t, tl.totalDuration()));
+    });
+    gargona.ready(document.fonts.load(`800 100px "${P.font}"`).then(build, build));
+    function build() {
+      const split = new SplitText(h, { type: "words,lines", mask: "lines" });
+      tl.from(bg, { opacity: 0, duration: 0.6 }, 0)
+        .from(split.words, { yPercent: 110, duration: 0.9, ease: "expo.out", stagger: 0.07 }, 0.15)
+        .from(hd, { opacity: 0, y: 16 * u, duration: 0.6, ease: "power3.out" }, 0.55)
+        .from(btn, { scale: 0, duration: 0.7, ease: "back.out(2.4)" }, 0.8);
+      for (let k = 0; k < 6; k++) tl.fromTo(ring, { scale: 1, opacity: 0.9 }, { scale: 1.35, opacity: 0, duration: 1.1, ease: "power2.out", immediateRender: false }, 1.4 + k * 1.2);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

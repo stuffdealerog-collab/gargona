@@ -1,0 +1,45 @@
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress"];
+
+contextBridge.exposeInMainWorld("gargona", {
+  rpc: (method: string, params?: any) => ipcRenderer.invoke("rpc", { method, params }),
+  getState: () => ipcRenderer.invoke("state"),
+  on: (channel: string, cb: (payload: any) => void) => {
+    if (!channels.includes(channel)) throw new Error(`Unknown channel ${channel}`);
+    const listener = (_e: any, payload: any) => cb(payload);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.off(channel, listener);
+  },
+  mediaUrl: (p: string) => `gargona://file/${encodeURIComponent(p)}`,
+  // Same URL shape as MotionHost.url in the main process: the page gets its config in ?c=.
+  motionUrl: (file: string, cfg: Record<string, any>) => {
+    const p = file.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:");
+    return `gargona://motion/${p}?c=${Buffer.from(JSON.stringify(cfg), "utf8").toString("base64url")}`;
+  },
+  pathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+  dialog: {
+    openMedia: () => ipcRenderer.invoke("dialog.openMedia"),
+    openProject: () => ipcRenderer.invoke("dialog.openProject"),
+    saveProject: () => ipcRenderer.invoke("dialog.saveProject"),
+    saveExport: (name: string) => ipcRenderer.invoke("dialog.saveExport", name),
+  },
+  showItem: (p: string) => ipcRenderer.invoke("shell.showItem", p),
+  installClaudeDesktop: () => ipcRenderer.invoke("install.claudeDesktop"),
+  restartClaudeDesktop: () => ipcRenderer.invoke("install.restartClaude"),
+  brain: {
+    send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
+    stop: () => ipcRenderer.invoke("brain.stop"),
+    status: () => ipcRenderer.invoke("brain.status"),
+    login: () => ipcRenderer.invoke("brain.login"),
+    reset: () => ipcRenderer.invoke("brain.reset"),
+    history: () => ipcRenderer.invoke("brain.history"),
+  },
+  installStatus: () => ipcRenderer.invoke("install.status"),
+});

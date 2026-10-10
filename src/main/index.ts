@@ -1,0 +1,296 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { Engine } from "../engine/engine";
+import { ControlServer } from "./control-server";
+import { installClaudeDesktop, installStatus, keepClaudeDesktopRegistration, restartClaudeDesktop } from "./install";
+import { Brain } from "./brain";
+import { MotionHost } from "./motion-host";
+import { HeadsRegistry } from "./heads";
+import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
+
+const appRoot = path.resolve(__dirname, "..", "..", "..");
+
+// One data location for every way the editor can be started (shortcut, Claude Desktop, Claude Code):
+// see shared/paths.ts for why it is not %APPDATA%.
+app.setPath("userData", dataDir());
+
+protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
+
+let win: BrowserWindow | null = null;
+let engine: Engine | undefined;
+let control: ControlServer | undefined;
+let brain: Brain | undefined;
+let stopKeeper: (() => void) | undefined;
+
+function send(channel: string, payload: any) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function mimeFor(p: string): string {
+  const ext = path.extname(p).toLowerCase();
+  const map: Record<string, string> = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+function serveFile(filePath: string, req: Request): Response {
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(filePath);
+    if (!st.isFile()) return new Response("not found", { status: 404 });
+  } catch {
+    return new Response("not found", { status: 404 });
+  }
+  const size = st.size;
+  const range = req.headers.get("range");
+  const headers: Record<string, string> = { "Content-Type": mimeFor(filePath), "Accept-Ranges": "bytes", "Cache-Control": "no-cache" };
+  const stream = (start?: number, end?: number) => {
+    const s = fs.createReadStream(filePath, start === undefined ? undefined : { start, end });
+    s.on("error", () => {});
+    return Readable.toWeb(s) as any;
+  };
+  if (range) {
+    const m = range.match(/bytes=(\d*)-(\d*)/);
+    let start = m && m[1] ? Number(m[1]) : 0;
+    let end = m && m[2] ? Number(m[2]) : size - 1;
+    if (m && !m[1] && m[2]) {
+      start = Math.max(0, size - Number(m[2]));
+      end = size - 1;
+    }
+    end = Math.min(end, size - 1);
+    if (start > end || start >= size) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+    headers["Content-Length"] = String(end - start + 1);
+    return new Response(stream(start, end), { status: 206, headers });
+  }
+  headers["Content-Length"] = String(size);
+  return new Response(stream(), { status: 200, headers });
+}
+
+function showWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
+}
+
+async function createWindow() {
+  win = new BrowserWindow({
+    width: 1500,
+    height: 920,
+    minWidth: 1100,
+    minHeight: 680,
+    backgroundColor: "#0b0b0c",
+    title: "Gargona",
+    autoHideMenuBar: true,
+    icon: path.join(appRoot, "assets", "icon.ico"),
+    webPreferences: { preload: path.join(__dirname, "..", "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false },
+  });
+  win.on("closed", () => (win = null));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  await win.loadFile(path.join(appRoot, "dist", "renderer", "index.html"));
+}
+
+async function start() {
+  const sttPython = process.env.GARGONA_STT_PYTHON || path.join(appRoot, "tools", "stt", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+  const eng = new Engine({ cacheDir: cacheDir(), sttPython, sttScript: path.join(appRoot, "tools", "stt", "transcribe.py") });
+  engine = eng;
+  // Motion head: HTML/GSAP/three.js compositions rendered by offscreen Chromium.
+  const motion = new MotionHost(appRoot);
+  motion.onProgress = (p) => send("motion-progress", p);
+  eng.motionHost = motion;
+  eng.templatesDir = path.join(appRoot, "assets", "motion", "templates");
+  eng.skillsDir = path.join(appRoot, "skills");
+  // Heads: built-in + every MCP server the user connected to Claude Code / claude.ai / Claude Desktop.
+  const heads = new HeadsRegistry();
+  heads.sttReady = () => fs.existsSync(sttPython);
+  if (!heads.fresh()) setTimeout(() => heads.refresh().then(() => send("heads", heads.list().map(({ config, ...h }) => (void config, h)))), 4000);
+  eng.registerCommand("heads.list", { mutates: false, handler: () => heads.describe() });
+  eng.registerCommand("heads.get", {
+    mutates: false,
+    handler: async (q: any) => {
+      if (q?.refresh) await heads.refresh();
+      return heads.list().map(({ config, ...h }) => (void config, h));
+    },
+  });
+  const launch = { cmd: process.execPath, args: app.isPackaged ? ([] as string[]) : [appRoot], appRoot: app.isPackaged ? "" : appRoot };
+  const ctl = new ControlServer(eng, bridgeFilePath(), launch);
+  control = ctl;
+  ctl.onClientsChanged = (clients) => send("clients", clients);
+  await ctl.start();
+  ctl.extra["editor.screenshot"] = async (q: any) => {
+    if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+    // A minimized/hidden window has no compositor frame to capture.
+    if (win.isMinimized() || !win.isVisible()) {
+      showWindow();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    let img;
+    try {
+      img = await win.webContents.capturePage();
+    } catch {
+      showWindow();
+      await new Promise((r) => setTimeout(r, 600));
+      img = await win.webContents.capturePage();
+    }
+    const maxWidth = Number(q?.maxWidth) || 1280;
+    const resized = img.getSize().width > maxWidth ? img.resize({ width: maxWidth }) : img;
+    const dir = path.join(cacheDir(), "frames");
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, `ui_${Date.now()}.png`);
+    fs.writeFileSync(p, resized.toPNG());
+    eng.pruneFrames();
+    return { path: p, width: resized.getSize().width, height: resized.getSize().height };
+  };
+  ctl.extra["editor.reload"] = async () => {
+    if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache();
+    return { ok: true };
+  };
+  ctl.extra["editor.focus"] = async () => {
+    showWindow();
+    return { ok: true };
+  };
+  if (!app.isPackaged) {
+    // Development only: lets test scripts drive the UI (test/ui-drive.mjs).
+    ctl.extra["editor.eval"] = async (q: any) => {
+      if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+      const result = await win.webContents.executeJavaScript(String(q?.code || ""), true);
+      return result === undefined ? null : result;
+    };
+  }
+
+  eng.on("change", (p) => send("project", p));
+  eng.on("analysis", (a) => send("analysis", a));
+  eng.on("activity", (e) => send("activity", e));
+  eng.on("playback", (s) => send("playback", s));
+  eng.on("export", (j) => send("export", j));
+  eng.on("selection", (s) => send("selection", s));
+  eng.on("warn", (w) => send("warn", w));
+  eng.on("stt-progress", (p) => send("stt", p));
+
+  protocol.handle("gargona", (req) => {
+    const url = new URL(req.url);
+    if (url.hostname === "file") {
+      const p = decodeURIComponent(url.pathname.replace(/^\//, ""));
+      return serveFile(p, req);
+    }
+    const r = motion.handle(url, req);
+    if (r) return r;
+    return new Response("bad request", { status: 400 });
+  });
+
+  ipcMain.handle("rpc", async (_e, { method, params }) => {
+    try {
+      const result = await eng.dispatch(method, params, { source: "ui" });
+      return { result: result === undefined ? null : result };
+    } catch (e: any) {
+      return { error: e?.message || String(e) };
+    }
+  });
+  ipcMain.handle("state", () => ({
+    project: eng.project,
+    analysis: Object.fromEntries(eng.analysis),
+    activity: eng.activity.slice(-200),
+    selection: eng.selection,
+    jobs: [...eng.jobs.values()].map(({ abort, ...j }) => (void abort, j)),
+    clients: [...ctl.clients.values()],
+    bridge: { port: ctl.port, file: bridgeFilePath(), home: gargonaHome() },
+    install: installStatus(appRoot),
+  }));
+  ipcMain.handle("dialog.openMedia", async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        { name: "Media", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "m2ts", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "avif", "html"] },
+        { name: "All files", extensions: ["*"] },
+      ],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle("dialog.openProject", async () => {
+    const r = await dialog.showOpenDialog(win!, { properties: ["openFile"], filters: [{ name: "Gargona project", extensions: ["gargona", "json"] }] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle("dialog.saveProject", async () => {
+    const r = await dialog.showSaveDialog(win!, { defaultPath: `${eng.project.name}.gargona`, filters: [{ name: "Gargona project", extensions: ["gargona"] }] });
+    return r.canceled ? null : r.filePath;
+  });
+  ipcMain.handle("dialog.saveExport", async (_e, defaultName: string) => {
+    const r = await dialog.showSaveDialog(win!, { defaultPath: path.join(app.getPath("videos"), defaultName || "export.mp4"), filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
+    return r.canceled ? null : r.filePath;
+  });
+  ipcMain.handle("shell.showItem", (_e, p: string) => shell.showItemInFolder(p));
+  ipcMain.handle("install.claudeDesktop", () => installClaudeDesktop(appRoot));
+  ipcMain.handle("install.status", () => installStatus(appRoot));
+  ipcMain.handle("install.restartClaude", () => restartClaudeDesktop(appRoot));
+
+  // The in-app Brain (Claude Code CLI on the user's subscription)
+  const br = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads);
+  brain = br;
+  br.on("event", (e) => send("brain", e));
+  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy }) => br.send(String(prompt || ""), { model, effort, autonomy }));
+  ipcMain.handle("brain.stop", () => {
+    br.stop();
+    return { ok: true };
+  });
+  ipcMain.handle("brain.status", () => br.status());
+  ipcMain.handle("brain.login", () => br.login());
+  ipcMain.handle("brain.reset", () => {
+    br.reset();
+    return { ok: true };
+  });
+  ipcMain.handle("brain.history", () => br.history);
+
+  // Keep Gargona registered in Claude Desktop's config while the editor runs (see install.ts).
+  stopKeeper = keepClaudeDesktopRegistration(appRoot, (file) => {
+    eng.emit("activity", { id: `k${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Restored the Gargona entry in Claude Desktop's config (${path.basename(path.dirname(path.dirname(path.dirname(file))))})`, ok: true });
+  });
+
+  await createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+}
+
+function shutdown() {
+  stopKeeper?.();
+  control?.stop();
+  brain?.stop();
+  engine?.shutdown();
+}
+
+// One editor per user: a second launch (shortcut, Claude Desktop, Claude Code) focuses the first one,
+// which keeps serving every bridge from the same bridge.json.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => showWindow());
+  app.whenReady().then(start);
+  app.on("window-all-closed", () => {
+    shutdown();
+    app.quit();
+  });
+  app.on("before-quit", shutdown);
+}

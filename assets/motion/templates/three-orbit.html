@@ -1,0 +1,97 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "3D orbit",
+  "description": "three.js product shot: a GLB/GLTF model (e.g. from Tripo or Blender) or a glossy hero shape, studio lighting, slow camera orbit, optional title. Transparent or with a backdrop.",
+  "duration": 6,
+  "transparent": true,
+  "tags": ["3d", "three.js", "product", "model", "tripo", "blender"],
+  "params": {
+    "model": { "type": "model", "default": "", "description": "Absolute path to .glb/.gltf (empty = built-in shape)" },
+    "shape": { "type": "enum", "default": "torusKnot", "options": ["torusKnot", "sphere", "box", "icosahedron"] },
+    "color": { "type": "color", "default": "#7c5cff" },
+    "metalness": { "type": "number", "default": 0.6 },
+    "roughness": { "type": "number", "default": 0.18 },
+    "orbit": { "type": "number", "default": 0.5, "description": "Turns of the camera over the whole duration" },
+    "tilt": { "type": "number", "default": 0.18, "description": "Camera height (radians)" },
+    "title": { "type": "string", "default": "" },
+    "titleColor": { "type": "color", "default": "#ffffff" },
+    "font": { "type": "font", "default": "Unbounded Variable" },
+    "backdrop": { "type": "color", "default": "transparent", "description": "Background colour or 'transparent'" }
+  }
+}
+</script>
+<style>
+  canvas#gl { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #title { position: absolute; left: 0; right: 0; bottom: 9%; text-align: center; font-weight: 800; letter-spacing: -0.02em; }
+</style>
+<canvas id="gl"></canvas>
+<div id="title"></div>
+<script type="module">
+  import * as THREE from "three";
+  import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+  import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+  const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+  const u = Math.min(W, H) / 1080;
+  const canvas = document.getElementById("gl");
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  if (P.backdrop && P.backdrop !== "transparent") renderer.setClearColor(new THREE.Color(P.backdrop), 1);
+  else renderer.setClearColor(0x000000, 0);
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const cam = new THREE.PerspectiveCamera(32, W / H, 0.05, 200);
+  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  key.position.set(3, 5, 4);
+  scene.add(key, new THREE.AmbientLight(0xffffff, 0.25));
+  const pivot = new THREE.Group();
+  scene.add(pivot);
+  let radius = 4.2;
+  function frameObject(obj) {
+    const box = new THREE.Box3().setFromObject(obj);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    obj.position.sub(center);
+    const s = 2 / Math.max(size.x, size.y, size.z, 1e-6);
+    obj.scale.multiplyScalar(s);
+    radius = 4.6;
+  }
+  async function load() {
+    if (P.model) {
+      const url = /^([a-z]:|\/|\\\\)/i.test(P.model) ? gargona.asset(P.model) : P.model;
+      const gltf = await new GLTFLoader().loadAsync(url);
+      const obj = gltf.scene;
+      frameObject(obj);
+      pivot.add(obj);
+    } else {
+      const geo = P.shape === "sphere" ? new THREE.SphereGeometry(1, 96, 64) : P.shape === "box" ? new THREE.BoxGeometry(1.5, 1.5, 1.5, 4, 4, 4) : P.shape === "icosahedron" ? new THREE.IcosahedronGeometry(1.2, 0) : new THREE.TorusKnotGeometry(0.8, 0.28, 300, 48);
+      const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(P.color), metalness: P.metalness, roughness: P.roughness, clearcoat: 1, clearcoatRoughness: 0.08, flatShading: P.shape === "icosahedron" });
+      pivot.add(new THREE.Mesh(geo, mat));
+    }
+  }
+  const title = document.getElementById("title");
+  title.textContent = P.title || "";
+  Object.assign(title.style, { fontFamily: `"${P.font}"`, fontSize: 92 * u + "px", color: P.titleColor });
+  const tl = gsap.timeline({ paused: true });
+  if (P.title) {
+    const split = new SplitText(title, { type: "chars", mask: "chars" });
+    tl.from(split.chars, { yPercent: 110, duration: 0.8, ease: "expo.out", stagger: 0.03 }, 0.5);
+    if (D > 2.5) tl.to(split.chars, { yPercent: -110, duration: 0.45, ease: "expo.in", stagger: 0.015 }, D - 0.6);
+  }
+  gargona.ready(load().catch((e) => { console.error("model load failed: " + e.message); pivot.add(new THREE.Mesh(new THREE.TorusKnotGeometry(0.8, 0.28, 200, 32), new THREE.MeshStandardMaterial({ color: P.color }))); }));
+  gargona.onFrame((t) => {
+    const k = D ? t / D : 0;
+    const a = k * Math.PI * 2 * P.orbit;
+    const intro = gargona.ease.outCubic(gargona.clamp(t / 1.2, 0, 1));
+    const r = radius * (1.25 - 0.25 * intro);
+    cam.position.set(Math.sin(a) * r * Math.cos(P.tilt), Math.sin(P.tilt) * r + 0.2, Math.cos(a) * r * Math.cos(P.tilt));
+    cam.lookAt(0, 0, 0);
+    pivot.rotation.y = t * 0.15;
+    pivot.position.y = Math.sin(t * 1.4) * 0.05;
+    tl.totalTime(Math.min(t, tl.totalDuration()));
+    renderer.render(scene, cam);
+  });
+</script>

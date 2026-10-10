@@ -1,0 +1,85 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Logo reveal",
+  "description": "Light-burst logo sting: radial rays draw in, logo (image or wordmark) resolves from blur with a shine sweep, tagline types in. Opaque background or transparent.",
+  "duration": 4,
+  "transparent": false,
+  "tags": ["logo", "intro", "outro", "brand", "sting"],
+  "params": {
+    "logo": { "type": "image", "default": "", "description": "Absolute path to a logo image (PNG/SVG). Empty = text wordmark" },
+    "text": { "type": "string", "default": "GARGONA" },
+    "tagline": { "type": "string", "default": "many heads, one vision" },
+    "font": { "type": "font", "default": "Unbounded Variable" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "accent": { "type": "color", "default": "#7c5cff" },
+    "accent2": { "type": "color", "default": "#c6ff3d" },
+    "background": { "type": "color", "default": "#07070a", "description": "'transparent' for an overlay" }
+  }
+}
+</script>
+<style>
+  #bg { position: absolute; inset: 0; }
+  #rays { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
+  #mark { position: relative; overflow: hidden; line-height: 1; padding: 0.06em 0.1em; }
+  #mark img { display: block; }
+  #shine { position: absolute; top: -20%; bottom: -20%; width: 35%; background: linear-gradient(100deg, transparent, rgba(255,255,255,0.85), transparent); mix-blend-mode: overlay; }
+  #tag { font-family: "Inter Variable"; font-weight: 500; letter-spacing: 0.32em; text-transform: uppercase; opacity: 0.8; white-space: nowrap; }
+</style>
+<div id="bg"></div>
+<svg id="rays"></svg>
+<div id="center"><div id="mark"><div id="shine"></div></div><div id="tag"></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    const bg = document.getElementById("bg"), svg = document.getElementById("rays"), mark = document.getElementById("mark"), shine = document.getElementById("shine"), tag = document.getElementById("tag");
+    const transparentBg = !P.background || P.background === "transparent";
+    if (!transparentBg) bg.style.background = `radial-gradient(ellipse at 50% 50%, ${P.accent}33 0%, ${P.background} 55%)`;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const cx = W / 2, cy = H / 2, rnd = gargona.random(7);
+    const rays = [];
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2 + rnd() * 0.1;
+      const r0 = (180 + rnd() * 80) * u, r1 = r0 + (220 + rnd() * 380) * u;
+      const l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      l.setAttribute("x1", cx + Math.cos(a) * r0); l.setAttribute("y1", cy + Math.sin(a) * r0);
+      l.setAttribute("x2", cx + Math.cos(a) * r1); l.setAttribute("y2", cy + Math.sin(a) * r1);
+      l.setAttribute("stroke", i % 3 ? P.accent : P.accent2);
+      l.setAttribute("stroke-width", (2 + rnd() * 5) * u);
+      l.setAttribute("stroke-linecap", "round");
+      svg.appendChild(l);
+      rays.push(l);
+    }
+    let el;
+    if (P.logo) {
+      el = document.createElement("img");
+      el.src = /^([a-z]:|\/|\\\\)/i.test(P.logo) ? gargona.asset(P.logo) : P.logo;
+      el.style.maxWidth = W * 0.42 + "px";
+      el.style.maxHeight = H * 0.32 + "px";
+    } else {
+      el = document.createElement("div");
+      el.textContent = P.text;
+      Object.assign(el.style, { fontFamily: `"${P.font}"`, fontWeight: 800, fontSize: Math.min(170 * u, (W * 0.8) / Math.max(4, P.text.length) * 1.5) + "px", color: P.color, letterSpacing: "-0.02em", whiteSpace: "nowrap" });
+    }
+    mark.insertBefore(el, shine);
+    tag.textContent = P.tagline || "";
+    Object.assign(tag.style, { color: P.color, fontSize: 26 * u + "px", marginTop: 28 * u + "px" });
+
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+    gargona.ready((P.logo ? new Promise((r) => { el.onload = r; el.onerror = r; }) : document.fonts.load(`800 100px "${P.font}"`)).then(build, build));
+    function build() {
+      tl.from(rays, { drawSVG: "0%", duration: 0.9, ease: "expo.out", stagger: { each: 0.012, from: "random" } }, 0)
+        .to(rays, { drawSVG: "100% 100%", duration: 0.8, ease: "expo.in", stagger: { each: 0.01, from: "random" } }, 0.75)
+        .from(el, { scale: 0.6, opacity: 0, filter: "blur(24px)", duration: 1.1, ease: "expo.out" }, 0.35)
+        .fromTo(shine, { xPercent: -160 }, { xPercent: 420, duration: 1.0, ease: "power2.inOut" }, 1.0);
+      if (P.tagline) {
+        const split = new SplitText(tag, { type: "chars" });
+        tl.from(split.chars, { opacity: 0, y: 10 * u, duration: 0.4, ease: "power2.out", stagger: 0.025 }, 1.2);
+      }
+      if (D > 2.6) tl.to("#center", { scale: 1.08, opacity: 0, filter: "blur(10px)", duration: 0.6, ease: "power2.in" }, D - 0.6);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

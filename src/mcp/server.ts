@@ -1,0 +1,310 @@
+#!/usr/bin/env node
+// Gargona MCP bridge: Claude Desktop (or Claude Code) launches this over stdio. It connects to the
+// running Gargona editor (starting it if needed) and exposes the editor's nervous system as tools.
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { EFFECT_CATALOG, EXPORT_PRESETS } from "../shared/types";
+import { bridgeFilePath } from "../shared/paths";
+import { registerStudioTools } from "./studio-tools";
+
+const appRoot = path.resolve(__dirname, "..", "..", "..");
+const clientId = crypto.randomBytes(6).toString("hex");
+const clientName = process.env.GARGONA_CLIENT_NAME || "MCP client";
+const bridgeFile = bridgeFilePath();
+
+interface Bridge {
+  port: number;
+  token: string;
+  pid: number;
+  startedAt: number;
+  appRoot?: string;
+  launch?: { cmd: string; args: string[] };
+}
+
+function readBridge(): Bridge | null {
+  try {
+    const b = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+    return b && typeof b.port === "number" && typeof b.token === "string" ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+class ConnectError extends Error {}
+
+/** Minimal JSON request over loopback with no client-side timeout (long commands are legitimate). */
+function request(port: number, method: "GET" | "POST", urlPath: string, body?: any, headers: Record<string, string> = {}, timeoutMs = 0): Promise<{ status: number; json: any }> {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8");
+    let connected = false;
+    const req = http.request(
+      { host: "127.0.0.1", port, method, path: urlPath, headers: { ...headers, ...(data ? { "Content-Type": "application/json", "Content-Length": String(data.length) } : {}) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (d: Buffer) => chunks.push(d));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          try {
+            resolve({ status: res.statusCode || 0, json: text ? JSON.parse(text) : null });
+          } catch {
+            reject(new Error(`bad response from editor (HTTP ${res.statusCode}): ${text.slice(0, 200)}`));
+          }
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("socket", (sock) => {
+      // Reused keep-alive sockets are already connected; new ones signal it once.
+      if (!sock.connecting) connected = true;
+      else sock.once("connect", () => (connected = true));
+    });
+    req.on("error", (e: any) => reject(connected ? e : new ConnectError(e?.message || String(e))));
+    if (timeoutMs) req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+async function healthy(b: Bridge): Promise<boolean> {
+  try {
+    const r = await request(b.port, "GET", "/health", undefined, {}, 1500);
+    return r.status === 200 && r.json?.ok === true && (!b.pid || r.json.pid === b.pid);
+  } catch {
+    return false;
+  }
+}
+
+const samePath = (a?: string, b?: string) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+function launchCommand(prev: Bridge | null): { cmd: string; args: string[] } {
+  // Only reuse a recorded launch command if it belongs to this checkout (or a packaged build).
+  if (prev?.launch && fs.existsSync(prev.launch.cmd) && (!prev.appRoot || samePath(prev.appRoot, appRoot))) return prev.launch;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const electron = require("electron") as unknown as string;
+  return { cmd: electron, args: [appRoot] };
+}
+
+let launching: Promise<Bridge> | null = null;
+async function ensureApp(): Promise<Bridge> {
+  const b = readBridge();
+  if (b && (await healthy(b))) return b;
+  if (!launching) {
+    launching = (async () => {
+      const { cmd, args } = launchCommand(b);
+      const t0 = Date.now();
+      let spawnErr: Error | null = null;
+      try {
+        const env = { ...process.env };
+        delete env.ELECTRON_RUN_AS_NODE;
+        const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: false, env });
+        child.on("error", (e) => (spawnErr = e));
+        child.unref();
+      } catch (e: any) {
+        spawnErr = e;
+      }
+      for (let i = 0; i < 90; i++) {
+        if (spawnErr) throw new Error(`Could not start Gargona (${cmd}): ${(spawnErr as Error).message}`);
+        await new Promise((r) => setTimeout(r, 500));
+        const nb = readBridge();
+        // A second launch exits at once (single-instance lock) and the first instance keeps serving.
+        if (nb && (await healthy(nb)) && (nb.startedAt >= t0 - 1000 || !b || nb.pid !== b.pid)) return nb;
+      }
+      throw new Error("Gargona did not start within 45 s. Start it from the desktop shortcut and retry.");
+    })().finally(() => (launching = null));
+  }
+  return launching;
+}
+
+let helloSent = false;
+async function rpc(method: string, params: any = {}, retry = true): Promise<any> {
+  const b = await ensureApp();
+  if (!helloSent) {
+    helloSent = true;
+    await post(b, "session.hello", {}).catch(() => (helloSent = false));
+  }
+  try {
+    return await post(b, method, params);
+  } catch (e: any) {
+    // Retry only when the request never reached the editor (it was restarted); never re-run a command
+    // that may already be executing.
+    if (retry && e instanceof ConnectError) {
+      helloSent = false;
+      return rpc(method, params, false);
+    }
+    throw e;
+  }
+}
+
+async function post(b: Bridge, method: string, params: any): Promise<any> {
+  const r = await request(b.port, "POST", "/rpc", { method, params, clientId, client: clientName }, { Authorization: `Bearer ${b.token}` });
+  if (r.status === 401) throw new ConnectError("editor token changed");
+  if (r.json?.error) throw new Error(r.json.error);
+  return r.json?.result;
+}
+
+// ---------- helpers for tool results ----------
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+const text = (s: any): { content: Content[] } => ({ content: [{ type: "text", text: typeof s === "string" ? s : JSON.stringify(s, null, 2) }] });
+const image = (p: string, caption: string): Content[] => [
+  { type: "image", data: fs.readFileSync(p).toString("base64"), mimeType: /\.png$/i.test(p) ? "image/png" : "image/jpeg" },
+  { type: "text", text: caption },
+];
+const fail = (e: any) => ({ content: [{ type: "text" as const, text: `Error: ${e?.message || e}` }], isError: true });
+
+const server = new McpServer(
+  { name: "gargona", version: "0.2.0" },
+  {
+    instructions: [
+      "You are connected to Gargona, a creative studio (video editor + motion design + generation hub) whose brain is you. Every tool here acts on the open project and the creator sees changes live.",
+      "Gargona is a gorgon with many heads, each a resource: EDIT (timeline), MOTION (HTML/GSAP/three.js compositions rendered frame-exactly with alpha), EARS (local transcription), EYES (frame rendering for you to see), plus connected MCP heads such as the GPT image bridge, ElevenLabs, Tripo 3D, Blender, Higgsfield. heads_list shows what is connected and how to bring results in (media_import / media_import_url).",
+      "Start with editor_status (media, tracks, clip ids, storyboard, open review notes). For craft guidance call gargona_guide once per task (director, motion-design, editing-craft, sound).",
+      "From scratch: storyboard_set (brief + shots) -> fill shots with media from the heads -> storyboard_assemble -> refine. Existing footage: media_transcribe, timeline_transcript, cut by content, timeline_auto_cut_silence, captions_generate, motion templates, music with media_beats / montage_beat_sync.",
+      "Speech in Uzbek: always media_transcribe with language 'uz' (dedicated Uzbek model). Auto-detection reports Uzbek as az/tr/kk/tk/hy.",
+      "Motion design has no limits: motion_create writes any HTML/CSS/SVG/canvas/WebGL animation; motion_look shows frames; motion_update edits code or params. Use motion_templates for fast standard graphics.",
+      "The creator gives feedback as review notes pinned to frames: notes_list(open) -> notes_look -> fix -> notes_resolve with a reply.",
+      "Always verify visually with timeline_look / motion_look before saying something is done. Everything is undoable (history_undo). When the editor has no command for something, tools_ffmpeg runs FFmpeg directly. Save generated files under project_workspace.",
+    ].join("\n"),
+  },
+);
+
+const T = (name: string, description: string, shape: Record<string, z.ZodTypeAny>, handler: (a: any) => Promise<any>) =>
+  server.registerTool(name, { description, inputSchema: shape }, async (args: any) => {
+    try {
+      return await handler(args);
+    } catch (e) {
+      return fail(e);
+    }
+  });
+
+// ---------- status / project ----------
+T("editor_status", "Compact summary of the open Gargona project: media (ids, durations), tracks, clips (ids, times, effects), playhead, selection, export jobs. Call this first and after large edits.", {}, async () => text(await rpc("project.summary")));
+T("editor_screenshot", "SEE the editor window itself (UI screenshot: media bin, viewer, timeline, inspector). Use when the user refers to what they see on screen.", { maxWidth: z.number().int().optional() }, async (a) => {
+  const r = await rpc("editor.screenshot", a);
+  return { content: [{ type: "image", data: fs.readFileSync(r.path).toString("base64"), mimeType: "image/png" }, { type: "text", text: `editor window ${r.width}x${r.height}` }] };
+});
+T("editor_focus", "Bring the Gargona window to the front.", {}, async () => text(await rpc("editor.focus")));
+T("editor_recent_activity", "Recent actions performed in the editor by the user or by Claude (for coordination).", { limit: z.number().int().min(1).max(200).optional() }, async (a) => text(await rpc("editor.activity", a)));
+T("project_get", "Full project document as JSON (verbose; prefer editor_status).", {}, async () => text(await rpc("project.get")));
+T("project_new", "Create a new empty project.", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional() }, async (a) => text(await rpc("project.new", a)));
+T("project_settings", "Change project name, resolution or fps, and the spoken language of the footage used for transcription (speechLanguage: 'uz', 'ru', 'en', or '' for auto-detect).", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), speechLanguage: z.string().optional() }, async (a) => text(await rpc("project.settings", a)));
+T("project_open", "Open a .gargona project file.", { path: z.string() }, async (a) => text(await rpc("project.open", a)));
+T("project_save", "Save the project (to its current path, or to `path`).", { path: z.string().optional() }, async (a) => text(await rpc("project.save", a)));
+
+// ---------- media ----------
+T("media_import", "Import media files into the project: video, audio, still images (png/jpg/webp...; placed as stills of any length) and .html motion compositions. Returns media ids, durations and stream info, plus any files that could not be imported.", { paths: z.array(z.string()).min(1).describe("Absolute file paths") }, async (a) => text(await rpc("media.import", { ...a, report: true })));
+T("media_detect_silence", "Detect silent ranges in a media file's audio (source-time seconds).", { mediaId: z.string(), noiseDb: z.number().optional().describe("Threshold, default -30"), minDuration: z.number().optional().describe("Minimum silence length in seconds, default 0.5") }, async (a) => text(await rpc("media.silence", a)));
+T("media_detect_scenes", "Detect scene cuts (shot changes) in a media file. Returns source-time seconds.", { mediaId: z.string(), threshold: z.number().optional().describe("0..1, default 0.4; lower = more cuts") }, async (a) => text(await rpc("media.scenes", a)));
+T("media_frames", "SEE the footage: sample frames from a media file as images. Give either explicit `times` (source seconds) or `count` evenly spaced frames.", { mediaId: z.string(), times: z.array(z.number()).optional(), count: z.number().int().min(1).max(24).optional(), maxWidth: z.number().int().optional() }, async (a) => {
+  const frames: { time: number; path: string }[] = await rpc("media.frames", a);
+  const content: Content[] = [];
+  for (const f of frames) content.push(...image(f.path, `frame at ${f.time.toFixed(2)}s (source time)`));
+  return { content };
+});
+
+// ---------- speech ----------
+T(
+  "media_transcribe",
+  "Transcribe speech in a media file locally (faster-whisper, GPU when available). Returns language and full text; afterwards timeline_transcript / media_find_text / timeline_remove_words work. UZBEK: always pass language \"uz\" and leave model empty — Gargona then uses its dedicated Uzbek model (WER ~11% vs ~80% for generic Whisper; ~2.9 GB, downloaded on first use). Auto-detection mistakes Uzbek for az/tr/kk/tk/hy: if the result has a hint, ask or retry with language \"uz\". Without language, the project's speech language (set in the Transcript panel) is used. Models: tiny, base, small (default), medium, large-v3, large-v3-turbo, uzbek.",
+  { mediaId: z.string(), model: z.enum(["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "uzbek"]).optional().describe("Omit: small, or the Uzbek model when language is uz"), language: z.string().optional().describe("ISO code: 'uz' Uzbek, 'ru', 'en'...; omit to use the project's speech language or auto-detect"), force: z.boolean().optional() },
+  async (a) => text(await rpc("media.transcribe", a)),
+);
+T("media_find_text", "Find where a word or phrase is said in a media file (source-time seconds). Requires media_transcribe.", { mediaId: z.string(), query: z.string() }, async (a) => text(await rpc("media.findText", a)));
+T("timeline_transcript", "What is said WHEN on the timeline: transcript segments mapped to timeline times with clip ids. Use it to cut by content. words=true adds per-word timeline times.", { trackId: z.string().optional(), words: z.boolean().optional() }, async (a) => text(await rpc("timeline.transcript", a)));
+T("timeline_remove_words", "Cut filler words (um, uh, like; Russian 'эм', 'ну'; Uzbek 'ee', 'haligi', 'xullas', 'ya'ni', 'anuv') or any listed words out of the timeline with ripple. Apostrophes and case are ignored when matching. Requires media_transcribe.", { words: z.array(z.string()).min(1), mediaId: z.string().optional(), padding: z.number().optional() }, async (a) => text(await rpc("timeline.removeWords", a)));
+
+// ---------- timeline ----------
+T("timeline_look", "SEE the timeline: render the composed frame at a timeline time (what the viewer shows), including effects and text. Use to verify edits.", { time: z.number().optional().describe("Timeline seconds; default = playhead"), maxWidth: z.number().int().optional() }, async (a) => {
+  const r = await rpc("timeline.look", a);
+  return { content: image(r.path, `timeline at ${Number(r.time).toFixed(2)}s`) };
+});
+T("timeline_add_track", "Add a track.", { kind: z.enum(["video", "audio", "text"]), name: z.string().optional() }, async (a) => text(await rpc("timeline.addTrack", a)));
+T("timeline_set_track", "Mute/unmute, lock or rename a track; duck=true makes an audio track (music, ambience) automatically dip under everything else (voice) on export.", { trackId: z.string(), muted: z.boolean().optional(), locked: z.boolean().optional(), name: z.string().optional(), duck: z.boolean().optional() }, async (a) => text(await rpc("timeline.setTrack", a)));
+T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at the end of the track; omit `trackId` for the first suitable track. `inPoint`/`duration` select a portion of the source (seconds).", {
+  mediaId: z.string(),
+  trackId: z.string().optional(),
+  start: z.number().optional(),
+  inPoint: z.number().optional(),
+  duration: z.number().optional(),
+  speed: z.number().optional(),
+  name: z.string().optional(),
+}, async (a) => text(await rpc("timeline.addClip", a)));
+T("timeline_add_text", "Add a text/title overlay. Style: fontSize(px at project res), color '#rrggbb', x/y 0..1 (0.5 = centered), box (background), boxColor '#rrggbbaa'.", {
+  content: z.string(),
+  start: z.number().optional(),
+  duration: z.number().optional(),
+  trackId: z.string().optional(),
+  style: z.object({ fontSize: z.number().optional(), color: z.string().optional(), x: z.number().optional(), y: z.number().optional(), box: z.boolean().optional(), boxColor: z.string().optional(), bold: z.boolean().optional() }).optional(),
+}, async (a) => text(await rpc("timeline.addText", a)));
+T("timeline_split_clip", "Split one clip at a timeline time into two clips.", { clipId: z.string(), time: z.number().optional().describe("default = playhead") }, async (a) => text(await rpc("timeline.splitClip", a)));
+T("timeline_split_all", "Split every clip on every track at a timeline time.", { time: z.number().optional() }, async (a) => text(await rpc("timeline.splitAll", a)));
+T("timeline_remove_clip", "Delete clips. ripple=true closes the gap by shifting later clips left.", { clipIds: z.array(z.string()).min(1), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeClip", a)));
+T("timeline_remove_range", "Cut a time range out of the timeline (all unlocked tracks, or one track). ripple defaults to true (later content shifts left).", { start: z.number(), end: z.number(), trackId: z.string().optional(), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeRange", a)));
+T("timeline_move_clip", "Move a clip to a new start time and/or another track.", { clipId: z.string(), start: z.number(), trackId: z.string().optional() }, async (a) => text(await rpc("timeline.moveClip", a)));
+T("timeline_trim_clip", "Trim clip edges: set a new `start` (keeps the source aligned, like dragging the left edge) and/or a new `end` or `duration`.", { clipId: z.string(), start: z.number().optional(), end: z.number().optional(), duration: z.number().optional() }, async (a) => text(await rpc("timeline.trimClip", a)));
+T("timeline_set_clip", "Change clip properties: speed (0.1..20; changes duration), volume (0..4), fadeIn/fadeOut seconds, name, and for text clips `text`/`style`.", {
+  clipId: z.string(),
+  speed: z.number().optional(),
+  volume: z.number().optional(),
+  fadeIn: z.number().optional(),
+  fadeOut: z.number().optional(),
+  name: z.string().optional(),
+  text: z.string().optional(),
+  style: z.record(z.string(), z.any()).optional(),
+}, async (a) => text(await rpc("timeline.setClip", { clipId: a.clipId, patch: a })));
+T("timeline_add_effect", `Add a visual effect to a clip. Types and params: ${Object.entries(EFFECT_CATALOG).map(([k, v]) => `${k}(${Object.entries(v.params).map(([p, d]) => `${p} ${d.min}..${d.max} default ${d.default}`).join(", ")})`).join("; ")}.`, { clipId: z.string(), type: z.enum(Object.keys(EFFECT_CATALOG) as [string, ...string[]]), params: z.record(z.string(), z.number()).optional() }, async (a) => text(await rpc("timeline.addEffect", a)));
+T("timeline_set_effect", "Change parameters of an existing effect.", { clipId: z.string(), effectId: z.string(), params: z.record(z.string(), z.number()) }, async (a) => text(await rpc("timeline.setEffect", a)));
+T("timeline_remove_effect", "Remove an effect from a clip.", { clipId: z.string(), effectId: z.string() }, async (a) => text(await rpc("timeline.removeEffect", a)));
+T("timeline_close_gaps", "Remove empty gaps between clips (all tracks or one).", { trackId: z.string().optional() }, async (a) => text(await rpc("timeline.closeGaps", a)));
+T("timeline_auto_cut_silence", "Automatically cut silent parts out of video clips (jump-cut style). Works on one clip, on all clips of a media, or on every clip.", { clipId: z.string().optional(), mediaId: z.string().optional(), noiseDb: z.number().optional(), minDuration: z.number().optional(), padding: z.number().optional().describe("seconds kept around speech, default 0.15") }, async (a) => text(await rpc("timeline.autoCutSilence", a)));
+
+// ---------- markers / selection / playback ----------
+T("markers_add", "Add a timeline marker.", { time: z.number(), label: z.string(), color: z.string().optional() }, async (a) => text(await rpc("markers.add", a)));
+T("markers_remove", "Remove a marker.", { markerId: z.string() }, async (a) => text(await rpc("markers.remove", a)));
+T("selection_set", "Highlight clips in the UI (to show the user what you mean).", { clipIds: z.array(z.string()) }, async (a) => text(await rpc("selection.set", a)));
+T("playback_seek", "Move the playhead.", { time: z.number() }, async (a) => text(await rpc("playback.seek", a)));
+T("playback_play", "Start playback in the editor (optionally from a time).", { time: z.number().optional() }, async (a) => text(await rpc("playback.play", a)));
+T("playback_pause", "Pause playback.", {}, async () => text(await rpc("playback.pause")));
+
+// ---------- export / history ----------
+T("export_start", `Render the timeline to an MP4 file. Presets: ${EXPORT_PRESETS.map((p) => `${p.id} (${p.label})`).join(", ")}. Returns a job id; poll export_status.`, { outputPath: z.string(), preset: z.enum(EXPORT_PRESETS.map((p) => p.id) as [string, ...string[]]).optional(), range: z.object({ start: z.number(), end: z.number() }).optional(), loudness: z.number().optional().describe("Normalize the mix to this integrated loudness in LUFS: -14 YouTube/Spotify, -16 podcasts, -23 broadcast") }, async (a) => text(await rpc("export.start", a)));
+T("export_status", "Progress of export jobs.", { jobId: z.string().optional() }, async (a) => text(await rpc("export.status", a)));
+T("export_cancel", "Cancel an export job.", { jobId: z.string() }, async (a) => text(await rpc("export.cancel", a)));
+T("history_undo", "Undo the last edit.", {}, async () => text(await rpc("history.undo")));
+T("history_redo", "Redo.", {}, async () => text(await rpc("history.redo")));
+
+registerStudioTools(T, rpc, server);
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  // Say hello if the editor is already open. Never launch it here: Claude Code starts every registered
+  // server for every session (and for `claude mcp list` health checks); the editor opens on the first tool call.
+  const running = readBridge();
+  if (running)
+    healthy(running)
+      .then((ok) => (ok ? post(running, "session.hello", {}).then(() => (helloSent = true)) : undefined))
+      .catch(() => {});
+  const bye = () => {
+    const b = readBridge();
+    if (b) post(b, "session.bye", {}).catch(() => {});
+  };
+  process.on("SIGINT", () => {
+    bye();
+    process.exit(0);
+  });
+  process.stdin.on("close", () => {
+    bye();
+    setTimeout(() => process.exit(0), 200);
+  });
+}
+
+main().catch((e) => {
+  process.stderr.write(`gargona mcp failed: ${e?.stack || e}\n`);
+  process.exit(1);
+});

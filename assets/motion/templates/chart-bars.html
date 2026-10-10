@@ -1,0 +1,77 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Bar chart",
+  "description": "Animated bar chart: axis draws, bars grow with stagger, values count up, best bar highlighted.",
+  "duration": 5,
+  "transparent": true,
+  "tags": ["chart", "data", "infographic", "comparison"],
+  "params": {
+    "title": { "type": "string", "default": "Время на монтаж ролика, мин" },
+    "items": { "type": "json", "default": [{ "label": "Вручную", "value": 240 }, { "label": "Шаблоны", "value": 120 }, { "label": "AI-сервисы", "value": 60 }, { "label": "Gargona", "value": 12 }] },
+    "unit": { "type": "string", "default": "" },
+    "highlight": { "type": "enum", "default": "min", "options": ["max", "min", "last", "none"] },
+    "font": { "type": "font", "default": "Manrope Variable" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "bar": { "type": "color", "default": "#3a3a46" },
+    "accent": { "type": "color", "default": "#c6ff3d" },
+    "panel": { "type": "color", "default": "rgba(10,10,14,0.66)", "description": "Panel behind the chart; 'transparent' for none" }
+  }
+}
+</script>
+<style>
+  #c { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: calc(var(--u) * 28px); }
+  #title { font-weight: 800; letter-spacing: -0.01em; }
+  #plot { position: relative; display: flex; align-items: flex-end; }
+  .col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; flex: 1; height: 100%; }
+  .bar { width: 62%; border-radius: calc(var(--u) * 14px) calc(var(--u) * 14px) calc(var(--u) * 4px) calc(var(--u) * 4px); transform-origin: 50% 100%; }
+  .val { font-weight: 800; font-variant-numeric: tabular-nums; margin-bottom: calc(var(--u) * 10px); }
+  .lab { opacity: 0.75; font-weight: 600; text-align: center; }
+  #axis { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--u) * 3px); background: rgba(255,255,255,0.35); transform-origin: 0 50%; }
+</style>
+<div id="c"><div id="title"></div><div id="plot"><div id="axis"></div></div><div id="labs" style="display:flex"></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.documentElement.style.setProperty("--u", u);
+    const c = document.getElementById("c"), title = document.getElementById("title"), plot = document.getElementById("plot"), labs = document.getElementById("labs");
+    const items = Array.isArray(P.items) && P.items.length ? P.items : [{ label: "A", value: 1 }];
+    const max = Math.max(...items.map((i) => Number(i.value) || 0), 1e-9);
+    const cw = Math.min(W * 0.82, 1500 * u), ph = Math.min(H * 0.5, 560 * u);
+    Object.assign(c.style, { width: cw + "px", padding: `${46 * u}px ${56 * u}px ${40 * u}px`, fontFamily: `"${P.font}"`, color: P.color, background: P.panel === "transparent" ? "none" : P.panel });
+    title.textContent = P.title || "";
+    Object.assign(title.style, { fontSize: 44 * u + "px", marginBottom: 36 * u + "px" });
+    plot.style.height = ph + "px";
+    const values = items.map((i) => Number(i.value) || 0);
+    const hi = P.highlight === "max" ? values.indexOf(Math.max(...values)) : P.highlight === "min" ? values.indexOf(Math.min(...values)) : P.highlight === "last" ? values.length - 1 : -1;
+    const fmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: values.some((v) => v % 1) ? 1 : 0 });
+    const bars = [], vals = [], states = [];
+    items.forEach((it, i) => {
+      const col = document.createElement("div"); col.className = "col";
+      const val = document.createElement("div"); val.className = "val"; val.style.fontSize = 34 * u + "px";
+      const bar = document.createElement("div"); bar.className = "bar";
+      bar.style.height = Math.max(4 * u, (values[i] / max) * (ph - 70 * u)) + "px";
+      bar.style.background = i === hi ? P.accent : P.bar;
+      if (i === hi) val.style.color = P.accent;
+      col.append(val, bar); plot.appendChild(col);
+      const lab = document.createElement("div"); lab.className = "lab"; lab.style.flex = "1"; lab.style.fontSize = 26 * u + "px"; lab.style.marginTop = 16 * u + "px";
+      lab.textContent = it.label; labs.appendChild(lab);
+      bars.push(bar); vals.push(val); states.push({ v: 0 });
+      val.textContent = fmt.format(0) + (P.unit || "");
+    });
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+    gargona.ready(document.fonts.load(`800 40px "${P.font}"`).then(build, build));
+    function build() {
+      tl.from(c, { opacity: 0, y: 30 * u, duration: 0.6, ease: "expo.out" }, 0)
+        .from(title, { opacity: 0, x: -20 * u, duration: 0.6, ease: "expo.out" }, 0.1)
+        .from("#axis", { scaleX: 0, duration: 0.8, ease: "expo.inOut" }, 0.15)
+        .from(bars, { scaleY: 0, duration: 1.0, ease: "expo.out", stagger: 0.12 }, 0.45)
+        .from(labs.children, { opacity: 0, y: 10 * u, duration: 0.5, stagger: 0.12 }, 0.45);
+      states.forEach((s, i) => tl.to(s, { v: values[i], duration: 1.0, ease: "expo.out", onUpdate: () => (vals[i].textContent = fmt.format(s.v) + (P.unit || "")) }, 0.45 + i * 0.12));
+      if (hi >= 0) tl.fromTo(bars[hi], { boxShadow: `0 0 0px ${P.accent}00` }, { boxShadow: `0 0 ${40 * u}px ${P.accent}88`, duration: 0.6, yoyo: true, repeat: 1 }, 0.45 + items.length * 0.12 + 0.4);
+      if (D > 3) tl.to(c, { opacity: 0, y: -20 * u, duration: 0.5, ease: "power2.in" }, D - 0.55);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

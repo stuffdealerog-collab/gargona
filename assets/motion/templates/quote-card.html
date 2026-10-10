@@ -1,0 +1,59 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Quote card",
+  "description": "Editorial quote: giant quote mark draws in, words surface from blur one by one, author line slides in. Full-frame with a soft gradient.",
+  "duration": 6,
+  "transparent": false,
+  "tags": ["quote", "testimonial", "text", "editorial"],
+  "params": {
+    "quote": { "type": "string", "default": "Монтаж — это не склейка кадров. Это управление вниманием." },
+    "author": { "type": "string", "default": "Gargona" },
+    "font": { "type": "font", "default": "Playfair Display Variable" },
+    "color": { "type": "color", "default": "#f5f1e8" },
+    "accent": { "type": "color", "default": "#e9b44c" },
+    "bg1": { "type": "color", "default": "#14110f" },
+    "bg2": { "type": "color", "default": "#2c2219" }
+  }
+}
+</script>
+<style>
+  #bg { position: absolute; inset: 0; }
+  #wrap { position: absolute; left: 12%; right: 12%; top: 50%; transform: translateY(-50%); }
+  #mark { position: absolute; }
+  #q { font-style: italic; font-weight: 500; line-height: 1.22; }
+  #a { font-family: "Inter Variable"; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; display: flex; align-items: center; }
+  #dash { display: inline-block; height: 2px; }
+</style>
+<div id="bg"></div>
+<div id="wrap"><svg id="mark" viewBox="0 0 100 80"><path id="mp" fill="none" stroke-width="5" stroke-linecap="round" d="M38 8 C14 18 6 40 12 58 C16 70 32 72 38 62 C44 52 36 40 24 42 M86 8 C62 18 54 40 60 58 C64 70 80 72 86 62 C92 52 84 40 72 42" /></svg><div id="q"></div><div id="a"><span id="dash"></span><span id="an"></span></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.getElementById("bg").style.background = `radial-gradient(ellipse at 30% 20%, ${P.bg2}, ${P.bg1} 70%)`;
+    const q = document.getElementById("q"), a = document.getElementById("a"), an = document.getElementById("an"), dash = document.getElementById("dash"), mark = document.getElementById("mark"), mp = document.getElementById("mp");
+    q.textContent = P.quote;
+    const len = P.quote.length;
+    Object.assign(q.style, { fontFamily: `"${P.font}"`, color: P.color, fontSize: Math.max(40, Math.min(92, 2600 / Math.sqrt(len + 10))) * u * (W > H ? 1 : 0.85) + "px" });
+    an.textContent = P.author || "";
+    Object.assign(a.style, { color: P.accent, fontSize: 26 * u + "px", marginTop: 42 * u + "px", gap: 18 * u + "px" });
+    Object.assign(dash.style, { width: 60 * u + "px", background: P.accent });
+    if (!P.author) a.style.display = "none";
+    Object.assign(mark.style, { width: 150 * u + "px", left: -40 * u + "px", top: -150 * u + "px" });
+    mp.setAttribute("stroke", P.accent);
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((t) => tl.totalTime(Math.min(t, tl.totalDuration())));
+    gargona.ready(document.fonts.load(`italic 500 60px "${P.font}"`).then(build, build));
+    function build() {
+      const split = new SplitText(q, { type: "words" });
+      const per = Math.min(0.12, 2.4 / Math.max(1, split.words.length));
+      tl.from("#bg", { opacity: 0, duration: 0.8 }, 0)
+        .from(mp, { drawSVG: "0%", duration: 1.2, ease: "power2.inOut" }, 0.1)
+        .from(split.words, { opacity: 0, filter: "blur(10px)", y: 14 * u, duration: 0.7, ease: "power2.out", stagger: per }, 0.4)
+        .from(dash, { scaleX: 0, transformOrigin: "0 50%", duration: 0.6, ease: "expo.out" }, 0.6 + split.words.length * per)
+        .from(an, { opacity: 0, x: -14 * u, duration: 0.6, ease: "power3.out" }, 0.7 + split.words.length * per);
+      if (D > 3) tl.to("#wrap", { opacity: 0, duration: 0.6, ease: "power2.in" }, D - 0.65);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

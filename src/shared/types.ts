@@ -1,0 +1,310 @@
+// Shared data model for Gargona. Used by the engine (main process), the UI and the MCP bridge.
+
+export type ID = string;
+
+export interface MediaItem {
+  id: ID;
+  path: string;
+  name: string;
+  duration: number; // seconds
+  width: number;
+  height: number;
+  fps: number;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  codec?: string;
+  sizeBytes?: number;
+  /** av: audio/video file; image: still picture; motion: HTML motion composition (path = .html). */
+  kind?: "av" | "image" | "motion";
+  motion?: MotionInfo;
+}
+
+export interface MotionInfo {
+  transparent: boolean;
+  params: Record<string, any>;
+  version: number;
+  template?: string;
+  background?: string;
+}
+
+/** Per-media analysis data kept outside the project document (large, regenerable). */
+export interface MediaAnalysis {
+  thumbnail?: string; // file path (jpg)
+  filmstrip?: { dir: string; step: number; count: number; ext: string };
+  waveform?: number[]; // peaks 0..1
+  waveformRate?: number; // samples per second of `waveform`
+  silences?: SilenceRange[];
+  silenceKey?: string; // detection parameters the cached silences were computed with
+  scenes?: number[];
+  transcript?: Transcript;
+  beats?: BeatAnalysis;
+}
+
+/** Musical structure of an audio file (source-time seconds). */
+export interface BeatAnalysis {
+  bpm: number;
+  beats: number[];
+  downbeats: number[];
+  /** Big energy changes (drops, breakdowns), snapped to downbeats. */
+  sections: { time: number; kind: "rise" | "fall"; strength: number }[];
+  /** Loudness envelope, 2 values per second, 0..1. */
+  energy: number[];
+  duration: number;
+}
+
+export interface TranscriptWord {
+  start: number;
+  end: number;
+  word: string;
+  p?: number;
+}
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+  words: TranscriptWord[];
+}
+
+export interface Transcript {
+  language: string;
+  language_probability?: number;
+  /** Language the user asked for ("" / undefined = auto-detected). */
+  requestedLanguage?: string;
+  model: string;
+  device: string;
+  duration: number;
+  segments: TranscriptSegment[];
+}
+
+export interface SilenceRange {
+  start: number;
+  end: number;
+}
+
+export type EffectType =
+  | "eq"
+  | "blur"
+  | "sharpen"
+  | "vignette"
+  | "hue"
+  | "grayscale"
+  | "sepia"
+  | "zoom"
+  | "flip"
+  | "rotate"
+  | "kenburns";
+
+export interface Effect {
+  id: ID;
+  type: EffectType;
+  params: Record<string, number>;
+}
+
+export interface TextStyle {
+  fontSize: number; // px at project resolution
+  color: string; // e.g. "#ffffff"
+  x: number; // 0..1 (center of text box)
+  y: number; // 0..1
+  box: boolean;
+  boxColor: string; // e.g. "#000000aa"
+  bold: boolean;
+}
+
+export type ClipKind = "video" | "audio" | "text";
+
+export interface Clip {
+  id: ID;
+  kind: ClipKind;
+  name: string;
+  mediaId?: ID;
+  start: number; // timeline seconds
+  duration: number; // timeline seconds (after speed)
+  inPoint: number; // source seconds
+  speed: number; // 1 = normal
+  volume: number; // 0..2
+  fadeIn: number; // seconds
+  fadeOut: number;
+  effects: Effect[];
+  text?: { content: string; style: TextStyle };
+}
+
+export type TrackKind = "video" | "audio" | "text";
+
+export interface Track {
+  id: ID;
+  kind: TrackKind;
+  name: string;
+  muted: boolean;
+  locked: boolean;
+  clips: Clip[];
+  /** Music/ambience track: automatically ducked under every other audible track on export. */
+  duck?: boolean;
+}
+
+export interface Marker {
+  id: ID;
+  time: number;
+  label: string;
+  color: string;
+}
+
+export interface Project {
+  id: ID;
+  name: string;
+  path?: string;
+  width: number;
+  height: number;
+  fps: number;
+  media: MediaItem[];
+  tracks: Track[]; // video tracks ordered bottom -> top; audio tracks; text tracks
+  markers: Marker[];
+  modifiedAt: number;
+  storyboard?: Storyboard;
+  references?: Reference[];
+  notes?: ReviewNote[];
+  brand?: Brand;
+  /** Spoken language of the footage for transcription ("" or absent = auto-detect). */
+  speechLanguage?: string;
+}
+
+export type ShotKind = "footage" | "image" | "video" | "motion" | "3d" | "voice" | "music" | "sfx" | "text";
+export type ShotStatus = "planned" | "generating" | "ready" | "placed" | "approved" | "rejected";
+
+export interface Shot {
+  id: ID;
+  title: string;
+  description: string;
+  duration: number;
+  kind: ShotKind;
+  status: ShotStatus;
+  head?: string; // which head produces it (e.g. "image", "elevenlabs", "motion", "tripo")
+  prompt?: string;
+  mediaId?: ID;
+  clipId?: ID;
+  notes?: string;
+}
+
+export interface Storyboard {
+  brief: string;
+  format?: string; // e.g. "16:9 YouTube", "9:16 Reels"
+  shots: Shot[];
+  updatedAt: number;
+}
+
+export interface Reference {
+  id: ID;
+  kind: "image" | "video" | "audio" | "model" | "link" | "text" | "file";
+  path?: string;
+  url?: string;
+  text?: string;
+  role?: string; // style, character, brand, music, layout, motion, script...
+  note?: string;
+  addedBy: "user" | "claude";
+  addedAt: number;
+}
+
+export interface ReviewNote {
+  id: ID;
+  time: number; // timeline seconds
+  region?: { x: number; y: number; w: number; h: number }; // normalized 0..1 on the frame
+  text: string;
+  author: "user" | "claude";
+  status: "open" | "resolved";
+  reply?: string;
+  createdAt: number;
+}
+
+export interface Brand {
+  name?: string;
+  colors?: string[];
+  fonts?: string[];
+  logoPath?: string;
+  voice?: string;
+  notes?: string;
+}
+
+export interface ExportPreset {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ExportJob {
+  id: ID;
+  outputPath: string;
+  preset: string;
+  status: "running" | "done" | "error" | "cancelled";
+  progress: number; // 0..1
+  fps?: number;
+  speed?: string;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  durationSeconds: number;
+}
+
+export interface ActivityEntry {
+  id: ID;
+  at: number;
+  source: "ui" | "claude" | "system";
+  client?: string;
+  method: string;
+  summary: string;
+  ok: boolean;
+  target?: { clipId?: string; trackId?: string; mediaId?: string };
+}
+
+export interface PlaybackState {
+  time: number;
+  playing: boolean;
+}
+
+export interface BridgeInfo {
+  port: number;
+  token: string;
+  pid: number;
+  appRoot: string;
+  electron: string;
+  startedAt: number;
+}
+
+export const EFFECT_CATALOG: Record<EffectType, { label: string; params: Record<string, { min: number; max: number; default: number; step?: number }> }> = {
+  eq: {
+    label: "Color (brightness/contrast/saturation)",
+    params: {
+      brightness: { min: -1, max: 1, default: 0, step: 0.01 },
+      contrast: { min: 0, max: 3, default: 1, step: 0.01 },
+      saturation: { min: 0, max: 3, default: 1, step: 0.01 },
+      gamma: { min: 0.1, max: 3, default: 1, step: 0.01 },
+    },
+  },
+  blur: { label: "Blur", params: { sigma: { min: 0, max: 50, default: 5, step: 0.5 } } },
+  sharpen: { label: "Sharpen", params: { amount: { min: 0, max: 3, default: 1, step: 0.05 } } },
+  vignette: { label: "Vignette", params: { strength: { min: 0, max: 1, default: 0.5, step: 0.01 } } },
+  hue: { label: "Hue shift", params: { degrees: { min: -180, max: 180, default: 0, step: 1 } } },
+  grayscale: { label: "Black & white", params: {} },
+  sepia: { label: "Sepia", params: {} },
+  zoom: { label: "Zoom (crop)", params: { factor: { min: 1, max: 4, default: 1.2, step: 0.01 }, x: { min: 0, max: 1, default: 0.5, step: 0.01 }, y: { min: 0, max: 1, default: 0.5, step: 0.01 } } },
+  flip: { label: "Flip", params: { horizontal: { min: 0, max: 1, default: 1, step: 1 }, vertical: { min: 0, max: 1, default: 0, step: 1 } } },
+  rotate: { label: "Rotate", params: { degrees: { min: -180, max: 180, default: 90, step: 1 } } },
+  kenburns: { label: "Ken Burns (slow zoom & pan)", params: { zoomFrom: { min: 1, max: 3, default: 1, step: 0.01 }, zoomTo: { min: 1, max: 3, default: 1.25, step: 0.01 }, x: { min: 0, max: 1, default: 0.5, step: 0.01 }, y: { min: 0, max: 1, default: 0.5, step: 0.01 } } },
+};
+
+export const EXPORT_PRESETS: ExportPreset[] = [
+  { id: "youtube", label: "YouTube 1080p (H.264, high quality)", description: "libx264 crf 18, AAC 192k" },
+  { id: "fast", label: "Fast draft (H.264)", description: "libx264 ultrafast crf 24" },
+  { id: "hevc", label: "HEVC (small file)", description: "libx265 crf 24" },
+  { id: "nvenc", label: "NVIDIA GPU (H.264 NVENC)", description: "h264_nvenc, fastest on NVIDIA" },
+  { id: "social", label: "Social vertical 1080x1920", description: "libx264 crf 20, scaled to 9:16" },
+];
+
+export const DEFAULT_TEXT_STYLE: TextStyle = {
+  fontSize: 72,
+  color: "#ffffff",
+  x: 0.5,
+  y: 0.85,
+  box: true,
+  boxColor: "#00000088",
+  bold: true,
+};

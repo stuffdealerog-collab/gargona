@@ -1,0 +1,85 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Kinetic title",
+  "description": "Big kinetic headline: letters rise out of line masks (or scramble / blur / stretch), accent bar, subtitle and a clean outro. Any aspect ratio.",
+  "duration": 4,
+  "transparent": true,
+  "tags": ["title", "typography", "intro", "headline"],
+  "params": {
+    "text": { "type": "string", "default": "MAKE IT\nMOVE", "description": "Headline, use \n for line breaks" },
+    "subtitle": { "type": "string", "default": "Gargona motion", "description": "Small line under the headline (empty hides it)" },
+    "font": { "type": "font", "default": "Unbounded Variable" },
+    "weight": { "type": "number", "default": 800 },
+    "size": { "type": "number", "default": 150, "description": "Headline px at 1080p" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "accent": { "type": "color", "default": "#c6ff3d" },
+    "align": { "type": "enum", "default": "center", "options": ["left", "center", "right"] },
+    "style": { "type": "enum", "default": "rise", "options": ["rise", "scramble", "blur", "stretch"] },
+    "outro": { "type": "boolean", "default": true }
+  }
+}
+</script>
+<style>
+  #wrap { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 calc(var(--u) * 120px); }
+  #t { margin: 0; line-height: 0.95; letter-spacing: -0.02em; }
+  #t .ln { display: block; white-space: nowrap; }
+  #bar { height: calc(var(--u) * 12px); width: calc(var(--u) * 220px); margin: calc(var(--u) * 36px) 0 calc(var(--u) * 22px); border-radius: 99px; }
+  #s { font-family: "Inter Variable"; font-weight: 600; letter-spacing: 0.22em; text-transform: uppercase; }
+</style>
+<div id="wrap"><div id="t"></div><div id="bar"></div><div id="s"></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    document.documentElement.style.setProperty("--u", u);
+    const wrap = document.getElementById("wrap"), t = document.getElementById("t"), bar = document.getElementById("bar"), s = document.getElementById("s");
+    const align = P.align || "center";
+    wrap.style.alignItems = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
+    wrap.style.textAlign = align;
+    const lines = String(P.text || "").replace(/\\n/g, "\n").split("\n");
+    lines.forEach((l) => { const d = document.createElement("span"); d.className = "ln"; d.textContent = l || " "; t.appendChild(d); });
+    // Fit: shrink the headline if the longest line would overflow the frame.
+    let size = P.size * u;
+    const longest = Math.max(...lines.map((l) => l.length), 1);
+    size = Math.min(size, ((W - 240 * u) / longest) * 1.55);
+    Object.assign(t.style, { fontFamily: `"${P.font}"`, fontWeight: P.weight, fontSize: size + "px", color: P.color });
+    bar.style.background = P.accent;
+    bar.style.transformOrigin = align === "center" ? "50% 50%" : align === "right" ? "100% 50%" : "0% 50%";
+    s.textContent = P.subtitle || "";
+    Object.assign(s.style, { color: P.color, fontSize: Math.max(16, size * 0.17) + "px", opacity: 0.85 });
+    if (!P.subtitle) s.style.display = "none";
+
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+    gargona.ready(document.fonts.load(`${P.weight} ${size}px "${P.font}"`).then(build, build));
+
+    function build() {
+      const lns = [...t.querySelectorAll(".ln")];
+      const style = P.style || "rise";
+      if (style === "scramble") {
+        lns.forEach((ln, i) => {
+          const txt = ln.textContent;
+          ln.style.minWidth = ln.getBoundingClientRect().width + "px";
+          ln.textContent = "";
+          tl.to(ln, { duration: 0.5 + txt.length * 0.05, scrambleText: { text: txt, chars: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&", revealDelay: 0.25, speed: 0.6 }, ease: "none" }, i * 0.18);
+        });
+      } else {
+        const split = new SplitText(lns, { type: "chars", mask: style === "rise" || style === "stretch" ? "lines" : undefined });
+        if (style === "rise") tl.from(split.chars, { yPercent: 115, rotate: 7, duration: 0.85, ease: "expo.out", stagger: 0.028 }, 0);
+        else if (style === "blur") tl.from(split.chars, { opacity: 0, filter: "blur(18px)", scale: 1.35, duration: 0.9, ease: "power3.out", stagger: { each: 0.03, from: "center" } }, 0);
+        else tl.from(split.chars, { scaleY: 0, yPercent: 60, transformOrigin: "50% 100%", duration: 0.7, ease: "back.out(2.2)", stagger: 0.03 }, 0);
+        tl.data = split;
+      }
+      tl.from(bar, { scaleX: 0, duration: 0.8, ease: "expo.inOut" }, 0.3);
+      if (P.subtitle) tl.from(s, { y: 24 * u, opacity: 0, duration: 0.7, ease: "power3.out" }, 0.55);
+      if (P.outro !== false && D > 2) {
+        const at = Math.max(tl.duration() + 0.2, D - 0.75);
+        const chars = tl.data ? tl.data.chars : lns;
+        tl.to(chars, { yPercent: -115, opacity: 0, duration: 0.5, ease: "expo.in", stagger: 0.012 }, at);
+        tl.to(bar, { scaleX: 0, duration: 0.45, ease: "expo.in" }, at + 0.05);
+        if (P.subtitle) tl.to(s, { opacity: 0, y: -12 * u, duration: 0.35, ease: "power2.in" }, at);
+      }
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

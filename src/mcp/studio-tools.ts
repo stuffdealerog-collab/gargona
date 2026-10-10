@@ -1,0 +1,159 @@
+// MCP tools for Gargona's studio heads: storyboard, references, review notes, brand, motion design,
+// generated-asset import, music analysis, captions, raw FFmpeg and the heads registry.
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+type Rpc = (method: string, params?: any) => Promise<any>;
+type Tool = (name: string, description: string, shape: Record<string, z.ZodTypeAny>, handler: (a: any) => Promise<any>) => void;
+
+const text = (s: any): { content: Content[] } => ({ content: [{ type: "text", text: typeof s === "string" ? s : JSON.stringify(s, null, 2) }] });
+const img = (p: string): Content => ({ type: "image", data: fs.readFileSync(p).toString("base64"), mimeType: /\.png$/i.test(p) ? "image/png" : "image/jpeg" });
+
+function framesContent(frames: { time: number; path: string }[] | undefined, label: string): Content[] {
+  const out: Content[] = [];
+  for (const f of frames || []) {
+    if (!f.path || !fs.existsSync(f.path)) continue;
+    out.push(img(f.path), { type: "text", text: `${label} t=${Number(f.time).toFixed(2)}s` });
+  }
+  return out;
+}
+
+function motionResult(r: any, verb: string): { content: Content[] } {
+  const m = r.media;
+  const lines = [`${verb} motion "${m.name}" [${m.id}] ${m.width}x${m.height} ${m.duration}s ${m.motion?.transparent === false ? "opaque" : "transparent"} v${m.motion?.version}`, `file: ${m.path}`];
+  if (r.clip) lines.push(`placed: clip ${r.clip.id} at ${Number(r.clip.start).toFixed(2)}s on the timeline`);
+  else lines.push("not on the timeline yet (timeline_add_clip with this mediaId, or pass start)");
+  const err = r.preview?.error;
+  if (err) lines.push(`⚠ composition errors (fix them):\n${err}`);
+  if (r.preview?.note) lines.push(r.preview.note);
+  return { content: [{ type: "text", text: lines.join("\n") }, ...framesContent(r.preview?.frames, "preview over dark grey")] };
+}
+
+const shotShape = {
+  title: z.string(),
+  description: z.string().optional().describe("What the viewer sees/hears"),
+  duration: z.number().optional().describe("Seconds"),
+  kind: z.enum(["footage", "image", "video", "motion", "3d", "voice", "music", "sfx", "text"]).optional(),
+  status: z.enum(["planned", "generating", "ready", "placed", "approved", "rejected"]).optional(),
+  head: z.string().optional().describe("Which head makes it: footage, gpt-image, elevenlabs, motion, tripo, blender, higgsfield..."),
+  prompt: z.string().optional().describe("Generation prompt / text content"),
+  mediaId: z.string().optional().describe("Media that fulfils the shot"),
+  notes: z.string().optional(),
+};
+
+const MOTION_GUIDE = `Motion compositions are HTML documents rendered frame-exactly by Gargona (Chromium, any resolution, alpha).
+Preloaded (do not import): gsap 3 + ALL plugins registered (SplitText, DrawSVG, MorphSVG, MotionPath, CustomEase, ScrambleText, TextPlugin, Flip, Physics2D, CustomBounce, CustomWiggle), lottie-web, fonts: Inter Variable, Montserrat Variable, Manrope Variable, Unbounded Variable, Playfair Display Variable, Oswald Variable, JetBrains Mono Variable, Rubik Variable, Russo One, Bebas Neue (all with Cyrillic). three.js via <script type="module"> import * as THREE from "three"; addons from "three/addons/...".
+Time is virtual: GSAP global timeline, CSS animations, Web Animations, requestAnimationFrame, performance.now/Date.now and <video data-offset> all follow composition time. Prefer an explicit timeline: const tl = gsap.timeline({paused:true}); gargona.onFrame(t => { tl.totalTime(t); }) — or draw per frame in gargona.onFrame((t, g) => ...).
+window.gargona: time, duration, fps, width, height, params (your JSON params), progress, onFrame(fn), ready(promise) (await fonts/models/data before frame 0), ease.*, lerp, clamp, mapRange, smooth, stagger, random(seed), asset(absPath) -> URL for local images/video/models.
+Size everything from gargona.width/height (u = min(W,H)/1080). Keep the background transparent for overlays (default); set transparent=false for full-frame scenes. Use seeded random for determinism. Always check motion_look frames; errors from the page are reported back.`;
+
+export function registerStudioTools(T: Tool, rpc: Rpc, server: McpServer) {
+  // ---------- guide ----------
+  T("gargona_guide", "Read Gargona's craft guides (shipped skills): director (how to run a project end to end), motion-design, editing-craft, sound. Call once at the start of a creative task.", { topic: z.enum(["director", "motion-design", "editing-craft", "sound"]).optional() }, async (a) => text(await rpc("guide.get", { topic: a.topic ? `gargona-${a.topic}` : undefined })));
+  T("heads_list", "The heads (resources) Gargona can use right now: built-in (edit, motion, ears/transcription, eyes) and connected MCP heads (GPT image bridge, ElevenLabs, Tripo 3D, Blender, Higgsfield, FL Studio...) with how to bring their results into the project.", {}, async () => text(await rpc("heads.list")));
+
+  // ---------- storyboard ----------
+  T("storyboard_get", "The project's storyboard: brief, format and the ordered shot list with status and the media fulfilling each shot.", {}, async () => text(await rpc("storyboard.get")));
+  T("storyboard_set", "Write (replace) the storyboard: the creative brief and an ordered shot list. Plan here before generating or editing a video from scratch; the user sees it on the Board tab.", { brief: z.string(), format: z.string().optional().describe('e.g. "9:16 Reels, 30s"'), shots: z.array(z.object(shotShape)).optional() }, async (a) => text(await rpc("storyboard.set", a)));
+  T("storyboard_add_shot", "Insert one shot (default: at the end; or index / afterShotId).", { ...shotShape, index: z.number().int().optional(), afterShotId: z.string().optional() }, async (a) => text(await rpc("storyboard.addShot", a)));
+  T("storyboard_update_shot", "Update a shot: attach generated media (mediaId), change status, prompt, duration, notes.", { shotId: z.string(), ...Object.fromEntries(Object.entries(shotShape).map(([k, v]) => [k, (v as z.ZodTypeAny).optional()])) }, async (a) => text(await rpc("storyboard.updateShot", a)));
+  T("storyboard_remove_shot", "Remove shots.", { shotIds: z.array(z.string()).min(1) }, async (a) => text(await rpc("storyboard.removeShot", a)));
+  T("storyboard_assemble", "Lay the storyboard onto the timeline: visual shots in order on the main video track (photos get Ken Burns), voice/SFX under their shot, music across the whole piece on a ducked Music track, text shots as titles. Re-running replaces what the previous assemble placed. Returns what is still missing.", { start: z.number().optional(), trackId: z.string().optional(), kenBurns: z.boolean().optional() }, async (a) => text(await rpc("storyboard.assemble", a)));
+
+  // ---------- references & brand ----------
+  T("refs_list", "References the user (or you) attached: images, videos, audio, links, text, each with a role (style, pacing, music, brand, character, product, layout, script...). Look at image/video refs with media tools after importing them, or open their paths.", {}, async () => text(await rpc("refs.list")));
+  T("refs_add", "Attach references to the project.", { items: z.array(z.object({ path: z.string().optional(), url: z.string().optional(), text: z.string().optional(), role: z.string().optional(), note: z.string().optional() })).min(1) }, async (a) => text(await rpc("refs.add", a)));
+  T("refs_remove", "Remove a reference.", { refId: z.string() }, async (a) => text(await rpc("refs.remove", a)));
+  T("brand_set", "Store the brand kit used across the project (name, colors, fonts, logo path, voice/tone, notes). Use it in motion graphics, titles and captions.", { name: z.string().optional(), colors: z.array(z.string()).optional(), fonts: z.array(z.string()).optional(), logoPath: z.string().optional(), voice: z.string().optional(), notes: z.string().optional() }, async (a) => text(await rpc("brand.set", a)));
+
+  // ---------- review notes ----------
+  T("notes_list", "Review notes the creator pinned on the video (timeline time + optional frame region + text). Work through open notes, then notes_resolve each with a short reply.", { status: z.enum(["open", "resolved"]).optional() }, async (a) => text(await rpc("notes.list", a)));
+  T("notes_look", "SEE what a note refers to: renders the timeline frame at the note's time with the marked region outlined in red.", { noteId: z.string() }, async (a) => {
+    const r = await rpc("notes.look", a);
+    return { content: [img(r.path), { type: "text", text: `note at ${Number(r.time).toFixed(2)}s: ${r.note.text}${r.note.region ? " (red box = region the creator marked)" : ""}` }] };
+  });
+  T("notes_resolve", "Mark a review note as done (or reopen it) with a short reply the creator will see.", { noteId: z.string(), reply: z.string().optional(), reopen: z.boolean().optional() }, async (a) => text(await rpc("notes.resolve", a)));
+  T("notes_add", "Pin your own note on the timeline (e.g. a question for the creator, or a TODO).", { time: z.number(), text: z.string(), region: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional() }, async (a) => text(await rpc("notes.add", a)));
+
+  // ---------- motion head ----------
+  T("motion_templates", "List built-in motion design templates (kinetic titles, lower thirds, animated captions, logo reveal, counters, charts, 3D orbit, transitions, end card, quote card, callouts) with their params.", {}, async () => text(await rpc("motion.templates")));
+  T("motion_from_template", "Create a motion graphic from a template with your params, optionally placing it on the timeline (start). Returns preview frames.", { template: z.string(), params: z.record(z.string(), z.any()).optional(), name: z.string().optional(), duration: z.number().optional(), start: z.number().optional(), trackId: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional() }, async (a) => motionResult(await rpc("motion.fromTemplate", a), "Created"));
+  T("motion_create", `Create ANY motion graphic / animated scene by writing HTML (GSAP, CSS, SVG, canvas, three.js, Lottie). This is full motion design: no limits beyond what a browser can draw. ${MOTION_GUIDE}`, {
+    html: z.string().describe("Full HTML document or a fragment (<style>, markup, <script>)"),
+    name: z.string().optional(),
+    duration: z.number().optional().describe("Seconds, default 5"),
+    width: z.number().int().optional().describe("Default: project width"),
+    height: z.number().int().optional().describe("Default: project height"),
+    fps: z.number().optional(),
+    transparent: z.boolean().optional().describe("true (default) = alpha overlay; false = opaque scene"),
+    background: z.string().optional().describe("Background colour when transparent=false"),
+    params: z.record(z.string(), z.any()).optional().describe("Exposed as gargona.params, editable later without touching the code"),
+    start: z.number().optional().describe("Place on the timeline at this time"),
+    trackId: z.string().optional(),
+    previewTimes: z.array(z.number()).optional(),
+  }, async (a) => motionResult(await rpc("motion.create", a), "Created"));
+  T("motion_update", "Change a motion composition: replace html, apply exact find/replace edits to its code, merge params, change duration/size/transparency. Creates a new version (undoable). Returns fresh preview frames.", {
+    mediaId: z.string(),
+    html: z.string().optional(),
+    edits: z.array(z.object({ find: z.string(), replace: z.string(), all: z.boolean().optional() })).optional(),
+    params: z.record(z.string(), z.any()).optional(),
+    replaceParams: z.boolean().optional(),
+    duration: z.number().optional(),
+    width: z.number().int().optional(),
+    height: z.number().int().optional(),
+    transparent: z.boolean().optional(),
+    background: z.string().optional(),
+    name: z.string().optional(),
+    previewTimes: z.array(z.number()).optional(),
+  }, async (a) => motionResult(await rpc("motion.update", a), "Updated"));
+  T("motion_get", "Read a motion composition's source code, params and spec.", { mediaId: z.string() }, async (a) => {
+    const r = await rpc("motion.get", a);
+    return text(`[${r.mediaId}] ${r.name} ${JSON.stringify(r.spec)}${r.template ? ` template=${r.template}` : ""}\n--- ${r.path} ---\n${r.html}`);
+  });
+  T("motion_look", "SEE a motion composition at given composition times (or `count` evenly spaced frames). over: dark (default), black, white or checker (shows transparency).", { mediaId: z.string(), times: z.array(z.number()).optional(), count: z.number().int().min(1).max(16).optional(), over: z.enum(["dark", "black", "white", "checker"]).optional(), maxWidth: z.number().int().optional() }, async (a) => {
+    const frames = await rpc("motion.look", a);
+    const err = frames.find((f: any) => f.error)?.error;
+    return { content: [...framesContent(frames, "motion"), ...(err ? [{ type: "text" as const, text: `⚠ composition errors:\n${err}` }] : [])] };
+  });
+  T("motion_export", "Render a motion composition on its own to a file: .mov (ProRes 4444 with alpha), .webm (VP9 with alpha), .mp4, .gif or .png (first frame).", { mediaId: z.string(), outputPath: z.string().optional() }, async (a) => text(await rpc("motion.export", a)));
+
+  // ---------- generated assets, music, captions ----------
+  T("media_import_url", "Download files from URLs (e.g. ElevenLabs / Higgsfield / any generator result links, data: URLs) into the project folder and import them. Optionally place them on the timeline at `start`.", { urls: z.array(z.string()).min(1), name: z.string().optional(), start: z.number().optional(), trackId: z.string().optional() }, async (a) => text(await rpc("media.importUrl", a)));
+  T("media_beats", "Analyze music: tempo (BPM), beat and downbeat times, energy sections (drops/breakdowns). Source-time seconds. Use it to cut on the beat.", { mediaId: z.string(), detail: z.boolean().optional().describe("Include every beat time (long)"), force: z.boolean().optional() }, async (a) => {
+    const b = await rpc("media.beats", a);
+    const out = { bpm: b.bpm, duration: b.duration, beats: a.detail ? b.beats : `${b.beats.length} beats; first: ${b.beats.slice(0, 8).join(", ")}`, downbeats: b.downbeats, sections: b.sections };
+    return text(out);
+  });
+  T("montage_beat_sync", "Build a beat-synced montage: cuts the given clips/photos (default: all visual media) to the music's beat grid (every N beats from the first downbeat) and lays the music under it. Photos get Ken Burns moves; clip audio is muted.", { musicMediaId: z.string(), mediaIds: z.array(z.string()).optional(), beatsPerCut: z.number().int().min(1).max(16).optional(), musicIn: z.number().optional().describe("Start point in the song (default first downbeat)"), duration: z.number().optional(), start: z.number().optional(), trackId: z.string().optional(), kenBurns: z.boolean().optional(), muteClips: z.boolean().optional() }, async (a) => text(await rpc("montage.beatSync", a)));
+  T("captions_generate", "Generate captions from the transcribed speech on the timeline. style=clips: editable text clips on a Captions track; style=motion: animated word-by-word social captions (karaoke/pop/bounce/box) as a motion composition. Run media_transcribe first.", {
+    style: z.enum(["clips", "motion"]).optional(),
+    maxWords: z.number().int().optional(),
+    maxChars: z.number().int().optional(),
+    uppercase: z.boolean().optional(),
+    position: z.enum(["bottom", "center", "top"]).optional(),
+    fontSize: z.number().optional(),
+    color: z.string().optional(),
+    params: z.record(z.string(), z.any()).optional().describe("style=motion: font, weight, size, color, highlight, stroke, position, animation (pop|karaoke|bounce|fade|box)"),
+    trackId: z.string().optional().describe("Only use speech from this track"),
+  }, async (a) => text(await rpc("captions.generate", a)));
+
+  // ---------- escape hatches ----------
+  T("tools_ffmpeg", "Run FFmpeg directly with any arguments (no binary name; -y recommended). Relative output paths land in the project's renders folder. Use for anything the editor has no command for: special filters, stabilization (vidstab), LUTs (lut3d), denoise (afftdn/arnndn), speed ramps, reverse, chroma key, format conversion... Set import=true to bring the results into the project.", { args: z.array(z.string()).min(1), cwd: z.string().optional(), import: z.boolean().optional(), timeoutSec: z.number().optional() }, async (a) => text(await rpc("tools.ffmpeg", a)));
+  T("tools_ffprobe", "Full ffprobe JSON (streams, codecs, color, rotation, chapters) of any file.", { path: z.string() }, async (a) => text(await rpc("tools.ffprobe", a)));
+  T("project_workspace", "Absolute folder of this project where you should save generated files (images, audio, models, renders) so they travel with the project.", { sub: z.string().optional().describe("Subfolder, e.g. images, audio, models") }, async (a) => text(await rpc("tools.workspace", a)));
+
+  // ---------- prompts (Claude Desktop "+" menu) ----------
+  const prompt = (name: string, title: string, description: string, args: Record<string, z.ZodTypeAny>, body: (a: any) => string) =>
+    server.registerPrompt(name, { title, description, argsSchema: args as any }, (a: any) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: body(a) } }] }));
+  prompt("make_video", "Gargona: make a video from a brief", "Plan, generate and edit a complete video from an idea, references and your files.", { brief: z.string().describe("What the video is about, for whom, how long, format") }, (a) =>
+    `You are the director, editor and motion designer in Gargona. Brief: ${a.brief}\n1) gargona_guide(director) once. 2) editor_status, refs_list, heads_list. 3) storyboard_set with a tight shot list (durations add up to the target length). 4) Fill every shot with the best head: user footage, gpt image bridge for stills, ElevenLabs for voice/music/SFX (import results with media_import_url), motion_create for graphics, Tripo/Blender for 3D. 5) storyboard_assemble, then refine the edit (cuts on beats, captions, titles, transitions, ducking, loudness). 6) timeline_look at key moments and fix what looks wrong. 7) Export and summarize.`);
+  prompt("edit_footage", "Gargona: edit my footage", "Turn raw footage in the project into a finished edit.", { goal: z.string().optional().describe("Style / length / platform") }, (a) =>
+    `Edit the footage in Gargona${a.goal ? ` — goal: ${a.goal}` : ""}. Read gargona_guide(editing-craft). Transcribe speech, cut silences and filler words, find the story, tighten pacing, add captions (captions_generate style=motion for social), titles/lower thirds from motion templates, music on a ducked track, verify with timeline_look, then export.`);
+  prompt("fix_notes", "Gargona: apply my review notes", "Work through the notes pinned on the video.", {}, () =>
+    "Call notes_list(status=open). For each note: notes_look to see the frame and region, make the change, verify with timeline_look, then notes_resolve with a one-line reply. Finish with a short summary.");
+  prompt("motion_graphic", "Gargona: design a motion graphic", "Custom animated graphic (title, infographic, 3D, transition) written as HTML/GSAP/three.js.", { idea: z.string() }, (a) =>
+    `Design a motion graphic in Gargona: ${a.idea}. Read gargona_guide(motion-design). Start from motion_templates if one fits, otherwise motion_create from scratch. Check motion_look at several times (checker for overlays) and iterate with motion_update until it is polished; then place it on the timeline.`);
+}

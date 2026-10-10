@@ -1,0 +1,103 @@
+import { useState } from "react";
+import { rpc, setPrefs, setState, useStore, type Prefs } from "../store";
+
+const SIZES = [
+  { label: "1920×1080 (16:9)", w: 1920, h: 1080 },
+  { label: "1080×1920 (9:16 vertical)", w: 1080, h: 1920 },
+  { label: "3840×2160 (4K)", w: 3840, h: 2160 },
+  { label: "1280×720 (720p)", w: 1280, h: 720 },
+  { label: "1080×1080 (square)", w: 1080, h: 1080 },
+];
+const FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+
+function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { v: T; l: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="field" style={{ marginBottom: 0 }}>
+      <span className="cap">{label}</span>
+      <div className="seg-ctl" style={{ alignSelf: "flex-start" }}>
+        {options.map((o) => (
+          <button key={o.v} className={value === o.v ? "on" : ""} onClick={() => onChange(o.v)} style={{ width: "auto", padding: "0 10px" }}>
+            {o.l}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function SettingsDialog() {
+  const project = useStore((s) => s.project)!;
+  const prefs = useStore((s) => s.prefs);
+  const [name, setName] = useState(project.name);
+  const [size, setSize] = useState(`${project.width}x${project.height}`);
+  const [fps, setFps] = useState(String(project.fps));
+  const [fillers, setFillers] = useState(prefs.fillers);
+  const apply = async () => {
+    const [w, h] = size.split("x").map(Number);
+    const patch: any = {};
+    if (name.trim() && name.trim() !== project.name) patch.name = name.trim();
+    if (w !== project.width || h !== project.height) {
+      patch.width = w;
+      patch.height = h;
+    }
+    if (Number(fps) !== project.fps) patch.fps = Number(fps);
+    if (Object.keys(patch).length) await rpc("project.settings", patch);
+    if (fillers !== prefs.fillers) setPrefs({ fillers });
+    setState({ showSettings: false });
+  };
+  const custom = !SIZES.some((s) => `${s.w}x${s.h}` === size);
+  const set = (p: Partial<Prefs>) => setPrefs(p);
+  return (
+    <div className="modal-backdrop" onClick={() => setState({ showSettings: false })}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-title">Project & appearance</div>
+        <div className="field">
+          <span className="cap">Name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div className="appearance">
+          <div className="field">
+            <span className="cap">Resolution</span>
+            <select value={custom ? "custom" : size} onChange={(e) => e.target.value !== "custom" && setSize(e.target.value)}>
+              {SIZES.map((s) => (
+                <option key={s.label} value={`${s.w}x${s.h}`}>
+                  {s.label}
+                </option>
+              ))}
+              {custom && <option value="custom">{size.replace("x", "×")} (custom)</option>}
+            </select>
+          </div>
+          <div className="field">
+            <span className="cap">Frame rate</span>
+            <select value={fps} onChange={(e) => setFps(e.target.value)}>
+              {FPS.map((f) => (
+                <option key={f} value={String(f)}>
+                  {f}
+                </option>
+              ))}
+              {!FPS.includes(Number(fps)) && <option value={fps}>{fps}</option>}
+            </select>
+          </div>
+        </div>
+        <div className="appearance" style={{ marginTop: 8 }}>
+          <Choice label="Hairlines" value={prefs.hair} options={[{ v: "strong", l: "Strong" }, { v: "subtle", l: "Subtle" }]} onChange={(v) => set({ hair: v })} />
+          <Choice label="Track tints" value={prefs.tints} options={[{ v: "off", l: "Off" }, { v: "on", l: "On" }]} onChange={(v) => set({ tints: v })} />
+          <Choice label="Density" value={prefs.density} options={[{ v: "s", l: "S" }, { v: "m", l: "M" }, { v: "l", l: "L" }]} onChange={(v) => set({ density: v })} />
+          <Choice label="Theme" value={prefs.theme} options={[{ v: "dark", l: "Dark" }, { v: "light", l: "Light" }]} onChange={(v) => set({ theme: v })} />
+        </div>
+        <div className="field" style={{ marginTop: 14 }}>
+          <span className="cap">Filler words (comma-separated)</span>
+          <input value={fillers} onChange={(e) => setFillers(e.target.value)} />
+        </div>
+        <div className="modal-actions">
+          <button className="btn-text" onClick={() => setState({ showSettings: false })}>
+            Cancel
+          </button>
+          <button className="btn-primary" onClick={apply} disabled={!name.trim()}>
+            Apply
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

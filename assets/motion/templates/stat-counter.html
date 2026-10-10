@@ -1,0 +1,72 @@
+<script type="application/json" id="gargona-template">
+{
+  "name": "Stat counter",
+  "description": "Big number counts up with a label and a progress bar. For metrics, prices, results.",
+  "duration": 4,
+  "transparent": true,
+  "tags": ["number", "stat", "counter", "infographic", "data"],
+  "params": {
+    "value": { "type": "number", "default": 1250000 },
+    "from": { "type": "number", "default": 0 },
+    "decimals": { "type": "number", "default": 0 },
+    "prefix": { "type": "string", "default": "" },
+    "suffix": { "type": "string", "default": "+" },
+    "label": { "type": "string", "default": "просмотров за неделю" },
+    "percent": { "type": "number", "default": 82, "description": "Progress bar fill 0..100 (negative hides the bar)" },
+    "locale": { "type": "string", "default": "ru-RU" },
+    "font": { "type": "font", "default": "Unbounded Variable" },
+    "color": { "type": "color", "default": "#ffffff" },
+    "accent": { "type": "color", "default": "#c6ff3d" },
+    "x": { "type": "number", "default": 0.5 },
+    "y": { "type": "number", "default": 0.5 }
+  }
+}
+</script>
+<style>
+  #box { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
+  #num { font-variant-numeric: tabular-nums; font-weight: 800; letter-spacing: -0.03em; line-height: 1; white-space: nowrap; }
+  #lab { font-family: "Inter Variable"; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8; text-align: center; }
+  #track { position: relative; border-radius: 99px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+  #fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; transform-origin: 0 50%; }
+</style>
+<div id="box"><div id="num"></div><div id="lab"></div><div id="track"><div id="fill"></div></div></div>
+<script>
+  (function () {
+    const P = gargona.params, W = gargona.width, H = gargona.height, D = gargona.duration;
+    const u = Math.min(W, H) / 1080;
+    const box = document.getElementById("box"), num = document.getElementById("num"), lab = document.getElementById("lab"), track = document.getElementById("track"), fill = document.getElementById("fill");
+    box.style.left = W * P.x + "px";
+    box.style.top = H * P.y + "px";
+    const fmt = new Intl.NumberFormat(P.locale || "en-US", { minimumFractionDigits: P.decimals, maximumFractionDigits: P.decimals });
+    const text = (v) => `${P.prefix}${fmt.format(v)}${P.suffix}`;
+    const finalText = text(P.value);
+    const size = Math.min(170 * u, ((W * 0.8) / Math.max(4, finalText.length)) * 1.6);
+    Object.assign(num.style, { fontFamily: `"${P.font}"`, fontSize: size + "px", color: P.color });
+    lab.textContent = P.label || "";
+    Object.assign(lab.style, { color: P.color, fontSize: 28 * u + "px", marginTop: 20 * u + "px" });
+    const showBar = P.percent >= 0;
+    Object.assign(track.style, { height: 10 * u + "px", marginTop: 30 * u + "px", display: showBar ? "block" : "none" });
+    Object.assign(fill.style, { width: Math.min(100, Math.max(0, P.percent)) + "%", background: P.accent });
+    const state = { v: P.from };
+    const tl = gsap.timeline({ paused: true });
+    gargona.onFrame((x) => {
+      tl.totalTime(Math.min(x, tl.totalDuration()));
+    });
+    gargona.ready(document.fonts.load(`800 ${size}px "${P.font}"`).then(build, build));
+    function build() {
+      // Size the progress bar to the final number so the layout never jumps while counting.
+      num.textContent = finalText;
+      const w = num.getBoundingClientRect().width;
+      num.style.minWidth = w + "px";
+      num.style.textAlign = "center";
+      track.style.width = Math.max(w, 240 * u) + "px";
+      num.textContent = text(state.v);
+      tl.from(box, { scale: 0.88, opacity: 0, duration: 0.6, ease: "expo.out" }, 0)
+        .to(state, { v: P.value, duration: Math.min(2.2, D * 0.55), ease: "power3.out", onUpdate: () => (num.textContent = text(state.v)) }, 0.15)
+        .from(lab, { opacity: 0, y: 14 * u, duration: 0.6, ease: "power3.out" }, 0.35);
+      if (showBar) tl.from(track, { scaleX: 0, duration: 0.7, ease: "expo.out" }, 0.2).from(fill, { scaleX: 0, duration: Math.min(2.2, D * 0.55), ease: "power3.out" }, 0.3);
+      if (D > 2.5) tl.to(box, { scale: 0.94, opacity: 0, duration: 0.45, ease: "power2.in" }, D - 0.5);
+      tl.totalTime(gargona.time);
+    }
+  })();
+</script>

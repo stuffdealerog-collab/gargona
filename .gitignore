@@ -1,0 +1,11 @@
+node_modules
+dist
+*.log
+tools/stt/.venv/
+__pycache__/
+*.gargona-partial.*
+.DS_Store
+site/node_modules
+site/.next
+site/dist
+site/data/*.db
