@@ -6,7 +6,7 @@ import App from "../App";
 import SettingsDialog from "../components/SettingsDialog";
 import { brainSend } from "../brain";
 import { getState, setPrefs, setState, toast as oldToast, useStore } from "../store";
-import { UiRoot, getUiPrefs, setUiPrefs, startThemeSync, useResolvedTheme } from "../../renderer-next";
+import { UiRoot, getResolvedTheme, setUiPrefs, startThemeSync, useResolvedTheme } from "../../renderer-next";
 import { Intro, dismissBootIntro } from "../../renderer-next/intro";
 import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProject } from "../../renderer-next/home";
 import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, type OnboardingHead, type OnboardingResult } from "../../renderer-next/onboarding";
@@ -90,10 +90,13 @@ function useThemeBridge() {
     if (getState().prefs.theme !== resolved.theme) setPrefs({ theme: resolved.theme });
   }, [resolved.theme]);
   // The old Settings dialog still writes prefs.theme: follow it until S4 moves it to UiPrefs.
+  // Only a change made after boot counts: at boot the «Взгляд» prefs are the source of truth.
   const oldTheme = useStore((s) => s.prefs.theme);
+  const seen = useRef(oldTheme);
   useEffect(() => {
-    if (oldTheme !== resolved.theme && getUiPrefs().theme !== oldTheme) setUiPrefs({ theme: oldTheme });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (seen.current === oldTheme) return;
+    seen.current = oldTheme;
+    if (oldTheme !== getResolvedTheme().theme) setUiPrefs({ theme: oldTheme });
   }, [oldTheme]);
   // Native window controls and the window background follow the theme (§3.1).
   useEffect(() => startThemeSync((r) => void window.gargona.windowChrome?.({ theme: r.theme })), []);
