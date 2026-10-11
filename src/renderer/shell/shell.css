@@ -1,0 +1,42 @@
+/* Shell glue between the «Взгляд» screens (renderer-next) and the editor workspace (App.tsx). */
+#root { height: 100%; }
+.shell-workspace { height: 100%; }
+
+/* Frameless window (titleBarOverlay): the editor toolbar is the drag region; native controls sit at the right. */
+html[data-chromeless] .app { --header-h: 44px; }
+html[data-chromeless] .toolbar {
+  -webkit-app-region: drag;
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 146px)) + 8px);
+}
+html[data-chromeless] .toolbar :is(button, input, select, textarea, a, [role="button"], [role="menu"], .menu) { -webkit-app-region: no-drag; }
+
+.toolbar .brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border-radius: var(--r-s, 6px);
+  cursor: pointer;
+  color: var(--text-2, var(--fg-2));
+  font-family: var(--font-display, inherit);
+}
+.toolbar .brand-home:hover { color: var(--text-1, var(--fg)); background: var(--bg-2, var(--ink-2)); }
+.toolbar .brand-home:focus-visible { outline: none; box-shadow: var(--focus-ring, 0 0 0 2px #8f7cff); }
+.toolbar .brand-home svg { display: block; }
+
+/* Old icon SVGs stay inline in text (ui.css makes svg block-level for the new kit). */
+.app svg { display: inline-block; }
+
+.shell-crash {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  gap: 16px;
+  text-align: center;
+  background: var(--bg-0);
+  color: var(--text-1);
+  font: 15px/1.5 var(--font-ui, system-ui);
+}

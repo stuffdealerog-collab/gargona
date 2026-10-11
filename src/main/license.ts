@@ -519,6 +519,9 @@ export async function licenseRpc(lic: License, method: string, params: any): Pro
   switch (method) {
     case "license.status":
       return lic.status();
+    case "license.peek":
+      // Boot path: the cached status, no network (the daily refresh runs in the background).
+      return lic.statusSync();
     case "license.deviceStart":
       return lic.deviceStart();
     case "license.devicePoll":

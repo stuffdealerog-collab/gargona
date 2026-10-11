@@ -118,8 +118,7 @@ function savedTheme(): ChromeTheme {
   }
 }
 /** Frameless window with native controls drawn over the 44 px top bar (the new shell owns the title bar). */
-// TEMP until the new shell (Root.tsx) lands: framed by default.
-const CHROMELESS = process.env.GARGONA_CHROMELESS === "1";
+const CHROMELESS = process.env.GARGONA_FRAME !== "1";
 
 async function createWindow() {
   const theme = savedTheme();
@@ -148,7 +147,9 @@ async function createWindow() {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
-  await win.loadFile(path.join(appRoot, "dist", "renderer", "index.html"));
+  // GARGONA_START=workspace|home|onboarding|activation opens that screen first (tests open the editor directly).
+  const start = process.env.GARGONA_START;
+  await win.loadFile(path.join(appRoot, "dist", "renderer", "index.html"), start ? { query: { start } } : undefined);
 }
 
 async function start() {

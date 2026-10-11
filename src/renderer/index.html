@@ -1,14 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru" data-theme="dark" data-contrast="normal" data-transparency="full" data-density="m">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' gargona:; img-src 'self' gargona: data:; media-src 'self' gargona: blob:; frame-src 'self' gargona:; style-src 'self' 'unsafe-inline'; font-src 'self' gargona: data:; script-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' gargona:; img-src 'self' gargona: data: blob:; media-src 'self' gargona: blob:; frame-src 'self' gargona:; style-src 'self' 'unsafe-inline'; font-src 'self' gargona: data:; script-src 'self'" />
     <title>Gargona</title>
-    <link rel="stylesheet" href="./styles.css" />
-    <link rel="stylesheet" href="./studio.css" />
+    <!-- theme, motion, language and the intro kind before the first paint (src/renderer-next/intro/boot-flags.js) -->
+    <script src="./boot-flags.js"></script>
   </head>
   <body>
+    <!--g-boot-->
     <div id="root"></div>
     <script type="module" src="./main.tsx"></script>
   </body>

@@ -38,7 +38,7 @@ const older = seed("aaaaaaaaaaaaaaaaaaa2.mov", 2);
 const old = seed("aaaaaaaaaaaaaaaaaaa3.mov", 1);
 const crashed = seed("aaaaaaaaaaaaaaaaaaa4.mov.part.mov", 5);
 
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_MOTION_CACHE_MB: "1" };
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_MOTION_CACHE_MB: "1", GARGONA_START: process.env.GARGONA_START || "workspace" };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: "ignore" });
 let bridge;

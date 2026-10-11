@@ -7,8 +7,24 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": []
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "vite/client"
+    ]
   },
-  "include": ["src/renderer", "src/shared/types.ts"]
+  "include": [
+    "src/renderer",
+    "src/renderer-next",
+    "src/shared/types.ts",
+    "src/shared/stt.ts"
+  ],
+  "exclude": [
+    "src/renderer-next/playground",
+    "src/renderer-next/intro/tools",
+    "src/renderer-next/i18n/typetest.ts"
+  ]
 }

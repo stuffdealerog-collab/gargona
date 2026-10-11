@@ -3,6 +3,8 @@ import { useBrain } from "../brain";
 import { Ic } from "./Icons";
 import CreateMenu from "./CreateMenu";
 import { rpc, seek, select, setPrefs, setState, useStore } from "../store";
+import { Mark } from "../../renderer-next/brand";
+import { goHome } from "../shell/nav";
 
 export default function Toolbar() {
   const project = useStore((s) => s.project);
@@ -36,7 +38,10 @@ export default function Toolbar() {
 
   return (
     <div className="toolbar">
-      <span className="brand">Gargona</span>
+      <button className="brand brand-home" onClick={() => void goHome()} title="Главная · Ctrl+Shift+H" aria-label="Главная">
+        <Mark size={18} tone="muted" data-presence-nest="" />
+        <span>Gargona</span>
+      </button>
       <button className="project-name" onClick={() => setState({ showSettings: true })} title="Project & appearance">
         <span className="name">{project?.name || "Untitled"}</span>
         {dirty && <span className="dirty" title="Unsaved changes" />}
