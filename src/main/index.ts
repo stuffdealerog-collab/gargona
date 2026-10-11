@@ -149,7 +149,9 @@ async function createWindow() {
   });
   // GARGONA_START=workspace|home|onboarding|activation opens that screen first (tests open the editor directly).
   const start = process.env.GARGONA_START;
-  await win.loadFile(path.join(appRoot, "dist", "renderer", "index.html"), start ? { query: { start } } : undefined);
+  // GARGONA_RENDERER_DIR: load a renderer built elsewhere (parallel UI work builds into its own folder).
+  const rendererDir = process.env.GARGONA_RENDERER_DIR || path.join(appRoot, "dist", "renderer");
+  await win.loadFile(path.join(rendererDir, "index.html"), start ? { query: { start } } : undefined);
 }
 
 async function start() {
@@ -228,6 +230,11 @@ async function start() {
       showWindow();
       await new Promise((r) => setTimeout(r, 400));
     }
+    // A throttled or occluded window may hold a stale frame: force a fresh one first.
+    try {
+      win.webContents.invalidate();
+      await Promise.race([win.webContents.executeJavaScript("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))", true), new Promise((r) => setTimeout(r, 500))]);
+    } catch {}
     let img;
     try {
       img = await win.webContents.capturePage();
@@ -244,6 +251,17 @@ async function start() {
     fs.writeFileSync(p, resized.toPNG());
     eng.pruneFrames();
     return { path: p, width: resized.getSize().width, height: resized.getSize().height };
+  };
+  ctl.extra["editor.resize"] = async (q: any) => {
+    if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+    const w = Math.max(800, Math.min(3840, Number(q?.width) || 1500));
+    const h = Math.max(600, Math.min(2160, Number(q?.height) || 920));
+    if (win.isMaximized()) win.unmaximize();
+    win.setMinimumSize(Math.min(1100, w), Math.min(680, h));
+    win.setContentSize(w, h);
+    await new Promise((r) => setTimeout(r, 300));
+    const [cw, ch] = win.getContentSize();
+    return { width: cw, height: ch };
   };
   ctl.extra["editor.reload"] = async () => {
     if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache();
