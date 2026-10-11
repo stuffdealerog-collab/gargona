@@ -11,10 +11,11 @@ import { getState, setPrefs, setState, toast as oldToast, useStore, type HeadInf
 import { showClaudeTab } from "../ws/side-state";
 import { UiRoot, getResolvedTheme, setUiPrefs, startThemeSync, useResolvedTheme } from "../../renderer-next";
 import { Intro, dismissBootIntro } from "../../renderer-next/intro";
+import { CoachTourHost, workspaceTour, type CoachStep } from "../../renderer-next/coach";
 import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProject } from "../../renderer-next/home";
 import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, type OnboardingHead, type OnboardingResult } from "../../renderer-next/onboarding";
 import { Activation, createRpcLicenseClient, deriveLicenseView, isLicensed, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
-import { FLAGS, flag, setFlag, setScreen, useScreen, type Screen } from "./nav";
+import { FLAGS, flag, setFlag, setScreen, startWorkspaceTour, useScreen, type Screen } from "./nav";
 import "./shell.css";
 
 const licenseClient = createRpcLicenseClient();
@@ -83,6 +84,19 @@ const PULLS_TO_WORKSPACE = /^(project\.(new|open|duplicate|settings)|projects\.(
 function studyPrompt(refs: { url: string; handle: string }[]): string {
   return refs.map((r) => `Изучи стиль ${r.handle || r.url} (${r.url}) через channel_style и сохрани Style DNA в проект: возьми принципы, не копируй.`).join("\n");
 }
+
+/** The workspace tour (DESIGN §5.2): five stops led by the snake, with the editor's own tab hooks first. */
+const TOUR_EXTRA: Record<string, string[]> = {
+  brain: ['#ws-tab-brain', '[data-island="claude"]'],
+  board: ['#ws-tab-board'],
+  create: ['[role="tab"][data-value="create"]'],
+  viewer: ['[data-island="viewer"]'],
+  export: ['.ws-export'],
+};
+function editorTour(): CoachStep[] {
+  return workspaceTour().map((s) => ({ ...s, target: [...(TOUR_EXTRA[s.id] || []), ...(Array.isArray(s.target) ? s.target : [s.target])] as CoachStep["target"] }));
+}
+const TOURS = { workspace: editorTour };
 
 /** Error boundary: never leave the boot intro over a crashed screen. */
 class Guard extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -189,6 +203,10 @@ export default function Root() {
       cancelIdleCallback?.(b);
     };
   }, [screen, ready]);
+
+  useEffect(() => {
+    if (screen === "workspace" && flag(FLAGS.welcomed) === "1" && !flag("gargona.toured") && !startScreen()) startWorkspaceTour();
+  }, [screen]);
 
   // Claude Desktop / Claude Code drive the editor while Home is open: show them working.
   const activity = useStore((s) => s.activity);
@@ -350,6 +368,7 @@ export default function Root() {
       </Guard>
       {/* toasts raised anywhere (Home included) show at once; the ids already shown are module-level */}
       <ToastBridge />
+      {screen === "workspace" && <CoachTourHost tours={TOURS} />}
       <Intro full={full} ready={ready} onPrepare={prepare} onHandoff={handoff} />
     </UiRoot>
   );

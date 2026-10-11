@@ -4,6 +4,7 @@
 //   home       — dashboard with projects (§5.3)
 //   workspace  — the open project (§5.5)
 import { useSyncExternalStore } from "react";
+import { openCoachTour } from "../../renderer-next/coach";
 
 export type Screen = "boot" | "activation" | "onboarding" | "home" | "workspace";
 
@@ -58,4 +59,10 @@ export function setFlag(key: string, value: string | null): void {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
   } catch {}
+}
+
+/** The interface tour over the editor (DESIGN §5.2): shown once after onboarding, replayed from «Справка». */
+export function startWorkspaceTour(): void {
+  setFlag("gargona.toured", "1");
+  window.setTimeout(() => openCoachTour("workspace"), 900);
 }

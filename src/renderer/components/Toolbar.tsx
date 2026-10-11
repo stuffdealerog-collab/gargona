@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { Button, Icon, IconButton, Mark, Menu, Segmented, Shortcut, Tooltip, useT, type MenuEntry } from "../../renderer-next";
 import { useBrain } from "../brain";
-import { goHome, setFlag, setScreen, FLAGS } from "../shell/nav";
+import { goHome, setFlag, setScreen, startWorkspaceTour, FLAGS } from "../shell/nav";
 import { openClaudeTab, rpc, setLightsDown, setState, useStore, type Layout } from "../store";
 import { m } from "../ws/shell.messages";
 import ProjectMenu from "../ws/ProjectMenu";
@@ -95,10 +95,8 @@ export default function Toolbar({ compact }: { compact?: boolean }) {
       id: "help",
       label: tm("help"),
       icon: "help",
-      onSelect: () => {
-        setFlag(FLAGS.welcomed, null);
-        setScreen("onboarding");
-      },
+      // the interface tour over the editor (onboarding replays from Settings › О программе)
+      onSelect: () => startWorkspaceTour(),
     },
     { id: "account", label: tm("account"), icon: "user", onSelect: () => setScreen("activation") },
   ];
