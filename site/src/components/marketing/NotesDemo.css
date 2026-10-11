@@ -1,0 +1,114 @@
+/* «Правки по кадру»: vermilion = the creator's note, lilac = Claude's reply. Stage in design px (600×372). */
+
+.mk-notes {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: clamp(24px, 4vw, 64px);
+  align-items: center;
+}
+@media (max-width: 900px) { .mk-notes { grid-template-columns: 1fr; } }
+
+.mk-notes__visual { position: relative; }
+.mk-notes__frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi), 0 40px 80px -40px rgba(0, 0, 0, .8);
+}
+.mk-notes__stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; font-family: var(--font-ui); color: var(--text-1); }
+.mk-notes__stage > *, .mk-nall > * { position: absolute; }
+.mk-nall { inset: 0; }
+.mk-notes__ctl { position: absolute; right: 14px; top: 14px; z-index: 2; }
+.mk-notes__ctl .mk-playpause { background: var(--glass); box-shadow: inset 0 0 0 1px var(--glass-edge); }
+
+.mk-nframe { overflow: hidden; border-radius: 6px; background-size: cover; background-position: center; }
+.mk-nscan {
+  position: absolute; left: 0; right: 0; top: 0; height: 22px; opacity: 0;
+  background: linear-gradient(180deg, transparent 0%, var(--agent-soft) 35%, rgba(182, 168, 255, .32) 50%, var(--agent-soft) 65%, transparent 100%);
+}
+.mk-nscan::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--agent-line); }
+.mk-nlogo {
+  --glow: 0;
+  display: flex; align-items: center; justify-content: center;
+  transform-origin: 100% 100%;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .42);
+  box-shadow: 0 0 0 calc(1.5px * var(--glow)) var(--agent-line), 0 0 calc(20px * var(--glow)) 0 var(--agent-glow);
+}
+.mk-notes__stage[data-layout="tall"] .mk-nlogo span { font-size: 10px; letter-spacing: .1em; }
+.mk-nlogo span { font: 500 11px/1 var(--font-display); letter-spacing: .12em; text-transform: uppercase; color: var(--text-1); white-space: nowrap; }
+.mk-nregion {
+  border: 1.5px dashed var(--note);
+  border-radius: 6px;
+  background: var(--note-soft);
+}
+.mk-nregion[data-resolved] { border-color: var(--text-3); background: transparent; }
+.mk-npin {
+  display: grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--note-fill); color: var(--on-note);
+  font: 700 11px/1 var(--font-ui);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, .45);
+  transform: scale(0);
+}
+.mk-npin[data-resolved] { background: var(--bg-5); color: var(--text-2); }
+.mk-ncursor { left: -7px; top: -7px; width: 14px; height: 14px; opacity: 0; }
+.mk-ncursor::before, .mk-ncursor::after { content: ""; position: absolute; background: var(--text-1); box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
+.mk-ncursor::before { left: 6.25px; top: 0; width: 1.5px; height: 14px; }
+.mk-ncursor::after { top: 6.25px; left: 0; height: 1.5px; width: 14px; }
+
+.mk-nthread {
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: var(--e-2);
+  opacity: 0;
+}
+.mk-nthread__row { display: flex; align-items: center; gap: 8px; }
+.mk-nthread__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--note-fill); }
+.mk-nthread__who { font: 600 12px/16px var(--font-ui); color: var(--text-2); }
+.mk-nthread__resolved { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font: 550 12px/16px var(--font-ui); color: var(--ok); opacity: 0; }
+.mk-nthread__resolved path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mk-nthread__note { margin: 6px 0 10px; font: 450 14px/20px var(--font-ui); color: var(--text-1); }
+.mk-nthread__send {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 11px;
+  border-radius: 7px; background: var(--accent); color: var(--on-accent);
+  font: 550 12px/1 var(--font-ui);
+  transition: transform var(--dur-instant) var(--ease-out);
+}
+.mk-nthread__send[data-state="press"] { transform: scale(.95); }
+.mk-nthread__send[data-state="sent"] { display: none; }
+.mk-nthread__reply { margin-top: 2px; padding: 2px 0 2px 12px; box-shadow: inset 2px 0 0 var(--agent); opacity: 0; }
+.mk-nthread__reply:not([data-on]) { display: none; }
+.mk-nthread__resolved:not([data-on]) { visibility: hidden; }
+.mk-nthread__claude { font: 600 12px/16px var(--font-ui); color: var(--agent); }
+.mk-nthread__reply p { margin: 3px 0 0; font: 450 13.5px/19px var(--font-ui); color: var(--text-1); }
+
+.mk-nbrackets { opacity: 0; transform-origin: 50% 50%; filter: drop-shadow(0 0 5px var(--agent-glow)); }
+.mk-nbrackets i { position: absolute; width: 14px; height: 14px; border: 0 solid var(--agent); }
+.mk-nbrackets i:nth-child(1) { left: 0; top: 0; border-top-width: 1.5px; border-left-width: 1.5px; }
+.mk-nbrackets i:nth-child(2) { right: 0; top: 0; border-top-width: 1.5px; border-right-width: 1.5px; }
+.mk-nbrackets i:nth-child(3) { left: 0; bottom: 0; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.mk-nbrackets i:nth-child(4) { right: 0; bottom: 0; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+
+.mk-nruler > * { position: absolute; }
+.mk-nruler__track { left: 0; right: 0; top: 8px; height: 2px; border-radius: 1px; background: var(--line-2); }
+.mk-nruler__head { top: 0; width: 1.5px; height: 18px; background: var(--select); }
+.mk-nruler__marker { top: 2px; width: 10px; height: 10px; margin-left: 6px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--note-fill); opacity: 0; }
+.mk-nruler__marker[data-resolved] { background: var(--bg-5); }
+
+/* steps beside the demo */
+.mk-notes__steps { display: grid; gap: var(--sp-7); margin: 0; padding: 0; list-style: none; counter-reset: none; }
+.mk-notes__steps li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.mk-notes__steps .mk-h3, .mk-notes__steps .mk-body { transition: color .3s var(--ease-out); }
+.mk-notes__num {
+  display: grid; place-items: center;
+  width: 30px; height: 30px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--line-3);
+  font: 600 13px/1 var(--font-ui); color: var(--text-2);
+  transition: background-color .3s var(--ease-out), color .3s var(--ease-out), box-shadow .3s var(--ease-out);
+}
+.mk-notes__steps li[data-active] .mk-notes__num { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.mk-notes__steps li:not([data-active]) .mk-h3 { color: var(--text-2); }
+.mk-notes__steps li:not([data-active]) .mk-body { color: var(--text-3); }

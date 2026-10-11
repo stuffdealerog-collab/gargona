@@ -1,0 +1,75 @@
+/* Three looping demo cards. Inside .mk-demo-stage everything is in design pixels (360×220). */
+
+.mk-demos {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(12px, 1.6vw, 20px);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+@media (max-width: 980px) { .mk-demos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .mk-demos { grid-template-columns: 1fr; } }
+
+.mk-demo {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+  overflow: hidden;
+}
+.mk-demo__stage-wrap { position: relative; padding: 10px 10px 0; }
+.mk-demo .mk-demo-frame { border-radius: 12px; background: var(--bg-0); box-shadow: inset 0 0 0 1px var(--line-1); }
+.mk-demo__ctl { position: absolute; right: 18px; top: 18px; z-index: 2; opacity: .0; transition: opacity var(--dur-fast) var(--ease-out); }
+.mk-demo:hover .mk-demo__ctl, .mk-demo__ctl:focus-within { opacity: 1; }
+@media (hover: none) { .mk-demo__ctl { opacity: 1; } }
+.mk-demo__ctl .mk-playpause { background: var(--glass); box-shadow: inset 0 0 0 1px var(--glass-edge); }
+.mk-demo__text { display: grid; gap: 6px; padding: 18px 20px 22px; }
+
+/* stage parts */
+.mk-dlane { background: var(--lane); border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line-1); }
+.mk-dgroup { position: absolute; inset: 0; }
+.mk-dgroup > * { position: absolute; }
+.mk-dtrack { font: 600 10px/1 var(--font-mono); color: var(--text-3); }
+.mk-dclip {
+  overflow: hidden;
+  background-color: var(--clip);
+  border-top: 1px solid var(--line-3);
+  border-bottom: 1px solid var(--line-3);
+}
+.mk-dclip[data-l] { border-left: 1px solid var(--line-3); border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+.mk-dclip[data-r] { border-right: 1px solid var(--line-3); border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+.mk-dclip--video { background-size: auto 100%; background-repeat: repeat-x; }
+.mk-dclip--video::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--trk-video); }
+.mk-dclip--voice { background-color: color-mix(in srgb, var(--trk-audio) 9%, var(--clip)); }
+.mk-dwave rect { fill: var(--trk-audio); opacity: var(--wave-alpha); }
+.mk-dcut { background: var(--agent); box-shadow: 0 0 6px var(--agent-glow); opacity: 0; }
+.mk-dclip--carry {
+  --glow: 0;
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+  box-shadow: 0 0 0 calc(1.5px * var(--glow)) var(--agent-line), 0 0 calc(18px * var(--glow)) 0 var(--agent-glow);
+}
+.mk-dclip--carry[data-lift] { box-shadow: 0 12px 26px -6px rgba(0, 0, 0, .7), 0 0 0 1px var(--line-3); z-index: 2; }
+
+.mk-dviewer { background: var(--stage); border-radius: 8px; }
+.mk-dframe { overflow: hidden; border-radius: 2px; }
+.mk-dframe__layer { position: absolute; inset: 0; background-size: cover; background-position: center; opacity: 0; }
+.mk-dscan {
+  position: absolute; left: 0; right: 0; top: 0; height: 20px; opacity: 0;
+  background: linear-gradient(180deg, transparent 0%, var(--agent-soft) 35%, rgba(182, 168, 255, .32) 50%, var(--agent-soft) 65%, transparent 100%);
+}
+.mk-dscan::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--agent-line); }
+.mk-dbrackets { opacity: 0; transform-origin: 50% 50%; filter: drop-shadow(0 0 4px var(--agent-glow)); }
+.mk-dbrackets i { position: absolute; width: 12px; height: 12px; border: 0 solid var(--agent); }
+.mk-dbrackets i:nth-child(1) { left: 0; top: 0; border-top-width: 1.5px; border-left-width: 1.5px; }
+.mk-dbrackets i:nth-child(2) { right: 0; top: 0; border-top-width: 1.5px; border-right-width: 1.5px; }
+.mk-dbrackets i:nth-child(3) { left: 0; bottom: 0; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.mk-dbrackets i:nth-child(4) { right: 0; bottom: 0; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+.mk-dslot-bg { border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--bg-1); }
+.mk-dslot { border-radius: 4px; background-size: cover; background-position: center; opacity: 0; box-shadow: 0 0 0 1px var(--line-2); }
+.mk-dclone {
+  border-radius: 2px; background-size: cover; background-position: center;
+  transform-origin: 0 0; opacity: 0; filter: grayscale(1);
+  box-shadow: 0 0 0 2px var(--agent-line), 0 10px 22px rgba(0, 0, 0, .55);
+}

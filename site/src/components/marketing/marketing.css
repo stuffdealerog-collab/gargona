@@ -1,0 +1,137 @@
+/*
+ * Marketing pages (/, /pricing, /download, /legal): shared section grammar.
+ * Tokens only (src/tokens.css). Lilac = Claude only; paper = your actions; vermilion = your notes.
+ * Class prefix .mk- keeps these apart from the member area.
+ */
+
+.mk { --mk-max: 1200px; position: relative; }
+.mk-container {
+  width: 100%;
+  max-width: calc(var(--mk-max) + 2 * var(--site-gutter));
+  margin-inline: auto;
+  padding-inline: var(--site-gutter);
+}
+
+/* ── type ─────────────────────────────────────────────────────────────────── */
+.mk-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 13px/18px var(--font-ui);
+  color: var(--text-3);
+}
+.mk-eyebrow::before { content: ""; width: 18px; height: 1px; background: var(--line-3); }
+.mk-h1 {
+  /* DESIGN.md §3.5 / §8.1: hero clamp(36px, 6vw, 88px), tracking no tighter than −3.5 % */
+  font: 300 clamp(36px, 6vw, 88px)/1.02 var(--font-display);
+  letter-spacing: -0.035em;
+  color: var(--text-1);
+  text-wrap: balance;
+}
+.mk-h1 > span { display: block; }
+.mk-h2 {
+  font: 300 clamp(30px, 4.1vw, 56px)/1.06 var(--font-display);
+  letter-spacing: -0.035em;
+  color: var(--text-1);
+  text-wrap: balance;
+  max-width: 16em;
+}
+.mk-h3 { font: 600 17px/24px var(--font-ui); letter-spacing: -0.01em; color: var(--text-1); }
+.mk-lead { font: 400 clamp(17px, 1.35vw, 19px)/1.6 var(--font-ui); color: var(--text-2); max-width: 46ch; text-wrap: pretty; }
+.mk-body { font: 420 15px/24px var(--font-ui); color: var(--text-2); text-wrap: pretty; }
+.mk-meta { font: 450 13px/20px var(--font-ui); color: var(--text-3); }
+
+/* ── sections ─────────────────────────────────────────────────────────────── */
+.mk-section { padding-block: var(--section-gap) 0; position: relative; }
+.mk-section__head { display: grid; gap: var(--sp-5); margin-bottom: clamp(36px, 5vw, 64px); }
+.mk-section__head--split {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: end;
+  column-gap: clamp(24px, 5vw, 80px);
+}
+.mk-section__head--split .mk-lead { justify-self: end; }
+@media (max-width: 860px) {
+  .mk-section__head--split { grid-template-columns: 1fr; }
+  .mk-section__head--split .mk-lead { justify-self: start; }
+}
+.mk-rule { height: 1px; border: 0; margin: 0; background: var(--line-1); }
+
+/* ── surfaces ─────────────────────────────────────────────────────────────── */
+.mk-card {
+  position: relative;
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+}
+.mk-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 24px; padding: 0 10px;
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font: 550 12px/16px var(--font-ui); color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* ── buttons used on marketing pages ──────────────────────────────────────── */
+.mk-btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.mk-btn-row .btn--xl { min-height: 48px; padding: 0 20px; border-radius: 10px; }
+.mk-btn-arrow { transition: transform var(--dur-fast) var(--ease-out); }
+.btn:hover .mk-btn-arrow { transform: translateY(2px); }
+.btn:hover .mk-btn-arrow--right { transform: translateX(2px); }
+
+.mk-playpause {
+  flex: none;
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 12px;
+  border: 0; border-radius: var(--r-pill);
+  background: transparent; box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text-2);
+  font: 550 12px/1 var(--font-ui);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.mk-playpause:hover { background: var(--bg-2); color: var(--text-1); }
+.mk-playpause--compact { width: 30px; padding: 0; justify-content: center; }
+/* the ring must survive the hairline box-shadow above (and the glass variants on the demo cards) */
+.mk-playpause:focus-visible,
+.mk-demo__ctl .mk-playpause:focus-visible,
+.mk-notes__ctl .mk-playpause:focus-visible { box-shadow: var(--focus-ring), inset 0 0 0 1px var(--line-2); }
+.mk-playpause:disabled { cursor: default; }
+
+/* ── scroll reveal (only when JS opted in, so content never hides without it) ─ */
+.mk-reveal-on [data-reveal] {
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity .8s var(--ease-out), transform .8s var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 70ms);
+}
+.mk-reveal-on [data-reveal][data-in] { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .mk-reveal-on [data-reveal] { opacity: 1; transform: none; transition: none; }
+}
+:root[data-motion="reduce"] .mk-reveal-on [data-reveal] { opacity: 1; transform: none; transition: none; }
+
+/* ── demo stages (small looping mock-ups) ─────────────────────────────────── */
+.mk-demo-frame { position: relative; width: 100%; overflow: hidden; }
+.mk-demo-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; font-family: var(--font-ui); color: var(--text-1); }
+.mk-demo-stage > * { position: absolute; }
+.mk-demo-snake { left: 0; top: 0; pointer-events: none; }
+
+/* ── inner marketing pages (/pricing, /download, /legal) ──────────────────── */
+.mk-page { padding-bottom: var(--section-gap); }
+.mk-page__hero { padding-top: clamp(40px, 6vw, 88px); }
+.mk-page__title {
+  margin-top: 18px;
+  font: 300 clamp(36px, 5.2vw, 72px)/1.04 var(--font-display);
+  letter-spacing: -0.035em;
+  color: var(--text-1);
+  text-wrap: balance;
+  max-width: 15em;
+}
+.mk-page__lead { margin-top: var(--sp-6); }
+.mk-page__notice { margin-top: var(--sp-6); max-width: 640px; }
+.mk-page__block { margin-top: clamp(32px, 4.5vw, 56px); }
+.mk-page__h2 { margin-bottom: clamp(24px, 3vw, 40px); }
+
+/* FAQ section: title left, questions right */
+.mk-faq-section { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr); gap: clamp(24px, 5vw, 96px); align-items: start; }
+@media (max-width: 900px) { .mk-faq-section { grid-template-columns: 1fr; } }

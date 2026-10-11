@@ -1,0 +1,37 @@
+.mk-matrix-wrap { display: grid; gap: clamp(20px, 2.4vw, 28px); border-radius: var(--r-2xl); background: var(--bg-1); box-shadow: 0 0 0 1px var(--line-1), var(--hi); padding: clamp(20px, 2.4vw, 32px); }
+.mk-matrix__same { margin: 0; max-width: 60ch; font: 500 clamp(16px, 1.3vw, 18px)/1.5 var(--font-ui); color: var(--text-1); }
+
+/* what differs: three rows */
+.mk-matrix { width: 100%; border-collapse: collapse; font: 450 15px/22px var(--font-ui); color: var(--text-1); }
+.mk-matrix__col { width: 30%; }
+.mk-matrix thead th {
+  padding: 0 12px 12px 0;
+  text-align: left;
+  font: 600 14px/20px var(--font-ui);
+  color: var(--text-2);
+  box-shadow: 0 1px 0 var(--line-2);
+}
+.mk-matrix tbody tr > * { padding: 12px 12px 12px 0; box-shadow: 0 1px 0 var(--line-1); vertical-align: top; text-align: left; }
+.mk-matrix tbody th[scope="row"] { font-weight: 450; color: var(--text-1); }
+.mk-matrix td { color: var(--text-2); }
+
+/* what both include */
+.mk-matrix__both { display: grid; gap: 14px; }
+.mk-matrix__both-title { margin: 0; font: 600 14px/20px var(--font-ui); color: var(--text-2); }
+.mk-matrix__groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(16px, 2.4vw, 32px); }
+@media (max-width: 860px) { .mk-matrix__groups { grid-template-columns: 1fr; } }
+.mk-matrix__group-title { margin: 0 0 8px; font: 600 13px/18px var(--font-ui); color: var(--text-3); }
+.mk-matrix__group ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.mk-matrix__group li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; font: 450 15px/22px var(--font-ui); color: var(--text-1); }
+.mk-matrix__yes { margin-top: 3px; color: var(--text-2); }
+
+@media (max-width: 560px) {
+  /* phones: each row on its own, the two plans side by side under it */
+  .mk-matrix, .mk-matrix tbody, .mk-matrix tr { display: block; }
+  .mk-matrix colgroup, .mk-matrix thead { display: none; }
+  .mk-matrix tbody tr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; padding: 12px 0; box-shadow: 0 1px 0 var(--line-1); }
+  .mk-matrix tbody tr > * { padding: 0; box-shadow: none; }
+  .mk-matrix tbody th[scope="row"] { grid-column: 1 / -1; margin-bottom: 6px; font-size: 15px; line-height: 21px; }
+  .mk-matrix td { display: grid; align-content: start; gap: 2px; font-size: 14px; line-height: 20px; }
+  .mk-matrix td::before { content: attr(data-label); color: var(--text-3); font-weight: 550; font-size: 12px; }
+}

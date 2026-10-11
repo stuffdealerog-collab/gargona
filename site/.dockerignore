@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-ssr
+data
+downloads
+.env
+.env.*
+!.env.example
+*.log
+.git

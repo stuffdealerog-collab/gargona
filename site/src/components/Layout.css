@@ -1,0 +1,19 @@
+/* At least a screen tall: while a lazy page loads (or before fonts arrive) the footer stays below the
+   fold instead of jumping down when the content appears. */
+.site-main { flex: 1; display: flex; flex-direction: column; min-height: calc(100vh - var(--header-h)); min-height: calc(100dvh - var(--header-h)); }
+.site-main__pending { min-height: 100vh; min-height: 100dvh; }
+.site-main:focus, .site-main:focus-visible { box-shadow: none; outline: none; }
+
+.confirm {
+  width: min(440px, calc(100vw - 32px));
+  padding: var(--sp-7);
+  border: 0;
+  border-radius: var(--r-xl);
+  background: var(--bg-1);
+  color: var(--text-1);
+  box-shadow: var(--e-3);
+}
+.confirm::backdrop { background: var(--scrim); }
+.confirm__actions { display: flex; justify-content: flex-end; gap: var(--sp-3); margin-top: var(--sp-7); flex-wrap: wrap; }
+
+.qr { border-radius: var(--r-m); }

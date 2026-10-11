@@ -1,0 +1,86 @@
+/* Landing page layout. Component visuals live next to their components. */
+
+.mk-home { overflow-x: clip; padding-bottom: var(--section-gap); }
+
+/* ── hero ─────────────────────────────────────────────────────────────────── */
+.mk-hero { padding-top: clamp(40px, 7vw, 96px); }
+/* Top-aligned: the headline never moves when the right column re-wraps (a web font arriving late).
+   The aside starts level with the headline (below the eyebrow), which keeps the old balance. */
+.mk-hero__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  align-items: start;
+  column-gap: clamp(24px, 4vw, 72px);
+  row-gap: var(--sp-7);
+}
+.mk-hero__eyebrow { margin-bottom: clamp(18px, 2.2vw, 28px); }
+.mk-hero__aside { display: grid; gap: var(--sp-6); padding-top: calc(18px + clamp(18px, 2.2vw, 28px) + clamp(2px, 0.6vw, 10px)); }
+.mk-hero__aside .mk-lead { max-width: 34ch; }
+.mk-hero__aside .mk-meta { margin-top: calc(-1 * var(--sp-2)); }
+.mk-hero__product { margin-top: clamp(40px, 6vw, 88px); }
+
+@media (max-width: 900px) {
+  .mk-hero__grid { grid-template-columns: 1fr; }
+  .mk-hero__aside { padding-top: 0; }
+  .mk-hero__aside .mk-lead { max-width: 40ch; }
+}
+@media (max-width: 640px) {
+  .mk-hero__product { margin-top: var(--sp-9); }
+  .mk-hero .mk-btn-row .btn { flex: 1 1 auto; }
+}
+
+/* ── facts under the demos ────────────────────────────────────────────────── */
+ul.mk-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(20px, 3vw, 48px);
+  margin: clamp(40px, 5vw, 64px) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.mk-facts li { display: grid; gap: 8px; align-content: start; padding-top: 18px; box-shadow: 0 -1px 0 var(--line-2); }
+@media (max-width: 760px) { ul.mk-facts { grid-template-columns: 1fr; } }
+
+/* ── instead of five tabs ─────────────────────────────────────────────────── */
+.mk-tabs-section { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr); gap: clamp(28px, 5vw, 96px); align-items: start; }
+.mk-tabs-section__head { position: sticky; top: calc(var(--header-h) + 40px); }
+@media (max-width: 900px) {
+  .mk-tabs-section { grid-template-columns: 1fr; }
+  .mk-tabs-section__head { position: static; }
+}
+
+/* ── pricing ──────────────────────────────────────────────────────────────── */
+.mk-home__compare { margin-top: var(--sp-6); font: 500 15px/22px var(--font-ui); }
+
+/* ── closing ──────────────────────────────────────────────────────────────── */
+.mk-final__inner {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-6);
+  padding: clamp(48px, 7vw, 96px) var(--sp-6);
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+  text-align: center;
+}
+.mk-final__mark { display: grid; place-items: center; width: 76px; height: 76px; border-radius: 20px; background: var(--bg-2); box-shadow: 0 0 0 1px var(--line-2), var(--hi); color: var(--text-1); }
+.mk-final__title { max-width: 18em; }
+.mk-final__inner .mk-lead { max-width: 40ch; }
+.mk-final__cta { justify-content: center; }
+@media (max-width: 640px) { .mk-final__cta .btn { flex: 1 1 100%; } }
+/* a film ruler along the bottom of the closing card (decorative) */
+.mk-final__inner { position: relative; overflow: hidden; }
+.mk-final__inner::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 18px;
+  background:
+    repeating-linear-gradient(90deg, var(--line-3) 0 1px, transparent 1px 72px) left bottom / 100% 14px no-repeat,
+    repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 12px) left bottom / 100% 7px no-repeat;
+  -webkit-mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent);
+  mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent);
+  pointer-events: none;
+}

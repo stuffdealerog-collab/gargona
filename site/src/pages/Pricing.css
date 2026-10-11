@@ -1,0 +1,29 @@
+/* /pricing */
+
+/* «we don't sell credits» */
+.mk-why {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: clamp(28px, 5vw, 96px);
+  align-items: start;
+  padding: clamp(28px, 4vw, 56px);
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+}
+@media (max-width: 900px) { .mk-why { grid-template-columns: 1fr; } }
+.mk-why__head { display: grid; gap: var(--sp-5); align-content: start; }
+.mk-why__title { font-size: clamp(26px, 3.2vw, 42px); max-width: 14em; }
+ul.mk-why__list { display: grid; gap: var(--sp-6); margin: 0; padding: 0; list-style: none; }
+.mk-why__list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.mk-why__list .mk-body { margin-top: 4px; }
+.mk-why__glyph { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--r-m); background: var(--bg-2); box-shadow: var(--e-1); color: var(--text-2); }
+
+/* how payment works */
+.mk-pay__list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(16px, 2vw, 28px); margin: 0; padding: 0; list-style: none; }
+@media (max-width: 980px) { .mk-pay__list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .mk-pay__list { grid-template-columns: 1fr; } }
+.mk-pay__list li { display: grid; gap: 14px; align-content: start; padding-top: 18px; box-shadow: 0 -1px 0 var(--line-2); }
+.mk-pay__list p { font: 420 15.5px/24px var(--font-ui); color: var(--text-2); text-wrap: pretty; }
+.mk-pay__n { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-3); font: 600 13px/1 var(--font-ui); color: var(--text-1); }
+.mk-pay__links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--sp-7); font: 500 15px/22px var(--font-ui); }

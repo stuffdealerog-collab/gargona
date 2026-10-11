@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "date": "2026-11-01",
+  "url": "https://your-domain/downloads/Gargona-Setup-1.0.0.exe",
+  "sizeBytes": 327155712,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "minOs": "Windows 10/11 x64",
+  "notes": {
+    "ru": ["Пример записи «Что нового». Замените перед выпуском."],
+    "uz": ["«Yangiliklar» uchun namuna yozuv. Chiqarishdan oldin almashtiring."],
+    "en": ["Example “What's new” entry. Replace before release."]
+  }
+}

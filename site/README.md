@@ -1,0 +1,262 @@
+# «Нейрозумер» × Gargona — subscription website
+
+The website that sells the Gargona subscription through the Telegram channel **«Нейрозумер»** (RU) / **Neyrozumer** (UZ, EN), takes payment on the provider's own page, gives members a dashboard, and issues offline-verifiable licences to the desktop app. Trilingual: Russian (default), Uzbek (Latin), English.
+
+Spec: `../docs/DESIGN.md` §8 (site), §3 (tokens), §5.13 (app activation), §7 (copy voice); `../docs/research/site-payments.md` (providers, licensing, data model, security).
+
+## Кратко (для владельца)
+
+- Локально всё работает без настоящих ключей: `npm install`, `npm run dev`, откройте http://localhost:5173 → «Войти как тестовый пользователь» → «Тарифы» → тестовая оплата → кабинет. Платёж проходит через подписанный вебхук, как у настоящего провайдера.
+- Цены в `src/config/plans.ts` — **примеры**. Поставьте свои, затем `PRICES_ARE_PLACEHOLDERS = false`.
+- Ссылка на канал, бот, способы оплаты включаются переменными в `.env` (образец — `.env.example`, там описана каждая переменная). Без ключей способ оплаты скрыт.
+- Ключи `GRG-XXXX-XXXX-XXXX`: `npm run keys:create -- --count 5 --days 30` или раздел «Админка» (ваш Telegram ID в `ADMIN_TELEGRAM_IDS`).
+- Публикация: VPS + Docker Compose + Caddy (раздел «Deploy»). Cloudflare-прокси и Vercel для российской аудитории не подходят.
+- Юридические тексты на сайте — черновики, их утверждаете вы.
+
+## Stack
+
+| Layer | Choice |
+|---|---|
+| Pages | Vite 8 + React 19 + TypeScript SPA, react-router 7 |
+| API | Hono 4 on `@hono/node-server`, one Node 24 process (serves `dist/` and `/api`) |
+| Data | SQLite via better-sqlite3 (`DATA_DIR`, default `./data`, gitignored), WAL, migrations in `server/db/migrations.ts` |
+| Licences | Ed25519 JWT (`jose`), keypair generated on first start into `DATA_DIR/keys` (0600) |
+| Validation | zod |
+| Fonts | `@fontsource-variable/inter`, `unbounded`, `jetbrains-mono` (self-hosted, Cyrillic + Latin ext incl. ʻ U+02BB) |
+| Extras | `gsap` (optional, for the hero), `uqr` (QR codes); no UI kit, in-house icons |
+
+Node 24 runs the server's `.ts` files directly (type stripping): no server build step. Only erasable TypeScript is allowed there (no `enum`, no parameter properties) and relative imports keep their `.ts` extension.
+
+```
+site/
+  index.html              SPA entry (<!--app-head--> is filled by the server)
+  src/
+    main.tsx, App.tsx, routes.tsx (route table, preloading), router.tsx, entry-prerender.tsx (SSR of public pages)
+    fonts.css, tokens.css, base.css  self-hosted font subsets, DESIGN.md tokens, shared component classes
+    i18n/                 ru.ts + member/ru.ts (source of keys), uz/en, types.ts, dicts.ts (registry, loaders, typograph), all.ts (server), index.tsx, locales.ts
+    config/plans.ts       plans and PLACEHOLDER prices (RUB, UZS, USD; Stars)
+    config/seo.ts         route → title/description keys, index/noindex, sitemap
+    shared/               API types and the desktop-app contract, error codes, safeNext, GRG key / device code helpers (used by server too)
+    lib/                  api.ts, session.tsx, config.tsx, pricing.ts, theme.ts, lazy.tsx (lazyWithPreload)
+    components/           Header, Footer, LanguageSwitcher, RouteMeta, RouteError, CurrencySwitch, Okina, Mark/Logo, Icons, Qr, Feedback, Layout
+    pages/                Home*, Pricing*, Login, LoginEmail, Activate, Checkout, MockPay, Account*, Download, Legal*, Admin, NotFound
+  server/
+    index.ts, app.ts, config.ts, http.ts, security.ts, html.ts, static.ts
+    db/                   SQLite + migrations
+    auth/                 sessions, Telegram OIDC (PKCE), bot sign-in, email magic link
+    domain/               users, entitlements, devices, licence, keys, audit
+    payments/             types (PaymentProvider), process (idempotent apply), mock, tribute, lava, stars, cryptopay
+    telegram/             Bot API client, bot handler, ru/uz/en bot messages
+    routes/               public, auth, me, payments (checkout + webhooks), device, admin
+  scripts/                dev.mjs, seed.ts, keys-create.ts, telegram-setup.ts, backup.ts
+  test/                   node:test suites (flow, webhooks, providers, keys, devices, auth, security, hardening, i18n, marketing)
+  dist/, dist-ssr/        build output: the SPA, and the prerender bundle the server imports
+```
+`*` = shell placeholder that the page design work replaces.
+
+## Local run
+
+```bash
+cd site
+npm install
+cp .env.example .env        # optional: defaults already enable MOCK_AUTH and MOCK_PAYMENTS
+npm run dev                 # API on :8787 (node --watch) + Vite on :5173 with /api proxied
+```
+
+Open http://localhost:5173.
+
+1. **Sign in:** `/login` → «Войти как тестовый пользователь» (MOCK_AUTH). Email magic links are printed in the API console.
+2. **Pay:** `/pricing` → a plan → `/checkout/:plan` → «Тестовая оплата» → `/mock-pay/:id` → «Оплатить». The server signs a webhook (`X-Mock-Signature: t=…,v1=HMAC-SHA256`) and posts it to `/api/webhooks/mock`; access is granted only by that webhook.
+3. **Link the app** (what the desktop app does):
+   ```bash
+   curl -s -X POST localhost:8787/api/device/start -H 'content-type: application/json' \
+     -d '{"deviceName":"DESKTOP-7Q","platform":"Windows","appVersion":"1.0.0","fingerprint":"machine-id-123"}'
+   # open verifyUrl (/activate?code=K7Q2MX) in the signed-in browser, press «Привязать», then:
+   curl -s "localhost:8787/api/device/poll?deviceCode=<deviceCode>"     # → refreshToken (once)
+   curl -s localhost:8787/api/license -H "Authorization: Bearer <refreshToken>"
+   curl -s localhost:8787/api/license/public-key
+   ```
+4. **Admin:** put your test Telegram id in `ADMIN_TELEGRAM_IDS` (the mock user is `100000001`) → `/admin`.
+
+Other commands:
+
+| Command | What it does |
+|---|---|
+| `npm run seed -- --subscription --keys 3` | test user (Telegram id 100000001) + admin user; `--subscription` gives a paid Pro month, `--trial` the trial, `--keys N` prints N keys, `--reset` deletes the local DB first |
+| `npm run keys:create -- --count 5 --days 30 [--plan pro_month] [--note "…"]` | create licence keys (printed once; only HMACs are stored) |
+| `npm test` | all tests (in-memory DB, fake clock, fake provider HTTP, fake Telegram) |
+| `npm run typecheck` | SPA + server/scripts/tests (a missing dictionary key fails here) |
+| `npm run build` | typecheck + `vite build` → `dist/` + `npm run build:ssr` → `dist-ssr/entry-prerender.js` (prerender of /, /pricing, /download) |
+| `npm start` | production-like single process (set `PUBLIC_URL=http://localhost:8787` locally) |
+| `npm run telegram:setup` | after deploy: register the bot webhook (with secret) and /start /status /buy /help in ru/uz/en |
+| `npm run backup [-- --out dir]` | consistent SQLite backup (keeps 14) |
+
+## For page work (conventions)
+
+- **Strings:** add every key to `src/i18n/ru.ts` first, then `uz.ts` and `en.ts`; `npm run typecheck` fails until all three match. `t("key", { name })`, plurals `tp("plural.days", n)` (`{ one, few, many, other }`), formatters `fmt.money(minor, "RUB")`, `fmt.date(iso)`, `fmt.dayMonth`, `fmt.relative`, `fmt.bytes`. Inline links: `<Rich text={t("checkout.agree")} tags={{ offer: (s) => <Link to="/legal/offer">{s}</Link> }} />`.
+- **Uzbek:** Latin script, `oʻ`/`gʻ` with **ʻ U+02BB**, tutuq belgisi with **ʼ U+02BC** (`maʼlumot`, `aʼzo`); never `'` or `’`. `test/i18n.test.ts` checks this. Brand: «Нейрозумер» in RU, «Neyrozumer» in UZ and EN.
+- **Long texts** (legal drafts, FAQ answers) can live in per-locale modules loaded by their page (e.g. `src/content/legal/{ru,uz,en}.ts` with a dynamic `import()`), so the main bundle does not carry all three languages of long copy. Keep UI strings in the dictionaries.
+- **New page:** `src/pages/Name.tsx` (default export) → `src/router.tsx` → head metadata in `src/config/seo.ts` (+ `meta.*` keys). The server writes the same localized title/description/hreflang into the HTML for link previews.
+- **Locale:** `?lang=ru|uz|en` (hreflang URLs) → saved choice (localStorage + `grg_lang` cookie) → `navigator.languages` (uz* → uz, ru* → ru, else en). `<html lang>` follows.
+- **Only the visitor's language is downloaded:** core strings (`ru.ts`, `uz.ts`, `en.ts`) load before the first render; member strings (`member/*.ts`) load with the pages that need them — declare that in `routes.tsx` (`page(load, ["member"])`). A language switch loads the new language first, then re-renders once. The server registers everything (`src/i18n/all.ts`).
+- **Typography is automatic:** `t()`/`tp()` put a no-break space between a number and the next word (all languages), after short Russian prepositions/conjunctions, before « —» (ru, uz) and before a « ·» separator. Don't hand-insert NBSPs in new strings.
+- **Uzbek in display type:** wrap Unbounded strings (headlines, prices, card titles) in `okina()` (`components/Okina.tsx`) so ʻ/ʼ keep their room under tight tracking. In Uzbek copy, attach suffixes to their word (no `{date} gacha`, `three.js da`): use «Amal qilish muddati: {date}», «{date} sanasigacha», «yordamida» — `test/i18n.test.ts` checks it.
+- **Currency:** use `<CurrencySwitch>` (₽ RUB · UZS · $ USD, full names as accessible labels) — one control everywhere.
+- **Heavy, below-the-fold or animated parts** load lazily with a same-size static stand-in (`components/marketing/posters.tsx`); anything the first screen shows is preloaded (`lazyWithPreload` + `preloadPath`) so the prerendered HTML is never replaced by a placeholder.
+- **Design:** tokens only (`src/tokens.css`), no raw hex in component CSS. Paper-white primary (one per surface), **lilac `--agent` only for Claude**, vermilion `--note` only for creator notes, states always icon + text. Unbounded 300 for headlines (never below 24px, never on buttons), Inter for text, JetBrains Mono for codes only. Shared classes in `src/base.css` (`.btn--primary/secondary/ghost/danger/agent`, `.input`, `.field`, `.pill`, `.notice`, `.slit`, `.island`, `.card`, `.table`, `.container`). No spinners (use `<Slit>`). Respect reduced motion.
+- **Data in pages:** `useSession()` (`me`, `refresh`), `useConfig()` (`channelUrl`/`botUsername` are null when unset: hide those links), `api()` + `<ErrorNote error={e}/>` (API error codes → `err.*`). Prices from `src/config/plans.ts` only; `useCurrency()`, `usePrice()`.
+- **No fabricated content:** no testimonials, user counts or partner logos; the hero caption only if literally true (DESIGN.md §8.1).
+- **CSP:** scripts and styles from `'self'` only; React `style={{}}` is fine, `<style>`/`style=""` strings injected as HTML are not. No third-party scripts.
+
+## API (summary)
+
+Errors are `{"error":"<code>", ...}` (`src/shared/errors.ts`); the SPA translates `err.<code>`.
+
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /api/config` | public | enabled providers and sign-in methods, channel URL, bot, limits |
+| `GET /api/release` | public | installer info from `release.json` |
+| `GET /api/me`, `PATCH /api/me`, `GET /api/me/devices`, `DELETE /api/me/devices/:id`, `GET /api/me/payments`, `POST /api/me/subscription/cancel` | session | dashboard |
+| `POST /api/trial/start` | session | trial (once per account and per computer) |
+| `POST /api/keys/redeem` | session, or app (Bearer / device info) | access key: adds days (see the app contract) |
+| `GET /api/checkout/:id` | session | checkout status (pending / completed / failed) — the /app «payment received» banner waits for `completed` |
+| `GET /api/me/key`, `POST /api/me/key/reveal`, `POST /api/me/key/rotate` | session | the member's personal licence key (masked / shown / replaced) |
+| `GET /api/auth/telegram/start`, `/callback` | browser | Telegram Login (OIDC + PKCE) |
+| `POST /api/auth/telegram-bot/start`, `POST /poll {token}` | browser | sign in through the bot (poll bound to the starting browser by an httpOnly SameSite=Strict nonce cookie) |
+| `POST /api/auth/email/start`, `GET /peek?token=`, `POST /verify` | browser | magic link; peek = masked address + «requested in another browser?» for the confirm page |
+| `POST /api/auth/mock`, `/logout` | browser | test user (dev), sign out |
+| `POST /api/checkout/:provider` `{plan,currency}` | session | → `{url}` of the provider page |
+| `POST /api/webhooks/{mock,tribute,lava,cryptopay}` | providers | signed webhooks (raw-body verification, idempotent) |
+| `POST /api/telegram/webhook` | Telegram | bot updates + Stars payments (secret-token header) |
+| `POST /api/device/start`, `GET /api/device/poll`, `POST /api/device/redeem`, `POST /api/device/release` (alias `DELETE /api/devices/:id`) | desktop app | linking, key-only activation, sign-out |
+| `GET /api/device/lookup`, `POST /api/device/confirm`, `POST /api/device/deny` | session | /activate page |
+| `GET /api/license` (Bearer refresh token), `GET /api/license/public-key`, `/jwks.json` | desktop app | licence JWT + key |
+| `GET/POST /api/admin/*` | admins | stats, users, payments, keys, webhooks |
+
+### Desktop app contract (DESIGN.md §5.13)
+
+The types and paths live in `src/shared/api-types.ts` («Desktop app contract», `APP_API`): import them in the app's main process instead of re-declaring them. The renderer comments in `gargona/src/renderer-next/activation/{rpc-client,types}.ts` name `POST /api/keys/redeem` and `DELETE /api/devices/:id`; both work (aliases below), the canonical paths are `/api/device/redeem` and `/api/device/release`.
+
+1. `POST /api/device/start {deviceName, platform, appVersion, fingerprint}` — `fingerprint` is a stable machine id (e.g. Windows MachineGuid), **required**: it keeps one slot per computer, ties the free trial to the computer and is bound into the licence. → `{deviceCode, userCode, userCodeDisplay ("K7Q-2MX"), verifyUrl, botDeepLink (t.me/<bot>?start=link_<code>), expiresIn: 900, interval: 5}`. Show the code, a QR of `botDeepLink` (or `verifyUrl`), «Открыть бота».
+2. Poll `GET /api/device/poll?deviceCode=` every `interval` s: `{status:"pending"}` → `{status:"approved", refreshToken, deviceId, entitlement}` (once). Errors: `device_link_expired` (410), `device_link_denied` (403), `device_limit` (409, the user frees a slot and the app keeps polling), `slow_down` (429).
+3. Or a key: `POST /api/device/redeem {code, deviceName, platform, appVersion, fingerprint}` (or the same body to `POST /api/keys/redeem` without a Bearer) → same `approved` shape. A linked app adds days with `POST /api/keys/redeem {code}` + `Authorization: Bearer <refreshToken>` → `{ok, days, entitlement}`. The code may be the member's **personal licence key** from /app (links the computer to that account, within the device limit) or an **access key** sold/given out (creates a key-only account; the same key activates further computers of that account within the limit).
+4. Store the refresh token with Electron `safeStorage`. Once a day `GET /api/license` with `Authorization: Bearer <refreshToken>` (+ `X-App-Version`) → `{token, state, periodEnd, validUntil, expiresAt, refreshToken}`. **The refresh token rotates on every call: save the new one.** The previous one keeps working for 24 h (a lost response, a crash before saving), then stops. A computer that has not called for `REFRESH_IDLE_DAYS` (60) is unlinked. `401 device_revoked|invalid_token` → show activation; `403 no_entitlement` → «Продлите подписку»; `403 trial_device_used` → this computer already had a free trial (offer Pro).
+5. Verify `token` offline: EdDSA (Ed25519), `iss` = site origin, `aud` = `gargona-desktop`, check `exp`. Embed the public key (`DATA_DIR/keys/licence-ed25519.pub.pem` or `/api/license/public-key`) in the app build; `kid` identifies it. Claims: `sub` (user id), `device_id`, `tier` (trial|pro), `plan`, `features[]`, `state` (active|grace), `period_end`, `valid_until`, `fph`, `exp = min(period end + grace, now + 7 days)`. **Machine binding:** recompute `sha256hex("fph:" + device_id + ":" + sha256hex("fp:" + fingerprint))` on the live machine and refuse a token whose `fph` differs (a copied data folder must not license another PC).
+6. `POST /api/device/release` (Bearer) when the user signs out of the app.
+
+### Access rules
+
+- Every grant (provider subscription, one-off payment, trial, redeemed key) is a row in `subscriptions`; `entitlements` is recomputed after each change: period end = latest live row; **grace = 3 days** after it (not for the trial). One-off purchases and keys stack after the current period.
+- Device limit **2** (`DEVICE_LIMIT`); re-linking the same computer (same fingerprint) reuses its slot — the old sign-in on it stops, the audit log records it and /app/devices shows «Переподключено …».
+- Trial: 7 days, once per account **and once per computer** (`trial_devices` keeps the machine-id hashes that ran a trial; another account on that computer gets no trial and no trial licence), only if the account never had access. With `TRIAL_ON_FIRST_DEVICE=1` it also starts automatically when a new user links the first computer through the bot or /activate (owner can switch this off). Emails are normalised (`name+tag@gmail.com` = `name@gmail.com`, Gmail dots ignored; same for Yandex, Outlook, iCloud, Proton, Fastmail).
+- A payment is applied once whatever happens to it later: a refunded or charged-back payment redelivered under a new event id grants nothing. A completed checkout grants once; later money for it must be a renewal of the subscription it created. A subscription never changes owner (an event that mixes two members is refused and logged).
+- A payment never attaches the payer's Telegram account to the checkout owner (a Stars invoice link may be paid by someone else as a gift); the payer id is kept only in `subscriptions.meta_json` for cancelling. Admin rights come only from Telegram ids proven by a Telegram sign-in.
+
+## Member area (/app, /activate, /checkout, /admin)
+
+| Route | What |
+|---|---|
+| `/login` | Telegram Login (OIDC) when configured, sign-in through the bot, email magic link; in development the MOCK_AUTH test user. `?next=` returns there after sign-in. |
+| `/app` | Обзор: member card (pointer tilt, gaze edge, member number), subscription with the ouroboros ring, app download, devices (unlink with confirmation), personal licence key (masked · show · copy · change), recent payments, sign-in methods. Banners for expiring (≤3 days), grace, expired, payment pending. |
+| `/app/devices`, `/app/billing`, `/app/download`, `/app/help` | devices and linking by code; subscription, plans, access keys, payment history; installer and steps; FAQ and support contacts (only those configured). |
+| `/activate?code=` | confirm a desktop link: shows computer, system and version first; success flips the member card in. Signed out → sign in and come back with the same code. |
+| `/checkout/:plan` | plan, price (RUB/UZS/USD), renewal terms next to the button, enabled methods → the provider page (the local mock page in development). `/checkout/trial` starts the trial. |
+| `/admin` | for `ADMIN_TELEGRAM_IDS`: summary, keys (create: shown once; revoke), users, payments, provider notifications. |
+
+- Strings: `src/i18n/member/{ru,uz,en}.ts` (loaded with the member pages; typed by `MemberDict`, same typecheck guarantees).
+- After a provider redirect (`/app?paid=1&checkout=<id>`) the page polls `GET /api/checkout/:id`: «Оплата прошла» only when that checkout is completed, a failure notice when it failed.
+- Grace: the subscription line says «Списание {date} не прошло · {provider}» instead of a renewal date in the past.
+- Code: `src/pages/app/*` (shell `MemberLayout.tsx`, cards in `parts.tsx`, state model in `model.ts`), `src/components/member/*` (MemberCard, Ouroboros, ConfirmSheet).
+- If the API is unreachable, signed-in pages show «Нет связи с сервером» with a retry instead of sending the member to /login.
+- The personal licence key is stored as an HMAC (lookup) plus AES-256-GCM ciphertext under a key derived from `APP_SECRET`, so only the signed-in owner can see it again; rotating it stops the old key at once, linked devices stay.
+
+## Performance
+
+- `/`, `/pricing` and `/download` are prerendered per locale on the server (`dist-ssr/entry-prerender.js`, cached in memory): headline, lead, buttons, prices and texts are on screen before any JavaScript. React then renders the same page over it (no hydration) with the page's code preloaded, so nothing flashes or moves.
+- The server writes `<link rel=modulepreload>` for the visitor's dictionary and the page chunk (and the hero animation on `/`), `<link rel=preload as=font>` for the 2–4 font subsets the language needs, and inlines the public config (no `/api/config` round trip).
+- Fonts: own `@font-face` rules (`src/fonts.css`): no greek/vietnamese faces, and ₽ comes from the system font («Rub» face), so a Russian page no longer downloads two latin-ext files (~250 KB) for one glyph. Metric-matched local fallbacks (size-adjust for Segoe UI and Arial) keep line breaks stable while web fonts load.
+- Measured locally (Electron, gzip, 4× CPU throttle, 390 × 844): home LCP ≈ 1.7–1.9 s on 4G (9 Mbit/s, was 2.8 s) and ≈ 3.0 s on slow 4G (1.6 Mbit/s, was 5.3 s); CLS ≤ 0.002 on /, /pricing, /download (was up to 0.41).
+
+## Marketing pages (/, /pricing, /download, /legal/*)
+
+| Route | What |
+|---|---|
+| `/` | Hero «Много голов. Один взгляд.» with an animated mock of the app window (the snake uncoils from the G mark, gazes at the frame, cuts three pauses, inks captions, coils back; 22 s loop). Then «Claude работает у вас на глазах» (`#how`: strike, carry, gaze loops), «Головы» (crown + heads), «Изучает ваш канал» (Style Dossier), «Правки по кадру» (notes flow), «Вместо пяти вкладок», pricing, FAQ, closing call to action. |
+| `/pricing` | Monthly / yearly toggle, trial and Pro cards, RUB / UZS / USD, «мы не продаём кредиты», feature matrix (`#compare`), how payment works, payment questions. `?cancelled=1` shows the cancelled notice. |
+| `/download` | Installer from `release.json` (`RELEASE_FILE`): version, date, size, SHA-256 with copy, «Что нового» per language; steps after installing. Without a release: «Сборка скоро появится» and the channel link (if set). |
+| `/legal/offer`, `/legal/privacy`, `/legal/refunds` | Trilingual **drafts** with a draft notice; text in `[square brackets]` is highlighted for the owner to fill in. |
+
+- Strings: `src/i18n/marketing/{ru,uz,en}.ts`. Legal drafts: `src/content/legal/{ru,uz,en}.ts` (a missing locale or document fails the typecheck; `test/marketing.test.ts` checks that sections, lists and placeholders match across languages and that Uzbek uses ʻ / ʼ).
+- Prices on the cards come from `src/config/plans.ts` (placeholders, with the «Цены указаны для примера» note while `pricesArePlaceholders` is true). Trial days, device limit and offline days come from `/api/config`.
+- Code: `src/pages/{Home,Pricing,Download,Legal}.tsx`, `src/components/marketing/*`. The animations share one small engine (`stage.ts`: snake trail physics, easing, a loop that runs only on screen); every frame is a pure function of time, so pause, posters and loops never drift. The stand-in footage is SVG (`shots.ts`).
+- Swapping the hero for a real screen recording later: keep the `<figure>` in `hero/HeroStudio.tsx`, replace `.mk-studio-frame` with a `<video>` (poster first, ≤ 2 MB) and keep the pause button and caption. The caption says «схема, а не запись экрана» on purpose: change it only when the clip is a real recording.
+- Accessibility: every loop has a pause button; with reduced motion the hero and demos show still posters (a play button starts them on request); reveals and the one-shot sequences show their final state.
+
+## Payment providers: setup for the owner
+
+All are optional; each appears on the site only when its keys are set. Card data never touches this server.
+
+**Telegram bot** (needed for bot sign-in, linking the app in Telegram, Stars; Telegram must reach the webhook over https, so test the bot on the deployed site or through an https tunnel):
+1. @BotFather → `/newbot` → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` (without @).
+2. Generate `TELEGRAM_WEBHOOK_SECRET` (32+ chars of `A-Za-z0-9_-`).
+3. After deploy: `docker compose exec site npm run telegram:setup`.
+4. Telegram Login (optional, the «Войти через Telegram» button): @BotFather → bot → Login Widget → add `https://<domain>` and `https://<domain>/api/auth/telegram/callback` to Allowed URLs → copy Client ID / Secret into `TELEGRAM_OIDC_CLIENT_ID` / `TELEGRAM_OIDC_CLIENT_SECRET`. Keep the default RS256 signing (EdDSA there disables the `profile` scope we need for the Telegram id).
+
+**Tribute** (subscription inside Telegram, Russian cards): create the subscription «Нейрозумер · Pro» (monthly/quarterly/yearly periods; prices set in Tribute must match `plans.ts`) → Creator Dashboard → Settings → API Keys → `TRIBUTE_API_KEY`; webhook URL `https://<domain>/api/webhooks/tribute`; `TRIBUTE_CHECKOUT_URL` = the subscription link; `TRIBUTE_SUBSCRIPTION_ID` = its numeric id. Buyers are matched by Telegram id, so they should sign in to the site with Telegram.
+
+**lava.top** (cards RUB/USD/EUR, SBP, PayPal): create a product with one offer per period (monthly / 90 days / year; RUB and USD prices) → `LAVA_OFFER_PRO_MONTH` / `_QUARTER` / `_YEAR`; API key → `LAVA_API_KEY`; Webhooks → URL `https://<domain>/api/webhooks/lava`, auth «API key» = your random `LAVA_WEBHOOK_KEY`. lava.top has no webhook signature, so every purchase, failure and cancellation event is re-read with `GET /api/v1/invoices/{id}` and only the API's answer counts: the contract (or its parent, for renewals) must be the invoice our checkout created, the first payment's amount and currency must match the checkout, a failure must be FAILED and a cancellation CANCELLED in the API. Refunds/chargebacks carry no contract id: one is applied only to the single paid lava.top payment with the same buyer email, amount and currency — otherwise it is logged («lava.top refund not applied automatically») for you to handle in the dashboard. Buyers need an email on their account (they add it in /app or sign in by email).
+
+**Telegram Stars**: `STARS_ENABLED=1` with the bot above. The month is a 30-day Stars subscription (auto-renews); longer plans are one-off invoices. Stars prices are in `plans.ts`.
+
+**Crypto Pay** (@CryptoBot → Crypto Pay → Create App): token → `CRYPTOPAY_TOKEN`; enable webhooks with `https://<domain>/api/webhooks/cryptopay`. Testnet: an app in @CryptoTestnetBot and `CRYPTOPAY_TESTNET=1`. One-off invoices for 1, 3 or 12 months.
+
+**Email** (optional sign-in and receipts): `SMTP_URL=smtps://user:pass@smtp.yandex.ru:465`, `MAIL_FROM`.
+
+**Downloads:** copy `release.example.json` to `DATA_DIR/release.json` (or set `RELEASE_FILE`), put the installer into `./downloads/` next to `docker-compose.yml`; it is served at `https://<domain>/downloads/<file>`.
+
+Later options from the research (not built): Robokassa / Prodamus once the owner is self-employed in Russia; Payme / Click for an Uzbek legal entity. Add them as new `PaymentProvider` adapters in `server/payments/`.
+
+## Security
+
+- Webhooks: signature checked over the raw body with constant-time comparison (Tribute HMAC-SHA256 with the API key; Crypto Pay HMAC with SHA-256(token); Mock HMAC with timestamp; Telegram secret-token header); lava.top re-verified via its API. Idempotent by provider event id (`webhook_events`) and payment id (`payments`). Access is granted only from verified events.
+- Sessions: 256-bit random token in an httpOnly SameSite=Lax cookie (`__Host-` + Secure on https), stored as SHA-256. CSRF: state-changing cookie requests must be same-origin JSON. OAuth state bound to a cookie; PKCE S256; id_token verified via JWKS.
+- Stored only as hashes: session tokens, refresh tokens, device codes, magic links, bot-login poll tokens; licence keys as HMAC with a server secret.
+- Rate limits on `device/*`, `keys/redeem`, email and sign-in starts, checkout, admin writes. Polls are limited per device code / poll token (plus a generous per-IP cap), and key redemption counts only failed attempts (per IP, per user, site-wide), so many people behind one mobile-carrier IP (CGNAT) are not blocked. Body limits 64 KB (256 KB for webhooks).
+- Sign-in links are bound to the browser that asked for them: the bot sign-in poll is a POST and needs the httpOnly SameSite=Strict nonce cookie set by `/start`; the email confirm page shows the masked address and warns when the link was requested elsewhere. `?next=` is checked by one `safeNext` (server and SPA): no backslashes, control characters or encoded `//`.
+- Names (display names, device names) are stripped of control, zero-width and bidi-override characters.
+- Pages show a translated error screen (`RouteError`) instead of React Router's developer page; a stale chunk after a deploy reloads the page once by itself.
+- Headers: strict CSP (`'self'`, inline scripts only by hash), `frame-ancestors 'none'`, nosniff, Referrer-Policy, COOP/CORP, Permissions-Policy, HSTS in production over https.
+- Production refuses `MOCK_AUTH`/`MOCK_PAYMENTS`, plain-http `PUBLIC_URL`, and a bot token without a webhook secret. The mocks are also refused unless `HOST` is loopback and `PUBLIC_URL` is localhost (whatever `NODE_ENV` says), and a test login can never take over a Telegram id that a real sign-in created.
+- Prerendered pages keep the strict CSP: the markup's style attributes are moved into one `<style>` block allowed by its sha256 for that response.
+- Personal data kept to the minimum: Telegram id/username/name, optional email. No phone numbers, no card data.
+
+## Deploy (VPS + Docker Compose + Caddy) — documented, not executed
+
+Why: Russian ISPs throttle Cloudflare-proxied sites and some Vercel IPs (research §C2). If the data operator is in Russia (152-FZ), use a VPS in Russia (Timeweb Cloud, Selectel); otherwise EU or Kazakhstan, and check reachability from RU and UZ.
+
+```bash
+# on the VPS (Docker + compose plugin installed), DNS A record → VPS IP
+git clone <repo> && cd gargona/site
+cp .env.example .env
+#   NODE_ENV=production  PUBLIC_URL=https://your-domain  MOCK_AUTH=0  MOCK_PAYMENTS=0
+#   + bot / provider keys, ADMIN_TELEGRAM_IDS, TELEGRAM_CHANNEL_URL
+echo "SITE_DOMAIN=your-domain" >> .env
+mkdir -p downloads
+docker compose up -d --build             # build runs typecheck + tests
+docker compose logs -f site
+docker compose exec site npm run telegram:setup
+docker compose exec site npm run keys:create -- --count 5 --days 30
+```
+
+- Data lives in the `site-data` volume (`/data`: SQLite + `keys/`). **Back up `keys/` once** (losing the Ed25519 key forces every app to fetch a new public key) and the database regularly: `docker compose exec site npm run backup` (cron daily), copy `/data/backups` off the server.
+- Update: `git pull && docker compose up -d --build`.
+- Caddy issues TLS automatically, compresses responses, serves `/downloads/*`, and passes the real client IP (`TRUST_PROXY=1`).
+
+## Placeholders and owner decisions
+
+- Prices (`plans.ts`, Stars prices too), yearly discount, which plans show on /pricing.
+- `TELEGRAM_CHANNEL_URL` (hidden until set), bot username, support contacts.
+- Legal texts (offer with explicit auto-renewal consent per 376-FZ, privacy, refunds) — drafts until approved. **Have a native Uzbek editor do a final pass on `src/content/legal/uz.ts`** (and ideally on all Uzbek copy).
+- A «Популярный» badge may be added in `plans.ts` only once real sales numbers support it.
+- `TRIAL_ON_FIRST_DEVICE`, `GRACE_DAYS` (3), `DEVICE_LIMIT` (2), `LICENCE_TTL_DAYS` (7).
+- Policy when the subscription ends (DESIGN.md §5.13 proposal: projects open and export; editing and Claude features locked) — enforced by the app, the licence carries `state` and `features`.

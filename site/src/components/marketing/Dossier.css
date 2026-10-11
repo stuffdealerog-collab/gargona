@@ -1,0 +1,119 @@
+/* «Изучает ваш канал»: ledger + Style Dossier. Plays once in view; reduced motion shows the result. */
+
+.mk-dossier {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.4fr);
+  gap: clamp(16px, 2.4vw, 28px);
+  align-items: start;
+}
+@media (max-width: 980px) { .mk-dossier { grid-template-columns: 1fr; } }
+.mk-dossier__side { display: grid; gap: 18px; align-content: start; position: sticky; top: calc(var(--header-h) + 40px); }
+@media (max-width: 980px) { .mk-dossier__side { position: static; } }
+.mk-dossier__rule { max-width: 62ch; padding-inline: 4px; }
+
+/* ledger (the research card) */
+.mk-ledger {
+  position: relative;
+  padding: 18px 18px 20px;
+  border-radius: var(--r-xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+  overflow: hidden;
+}
+.mk-ledger__head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; row-gap: 2px; margin-bottom: 14px; }
+.mk-ledger__eye { grid-row: span 2; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-m); background: var(--agent-soft); }
+.mk-ledger__eye path { fill: none; stroke: var(--agent); stroke-width: 1.4; }
+.mk-ledger__eye rect { fill: var(--agent); }
+.mk-ledger__title { font: 600 14px/20px var(--font-ui); color: var(--text-1); }
+.mk-ledger__estimate { font: 450 12px/16px var(--font-ui); color: var(--text-3); }
+.mk-ledger__list { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
+.mk-ledger__list li { display: flex; align-items: center; gap: 10px; font: 450 14px/20px var(--font-ui); color: var(--text-1); }
+.mk-ledger__check { flex: none; color: var(--agent); }
+.mk-ledger__ring { fill: none; stroke: var(--text-4); stroke-width: 1.4; opacity: 0; }
+.mk-ledger__tick { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mk-ledger__slit { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--line-1); }
+.mk-ledger__slit i { display: block; height: 100%; background: var(--agent); transform-origin: left; }
+
+/* the dossier card */
+.mk-dcard {
+  margin: 0;
+  padding: clamp(18px, 2.2vw, 26px);
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+}
+.mk-dcard__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; box-shadow: 0 1px 0 var(--line-1); }
+.mk-dcard__title { font: 600 16px/22px var(--font-ui); color: var(--text-1); }
+.mk-dcard__handle { color: var(--text-3); font-weight: 450; }
+.mk-dcard__meta { font: 450 13px/18px var(--font-ui); color: var(--text-3); }
+.mk-dcard__rows { margin: 0; }
+.mk-drow {
+  display: grid;
+  grid-template-columns: minmax(96px, 120px) minmax(0, 1fr);
+  gap: 16px;
+  padding: 11px 0;
+  box-shadow: 0 1px 0 var(--line-1);
+}
+.mk-drow dt { font: 600 13px/20px var(--font-ui); color: var(--text-3); }
+.mk-drow dd { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font: 450 14px/20px var(--font-ui); color: var(--text-1); }
+@media (max-width: 480px) { .mk-drow { grid-template-columns: 1fr; gap: 2px; } }
+.mk-spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; }
+.mk-spark i { display: block; width: 3px; border-radius: 1px; background: var(--text-2); transform-origin: bottom; }
+.mk-swatches { display: inline-flex; gap: 4px; }
+.mk-swatches i { display: block; width: 14px; height: 14px; border-radius: var(--r-xs); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+.mk-dcard__label { margin: 0; font: 600 13px/20px var(--font-ui); color: var(--text-3); }
+.mk-dcard__looked { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 14px 0; box-shadow: 0 1px 0 var(--line-1); }
+.mk-dcard__film { display: inline-flex; gap: 4px; }
+.mk-dcard__film i { display: block; width: 44px; height: 25px; border-radius: 3px; background-size: cover; background-position: center; box-shadow: 0 0 0 1px var(--line-2); }
+.mk-dcard__approaches { padding-top: 16px; }
+.mk-dcard__approaches ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+@media (max-width: 640px) { .mk-dcard__approaches ul { grid-template-columns: 1fr; } }
+.mk-dcard__approaches li {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 12px; border-radius: var(--r-l);
+  background: var(--bg-2); box-shadow: var(--e-1);
+  font: 450 13.5px/19px var(--font-ui); color: var(--text-1);
+}
+.mk-dcard__letter { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r-xs); background: var(--bg-4); font: 600 11px/1 var(--font-ui); color: var(--text-2); }
+.mk-dcard__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.mk-fakebtn {
+  display: inline-flex; align-items: center; height: 32px; padding: 0 12px;
+  border-radius: var(--r-m); background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--line-2);
+  font: 550 13px/1 var(--font-ui); color: var(--text-1); white-space: nowrap;
+}
+.mk-fakebtn--primary { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.mk-fakebtn--ghost { background: transparent; box-shadow: none; color: var(--text-2); }
+
+/* ── the one-shot sequence (only when motion is allowed) ──────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  /* the whole sequence is done in about 1.5 s: the card is never seen half-empty for long */
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-ledger__list li { color: var(--text-3); transition: color .3s var(--ease-out) calc(.2s + var(--i) * .22s); }
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-ledger__ring { opacity: 1; transition: opacity .2s var(--ease-out) calc(.2s + var(--i) * .22s); }
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-ledger__tick { opacity: 0; transition: opacity .2s var(--ease-out) calc(.2s + var(--i) * .22s); }
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-ledger__slit i { transform: scaleX(0); transition: transform 1.4s linear .2s; }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-ledger__list li { color: var(--text-1); }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-ledger__ring { opacity: 0; }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-ledger__tick { opacity: 1; }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-ledger__slit i { transform: scaleX(1); }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-ledger__pupil { animation: mk-scan-eye .9s var(--ease-in-out) 3; }
+
+  /* labels stay readable (--text-3) the whole time; only the values are written in */
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-drow dd,
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-dcard__film,
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-dcard__approaches ul,
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-dcard__actions {
+    opacity: 0;
+    transform: translateX(-6px);
+    transition: opacity .5s var(--ease-out), transform .5s var(--ease-out);
+    transition-delay: calc(.2s + var(--i) * 120ms);
+  }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-drow dd,
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-dcard__film,
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-dcard__approaches ul,
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-dcard__actions { opacity: 1; transform: none; }
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-spark i { transform: scaleY(.1); transition: transform .5s var(--ease-out) calc(.3s + var(--j) * 22ms); }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-spark i { transform: none; }
+  :root:not([data-motion="reduce"]) .mk-dossier .mk-swatches i { transform: scale(.4); opacity: 0; transition: transform .45s var(--spring-pop) calc(.4s + var(--j) * 50ms), opacity .2s linear calc(.4s + var(--j) * 50ms); }
+  :root:not([data-motion="reduce"]) .mk-dossier[data-play] .mk-swatches i { transform: none; opacity: 1; }
+}
+@keyframes mk-scan-eye { 0%, 100% { transform: translateX(0); } 30% { transform: translateX(-3px); } 70% { transform: translateX(3px); } }

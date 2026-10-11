@@ -1,0 +1,48 @@
+# Production on a VPS: Caddy (automatic HTTPS) in front of the Node site.
+# Do NOT put Cloudflare's proxy in front: Russian ISPs throttle Cloudflare (docs/research/site-payments.md §C2).
+#   cp .env.example .env    # fill in PUBLIC_URL=https://your-domain and the provider keys
+#   echo "SITE_DOMAIN=your-domain" >> .env
+#   docker compose up -d --build
+services:
+  site:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8787"
+      DATA_DIR: /data
+      TRUST_PROXY: "1"
+    volumes:
+      - site-data:/data
+    expose:
+      - "8787"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - site
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./downloads:/srv/downloads:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  site-data:
+  caddy-data:
+  caddy-config:

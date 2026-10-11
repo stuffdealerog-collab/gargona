@@ -1,0 +1,104 @@
+/* «Головы»: crown + head cards. The working head cycles every 1.6 s (12.8 s for all eight). */
+
+.mk-heads {
+  --cycle: 12.8s;
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.5fr);
+  gap: clamp(24px, 4vw, 64px);
+  align-items: start;
+}
+@media (max-width: 980px) { .mk-heads { grid-template-columns: 1fr; } }
+
+.mk-crown { position: sticky; top: calc(var(--header-h) + 40px); display: grid; justify-items: center; gap: var(--sp-6); padding-top: var(--sp-6); }
+@media (max-width: 980px) { .mk-crown { position: static; padding-top: 0; } }
+.mk-crown__ring { --r: 128px; position: relative; width: 300px; height: 280px; display: grid; place-items: center; }
+.mk-crown__mark { color: var(--text-2); display: grid; place-items: center; transform: translateY(12px); }
+.mk-crown__mark svg { display: block; }
+.mk-crown__tick {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 12px);
+  width: 4px;
+  height: 16px;
+  margin: -8px 0 0 -2px;
+  border-radius: 2px;
+  background: var(--text-4);
+  transform: rotate(var(--a)) translate(var(--r)) rotate(90deg);
+}
+.mk-crown__caption { max-width: 30ch; text-align: center; }
+@media (max-width: 640px) {
+  .mk-crown__ring { --r: 96px; width: 230px; height: 214px; }
+  .mk-crown__mark svg { width: 92px; height: 92px; }
+}
+
+.mk-heads__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@media (max-width: 560px) { .mk-heads__grid { grid-template-columns: 1fr; } }
+
+.mk-head {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px 18px 20px;
+  border-radius: var(--r-xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1);
+  overflow: hidden;
+}
+.mk-head__glyph {
+  display: grid; place-items: center;
+  width: 40px; height: 40px;
+  border-radius: var(--r-m);
+  background: var(--bg-2);
+  box-shadow: var(--e-1);
+  color: var(--text-2);
+}
+.mk-head__body { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.mk-head__top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mk-head__name { margin: 0; font: 600 16px/22px var(--font-ui); letter-spacing: -0.01em; color: var(--text-1); }
+.mk-head__text { font: 420 14px/21px var(--font-ui); color: var(--text-2); text-wrap: pretty; }
+.mk-head__state { display: grid; justify-items: end; }
+.mk-head__state > * { grid-area: 1 / 1; font: 550 12px/16px var(--font-ui); white-space: nowrap; }
+.mk-head__kind { color: var(--text-3); }
+.mk-head__work { color: var(--agent); opacity: 0; }
+.mk-head__progress {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: var(--agent);
+  transform: scaleX(0); transform-origin: left; opacity: 0;
+}
+
+.mk-heads[data-playing] .mk-crown__tick { animation: mk-crown-tick var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+.mk-heads[data-playing] .mk-head { animation: mk-head-ring var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+.mk-heads[data-playing] .mk-head__glyph { animation: mk-head-glyph var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+.mk-heads[data-playing] .mk-head__progress { animation: mk-head-progress var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+.mk-heads[data-playing] .mk-head__work { animation: mk-head-on var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+.mk-heads[data-playing] .mk-head__kind { animation: mk-head-off var(--cycle) linear infinite; animation-delay: calc(var(--i) * 1.6s); }
+
+@keyframes mk-crown-tick {
+  0%, 12.5%, 100% { background: var(--text-4); box-shadow: none; }
+  1.5%, 11% { background: var(--agent); box-shadow: 0 0 10px var(--agent-glow); }
+}
+@keyframes mk-head-ring {
+  0%, 12.5%, 100% { box-shadow: 0 0 0 1px var(--line-1); }
+  1.5%, 11% { box-shadow: 0 0 0 1px var(--agent-line), 0 0 32px -12px var(--agent-glow); }
+}
+@keyframes mk-head-glyph {
+  0%, 12.5%, 100% { color: var(--text-2); }
+  1.5%, 11% { color: var(--agent); }
+}
+@keyframes mk-head-progress {
+  0% { transform: scaleX(0); opacity: 1; }
+  11% { transform: scaleX(1); opacity: 1; }
+  12.5%, 100% { transform: scaleX(1); opacity: 0; }
+}
+@keyframes mk-head-on { 0%, 12.5%, 100% { opacity: 0; } 1.5%, 11% { opacity: 1; } }
+@keyframes mk-head-off { 0%, 12.5%, 100% { opacity: 1; } 1.5%, 11% { opacity: 0; } }
+
+.mk-heads__examples { margin-top: var(--sp-6); }

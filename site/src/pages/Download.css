@@ -1,0 +1,75 @@
+/* /download */
+
+.mk-download__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: clamp(28px, 5vw, 96px);
+  align-items: start;
+}
+@media (max-width: 900px) { .mk-download__grid { grid-template-columns: 1fr; } }
+
+/* the app icon (DESIGN.md §3.10): the mark on an obsidian squircle, a faint bloom behind the head */
+.mk-appicon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 104px;
+  height: 104px;
+  border-radius: 28px;
+  background: radial-gradient(120% 120% at 50% 30%, var(--bg-2) 0%, var(--bg-0) 70%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08), inset 0 1px 0 rgba(255, 255, 255, .1), 0 30px 60px -24px rgba(0, 0, 0, .9);
+  color: var(--agent);
+  overflow: hidden;
+}
+.mk-appicon::before {
+  content: "";
+  position: absolute;
+  left: 28%; top: 30%; width: 48%; height: 40%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--agent-glow), transparent);
+}
+.mk-appicon svg { position: relative; }
+
+.mk-download__main { display: grid; justify-items: start; }
+.mk-download__main .mk-page__title { margin-top: clamp(24px, 3vw, 36px); }
+.mk-download__cta { display: grid; gap: var(--sp-4); justify-items: start; margin-top: clamp(28px, 3.4vw, 40px); width: 100%; max-width: 520px; }
+.mk-download__btn { min-height: 52px; padding: 0 24px; border-radius: 12px; font-size: 16px; }
+.mk-download__soon {
+  display: grid; gap: var(--sp-3); justify-items: start;
+  width: 100%;
+  padding: 20px 22px;
+  border-radius: var(--r-xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+}
+.mk-download__soon .btn { margin-top: var(--sp-2); }
+.mk-download__trial { margin-top: var(--sp-7); max-width: 52ch; }
+
+.mk-download__after {
+  padding: clamp(22px, 2.6vw, 32px);
+  border-radius: var(--r-2xl);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-1), var(--hi);
+}
+.mk-download__after-title { margin: 0 0 var(--sp-6); font: 600 13px/18px var(--font-ui); color: var(--text-3); }
+.mk-download__steps { display: grid; gap: var(--sp-6); margin: 0; padding: 0; list-style: none; }
+.mk-download__steps li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; }
+.mk-download__steps .mk-body { margin-top: 4px; }
+.mk-download__n { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-3); font: 600 13px/1 var(--font-ui); color: var(--text-1); }
+
+.mk-download__details { padding-top: clamp(48px, 6vw, 80px); }
+.mk-download__details-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 1.6vw, 20px); }
+@media (max-width: 760px) { .mk-download__details-grid { grid-template-columns: 1fr; } }
+.mk-download__card { display: grid; gap: var(--sp-4); align-content: start; padding: clamp(20px, 2.4vw, 28px); border-radius: var(--r-2xl); }
+.mk-download__notes { display: grid; gap: 8px; margin: 0; padding-left: 20px; font: 420 15px/23px var(--font-ui); color: var(--text-2); }
+.mk-download__sha {
+  display: block;
+  padding: 12px 14px;
+  border-radius: var(--r-m);
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font: 500 12.5px/20px var(--font-mono);
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+  font-feature-settings: var(--num);
+}

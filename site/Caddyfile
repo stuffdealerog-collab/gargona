@@ -1,0 +1,28 @@
+# Caddy: TLS certificates (Let's Encrypt / ZeroSSL) are issued and renewed automatically.
+# SITE_DOMAIN comes from .env through docker-compose.yml.
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	# Windows installers: put files into ./downloads next to docker-compose.yml.
+	# release.json "url" then points to https://<domain>/downloads/<file>.
+	handle_path /downloads/* {
+		root * /srv/downloads
+		header Cache-Control "public, max-age=86400"
+		file_server
+	}
+
+	handle {
+		# Caddy replaces any client-sent X-Forwarded-For with the real client IP (TRUST_PROXY=1 uses it).
+		reverse_proxy site:8787
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+www.{$SITE_DOMAIN} {
+	redir https://{$SITE_DOMAIN}{uri} permanent
+}

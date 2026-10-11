@@ -1,0 +1,40 @@
+/* «Вместо пяти вкладок»: five lines struck through one after another, then one window. */
+
+.mk-tabs { display: grid; gap: clamp(28px, 4vw, 48px); }
+.mk-tabs__list { margin: 0; padding: 0; list-style: none; box-shadow: 0 -1px 0 var(--line-1); }
+.mk-tabs__list li {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 1fr);
+  align-items: baseline;
+  padding: clamp(14px, 1.6vw, 20px) 0;
+  box-shadow: 0 1px 0 var(--line-1);
+}
+.mk-tabs__n { font: 500 13px/1 var(--font-ui); color: var(--text-3); font-feature-settings: var(--num); }
+.mk-tabs__text { font: 400 clamp(19px, 2.1vw, 28px)/1.3 var(--font-ui); letter-spacing: -0.015em; color: var(--text-3); }
+.mk-tabs__text del {
+  color: inherit;
+  text-decoration: none;
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 56% / 100% 1.5px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.mk-tabs__final {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 1.6vw, 20px);
+  margin: 0;
+  font: 300 clamp(26px, 3.2vw, 44px)/1.15 var(--font-display);
+  letter-spacing: -0.03em;
+  color: var(--text-1);
+  text-wrap: balance;
+}
+.mk-tabs__mark { flex: none; display: grid; place-items: center; width: clamp(48px, 5vw, 64px); height: clamp(48px, 5vw, 64px); border-radius: 16px; background: var(--bg-1); box-shadow: 0 0 0 1px var(--line-2), var(--hi); color: var(--text-1); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .mk-tabs .mk-tabs__text { color: var(--text-1); transition: color .5s var(--ease-out) calc(.25s + var(--i) * .32s); }
+  :root:not([data-motion="reduce"]) .mk-tabs .mk-tabs__text del { background-size: 0% 1.5px; transition: background-size .55s var(--ease-coil) calc(.25s + var(--i) * .32s); }
+  :root:not([data-motion="reduce"]) .mk-tabs[data-play] .mk-tabs__text { color: var(--text-3); }
+  :root:not([data-motion="reduce"]) .mk-tabs[data-play] .mk-tabs__text del { background-size: 100% 1.5px; }
+  :root:not([data-motion="reduce"]) .mk-tabs .mk-tabs__final { opacity: 0; transform: translateY(10px); transition: opacity .7s var(--ease-out) 2.1s, transform .7s var(--ease-out) 2.1s; }
+  :root:not([data-motion="reduce"]) .mk-tabs[data-play] .mk-tabs__final { opacity: 1; transform: none; }
+}

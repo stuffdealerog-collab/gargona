@@ -1,0 +1,21 @@
+/* Static stand-ins for the animated mock-ups (posters.tsx): the same boxes as the live components. */
+@import "./hero/HeroStudio.css";
+@import "./demos/Demos.css";
+@import "./NotesDemo.css";
+
+.mk-poster__hero {
+  aspect-ratio: 1200 / 720;
+  background: radial-gradient(120% 70% at 50% 0%, var(--bg-1), var(--bg-0) 72%);
+}
+.mk-poster__demo { aspect-ratio: 360 / 220; }
+.mk-poster__notes { aspect-ratio: 600 / 372; }
+.mk-poster__ctl { display: inline-flex; }
+.mk-poster__ctl .mk-playpause { opacity: .6; }
+
+/* the same phone breakpoint as PHONE_QUERY in useMedia.ts */
+@media (max-width: 640px) {
+  .mk-poster__hero { aspect-ratio: 390 / 600; }
+  .mk-poster__notes { aspect-ratio: 360 / 452; }
+  .mk-poster .mk-glows { inset: -8% -10% -10%; }
+  .mk-poster .mk-glow--gaze { left: 0; right: 0; height: 40%; }
+}

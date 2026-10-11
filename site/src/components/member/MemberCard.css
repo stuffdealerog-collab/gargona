@@ -1,0 +1,116 @@
+/* Member card: the one brand flourish of the member area (DESIGN.md §8.1): the gaze edge and glow. */
+.mcard-wrap {
+  position: relative;
+  perspective: 900px;
+  isolation: isolate;
+  width: 100%;
+  max-width: 460px;
+}
+/* soft gaze glow behind the card (static: a blurred copy of the edge gradient) */
+.mcard-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 18% 8% -4% 8%;
+  z-index: -1;
+  border-radius: var(--r-2xl);
+  background: var(--gaze-gradient);
+  opacity: .16;
+  filter: blur(36px);
+  pointer-events: none;
+}
+:root[data-theme="light"] .mcard-wrap::before { opacity: .22; }
+
+.mcard {
+  --rx: 0deg;
+  --ry: 0deg;
+  --mx: 50%;
+  --my: 30%;
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--sp-4);
+  aspect-ratio: 360 / 220;
+  min-height: 210px;
+  padding: clamp(18px, 2.4vw, 24px);
+  border: 1px solid transparent;
+  border-radius: var(--r-2xl);
+  background:
+    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--bg-3) 70%, transparent), transparent 60%) padding-box,
+    linear-gradient(var(--bg-1), var(--bg-1)) padding-box,
+    var(--gaze-gradient) border-box;
+  box-shadow: var(--e-2);
+  color: var(--text-1);
+  overflow: hidden;
+  transform: rotateX(var(--rx)) rotateY(var(--ry));
+  transform-style: preserve-3d;
+  transition: transform var(--dur-slow) var(--ease-out);
+  backface-visibility: hidden;
+}
+.mcard[data-lit="true"] { transition-duration: 60ms; }
+
+.mcard__watermark {
+  position: absolute;
+  right: -14%;
+  top: 50%;
+  width: 62%;
+  height: auto;
+  transform: translateY(-50%);
+  fill: var(--line-1);
+  pointer-events: none;
+}
+.mcard__sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(420px circle at var(--mx) var(--my), color-mix(in srgb, var(--text-1) 9%, transparent), transparent 45%);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease-out);
+  pointer-events: none;
+}
+.mcard[data-lit="true"] .mcard__sheen { opacity: 1; }
+
+.mcard__top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); }
+.mcard__brand { display: inline-flex; align-items: center; gap: 10px; }
+.mcard__mark { color: var(--text-1); }
+.mcard__word { font: 500 17px/1 var(--font-display); letter-spacing: -0.01em; }
+.mcard__channel { font: 550 12px/16px var(--font-ui); color: var(--text-3); letter-spacing: .01em; }
+
+.mcard__who { position: relative; align-self: center; min-width: 0; }
+.mcard__name {
+  font: 300 clamp(24px, 2.6vw, 30px)/1.15 var(--font-display);
+  letter-spacing: -0.025em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mcard__handle { margin-top: 4px; font: 450 13px/18px var(--font-ui); color: var(--text-3); }
+
+.mcard__facts {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: var(--sp-6);
+  margin: 0;
+}
+.mcard__facts dt { font: 450 11px/14px var(--font-ui); color: var(--text-3); letter-spacing: .01em; }
+.mcard__facts dd { margin: 3px 0 0; font: 550 13px/18px var(--font-ui); font-feature-settings: var(--num); white-space: nowrap; }
+.mcard__facts dd.mcard__no { font: 600 13px/18px var(--font-ui); letter-spacing: .02em; }
+.mcard__plan dd { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mcard__plan dd span { overflow: hidden; text-overflow: ellipsis; }
+
+/* one-time flip-in (§5.2): rotateY 180° → 0 over 360ms */
+.mcard--flip { animation: mcard-flip 360ms var(--ease-out) backwards; }
+@keyframes mcard-flip {
+  from { transform: rotateY(180deg); }
+  to { transform: rotateY(0deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .mcard--flip { animation: mcard-fade 120ms linear backwards; }
+}
+:root[data-motion="reduce"] .mcard--flip { animation: mcard-fade 120ms linear backwards; }
+@keyframes mcard-fade { from { opacity: 0; } to { opacity: 1; } }
+
+@media (max-width: 420px) {
+  .mcard__facts { gap: var(--sp-4); }
+  .mcard__channel { display: none; }
+}

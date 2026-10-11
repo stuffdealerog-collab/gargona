@@ -1,0 +1,13 @@
+.mark__eye { fill: var(--bg-0); }
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--logo-size) * 0.4);
+  color: var(--text-1);
+}
+.logo__mark { color: var(--text-2); }
+.logo__word {
+  font: 500 calc(var(--logo-size) * 0.82) / 1 var(--font-display);
+  letter-spacing: -0.01em;
+}

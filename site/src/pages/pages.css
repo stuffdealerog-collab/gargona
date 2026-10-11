@@ -1,0 +1,86 @@
+/* Shared styles for the shell pages. Page agents may replace these with page-specific CSS. */
+
+.page-head { display: grid; gap: var(--sp-4); margin-bottom: var(--sp-8); }
+.page-head .display-s { max-width: 24ch; }
+
+.panel {
+  background: var(--bg-1);
+  border-radius: var(--r-2xl);
+  box-shadow: 0 0 0 1px var(--line-1);
+  padding: clamp(20px, 3vw, 32px);
+}
+.panel + .panel { margin-top: var(--sp-5); }
+.panel__title { font: var(--t-h3); margin-bottom: var(--sp-4); }
+
+.choice-list { display: grid; gap: var(--sp-3); }
+.choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--sp-4);
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: var(--r-l);
+  background: var(--bg-2);
+  box-shadow: 0 0 0 1px var(--line-2);
+  cursor: pointer;
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+.choice:hover { box-shadow: 0 0 0 1px var(--line-3); }
+.choice:has(input:checked) { box-shadow: 0 0 0 1.5px var(--select); }
+.choice:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.choice__title { font: 600 15px/20px var(--font-ui); }
+.choice__hint { font: var(--t-caption); color: var(--text-3); margin-top: 2px; }
+
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 20px; font: 450 14px/20px var(--font-ui); }
+.kv dt { color: var(--text-3); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+.row-list { display: grid; }
+.row-list > li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); padding: 12px 0; border-top: 1px solid var(--line-1); }
+.row-list > li:first-child { border-top: 0; }
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  justify-self: start;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--bg-2);
+  box-shadow: 0 0 0 1px var(--line-1);
+}
+.segmented button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: 550 13px/18px var(--font-ui);
+}
+.segmented button[aria-checked="true"],
+.segmented button[aria-selected="true"] { background: var(--bg-4); color: var(--text-1); box-shadow: var(--e-1); }
+.segmented button:focus-visible { box-shadow: var(--focus-ring); }
+
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--sp-5); }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--sp-5); }
+
+.price { font: 300 clamp(28px, 4vw, 40px)/1.1 var(--font-display); letter-spacing: -0.03em; font-feature-settings: var(--num); }
+
+.redeem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-4); align-items: start; }
+.redeem-row > .btn { margin-top: 24px; }
+@media (max-width: 560px) {
+  .redeem-row { grid-template-columns: 1fr; }
+  .redeem-row > .btn { margin-top: 0; }
+}
+
+.qr-box { display: flex; gap: var(--sp-6); align-items: center; flex-wrap: wrap; }
+
+/* Route error page (components/RouteError.tsx): shown without the header, so it centres itself. */
+.error-page { min-height: 100dvh; display: flex; align-items: center; background: var(--bg-0); }
+.error-page .page { flex: 0 1 auto; width: 100%; }
+.error-page__mark { display: inline-flex; color: var(--text-1); }
+.error-page__actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); }

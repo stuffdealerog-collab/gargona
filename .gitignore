@@ -13,3 +13,6 @@ docs/.agent-heartbeat
 dist-next
 tools/gaze/.venv/
 tools/gaze/yt-dlp.exe
+site/dist-ssr
+site/.env
+site/keys/

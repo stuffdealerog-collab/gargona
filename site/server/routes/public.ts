@@ -1,0 +1,75 @@
+import fs from "node:fs";
+import type { Hono } from "hono";
+import { z } from "zod";
+import { PRICES_ARE_PLACEHOLDERS } from "../../src/config/plans.ts";
+import { DEFAULT_LOCALE } from "../../src/i18n/locales.ts";
+import type { PublicConfig, ReleaseInfo } from "../../src/shared/api-types.ts";
+import type { Deps } from "../deps.ts";
+import { publicKeyResponse } from "../domain/licence.ts";
+import { robotsTxt, sitemapXml } from "../html.ts";
+import type { AppEnv } from "../http.ts";
+
+const releaseSchema = z.object({
+  version: z.string().min(1).max(40),
+  date: z.string().optional(),
+  url: z.string().url(),
+  sizeBytes: z.number().int().positive().optional(),
+  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  minOs: z.string().max(80).optional(),
+  notes: z.object({ ru: z.array(z.string()), uz: z.array(z.string()), en: z.array(z.string()) }).optional(),
+});
+
+export function publicConfig(deps: Deps): PublicConfig {
+  const c = deps.config;
+  return {
+    env: c.NODE_ENV,
+    publicUrl: c.PUBLIC_URL,
+    defaultLocale: DEFAULT_LOCALE,
+    channelUrl: c.TELEGRAM_CHANNEL_URL,
+    botUsername: c.telegramBotEnabled ? c.TELEGRAM_BOT_USERNAME : null,
+    supportTelegram: c.SUPPORT_TELEGRAM,
+    supportEmail: c.SUPPORT_EMAIL,
+    auth: {
+      telegramOidc: c.telegramOidcEnabled,
+      telegramBot: c.telegramBotEnabled && Boolean(c.TELEGRAM_WEBHOOK_SECRET || !c.isProd),
+      email: c.emailLoginEnabled,
+      mock: c.MOCK_AUTH,
+    },
+    providers: deps.providers.publicList(),
+    deviceLimit: c.DEVICE_LIMIT,
+    trialDays: c.TRIAL_DAYS,
+    graceDays: c.GRACE_DAYS,
+    licenceOfflineDays: c.LICENCE_TTL_DAYS,
+    pricesArePlaceholders: PRICES_ARE_PLACEHOLDERS,
+  };
+}
+
+let releaseCache: { mtimeMs: number; info: ReleaseInfo } | null = null;
+
+export function readRelease(deps: Deps): ReleaseInfo {
+  const file = deps.config.releaseFile;
+  try {
+    const stat = fs.statSync(file);
+    if (releaseCache && releaseCache.mtimeMs === stat.mtimeMs) return releaseCache.info;
+    const parsed = releaseSchema.safeParse(JSON.parse(fs.readFileSync(file, "utf8")));
+    if (!parsed.success) {
+      deps.log.warn("release.json is invalid", { file });
+      return { available: false };
+    }
+    const info: ReleaseInfo = { available: true, ...parsed.data };
+    releaseCache = { mtimeMs: stat.mtimeMs, info };
+    return info;
+  } catch {
+    return { available: false };
+  }
+}
+
+export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
+  app.get("/api/health", (c) => c.json({ ok: true, time: new Date(deps.now()).toISOString() }));
+  app.get("/api/config", (c) => c.json(publicConfig(deps)));
+  app.get("/api/release", (c) => c.json(readRelease(deps)));
+  app.get("/api/license/public-key", (c) => c.json(publicKeyResponse(deps)));
+  app.get("/api/license/jwks.json", (c) => c.json({ keys: [deps.licenceKeys.publicJwk] }));
+  app.get("/sitemap.xml", (c) => c.body(sitemapXml(deps.config.publicOrigin), 200, { "Content-Type": "application/xml; charset=utf-8" }));
+  app.get("/robots.txt", (c) => c.text(robotsTxt(deps.config.publicOrigin)));
+}
