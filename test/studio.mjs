@@ -67,6 +67,16 @@ try {
   const b64 = fs.readFileSync(png).toString("base64");
   const imp = await d("media.importUrl", { url: `data:image/png;base64,${b64}`, name: "dataphoto" });
   ok(imp.added.length === 1 && imp.added[0].kind === "image" && imp.files[0].includes("studio.assets"), `data: URL downloaded next to the project (${path.basename(imp.files[0])})`);
+  const mediaBefore = (await d("project.get")).media.length;
+  const page = await d("media.importUrl", { url: "data:text/html,%3Cscript%3Ealert(1)%3C%2Fscript%3E", name: "page" });
+  ok(page.added.length === 0 && page.references?.length === 1 && (await d("project.get")).media.length === mediaBefore, "a downloaded web page becomes a reference, never a motion composition");
+  let ytErr = "";
+  try {
+    await d("media.importUrl", { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });
+  } catch (e) {
+    ytErr = String(e.message || e);
+  }
+  ok(/youtube_watch/.test(ytErr), "a YouTube link points Claude to youtube_watch instead of downloading a page");
   const ffr = await d("tools.ffmpeg", { args: ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "tone.wav"], import: true });
   ok(ffr.code === 0 && ffr.outputs.some((o) => o.endsWith("tone.wav")) && ffr.imported.length === 1, "tools.ffmpeg ran and imported its output");
 

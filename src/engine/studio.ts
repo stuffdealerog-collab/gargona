@@ -918,9 +918,15 @@ export function registerStudio(engine: Engine) {
       q.__files = files;
     },
     handler: async (q) => {
-      const files: string[] = q.__files || [];
+      const all: string[] = q.__files || [];
       delete q.__files;
-      if (!files.length) throw new Error("nothing downloaded");
+      if (!all.length) throw new Error("nothing downloaded");
+      // A downloaded web page is never imported as a motion composition (that would run its scripts in
+      // the viewer): it becomes a reference Claude can read. motion_create stays the explicit path.
+      const pages = all.filter((f) => /\.(html?|xhtml)$/i.test(f));
+      const files = all.filter((f) => !pages.includes(f));
+      const refs: Reference[] = pages.length ? await engine.invoke("refs.add", { items: pages.map((f) => ({ path: f, kind: "file", role: "reference", note: "Downloaded web page (not executed). Read it, or rebuild the idea with motion_create." })) }) : [];
+      if (!files.length) return { added: [], skipped: [], files: all, references: refs.map((x) => ({ id: x.id, path: x.path })), note: "The URL returned a web page, not media: saved as a reference (never executed)." };
       const r = await engine.invoke("media.import", { paths: files, report: true });
       const placed: Record<string, any>[] = [];
       if (typeof q.start === "number" || q.place === true) {
@@ -930,9 +936,9 @@ export function registerStudio(engine: Engine) {
           placed.push({ clipId: c.id, mediaId: m.id, start: c.start, duration: c.duration, track: rep?.trackName, ...(rep?.displaced ? { displaced: rep.displaced, warning: rep.warning } : {}) });
         }
       }
-      return { ...r, files, ...(placed.length ? { placed } : {}) };
+      return { ...r, files: all, ...(placed.length ? { placed } : {}), ...(refs.length ? { references: refs.map((x) => ({ id: x.id, path: x.path })) } : {}) };
     },
-    summary: (_q, r) => `Downloaded and imported ${r.added.map((m: MediaItem) => m.name).join(", ")}`,
+    summary: (_q, r) => (r.added.length ? `Downloaded and imported ${r.added.map((m: MediaItem) => m.name).join(", ")}` : `Saved a downloaded page as a reference`),
   });
   R("media.beats", {
     mutates: false,
