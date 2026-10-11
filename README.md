@@ -16,6 +16,9 @@ An AI creative studio — editor, motion designer and generation hub — whose b
 - **Edit like an editor.** Transcript-based cutting, silence and filler removal, beat detection and beat-synced montage, Ken Burns on photos, auto-ducking music under voice, loudness normalization (-14/-16/-23 LUFS), captions from speech (plain or animated word-by-word), raw FFmpeg for anything else.
 - **Direct with notes.** Pause, press **N**, drag a box over what should change and type the note. Claude reads open notes (`notes_list`), sees the marked frame (`notes_look`), fixes it and replies.
 - **Hand editing.** Multi-track timeline, drag & drop, trims, snapping, split, ripple delete, markers, undo/redo, keyboard-first, command palette (Ctrl+K).
+- **A studio, not a tool window.** A boot intro, a first-run onboarding (language RU / Oʻzbekcha / EN, what you shoot, your channel, connecting Claude, a sample project where Claude edits in front of you) and a Home dashboard: recent projects with scrubbing posters, «what do we shoot today?» prompt, new project by format (9:16, 16:9, 1:1, 4:5), from an idea, from a reference video or channel, from files. Projects live in `~/Documents/Gargona/<name>/` with autosave and crash recovery.
+- **Claude you can see.** While Claude works, a snake (or a cursor, or just highlights — Settings › Claude) visibly travels to what it edits: bites and moves clips, strikes cuts, inks new titles, looks at frames. The Brain shows each turn as human step cards, a «План | Делать» mode, a restore point before every batch of edits and the frames it looked at.
+- **Eyes on references.** Claude studies YouTube videos and channels, Telegram channels and web pages itself (`youtube_search`, `youtube_watch`, `channel_style` → a Style DNA of pacing, hooks, typography, palette, sound; `telegram_channel`, `web_research`) and takes principles, never copies (`skills/gargona-references`). The Board shows research findings, ideas and the Style Dossier.
 - **Model choice.** The Brain runs Fable 5.1, Opus 5.5, Sonnet 5.5 or Haiku 5.5 with selectable effort; *Studio* autonomy gives Claude every head plus reading files and the web, *Full access* adds shell and file writes.
 
 ## Install (Windows)
@@ -28,13 +31,23 @@ Then start **Gargona** from the shortcut (or ask Claude, which starts it on the 
 
 `npm run connect:status` shows where Gargona is registered. Gargona keeps its data in `~/.gargona` (Claude Desktop virtualizes `%APPDATA%`).
 
+## Interface
+
+The workspace follows the «Взгляд» design system (`docs/DESIGN.md`): islands on a dark void, four layouts (Монтаж · Создание · Ревью · Моушн, Ctrl+1…4), stage mode (F), light and dark themes, high contrast, reduced motion, RU / UZ / EN everywhere. The UI kit, tokens, i18n, brand and the Home / onboarding / activation / presence screens live in `src/renderer-next` (with a playground: `npx vite --config vite.next.config.mts`); the editor in `src/renderer` (`shell/` routes the screens, `ws/` holds each workspace area's styles and parts).
+
+## Subscription («Нейрозумер» / Neyrozumer)
+
+Gargona is sold by subscription through the «Нейрозумер» Telegram channel. `site/` is the website: landing, pricing, sign-in (Telegram, bot, email), member dashboard, devices, payments (Tribute, lava.top, Telegram Stars, Crypto Pay; a mock provider for local runs), Ed25519 licences, admin, Telegram bot, in RU / UZ / EN — see `site/README.md` (run, test, deploy with Docker + Caddy).
+
+The app links a computer with a 6-character code confirmed in the bot or on the site, or with a `GRG-XXXX-XXXX-XXXX` key (`src/main/license.ts`; the refresh token is encrypted with Windows DPAPI via safeStorage, the licence JWT is verified offline and bound to the machine; 7 days offline). Point the app at the site with `GARGONA_LICENSE_URL=https://<your site>`; enforce the licence with `GARGONA_LICENSE_REQUIRED=1` (off until the site is deployed; without a licence projects still open, play and export).
+
 ## Heads
 
 The **Heads** tab lists what Claude can use right now: Gargona's built-in heads and every MCP server from Claude Code (including claude.ai connectors such as ElevenLabs) and Claude Desktop (such as the ChatGPT image bridge). The in-app Brain gets all of them automatically. Suggested extras: Higgsfield (`claude mcp add --transport http --scope user higgsfield https://mcp.higgsfield.ai/mcp`).
 
 ## Speech recognition and Uzbek
 
-Speech is transcribed locally with faster-whisper (`tools/stt/transcribe.py`, CUDA with CPU fallback); nothing leaves the machine. Pick the spoken language in the **Transcript** panel (Auto / O‘zbekcha / Русский / English); it is stored in the project.
+Speech is transcribed locally with faster-whisper (`tools/stt/transcribe.py`, CUDA with CPU fallback); nothing leaves the machine. Pick the spoken language in the **Transcript** panel (Auto / Oʻzbekcha / Русский / English); it is stored in the project.
 
 **Uzbek** uses a dedicated model because Whisper's auto-detection reports Uzbek as Azerbaijani/Turkish and generic models write Turkish spelling:
 
@@ -45,7 +58,7 @@ Speech is transcribed locally with faster-whisper (`tools/stt/transcribe.py`, CU
 | yuldashev222/uzbek_stt_v1-ct2, plain decoding | 12.1–12.5 % | 6.7–7.2 % |
 | **yuldashev222/uzbek_stt_v1-ct2 as Gargona runs it** (used for `uz`) | **9.1–10.6 %** | **5.2–6.1 %** |
 
-- How to use: choose **O‘zbekcha** in the Transcript panel and press Transcribe (or ↻ to redo). Claude: `media_transcribe` with `language: "uz"`. If auto-detection returns az/tr/kk/tk/hy, the panel suggests switching to O‘zbekcha (it never re-routes silently: real Azerbaijani exists).
+- How to use: choose **Oʻzbekcha** in the Transcript panel and press Transcribe (or ↻ to redo). Claude: `media_transcribe` with `language: "uz"`. If auto-detection returns az/tr/kk/tk/hy, the panel suggests switching to Oʻzbekcha (it never re-routes silently: real Azerbaijani exists).
 - Download: 2.9 GB, once, the first time Uzbek speech is transcribed (the panel shows “Загружаю узбекскую модель… N%”), or ahead of time with `install.ps1 -WithUzbek`. Stored in the Hugging Face cache (`~/.cache/huggingface/hub`, or `GARGONA_STT_MODELS`).
 - What Gargona adds on top of the model: a stricter compression-ratio check (re-decodes windows where the fine-tune loops on numbers, e.g. “yuz ellik ming ga” ×4), and re-joining words Whisper splits at apostrophes (“zo 'r” → “zo'r”, “sun 'iy” → “sun'iy”), so word cuts, filler search and captions see real Uzbek words. Apostrophe forms ' ʻ ʼ ‘ ’ are treated as the same letter when matching.
 - Speed (RTX 5080, float16, idle GPU): ~5 s model load per run, then ~4× faster than real time (487 s of audio in 121 s); without the loop guard ~8×. Word timestamps vs forced alignment: median start error 0.035 s, 90th percentile 0.10 s (1018 matched words).
@@ -66,16 +79,22 @@ Ask, in the Brain panel or in Claude Desktop:
 - “Design an animated logo reveal in our brand colors.”
 - “Apply my notes.”
 
-Keyboard: Space play/pause · S split · Del delete (Shift+Del ripple) · T title · M marker · N pin a note · Ctrl+Z/Y undo/redo · Ctrl+I import · Ctrl+E export · ←/→ frame step (Shift: 1 s) · Home/End · Ctrl+K command strip.
+Keyboard: Space play/pause · S split · Del delete (Shift+Del ripple) · V select / C blade · T title · M marker · N pin a note · Ctrl+Z/Y undo/redo · Ctrl+D duplicate · Ctrl+I import · Ctrl+E export · ←/→ frame step (Shift: 1 s) · Home/End · Ctrl+1…4 layouts · F stage · Ctrl+K palette · Ctrl+J Claude · ? all shortcuts.
 
 ## Tests
 
 ```bash
-npm test                      # smoke + edge cases + studio + Uzbek STT + MCP end to end
+npm test                      # engine, studio, projects, backend, Uzbek STT, research, licence (+ against the real site server), Brain policy, MCP end to end
 npm run test:motion           # motion head in a private app instance (render, determinism, alpha, templates)
+npm run test:viewer           # viewer playback: no black frames at clip changes, frame stepping, layout
+npm run test:panels           # panels: formats, Inspector, Board, Export, Settings
+node test/chat-ui.mjs         # Brain UI with a scripted Claude Code
+node test/presence-ui.mjs     # the snake on real edits
 node test/studio-ui.mjs       # drives the studio UI and saves screenshots
+npm run test:site             # the website (57 tests)
 npm run eval:uz               # Uzbek WER/CER/timestamp evaluation
 ```
+UI tests start a private instance (`GARGONA_HOME`), open the editor directly (`GARGONA_START=workspace`) in English (`GARGONA_LANG=en`); `test/lib/drive.mjs` is the shared harness for screenshots at any size, theme and language.
 
 ## How it works
 
@@ -83,8 +102,11 @@ npm run eval:uz               # Uzbek WER/CER/timestamp evaluation
 - `src/engine/render-graph.ts` — the project as FFmpeg filtergraphs (picture and sound in two graphs), motion clips pre-rendered by the motion head.
 - `src/main/motion-host.ts` + `assets/motion/runtime.js` — compositions run in offscreen Chromium with a virtual clock (GSAP, CSS/Web Animations, rAF, canvas, WebGL, Lottie, video), captured frame by frame.
 - `src/main/heads.ts` — the heads registry (Claude Code / claude.ai / Claude Desktop MCP servers) used by the Heads tab and the Brain.
-- `src/mcp/server.ts`, `src/mcp/studio-tools.ts` — the MCP bridge (100+ tools, prompts for Claude Desktop).
-- `skills/` — Gargona's craft guides (director, motion design, editing, sound), installed as Claude skills.
+- `src/mcp/server.ts`, `src/mcp/studio-tools.ts`, `src/mcp/research-tools.ts` — the MCP bridge (~95 tools, prompts for Claude Desktop).
+- `src/engine/research.ts` — GAZE, Claude's eyes on references (yt-dlp, ffmpeg contact sheets, OCR, Style DNA).
+- `src/engine/projects.ts` — the project library, autosave, recovery, duplicate.
+- `src/main/license.ts` — the subscription licence client; `site/` — the website and licence server.
+- `skills/` — Gargona's craft guides (director, motion design, editing, sound, references), installed as Claude skills.
 - `tools/stt/transcribe.py` — local faster-whisper with language routing and first-use model download.
 
-See `docs/CONCEPT.md` for the market analysis and product concept.
+See `docs/CONCEPT.md` for the market analysis and product concept, `docs/DESIGN.md` for the design system, `docs/ROADMAP.md` for the stages and `docs/FINAL-REPORT.md` for the report of the product phase (in Russian).
