@@ -82,6 +82,8 @@ export async function launch(opts = {}) {
       await rpc("editor.reload");
       await sleep(400);
       await waitFor("document.getElementById('root') && document.getElementById('root').children.length", 10000);
+      // a launch-time ?lang= (GARGONA_LANG) wins over the saved prefs: apply the language live as well
+      if (patch.lang) await evalJs(`window.__gargonaUi && window.__gargonaUi.setUiPrefs({ lang: ${JSON.stringify(patch.lang)} }, { persist: false }); 1`).catch(() => {});
       await sleep(opts.settle ?? 900);
     },
     async shot(name, outDir) {
