@@ -304,5 +304,11 @@ const onTop = await d("timeline.addClip", { mediaId: talk6.id, trackId: vTrack()
 ok(onTop.displaced?.length === 1 && onTop.displaced[0].clipId === under.id && onTop.displaced[0].action === "split", "reports: placing over a clip reports it (split)");
 const moved = await d("timeline.moveClip", { clipId: onTop.id, start: 20 });
 ok(moved.displaced === undefined && moved.warning === undefined && moved.trackName === undefined, "reports: a later edit of the same clip carries no stale report");
+// Insert at the playhead on a busy timeline: a new track and the clip are one undo step
+const tracksBefore = e.project.tracks.length;
+const nt = await d("timeline.addClip", { mediaId: talk6.id, newTrack: true, start: 1, duration: 1 });
+ok(e.project.tracks.length === tracksBefore + 1 && e.findClip(nt.id).track.clips.length === 1, "newTrack: the clip goes on a new track of its own");
+await d("history.undo", {});
+ok(e.project.tracks.length === tracksBefore && !e.project.tracks.some((t) => t.clips.some((c) => c.id === nt.id)), "newTrack: one undo removes both the clip and the track");
 console.log(fails ? `\n${fails} FAILED` : "\nALL EDGE TESTS PASSED");
 process.exit(fails ? 1 : 0);

@@ -39,15 +39,14 @@ export async function placeAtPlayhead(mediaId: string) {
   const sameKind = p.tracks.filter((t) => t.kind === kind);
   const overlayOnly = m.kind === "motion" && m.motion?.transparent !== false;
   const free = (overlayOnly ? sameKind.slice(1) : sameKind).find((t) => !t.locked && t.clips.every((c) => c.start + c.duration <= start + 1e-6 || c.start >= end - 1e-6));
-  let trackId = free?.id;
-  if (!trackId) {
-    const t = await rpc<Track>("timeline.addTrack", { kind });
-    if (!t) return;
-    trackId = t.id;
-    toast(`“${m.name}” went on a new track, ${t.name}, so nothing is replaced`);
-  }
   setState({ selectedMedia: m.id });
-  return rpc("timeline.addClip", { mediaId: m.id, trackId, start });
+  if (free) return rpc("timeline.addClip", { mediaId: m.id, trackId: free.id, start });
+  // Every track is busy here: a new track and the clip in one undo step.
+  const before = new Set(p.tracks.map((t) => t.id));
+  const c = await rpc("timeline.addClip", { mediaId: m.id, newTrack: true, start });
+  const t = getState().project?.tracks.find((x) => !before.has(x.id));
+  if (c) toast(`“${m.name}” went on a new track${t ? `, ${t.name}` : ""}, so nothing is replaced`);
+  return c;
 }
 
 interface Cmd {

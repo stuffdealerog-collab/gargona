@@ -1078,7 +1078,13 @@ export class Engine extends EventEmitter {
         // Transparent motion (titles, lower thirds, captions) without a track goes on a free overlay
         // track instead of overwriting whatever sits on the top video track.
         const overlay = !q.trackId && m.kind === "motion" && m.motion?.transparent !== false;
-        const track = q.trackId ? this.track(q.trackId) : overlay ? this.overlayTrack(q.start, duration) : this.defaultTrack(kind);
+        let track: Track;
+        if (q.trackId) track = this.track(q.trackId);
+        else if (q.newTrack) {
+          // "Insert at the playhead" when every track is busy there: a new track in the same undo step.
+          track = { id: uid(), kind, name: `${kind[0].toUpperCase()}${this.project.tracks.filter((x) => x.kind === kind).length + 1}`, muted: false, locked: false, clips: [] };
+          this.project.tracks.push(track);
+        } else track = overlay ? this.overlayTrack(q.start, duration) : this.defaultTrack(kind);
         this.editable(track);
         if (track.kind === "text") throw new Error("Cannot add media to a text track");
         if (track.kind === "video" && !m.hasVideo) throw new Error("Audio-only media must go on an audio track");
