@@ -63,8 +63,11 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     .setExpirationTime(exp)
     .setJti(uuid())
     .sign(deps.licenceKeys.privateKey);
+  const user = deps.db.prepare("SELECT id, display_name, created_at FROM users WHERE id = ?").get(device.user_id) as { id: number; display_name: string; created_at: number } | undefined;
+  const tg = deps.db.prepare("SELECT username FROM identities WHERE user_id = ? AND provider = 'telegram' AND username IS NOT NULL ORDER BY id LIMIT 1").get(device.user_id) as { username: string } | undefined;
   return {
     token,
+    holder: user ? { name: user.display_name || "", telegram: tg?.username ?? null, memberNo: user.id, memberSince: new Date(user.created_at).toISOString() } : undefined,
     tier: ent.tier,
     plan: ent.plan,
     state,

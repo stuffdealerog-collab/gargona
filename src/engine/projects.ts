@@ -193,7 +193,7 @@ export class ProjectStore {
   }
 
   // ---------- create ----------
-  create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string }): Project {
+  create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string; speechLanguage?: string }): Project {
     const fmt = FORMATS[q.format || ""] || null;
     // Even sizes: H.264 / yuv420p exports fail on odd ones.
     const width = evenSize(Number(q.width || fmt?.width || 1920), 1920);
@@ -209,6 +209,7 @@ export class ProjectStore {
     const p = newProject({ name, width, height, fps: q.fps || 30 });
     p.path = file;
     if (q.brief && q.brief.trim()) p.storyboard = { brief: q.brief.trim(), format: fmt?.label, shots: [], updatedAt: Date.now() };
+    if (typeof q.speechLanguage === "string" && /^[a-z]{2,3}$/.test(q.speechLanguage)) p.speechLanguage = q.speechLanguage;
     writeAtomic(file, JSON.stringify(p, null, 2));
     this.touch(file);
     return p;

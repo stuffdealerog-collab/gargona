@@ -76,6 +76,8 @@ interface Saved {
   expiredAt?: number;
   /** Device-limit answer while linking: shown until the member frees a slot. */
   deviceLimit?: number;
+  /** The member card (site /api/license holder). */
+  holder?: { name: string; telegram: string | null; memberNo: number; memberSince: string };
 }
 
 interface Claims {
@@ -421,6 +423,7 @@ export class License {
           if (!key) throw new Error("no public key");
           verifyLicenceToken(r.json.token, key, this.now(), await this.fingerprint());
           this.saved.token = r.json.token;
+          if (r.json.holder && typeof r.json.holder.memberNo === "number") this.saved.holder = r.json.holder;
           delete this.saved.expiredAt;
         } catch (e) {
           // A token we cannot verify is never used; keep the previous one until it expires.
@@ -469,7 +472,7 @@ export class License {
       validUntil: null,
       renews: !!s.renews,
       features: [],
-      holder: null,
+      holder: s.holder ? { name: s.holder.name, telegram: s.holder.telegram, memberNo: s.holder.memberNo, memberSince: s.holder.memberSince } : null,
       devices: s.deviceLimit ? { used: s.deviceLimit, limit: s.deviceLimit } : null,
       connectivity: { online: s.online !== false, checkedAt: iso(s.checkedAt), offlineUntil: null },
       source: s.source || null,

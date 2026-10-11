@@ -352,6 +352,23 @@ T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at t
   fadeOut: z.number().optional(),
   effects: z.array(z.object({ type: z.enum(Object.keys(EFFECT_CATALOG) as [string, ...string[]]), params: z.record(z.string(), z.number()).optional() })).optional(),
 }, async (a) => text(await rpc("timeline.addClip", a)));
+T("timeline_add_clips", "Place several clips (and/or text items with `content`) in ONE step: one history_undo removes them all, and if one item fails nothing is placed. Each item takes the timeline_add_clip fields (or timeline_add_text fields). Use it for montages, B-roll passes and duplicates.", {
+  items: z.array(z.object({
+    mediaId: z.string().optional(),
+    content: z.string().optional().describe("text item instead of media"),
+    trackId: z.string().optional(),
+    start: z.number().optional(),
+    inPoint: z.number().optional(),
+    duration: z.number().optional(),
+    speed: z.number().optional(),
+    name: z.string().optional(),
+    volume: z.number().optional(),
+    fadeIn: z.number().optional(),
+    fadeOut: z.number().optional(),
+    effects: z.array(z.object({ type: z.enum(Object.keys(EFFECT_CATALOG) as [string, ...string[]]), params: z.record(z.string(), z.number()).optional() })).optional(),
+    style: z.record(z.string(), z.any()).optional(),
+  })).min(1).max(200),
+}, async (a) => text(await rpc("timeline.addClips", a)));
 T("timeline_add_text", "Add a text/title overlay. Style: fontSize(px at project res), color '#rrggbb', x/y 0..1 (0.5 = centered), box (background), boxColor '#rrggbbaa'.", {
   content: z.string(),
   start: z.number().optional(),

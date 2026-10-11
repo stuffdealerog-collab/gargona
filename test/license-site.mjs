@@ -79,7 +79,9 @@ try {
   assert.equal(st.plan, "trial");
   assert.ok(st.features.includes("edit") && st.features.includes("claude"));
   assert.ok(st.connectivity.online && st.connectivity.offlineUntil);
-  ok("confirmed on the site → the app holds a verified trial licence");
+  assert.equal(st.holder?.name, "Тест Нейрозумер");
+  assert.ok(st.holder.memberNo >= 1 && st.holder.telegram === "gargona_tester" && Date.parse(st.holder.memberSince) > 0, JSON.stringify(st.holder));
+  ok("confirmed on the site → the app holds a verified trial licence and the member card (name, @username, №)");
 
   const saved = JSON.parse(fs.readFileSync(path.join(process.env.GARGONA_HOME, "license.json"), "utf8"));
   assert.ok(saved.publicKey?.pem && saved.token && saved.refresh.startsWith("s:"));

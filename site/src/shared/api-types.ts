@@ -255,6 +255,8 @@ export interface LicenceResponse {
   deviceId: string;
   /** Rotated refresh token: store it in place of the one just used. */
   refreshToken: string;
+  /** The member card in the app («Участник № 0427»): display name, Telegram @username, member number and join date. */
+  holder?: { name: string; telegram: string | null; memberNo: number; memberSince: string };
 }
 
 /** POST /api/keys/redeem from the website or a linked app. */

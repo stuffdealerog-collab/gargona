@@ -138,22 +138,15 @@ There is at most one serpent motif per screen region, and the copy has no serpen
 
 ### 3.1 Architecture
 
-- **One file of tokens:** `src/renderer/tokens.css`, imported first in `index.html`, before `styles.css` and `studio.css`. Components use tokens only; there are no raw hex values in component CSS.
+- **One file of tokens:** `src/renderer-next/styles/tokens.css` (with `fonts.css` and the `g-*` kit in `ui.css`), imported first by `src/renderer/main.tsx`. The old Folio `styles.css` / `studio.css` were removed in S4b; the viewer's engine layers live in `src/renderer/ws/legacy.css`, and each workspace area has its own stylesheet in `src/renderer/ws/*.css`. Components use tokens only; there are no raw hex values in component CSS.
 - **Themes on `<html>`, not on `.app`:** `<html data-theme="dark|light" data-contrast="normal|high|focus" data-motion="full|reduce" data-transparency="full|reduce" data-density="s|m|l">`. Portals, modals and the palette inherit them. `html, body { background: var(--bg-0); color: var(--text-1); }` is declared once. This fixes the audit bug where the light theme rendered white text on white.
 - **Theme «Как в системе»:** JavaScript sets `data-theme` from `matchMedia('(prefers-color-scheme: dark)')` and listens for changes.
 - **Window background:** when the main process creates the BrowserWindow, it reads the saved theme and sets `backgroundColor` to `#08080A` (dark) or `#E8E7E3` (light). This removes the blank `#0b0b0c` boot frame.
 - **Title bar:** use a frameless window with `titleBarStyle: 'hidden'` and `titleBarOverlay: { color: <--bg-0 hex>, symbolColor: <--text-2 hex>, height: 44 }`. Call `win.setTitleBarOverlay()` again on theme change.
-- **Migration:** during S4, keep the Folio names as aliases so old CSS keeps working, and delete them at the end of S4.
+- **Migration:** done — the Folio names and aliases are gone (S4b).
 
-```css
-/* migration aliases: delete after the S4 reskin */
-:root{--ink-0:var(--bg-0);--ink-1:var(--bg-1);--ink-2:var(--bg-2);--ink-3:var(--bg-3);--ink-4:var(--bg-4);
---fg:var(--text-1);--fg-2:var(--text-2);--fg-3:var(--text-3);--fg-4:var(--text-4);
---hair:var(--line-2);--hair-strong:var(--line-3);--hair-ghost:var(--line-1);
---claude:var(--agent);--claude-soft:var(--agent-soft);--claude-ink:var(--agent-line);--claude-dim:var(--agent-line);
---live:var(--note);--live-soft:var(--note-soft);--paper:var(--accent);--paper-ink:var(--on-accent);
---t-1:var(--dur-fast);--t-2:var(--dur-base);--t-3:var(--dur-slow);--t-4:var(--dur-scene);}
-```
+(The Folio migration aliases were deleted at the end of S4.)
+
 
 ### 3.2 Colour tokens (paste-ready)
 
@@ -1834,3 +1827,15 @@ The site is in `site/` (S7). It reuses `tokens.css` and is built with Vite and R
 - [ ] Notes and the snake never draw over modals.
 - [ ] Snake at 60fps during playback with a 7-cut plan. The draw cost is logged.
 - [ ] Every Claude action shows up both on the canvas and in the step card, with human labels.
+
+## 10. Implementation notes (S3–S4b, as built)
+
+Deviations from this spec that were decided during implementation:
+
+- **G-coil mark** was redrawn: a tapering body and an almond head with a vertical slit (geometry generated in `src/renderer-next/brand/geometry.ts`, two optical sizes, the eye from 32 px). §3.10's equal-weight path is superseded.
+- **Onboarding** has 7 steps: welcome, language (RU/UZ/EN — Uzbek is full, not «скоро»), interests, channel, Claude (with the heads strip), «Выделите — и спросите» (a procedural sample studio where the real snake engine edits; always marked «демо»), done.
+- **Keyboard:** Ctrl+I stays «import media»; the side island toggles with Ctrl+\. J/K/L are «−5 s / pause / play» (no variable-speed shuttle: the viewer has no rate API yet).
+- **Toolbar** button «Новое / Yangi / New» (to avoid three different «Создать» words); Home › Головы and Home › Референсы are pages of Home (Референсы shows an empty state until dossiers exist across projects); the «Освоиться» checklist hides step labels below 1320 px; workspace toasts sit below the island heads.
+- **Transcript word correction** (`media.transcriptEdit`) is not part of undo (analysis lives outside the project): it is reverted from the toast or «Вернуть» on the corrected word.
+- **Engine additions used by the UI:** `timeline.addClips` (several clips, one undo), `timeline.removeRanges` (transcript cuts, one undo), `timeline.setClip {mediaId}` (Заменить…), `project.duplicate`, export presets `telegram` (≤ 2 GB) and `fast` (720p draft).
+- **Licence card:** the site sends `holder {name, telegram, memberNo, memberSince}` with `/api/license`; until the first refresh the card shows the OS user name without «№».

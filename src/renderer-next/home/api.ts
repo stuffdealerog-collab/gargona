@@ -45,9 +45,19 @@ export async function tryRpc<T>(method: string, params?: unknown): Promise<T | n
   }
 }
 
+function speechLanguage(): { speechLanguage?: string } {
+  try {
+    const v = localStorage.getItem("gargona.defaultSpeechLanguage") || "";
+    return /^[a-z]{2,3}$/.test(v) ? { speechLanguage: v } : {};
+  } catch {
+    return {};
+  }
+}
+
 export const homeApi = {
   list: () => rpc<ProjectsList>("projects.list"),
-  create: (p: { name: string; format: FormatId; width: number; height: number; fps: number; brief?: string; folder?: string }) => rpc<CreatedProject>("projects.create", p),
+  // Settings › Монтаж › default speech language (localStorage "gargona.defaultSpeechLanguage") goes with every new project.
+  create: (p: { name: string; format: FormatId; width: number; height: number; fps: number; brief?: string; folder?: string }) => rpc<CreatedProject>("projects.create", { ...p, ...speechLanguage() }),
   open: (path: string) => rpc<unknown>("project.open", { path }),
   recover: (id: string) => rpc<CreatedProject>("projects.recover", { id }),
   forget: (path: string) => rpc<{ ok: boolean }>("projects.forget", { path }),
