@@ -2,7 +2,7 @@
 
 Найдено агентами S1: вьюер, чат, UI/UX, код. ID вида `GL-3` = область + номер. Статус: ⏳ открыто, ✅ исправлено, 🔶 частично (остаток назван), ➖ отложено.
 
-Итого: P0: 2, P1: 26, P2: 33, P3: 24
+Итого: P0: 2, P1: 26, P2: 33, P3: 24 — все закрыты (S2: баги; S3/S4/S4b: дизайн, оболочка, интерфейс).
 
 | ID | Sev | Область | Проблема | Статус |
 |---|---|---|---|---|
@@ -20,19 +20,19 @@
 | GL-2 | P1 | Вьюер (глич) | Stale or black frame when a hidden layer becomes visible (video after a still, motion or gap; first display of a still) | ✅ S2 |
 | GL-3 | P1 | Вьюер (глич) | Frame stepping shows the previous video frame 1/3-2/3 of the time; transport timecode off by one | ✅ S2 |
 | GL-4 | P1 | Вьюер (глич) | Forced re-seek at every clip boundary even when the media continues (split clips): playback hitch | ✅ S2 |
-| UI-1 | P1 | UI/UX | Light theme is broken: headings and names render white-on-white | ⏳ |
+| UI-1 | P1 | UI/UX | Light theme is broken: headings and names render white-on-white | ✅ S3/S4 |
 | UI-2 | P1 | UI/UX | Review-note overlay draws on top of the Export and Settings modals and the Ctrl+K palette | ✅ S2 |
-| UI-3 | P1 | UI/UX | Viewer overflows its column at 1280 px and narrower and covers the Media and Inspector panels | 🔶 → S4 (брейкпоинты) |
+| UI-3 | P1 | UI/UX | Viewer overflows its column at 1280 px and narrower and covers the Media and Inspector panels | ✅ S3/S4 |
 | UI-4 | P1 | UI/UX | Collapsing panels leaves 420 px and 320 px empty black columns | ✅ S2 |
-| UI-5 | P1 | UI/UX | No home Dashboard, intro or onboarding; launch is a blank black frame and then an empty editor | ⏳ |
+| UI-5 | P1 | UI/UX | No home Dashboard, intro or onboarding; launch is a blank black frame and then an empty editor | ✅ S3/S4 |
 | UI-6 | P1 | UI/UX | Brain empty state opens scrolled to the bottom and cuts off its own headline | ✅ S2 |
 | UI-7 | P1 | UI/UX | Heads tab is LLM prompt text shown as UI, and it lists unrelated dev servers as creative heads | ✅ S2 |
 | UI-8 | P1 | UI/UX | Developer jargon and raw IDs leak into creator-facing surfaces | ✅ S2 |
-| UI-9 | P1 | UI/UX | Six different time formats; the main timecode reads as minutes | 🔶 → S4 (формат времени везде) |
-| UI-10 | P1 | UI/UX | Two visual languages: old Folio panels and new studio panels do not match | ⏳ |
-| UI-11 | P1 | UI/UX | Typography: designed fonts are not bundled, too many sizes, and serif used at random | ⏳ |
-| UI-12 | P1 | UI/UX | No brand identity: plain-text wordmark, no logomark, and a neon-lime default accent that clashes with Folio | ⏳ |
-| UI-13 | P1 | UI/UX | Timeline looks like a prototype | ⏳ |
+| UI-9 | P1 | UI/UX | Six different time formats; the main timecode reads as minutes | ✅ S3/S4 |
+| UI-10 | P1 | UI/UX | Two visual languages: old Folio panels and new studio panels do not match | ✅ S3/S4 |
+| UI-11 | P1 | UI/UX | Typography: designed fonts are not bundled, too many sizes, and serif used at random | ✅ S3/S4 |
+| UI-12 | P1 | UI/UX | No brand identity: plain-text wordmark, no logomark, and a neon-lime default accent that clashes with Folio | ✅ S3/S4 |
+| UI-13 | P1 | UI/UX | Timeline looks like a prototype | ✅ S3/S4 |
 | UI-14 | P1 | UI/UX | Create menu is a plain text list with identical icons instead of a visual gallery | ✅ S2 |
 | CH-7 | P2 | Чат Brain | The model picker is hard-coded and partly wrong: 'Haiku 5.5' is really Haiku 4.5 and always fails with 'Prompt is too long'; effort is silently ignored on Haiku | ✅ S2 |
 | CH-8 | P2 | Чат Brain | The 'now' status bar shows the previous turn's tool and raw internal strings ('requesting', 'compacting', 'using mcp__gargona__editor_status') | ✅ S2 |
@@ -54,26 +54,26 @@
 | GL-6 | P2 | Вьюер (глич) | Viewer goes black at the end: playback stop and the End key land on t = duration, where no clip is active | ✅ S2 |
 | GL-7 | P2 | Вьюер (глич) | A Claude/MCP playback.seek can flip the user's play/pause (stale 'playing' echo from the 250 ms report) | ✅ S2 |
 | GL-8 | P2 | Вьюер (глич) | kinetic-title 'rise'/'stretch': letters visible and tilted at t=0 (mask not applied); pop-in glitch in both preview and export | ✅ S2 |
-| UI-15 | P2 | UI/UX | Inspector is a generic cramped form with wrong labels and controls that do nothing | ⏳ |
-| UI-16 | P2 | UI/UX | Claude's work has no visible presence on the canvas | ⏳ |
-| UI-17 | P2 | UI/UX | Export dialog is technical and missing standard controls | ⏳ |
-| UI-18 | P2 | UI/UX | Settings dialog mixes unrelated scopes and is hard to find | ⏳ |
-| UI-19 | P2 | UI/UX | Empty states are text-only and give no starting momentum | ⏳ |
-| UI-20 | P2 | UI/UX | Light theme leaves timeline clips and badges in dark-theme colors | ⏳ |
-| UI-21 | P2 | UI/UX | Board shot cards are dense micro-forms; references show raw URLs | ⏳ |
-| UI-22 | P2 | UI/UX | Layout does not use space at any window size | ⏳ |
-| UI-23 | P2 | UI/UX | Brain composer and status chrome are cluttered and unclear | ⏳ |
-| UI-24 | P2 | UI/UX | Iconography is inconsistent: letters as icons and unlabeled icon-only clusters | ⏳ |
+| UI-15 | P2 | UI/UX | Inspector is a generic cramped form with wrong labels and controls that do nothing | ✅ S3/S4 |
+| UI-16 | P2 | UI/UX | Claude's work has no visible presence on the canvas | ✅ S3/S4 |
+| UI-17 | P2 | UI/UX | Export dialog is technical and missing standard controls | ✅ S3/S4 |
+| UI-18 | P2 | UI/UX | Settings dialog mixes unrelated scopes and is hard to find | ✅ S3/S4 |
+| UI-19 | P2 | UI/UX | Empty states are text-only and give no starting momentum | ✅ S3/S4 |
+| UI-20 | P2 | UI/UX | Light theme leaves timeline clips and badges in dark-theme colors | ✅ S3/S4 |
+| UI-21 | P2 | UI/UX | Board shot cards are dense micro-forms; references show raw URLs | ✅ S3/S4 |
+| UI-22 | P2 | UI/UX | Layout does not use space at any window size | ✅ S3/S4 |
+| UI-23 | P2 | UI/UX | Brain composer and status chrome are cluttered and unclear | ✅ S3/S4 |
+| UI-24 | P2 | UI/UX | Iconography is inconsistent: letters as icons and unlabeled icon-only clusters | ✅ S3/S4 |
 | UI-25 | P2 | UI/UX | Transcript panel: justified serif text, truncated search and a misleading badge | ✅ S2 |
 | UI-26 | P2 | UI/UX | Single-key destructive shortcuts fire while popovers are open and right after window focus | ✅ S2 |
-| UI-27 | P2 | UI/UX | Default text clip style looks dated and collides with other graphics | ⏳ |
+| UI-27 | P2 | UI/UX | Default text clip style looks dated and collides with other graphics | ✅ S3/S4 |
 | CH-9 | P3 | Чат Brain | The tool chip timer counts from the start of the turn, not of the tool | ✅ S2 |
 | CH-15 | P3 | Чат Brain | Tool results are opaque: frames Claude looked at appear as an internal file path, details are raw JSON cut to 800 characters, and there is no copy, link or timecode action on messages | ✅ S2 |
 | CH-16 | P3 | Чат Brain | Cost, time and usage data is collected but never shown, and total_cost_usd is cumulative for the session, so storing it per turn is wrong | ✅ S2 |
 | CH-17 | P3 | Чат Brain | Heads live status never applies to claude.ai connectors because the keys do not match (raw name vs sanitized name) | ✅ S2 |
 | CH-18 | P3 | Чат Brain | The [context: …] suffix is thin and invisible, rendering is inefficient (the whole thread re-renders on every token), and aria-live reads out every token | ✅ S2 |
 | CB-7 | P3 | Код | Viewer badge stays at 'rendering motion 17%' forever after a failed motion render | ✅ S2 |
-| CB-15 | P3 | Код | timeline.trimClip accepts negative starts; stills cannot be extended to the left; addClip can create zero-length clips | 🔶 → S4 (drag-trim в Timeline) |
+| CB-15 | P3 | Код | timeline.trimClip accepts negative starts; stills cannot be extended to the left; addClip can create zero-length clips | ✅ S3/S4 |
 | CB-16 | P3 | Код | timeline.removeTrack deletes locked tracks (with their clips) | ✅ S2 |
 | CB-17 | P3 | Код | Odd project width/height (allowed by project_settings) makes every export fail with a cryptic libx264 error | ✅ S2 |
 | CB-18 | P3 | Код | Heads registry never caches an empty or absent server list, so it says 'still being discovered' forever | ✅ S2 |
