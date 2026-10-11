@@ -13,7 +13,7 @@
     "mcp": "node dist/main/mcp/server.js",
     "install-claude-desktop": "node scripts/install-claude-desktop.mjs",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/studio.mjs && node test/projects.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs",
+    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/studio.mjs && node test/projects.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/license-site.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs",
     "test:ui": "node test/ui-drive.mjs",
     "test:app": "node test/backend-app.mjs",
     "connect": "node scripts/install-claude-desktop.mjs",
@@ -23,7 +23,8 @@
     "test:viewer": "node test/viewer-playback.mjs && node test/viewer-frames.mjs",
     "test:motion-robust": "node test/motion-robust.mjs && node test/motion-sandbox.mjs",
     "test:chat": "node test/chat-ui.mjs",
-    "test:panels": "node test/panels-format.mjs && node test/panels-ui.mjs"
+    "test:panels": "node test/panels-format.mjs && node test/panels-ui.mjs",
+    "test:site": "cd site && npm test"
   },
   "license": "MIT",
   "devDependencies": {
