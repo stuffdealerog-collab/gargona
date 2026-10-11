@@ -22,4 +22,5 @@ export {
   type MemberPlan,
   type OnboardingResult,
   type OnboardingProps,
+  type ClaudeInstall,
 } from "./types";

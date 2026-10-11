@@ -16,3 +16,4 @@ tools/gaze/yt-dlp.exe
 site/dist-ssr
 site/.env
 site/keys/
+release/

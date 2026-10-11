@@ -1,0 +1,471 @@
+/* «Подготовка студии», the update pill, the components chip and «Нужен FFmpeg». Tokens only.
+   A brand moment that continues the installer (like the intro and onboarding): the agent glow, the
+   gaze gradient on progress strands and the lilac comet are allowed here (DESIGN §3.2, §3.9). */
+
+@property --gs-head { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+/* the fill of every progress strand: the gaze gradient on the dark void; lilac only on paper */
+:root { --gs-fill: var(--gaze-gradient); --gs-sheen: color-mix(in srgb, var(--text-1) 70%, transparent); }
+:root[data-theme="light"] { --gs-fill: linear-gradient(90deg, var(--agent-deep), var(--agent-core) 70%, var(--agent)); --gs-sheen: color-mix(in srgb, var(--bg-2) 85%, transparent); }
+
+/* ───────────────────────── screen ───────────────────────── */
+.gs {
+  /* width of the window controls drawn by titleBarOverlay on the right; 0 outside Electron */
+  --gs-wco: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  --gs-w: 800px;
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-intro);
+  display: grid;
+  grid-template-rows: var(--toolbar-h) minmax(0, 1fr) auto;
+  background: var(--bg-0);
+  color: var(--text-1);
+  overflow: hidden;
+  isolation: isolate;
+}
+.gs[data-mode="overlay"] { animation: gs-overlay-in var(--dur-slow) var(--ease-out) both; }
+@keyframes gs-overlay-in { from { opacity: 0; transform: scale(.992); } }
+
+.gs-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  pointer-events: none;
+  background:
+    radial-gradient(34% 30% at 50% 13%, color-mix(in srgb, var(--agent-glow) 34%, transparent), transparent 72%),
+    radial-gradient(60% 44% at 50% 118%, color-mix(in srgb, var(--agent-glow) 12%, transparent), transparent 72%);
+}
+.gs[data-state="working"] .gs-ambient { animation: gs-ambient 6.4s ease-in-out infinite; }
+@keyframes gs-ambient { 50% { opacity: .72; } }
+/* film grain over the void: breaks the gradient banding and gives the dark some depth */
+.gs-grain {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  opacity: .05;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+:root[data-theme="light"] .gs-grain { opacity: .035; mix-blend-mode: multiply; }
+:root[data-contrast="high"] :is(.gs-ambient, .gs-grain) { display: none; }
+
+/* title bar row: drag region (+ ✕ in overlay mode) */
+.gs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 calc(var(--gs-wco) + 10px) 0 14px;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.gs-bar :is(button, a) { -webkit-app-region: no-drag; app-region: no-drag; }
+
+.gs-scroll {
+  position: relative;
+  min-height: 0;
+  overflow: hidden auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* the list may run under the footer: fade it out instead of cutting it */
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 36px), transparent);
+}
+.gs-col { width: min(var(--gs-w), calc(100vw - 48px)); padding: clamp(0px, 2.4vh, 28px) 0 44px; }
+
+/* ── hero ── */
+.gs-hero { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: clamp(16px, 3.4vh, 34px); }
+
+.gs-emblem { position: relative; width: 144px; height: 144px; margin: 0 0 -14px; display: grid; place-items: center; }
+.gs-bloom {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 440px;
+  height: 440px;
+  margin: -220px 0 0 -220px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  opacity: .5;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--agent-glow) 62%, transparent), color-mix(in srgb, var(--agent-glow) 16%, transparent) 42%, color-mix(in srgb, var(--agent-glow) 4%, transparent) 66%, transparent);
+  transition: opacity var(--dur-scene) var(--ease-out);
+}
+:root[data-theme="light"] .gs-bloom { opacity: .7; }
+.gs-emblem[data-state="working"] .gs-bloom { animation: gs-bloom 3.2s ease-in-out infinite; }
+.gs-emblem[data-state="done"] .gs-bloom { animation: gs-bloom-done 1400ms var(--ease-out) both; }
+@keyframes gs-bloom { 0%, 100% { opacity: .46; transform: scale(.94); } 50% { opacity: .92; transform: scale(1.06); } }
+@keyframes gs-bloom-done { 0% { opacity: 1; transform: scale(1.16); } 100% { opacity: .55; transform: scale(1); } }
+
+.gs-mark { position: relative; display: block; line-height: 0; }
+.gs-mark .g-mark { display: block; }
+.gs-emblem[data-state="working"] .gs-mark { animation: gs-breathe 3.2s ease-in-out infinite; }
+@keyframes gs-breathe { 50% { transform: scale(1.045); } }
+/* the slit: narrowed and scanning while work runs, wide open once the studio is ready */
+.gs-emblem .g-mark-eye { transition: transform 460ms var(--ease-out); }
+.gs-emblem[data-state="working"] .g-mark-eye { animation: gs-scan 1.5s var(--ease-in-out) infinite alternate; }
+@keyframes gs-scan { from { transform: translateX(-.42px) scale(1.25, .42); } to { transform: translateX(.42px) scale(1.25, .42); } }
+.gs-emblem[data-state="done"] .g-mark-eye { animation: gs-eye-open 620ms var(--spring-pop) 160ms both; }
+@keyframes gs-eye-open { from { transform: scaleY(.15); } }
+/* one glint from the eye when everything needed is in */
+.gs-glint {
+  position: absolute;
+  left: calc(50% + 2.9px);
+  top: calc(50% - .2px);
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--agent) 80%, transparent), color-mix(in srgb, var(--agent-glow) 30%, transparent) 40%, transparent 72%);
+  mix-blend-mode: plus-lighter;
+}
+:root[data-theme="light"] .gs-glint { mix-blend-mode: normal; }
+.gs-emblem[data-state="done"] .gs-glint { animation: gs-glint 1100ms var(--ease-out) 220ms both; }
+@keyframes gs-glint { 0% { opacity: 0; transform: scale(.2); } 30% { opacity: 1; } 100% { opacity: 0; transform: scale(1.5); } }
+
+/* the crown: one tick per component */
+.gs-crown { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: gs-crown-in 900ms var(--ease-out) 420ms both; }
+@keyframes gs-crown-in { from { opacity: 0; transform: rotate(-14deg) scale(.92); } }
+.gs-tick { stroke: var(--text-4); stroke-width: 2.6; stroke-linecap: round; transform-box: fill-box; transform-origin: center; transition: stroke var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out); }
+.gs-tick[data-state="optional"] { stroke: var(--line-3); }
+.gs-tick[data-state="working"] { stroke: var(--agent); animation: gs-tick-pulse 1.6s ease-in-out infinite; }
+.gs-tick[data-state="done"] { stroke: var(--text-1); animation: gs-tick-pop 640ms var(--spring-pop) both; }
+.gs-tick[data-state="error"] { stroke: var(--warn); }
+@keyframes gs-tick-pulse { 50% { opacity: .4; } }
+@keyframes gs-tick-pop { 0% { transform: scale(.3); stroke: var(--agent); } 55% { stroke: var(--agent); } }
+
+.gs-title {
+  margin: 0;
+  padding: 4px 6px 8px;
+  overflow: hidden;
+  font: var(--t-display-m);
+  font-size: clamp(30px, 1.8vw + 14px, 42px);
+  line-height: 1.12;
+  letter-spacing: var(--tr-display-m);
+  text-wrap: balance;
+  outline: none;
+}
+.gs-title:focus-visible { box-shadow: none; }
+.gs-title-in { display: inline-block; animation: gs-rise 760ms var(--ease-out) 120ms both; }
+@keyframes gs-rise { from { transform: translateY(108%); } }
+.gs-sub { margin: 2px 0 0; max-width: 76ch; font: var(--t-read); color: var(--text-2); text-wrap: pretty; animation: gs-fade 640ms var(--ease-out) 260ms both; }
+@keyframes gs-fade { from { opacity: 0; transform: translateY(6px); } }
+
+/* ── lists ── */
+.gs-group { margin: 22px 4px 10px; font: var(--t-caption); font-weight: 600; letter-spacing: .01em; color: var(--text-3); animation: gs-fade 520ms var(--ease-out) calc(240ms + var(--i) * 70ms) both; }
+.gs-group:first-of-type { margin-top: 0; }
+.gs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+
+.gs-card {
+  position: relative;
+  display: grid;
+  /* the status column has its width from the start: «Скачиваю 42 МБ из 95 · 44 %» replacing
+     «≈95 МБ · Установить» never re-wraps the description (no jump when an install starts) */
+  grid-template-columns: 44px minmax(0, 1fr) 236px;
+  grid-template-rows: auto auto;
+  column-gap: 16px;
+  align-items: center;
+  padding: 16px 16px 16px 16px;
+  border-radius: var(--r-xl);
+  background: var(--bg-1);
+  box-shadow: var(--hi), 0 0 0 1px var(--line-2);
+  transition: box-shadow var(--dur-base) var(--ease-out), background-color var(--dur-scene) var(--ease-out);
+  animation: gs-card-in 700ms var(--ease-out) calc(280ms + var(--i) * 70ms) both;
+}
+@keyframes gs-card-in { from { opacity: 0; transform: translateY(18px) scale(.985); } }
+.gs-card:hover { box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
+.gs-card[data-group="optional"]:is([data-state="missing"], [data-state="error"]) { background: color-mix(in srgb, var(--bg-1) 55%, transparent); }
+.gs-card[data-state="installing"] {
+  background: color-mix(in srgb, var(--agent-soft) 46%, var(--bg-1));
+  box-shadow: var(--hi), 0 0 0 1px color-mix(in srgb, var(--agent-line) 22%, transparent), 0 22px 56px -28px var(--agent-glow);
+}
+.gs-card[data-state="error"]:not([data-group="optional"]) { box-shadow: var(--hi), 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
+.gs-card[data-just-done]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px var(--ok), 0 0 28px -6px color-mix(in srgb, var(--ok) 55%, transparent);
+  animation: gs-done-ring 1500ms var(--ease-out) forwards;
+}
+@keyframes gs-done-ring { from { opacity: 1; } to { opacity: 0; } }
+
+/* glyph tile: flips to a check when the tool is in */
+.gs-glyph { grid-row: 1; align-self: center; width: 44px; height: 44px; perspective: 380px; }
+.gs-glyph-in { position: relative; display: block; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform 820ms var(--spring-soft); }
+.gs-glyph[data-flipped] .gs-glyph-in { transform: rotateY(180deg); }
+.gs-glyph-face { position: absolute; inset: 0; display: grid; place-items: center; border-radius: var(--r-l); backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.gs-glyph-front { background: var(--bg-3); color: var(--text-1); box-shadow: var(--hi), 0 0 0 1px var(--line-1); transition: color var(--dur-slow) var(--ease-out), background-color var(--dur-slow) var(--ease-out); }
+.gs-glyph-back { transform: rotateY(180deg); background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 28%, transparent); }
+.gs-glyph[data-tone="neutral"] .gs-glyph-back { background: var(--bg-3); color: var(--text-2); box-shadow: var(--hi), 0 0 0 1px var(--line-1); }
+.gs-glyph-letters { font: 600 13px/1 var(--font-display); letter-spacing: .04em; }
+.gs-card[data-state="installing"] .gs-glyph-front { color: var(--agent); background: color-mix(in srgb, var(--agent-soft) 90%, var(--bg-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent-line) 40%, transparent); }
+
+.gs-card-main { min-width: 0; grid-row: 1; }
+.gs-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gs-card-name { font: var(--t-h3); letter-spacing: var(--tr-h3); color: var(--text-1); }
+.gs-req { flex: none; padding: 1px 7px; border-radius: var(--r-pill); font: var(--t-micro); letter-spacing: var(--tr-micro); color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.gs-card-desc { margin: 3px 0 0; font: var(--t-body); color: var(--text-2); text-wrap: pretty; }
+.gs-card-meta { display: block; margin: 4px 0 0; font: var(--t-caption); color: var(--text-3); }
+.gs-card-err { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 0; font: var(--t-caption); color: var(--danger); text-wrap: pretty; }
+.gs-card-err > .g-icon { flex: none; margin-top: 1px; }
+
+.gs-card-end { grid-column: 3; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; padding-left: 8px; }
+.gs-size { font: var(--t-caption); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gs-queued { font: var(--t-caption); font-weight: 550; color: var(--text-3); white-space: nowrap; }
+.gs-stage { position: relative; display: block; min-width: 0; height: 16px; overflow: hidden; text-overflow: ellipsis; font: var(--t-caption); font-weight: 550; color: var(--text-1); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gs-stage-in { display: block; animation: gs-stage-in 420ms var(--ease-out) both; }
+@keyframes gs-stage-in { from { opacity: 0; transform: translateY(100%); } }
+.gs-pct { min-width: 3.4em; text-align: right; font: var(--t-caption); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.gs-state-pill { white-space: nowrap; }
+
+/* the 2 px strand under an installing card (the gaze gradient + a travelling sheen) */
+.gs-track {
+  position: relative;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--line-2);
+  overflow: hidden;
+}
+.gs-track > i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform-origin: left center;
+  background: var(--gs-fill);
+  transition: transform 300ms var(--ease-out);
+}
+.gs-track > i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--gs-sheen), transparent) no-repeat;
+  background-size: 22% 100%;
+  animation: gs-sheen 1.7s linear infinite;
+}
+@keyframes gs-sheen { from { background-position: -30% 0; } to { background-position: 130% 0; } }
+.gs-track[data-indeterminate] > i { right: auto; width: 32%; animation: gs-ind 1.5s var(--ease-in-out) infinite; }
+.gs-track[data-indeterminate] > i::after { display: none; }
+@keyframes gs-ind { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+.gs-track[data-idle] { background: var(--line-1); }
+.gs-card > .gs-track { grid-column: 2 / 4; grid-row: 2; margin-top: 14px; transition: opacity 160ms var(--ease-out); }
+.gs-card > .gs-track[data-hidden] { opacity: 0; }
+
+/* the comet on the working card's border: stacked dashes, heads aligned, one lap per 3.4 s */
+.gs-comet { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; animation: gs-lap 3.4s linear infinite; }
+@keyframes gs-lap { from { --gs-head: 0; } to { --gs-head: 100; } }
+.gs-comet rect { x: .75px; y: .75px; width: calc(100% - 1.5px); height: calc(100% - 1.5px); rx: 15.25px; ry: 15.25px; fill: none; stroke: var(--agent); stroke-linecap: round; }
+.gs-comet .gs-comet-rest { stroke: var(--agent-line); stroke-width: 1; opacity: .3; }
+.gs-comet .gs-comet-glow { stroke: var(--agent-core); stroke-width: 8; opacity: .22; stroke-dasharray: 14 86; stroke-dashoffset: calc(14 - var(--gs-head)); filter: blur(3px); }
+.gs-comet .gs-comet-t { stroke-width: 1.5; }
+.gs-comet .gs-comet-t[data-t="0"] { opacity: .04; stroke-dasharray: 40 60; stroke-dashoffset: calc(40 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="1"] { opacity: .07; stroke-dasharray: 30 70; stroke-dashoffset: calc(30 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="2"] { opacity: .11; stroke-dasharray: 22 78; stroke-dashoffset: calc(22 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="3"] { opacity: .18; stroke-dasharray: 15 85; stroke-dashoffset: calc(15 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="4"] { opacity: .3; stroke-width: 1.6; stroke-dasharray: 9.5 90.5; stroke-dashoffset: calc(9.5 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="5"] { opacity: .5; stroke-width: 1.8; stroke-dasharray: 5.5 94.5; stroke-dashoffset: calc(5.5 - var(--gs-head)); }
+.gs-comet .gs-comet-t[data-t="6"] { opacity: .85; stroke-width: 2; stroke-dasharray: 2.6 97.4; stroke-dashoffset: calc(2.6 - var(--gs-head)); }
+.gs-comet .gs-comet-head { stroke: var(--text-1); stroke-width: 2.6; stroke-dasharray: .7 99.3; stroke-dashoffset: calc(.7 - var(--gs-head)); filter: drop-shadow(0 0 3px var(--agent-core)) drop-shadow(0 0 8px var(--agent-glow)); }
+:root[data-theme="light"] .gs-comet .gs-comet-head { stroke: var(--agent-core); filter: none; }
+:root[data-theme="light"] .gs-comet .gs-comet-glow { opacity: .14; }
+
+/* trust row under the subtitle: where it comes from, where it goes, nothing else */
+.gs-trust {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 18px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  font: var(--t-caption);
+  color: var(--text-3);
+  animation: gs-fade 640ms var(--ease-out) 340ms both;
+}
+.gs-trust > li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.gs-trust .g-icon { flex: none; color: var(--text-3); }
+.gs-path { padding: 1px 6px; border-radius: var(--r-xs); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-1); font: 500 11.5px/16px var(--font-mono); color: var(--text-2); }
+
+/* the last line of the list */
+.gs-honest { margin: 18px 4px 0; font: var(--t-caption); color: var(--text-3); text-align: center; animation: gs-fade 600ms var(--ease-out) calc(300ms + var(--i) * 70ms) both; }
+
+/* ── footer: overall progress + actions ── */
+.gs-foot {
+  position: relative;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--line-1);
+  background: color-mix(in srgb, var(--bg-0) 86%, transparent);
+  animation: gs-fade 640ms var(--ease-out) 560ms both;
+}
+.gs-foot-in { width: min(var(--gs-w), calc(100vw - 48px)); margin: 0 auto; display: flex; align-items: center; gap: 20px; }
+.gs-overall { flex: 1 1 auto; min-width: 0; display: grid; gap: 8px; }
+.gs-overall-bar { position: relative; width: min(300px, 100%); height: 2px; border-radius: var(--r-pill); background: var(--line-2); overflow: hidden; }
+.gs-overall-bar > i { position: absolute; inset: 0; border-radius: inherit; transform-origin: left center; background: var(--text-2); transition: transform 500ms var(--ease-out), background-color var(--dur-slow) var(--ease-out); }
+.gs-overall[data-busy] .gs-overall-bar > i { background: var(--gs-fill); }
+.gs-overall-text { margin: 0; font: var(--t-caption); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.gs-overall-left, .gs-overall-pct { color: var(--text-3); }
+.gs-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.gs-actions .gs-secondary { color: var(--text-2); }
+.gs-actions .gs-secondary:hover { color: var(--text-1); }
+.gs-primary { position: relative; min-width: 180px; }
+.gs-primary-size { margin-left: 4px; opacity: .62; font-weight: 450; }
+.gs-primary[data-ready] { animation: gs-ready 620ms var(--spring-pop) both; }
+/* busy: the primary button is the progress bar («Устанавливаю · 42 %») */
+.gs-primary[data-progress], .gs-primary[data-progress][aria-disabled="true"] { opacity: 1; cursor: progress; overflow: hidden; isolation: isolate; background: var(--bg-3); color: var(--text-1); }
+.gs-primary[data-progress]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--gs-fill);
+  opacity: .42;
+  transform-origin: left center;
+  transform: scaleX(var(--gs-p, 0));
+  transition: transform 500ms var(--ease-out);
+}
+.gs-primary[data-progress]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, transparent, var(--gs-sheen), transparent) no-repeat;
+  background-size: 30% 100%;
+  opacity: .25;
+  animation: gs-sheen 2s linear infinite;
+}
+@keyframes gs-ready { from { transform: scale(.94); } }
+
+/* entrance held under the intro floor until the hand-off */
+.gs[data-hold] :is(.gs-card, .gs-title-in, .gs-sub, .gs-trust, .gs-group, .gs-honest, .gs-foot, .gs-crown) { animation-play-state: paused; }
+
+/* narrow windows: the action row wraps under the overall line */
+@media (max-width: 760px) {
+  .gs-foot-in { flex-wrap: wrap; }
+  .gs-actions { width: 100%; justify-content: flex-end; }
+  .gs-card { grid-template-columns: 40px minmax(0, 1fr); }
+  .gs-card-end { width: auto; }
+  .gs-card-end { grid-column: 2; grid-row: 2; justify-content: flex-start; padding: 10px 0 0; }
+  .gs-card > .gs-track { grid-column: 2; grid-row: 3; }
+}
+
+/* ───────────────────────── toolbar / Home status ───────────────────────── */
+.gs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--bg-3);
+  color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font: var(--t-caption);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: gs-pill-in var(--dur-slow) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+@keyframes gs-pill-in { from { opacity: 0; transform: translateY(-4px); } }
+.gs-pill:hover { background: var(--bg-4); box-shadow: inset 0 0 0 1px var(--line-3); }
+.gs-pill:focus-visible { box-shadow: var(--focus-ring); }
+.gs-pill > .g-icon { flex: none; color: var(--text-2); }
+.gs-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-weight: 450; }
+.gs-pill-sep { width: 3px; height: 3px; border-radius: 50%; background: var(--text-3); flex: none; }
+.gs-pill-act { color: var(--text-1); }
+.gs-pill[data-busy] { cursor: progress; }
+.gs-pill[data-compact] { padding: 0 10px; }
+
+.gs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-3);
+  font: var(--t-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: gs-pill-in var(--dur-slow) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.gs-chip:hover { background: var(--bg-3); color: var(--text-1); }
+.gs-chip:focus-visible { box-shadow: var(--focus-ring); }
+.gs-chip-text { font-variant-numeric: tabular-nums; }
+
+.gs-ring { flex: none; transform: rotate(-90deg); overflow: visible; }
+.gs-ring circle { fill: none; stroke-width: 2; }
+.gs-ring-track { stroke: var(--line-2); }
+.gs-ring-fill { stroke: var(--text-2); stroke-linecap: round; transition: stroke-dasharray 300ms var(--ease-out); }
+.gs-ring[data-indeterminate] { animation: gs-ring-turn 1.4s linear infinite; }
+@keyframes gs-ring-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+
+/* Home: «FFmpeg не установлен — Установить» (same rhythm as «Claude Code не найден») */
+.gs-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; font: var(--t-body); color: var(--text-2); animation: gs-fade 400ms var(--ease-out) both; }
+.gs-notice > .g-icon { flex: none; color: var(--warn); }
+.gs-notice[data-busy] { color: var(--text-3); }
+
+/* ───────────────────────── «Нужен FFmpeg» ───────────────────────── */
+.gs-need-text { margin: 0; font: var(--t-read); color: var(--text-2); text-wrap: pretty; }
+.gs-need-ok { display: flex; align-items: flex-start; gap: 8px; color: var(--text-1); }
+.gs-need-ok > .g-icon { flex: none; margin-top: 3px; color: var(--ok); }
+.gs-need-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: var(--r-xl);
+  background: var(--bg-2);
+  box-shadow: var(--hi), 0 0 0 1px var(--line-2);
+}
+.gs-need-card[data-state="installing"] { background: color-mix(in srgb, var(--agent-soft) 46%, var(--bg-2)); }
+.gs-need-card[data-state="installing"] .gs-glyph-front { color: var(--agent); }
+.gs-need-card .gs-glyph { grid-row: auto; flex: none; }
+.gs-need-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.gs-need-main .gs-track { margin-top: 10px; }
+
+/* ───────────────────────── reduced motion ───────────────────────── */
+:root[data-motion="reduce"] .gs,
+:root[data-motion="reduce"] .gs *,
+:root[data-motion="reduce"] :is(.gs-pill, .gs-chip, .gs-notice, .gs-need-card) {
+  animation-duration: 1ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0ms !important;
+}
+:root[data-motion="reduce"] :is(.gs-comet-glow, .gs-comet-t, .gs-comet-head, .gs-glint, .gs-grain) { display: none; }
+:root[data-motion="reduce"] .gs-comet .gs-comet-rest { stroke: var(--agent); opacity: .7; }
+:root[data-motion="reduce"] .gs-track > i::after { display: none; }
+:root[data-motion="reduce"] .gs-track[data-indeterminate] > i { width: 100%; opacity: .5; transform: none; }
+:root[data-motion="reduce"] .gs-ring[data-indeterminate] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .gs,
+  :root:not([data-motion="full"]) .gs *,
+  :root:not([data-motion="full"]) :is(.gs-pill, .gs-chip, .gs-notice, .gs-need-card) {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+  }
+  :root:not([data-motion="full"]) :is(.gs-comet-glow, .gs-comet-t, .gs-comet-head, .gs-glint, .gs-grain) { display: none; }
+  :root:not([data-motion="full"]) .gs-comet .gs-comet-rest { stroke: var(--agent); opacity: .7; }
+  :root:not([data-motion="full"]) .gs-track > i::after { display: none; }
+  :root:not([data-motion="full"]) .gs-track[data-indeterminate] > i { width: 100%; opacity: .5; transform: none; }
+}

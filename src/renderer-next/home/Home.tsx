@@ -62,6 +62,10 @@ export interface HomeProps {
    * Home prompt. Without it the rail item goes through onLink("heads").
    */
   renderHeads?: (api: { ask: (text: string) => void }) => ReactNode;
+  /** a small status at the right of the top bar (the update pill, a component downloading) */
+  topBarExtra?: ReactNode;
+  /** a line under the prompt next to «Claude Code не найден» (e.g. «FFmpeg не установлен — Установить») */
+  notice?: ReactNode;
 }
 
 type SheetState = { open: boolean; init?: NewProjectInit };
@@ -78,6 +82,7 @@ function greetingKey(h: number): "morning" | "day" | "evening" | "night" {
 export function Home({
   user, licence: licenceProp, heads: headsProp, claudeReady, defaultFormat = "9:16", templates, learn, version, windowControlsInset = 138,
   initialSection = "home", initialSheet, entrance = true, holdEntrance = false, canDictate, onOpened, onLink, onLearn, onChecklistStep, onPickFolder, bindCtrlK = true, renderHeads,
+  topBarExtra, notice,
 }: HomeProps) {
   const { t, lang } = useI18n();
   const tm = hm.useT();
@@ -422,7 +427,7 @@ export function Home({
 
   return (
     <div className="gh" data-entrance={entrance || undefined} data-hold={(entrance && holdEntrance) || undefined}>
-      <HomeTopBar crown={crown} user={user} inset={windowControlsInset} onLink={link} onSearch={searchClick} />
+      <HomeTopBar crown={crown} user={user} inset={windowControlsInset} onLink={link} onSearch={searchClick} extra={topBarExtra} />
       <HomeRail section={section} onSection={goSection} heads={heads} pinned={pinnedList} licence={licence} onOpen={(p) => void openCard(p)} onLink={link} />
       <div className="gh-main" ref={scroller} data-scroll="">
         {section === "heads" && renderHeads ? (
@@ -471,6 +476,7 @@ export function Home({
                     </Button>
                   </p>
                 )}
+                {notice}
               </div>
               {featured ? <FeaturedCard p={featured} handlers={handlers} /> : list ? <ValuesCard /> : <FeatureSkeleton />}
             </section>

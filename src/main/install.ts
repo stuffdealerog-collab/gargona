@@ -7,11 +7,22 @@
 //    whenever that private copy exists (it always does once the app has run).
 // We write the entry into every location that exists (and the classic one), so whichever build the
 // user runs picks it up after a restart.
+//
+// The bridge itself is dist/main/mcp/server.js. A developer checkout runs it with Node.js; a packaged
+// Gargona (customers have no Node.js) runs it with its own Gargona.exe in node mode
+// (ELECTRON_RUN_AS_NODE=1), straight from resources/app.asar.
+//
+// GARGONA_CLAUDE_CONFIG_DIR (tests, --unregister-claude checks): a stand-in user profile for every
+// Claude file this module reads or writes (AppData\Roaming\Claude, AppData\Local\Packages\Claude_*,
+// .claude.json, .claude\skills). With it set the Claude Code CLI is never run: its config is edited
+// directly, so a test can never reach the real ~/.claude.json.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gargonaHome, isPrivateHome } from "../shared/paths";
+import { product, unpackedPath } from "./product";
+import { sysExe } from "../shared/sysexe";
 
 export interface ConfigLocation {
   path: string;
@@ -19,26 +30,51 @@ export interface ConfigLocation {
   exists: boolean;
 }
 
-function localAppData(): string {
-  return process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-}
 function roamingAppData(): string {
   return process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
 }
 
+/** The stand-in profile root for Claude's files (tests), or null for the real one. */
+function fakeClaudeHome(): string | null {
+  const d = process.env.GARGONA_CLAUDE_CONFIG_DIR;
+  return d && d.trim() ? path.resolve(d) : null;
+}
+
+/** The user profile whose Claude configs we read and write. */
+function claudeHome(): string {
+  return fakeClaudeHome() || os.homedir();
+}
+
+/** Claude Code's user config (CLAUDE_CONFIG_DIR moves it, as Claude Code itself does). */
+export function claudeCodeConfigFile(): string {
+  const fake = fakeClaudeHome();
+  if (fake) return path.join(fake, ".claude.json");
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  return dir && dir.trim() ? path.join(dir, ".claude.json") : path.join(os.homedir(), ".claude.json");
+}
+
+/** Where Claude loads user skills from. */
+export function claudeSkillsDir(): string {
+  const fake = fakeClaudeHome();
+  if (fake) return path.join(fake, ".claude", "skills");
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  return dir && dir.trim() ? path.join(dir, "skills") : path.join(os.homedir(), ".claude", "skills");
+}
+
 /** Every Claude Desktop config file that a Claude Desktop build on this machine may read. */
 export function claudeDesktopConfigLocations(): ConfigLocation[] {
-  if (process.platform === "darwin") {
+  const fake = fakeClaudeHome();
+  if (process.platform === "darwin" && !fake) {
     const p = path.join(os.homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json");
     return [{ path: p, kind: "classic", exists: fs.existsSync(p) }];
   }
-  if (process.platform !== "win32") {
+  if (process.platform !== "win32" && !fake) {
     const p = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Claude", "claude_desktop_config.json");
     return [{ path: p, kind: "classic", exists: fs.existsSync(p) }];
   }
   // Real (non-virtualized) locations. Reading through process.env.APPDATA from inside an MSIX
   // process would be redirected, so build the paths from the user profile directly.
-  const home = os.homedir();
+  const home = claudeHome();
   const classicDir = path.join(home, "AppData", "Roaming", "Claude");
   const out: ConfigLocation[] = [];
   const classic = path.join(classicDir, "claude_desktop_config.json");
@@ -54,8 +90,6 @@ export function claudeDesktopConfigLocations(): ConfigLocation[] {
   } catch {
     /* no packages dir */
   }
-  void localAppData;
-  void roamingAppData;
   return out;
 }
 
@@ -68,7 +102,7 @@ export function claudeDesktopConfigPath(): string {
 function findNode(): string {
   const cands = [process.env.GARGONA_NODE, process.platform === "win32" ? "C:/Program Files/nodejs/node.exe" : "/usr/local/bin/node", "/opt/homebrew/bin/node", "/usr/bin/node"].filter(Boolean) as string[];
   for (const c of cands) if (fs.existsSync(c)) return path.resolve(c);
-  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8" });
+  const r = spawnSync(sysExe("where"), ["node"], { encoding: "utf8" });
   const line = r.stdout
     ?.split(/\r?\n/)
     .map((s) => s.trim())
@@ -76,8 +110,51 @@ function findNode(): string {
   return line || "node";
 }
 
-export function serverEntry(appRoot: string, clientName = "Claude Desktop"): { command: string; args: string[]; env: Record<string, string> } {
-  return { command: findNode(), args: [path.join(appRoot, "dist", "main", "mcp", "server.js")], env: { GARGONA_CLIENT_NAME: clientName } };
+export type ServerEntry = { command: string; args: string[]; env: Record<string, string> };
+
+const samePath = (a?: string, b?: string) => !!a && !!b && path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase();
+
+/** Is `p` inside folder `dir` (or the folder itself)? Case-insensitive, separator-aware. */
+function isUnder(p: string, dir: string): boolean {
+  const a = path.resolve(p).toLowerCase();
+  const d = path.resolve(dir).toLowerCase().replace(/[\\/]+$/, "");
+  return a === d || a.startsWith(d + path.sep) || a.startsWith(d + "/");
+}
+
+/**
+ * Is this app root a packaged build (resources/app.asar, or resources/app without asar)? A packaged
+ * build has no Node.js next to it, so the bridge runs in Gargona.exe's node mode.
+ */
+export function isPackagedRoot(appRoot: string): boolean {
+  const r = path.resolve(appRoot);
+  if (/^app\.asar$/i.test(path.basename(r))) return true;
+  const res = (process as any).resourcesPath as string | undefined;
+  return !!process.versions.electron && !(process as any).defaultApp && !!res && samePath(r, path.join(res, "app"));
+}
+
+/**
+ * The MCP server entry for an app root. Packaged: { command: Gargona.exe, env ELECTRON_RUN_AS_NODE=1,
+ * args: [<root>/dist/main/mcp/server.js] }. Developer checkout: Node.js + the same script.
+ */
+export function bridgeEntry(appRoot: string, clientName: string, opts: { packaged?: boolean; execPath?: string; home?: string | null } = {}): ServerEntry {
+  const script = path.join(appRoot, "dist", "main", "mcp", "server.js");
+  const packaged = opts.packaged ?? isPackagedRoot(appRoot);
+  if (packaged) {
+    // The QA flavour keeps its data in its own home (~/.gargona-qa): its bridge must look there too.
+    const home = opts.home !== undefined ? opts.home : product().channel === "qa" ? process.env.GARGONA_HOME || null : null;
+    return { command: opts.execPath || process.execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: "1", GARGONA_CLIENT_NAME: clientName, ...(home ? { GARGONA_HOME: home } : {}) } };
+  }
+  return { command: findNode(), args: [script], env: { GARGONA_CLIENT_NAME: clientName } };
+}
+
+export function serverEntry(appRoot: string, clientName = "Claude Desktop"): ServerEntry {
+  return bridgeEntry(appRoot, clientName);
+}
+
+/** Does a registered entry start THIS installation's bridge (its script lives under appRoot)? */
+export function entryBelongsTo(entry: any, appRoot: string): boolean {
+  if (!entry || typeof entry !== "object" || !Array.isArray(entry.args)) return false;
+  return entry.args.some((a: unknown) => typeof a === "string" && /server\.js$/i.test(a) && isUnder(a, appRoot));
 }
 
 /**
@@ -119,10 +196,12 @@ export function configIsBroken(file: string): boolean {
   }
 }
 
-function sameEntry(a: any, b: { command: string; args: string[] }): boolean {
+function sameEntry(a: any, b: { command: string; args: string[]; env?: Record<string, string> }): boolean {
   if (!a || typeof a !== "object") return false;
   const norm = (s: string) => path.resolve(String(s)).toLowerCase();
   try {
+    // Gargona.exe without ELECTRON_RUN_AS_NODE would open the editor instead of starting the bridge.
+    if (b.env?.ELECTRON_RUN_AS_NODE && a.env?.ELECTRON_RUN_AS_NODE !== b.env.ELECTRON_RUN_AS_NODE) return false;
     return norm(a.command) === norm(b.command) && Array.isArray(a.args) && a.args.length === b.args.length && a.args.every((x: string, i: number) => norm(x) === norm(b.args[i]));
   } catch {
     return false;
@@ -130,7 +209,7 @@ function sameEntry(a: any, b: { command: string; args: string[] }): boolean {
 }
 
 export function claudeCodeEntry(): any {
-  return readJsonConfig(path.join(os.homedir(), ".claude.json")).mcpServers?.gargona;
+  return readJsonConfig(claudeCodeConfigFile()).mcpServers?.gargona;
 }
 
 export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
@@ -172,10 +251,43 @@ function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: {
   cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
   delete cfg.mcpServers.fablecut; // previous product name
   cfg.mcpServers.gargona = entry;
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), "utf8");
-  fs.renameSync(tmp, file);
+  atomicJson(file, cfg);
   return { ok: true, backup, changed: true };
+}
+
+function atomicJson(file: string, value: any) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), "utf8");
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Remove `mcpServers.gargona` from a config when it starts this installation's bridge. Entries of
+ * another copy (a developer checkout, another install folder) are left alone.
+ */
+function removeOwnEntry(file: string, appRoot: string, opts: { backup?: boolean } = {}): { removed: boolean; reason?: string; backup?: string } {
+  if (!fs.existsSync(file)) return { removed: false, reason: "no config" };
+  let cfg: any;
+  try {
+    cfg = readJsonConfigStrict(file);
+  } catch {
+    return { removed: false, reason: "not valid JSON (left untouched)" };
+  }
+  const e = cfg?.mcpServers?.gargona;
+  if (!e) return { removed: false, reason: "not registered" };
+  if (!entryBelongsTo(e, appRoot)) return { removed: false, reason: "registered for another copy of Gargona (left alone)" };
+  let backup: string | undefined;
+  if (opts.backup !== false) {
+    backup = `${file}.bak-${Date.now()}`;
+    try {
+      fs.copyFileSync(file, backup);
+    } catch {
+      backup = undefined;
+    }
+  }
+  delete cfg.mcpServers.gargona;
+  atomicJson(file, cfg);
+  return { removed: true, backup };
 }
 
 // Lives in this instance's home: a test or private instance (GARGONA_HOME) has its own, empty one.
@@ -191,11 +303,32 @@ function setWanted(appRoot: string) {
   }
 }
 
-function isWanted(): boolean {
+function readWanted(): { wanted: boolean; appRoot?: string } {
   try {
-    return !!JSON.parse(fs.readFileSync(wantFile(), "utf8")).wanted;
+    const j = JSON.parse(fs.readFileSync(wantFile(), "utf8"));
+    return { wanted: !!j?.wanted, appRoot: typeof j?.appRoot === "string" && j.appRoot ? j.appRoot : undefined };
   } catch {
-    return false;
+    return { wanted: false };
+  }
+}
+
+/**
+ * Did the user connect THIS copy of Gargona? A flag without an app root (older builds) counts for
+ * any copy; a flag written by another copy (a dev checkout, another install folder) does not, so two
+ * copies never fight over Claude Desktop's config.
+ */
+function isWantedBy(appRoot: string): boolean {
+  const w = readWanted();
+  return w.wanted && (!w.appRoot || samePath(w.appRoot, appRoot));
+}
+
+function clearWanted(appRoot: string) {
+  const w = readWanted();
+  if (!w.wanted || (w.appRoot && !samePath(w.appRoot, appRoot))) return;
+  try {
+    fs.writeFileSync(wantFile(), JSON.stringify({ wanted: false, appRoot, at: Date.now() }, null, 2));
+  } catch {
+    /* ignore */
   }
 }
 
@@ -212,7 +345,7 @@ export function keepClaudeDesktopRegistration(appRoot: string, onRestore: (file:
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
   const check = (file: string) => {
-    if (!isWanted() || !fs.existsSync(file)) return;
+    if (!isWantedBy(appRoot) || !fs.existsSync(file)) return;
     try {
       const r = writeEntry(file, entry, { backup: false });
       if (r.ok && r.changed) onRestore(file);
@@ -257,7 +390,7 @@ export function findClaudeCli(): { script: string; node?: string } | null {
   const home = os.homedir();
   const cands = [env, ...(process.platform === "win32" ? [path.join(home, ".local", "bin", "claude.exe"), path.join(home, ".claude", "local", "claude.exe")] : [path.join(home, ".local", "bin", "claude"), "/usr/local/bin/claude", "/opt/homebrew/bin/claude", path.join(home, ".claude", "local", "claude")])].filter(Boolean) as string[];
   for (const c of cands) if (fs.existsSync(c) && !/\.(cmd|bat)$/i.test(c)) return { script: c };
-  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["claude"], { encoding: "utf8" });
+  const r = spawnSync(sysExe("where"), ["claude"], { encoding: "utf8" });
   const lines = (r.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const exe = lines.find((l) => process.platform !== "win32" || l.toLowerCase().endsWith(".exe"));
   if (exe) return { script: exe };
@@ -283,8 +416,9 @@ export function findClaudeCli(): { script: string; node?: string } | null {
 
 export function registerClaudeCode(appRoot: string): string {
   const entry = serverEntry(appRoot, "Claude Code");
+  if (fakeClaudeHome()) return writeClaudeCodeJson(entry);
   // Drop the registration made under the previous product name.
-  if (readJsonConfig(path.join(os.homedir(), ".claude.json")).mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
+  if (readJsonConfig(claudeCodeConfigFile()).mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
   const current = claudeCodeEntry();
   if (sameEntry(current, entry) && current?.env?.GARGONA_CLIENT_NAME === "Claude Code") return "Claude Code: already registered";
   if (!findClaudeCli()) return "Claude Code CLI not found (skipped)";
@@ -295,13 +429,91 @@ export function registerClaudeCode(appRoot: string): string {
   return `Claude Code: registration failed (${r.out.trim().split(/\r?\n/).slice(-1)[0] || "unknown error"})`;
 }
 
+/** Write the Claude Code user-scope entry straight into the (stand-in) .claude.json. */
+function writeClaudeCodeJson(entry: ServerEntry): string {
+  const file = claudeCodeConfigFile();
+  let cfg: any = {};
+  if (fs.existsSync(file)) {
+    try {
+      cfg = readJsonConfigStrict(file);
+    } catch {
+      return `Claude Code: ${file} is not valid JSON (left untouched)`;
+    }
+  } else fs.mkdirSync(path.dirname(file), { recursive: true });
+  const current = cfg?.mcpServers?.gargona;
+  if (sameEntry(current, entry) && current?.env?.GARGONA_CLIENT_NAME === "Claude Code") return "Claude Code: already registered";
+  cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
+  cfg.mcpServers.gargona = { type: "stdio", command: entry.command, args: entry.args, env: entry.env };
+  atomicJson(file, cfg);
+  return "Claude Code: registered (user scope)";
+}
+
+/** Remove this installation's Claude Code registration (the CLI when present, else the JSON). */
+export function unregisterClaudeCode(appRoot: string): string {
+  const current = claudeCodeEntry();
+  if (!current) return "Claude Code: not registered";
+  if (!entryBelongsTo(current, appRoot)) return "Claude Code: registered for another copy of Gargona (left alone)";
+  if (!fakeClaudeHome() && findClaudeCli()) {
+    const r = runClaudeCli(["mcp", "remove", "--scope", "user", "gargona"]);
+    if (r.status === 0 || !claudeCodeEntry()) return "Claude Code: removed";
+  }
+  const r = removeOwnEntry(claudeCodeConfigFile(), appRoot, { backup: false });
+  return r.removed ? "Claude Code: removed" : `Claude Code: ${r.reason || "not removed"}`;
+}
+
+/** Gargona's skills shipped with this copy (folder names with a SKILL.md). */
+function shippedSkills(appRoot: string): string[] {
+  const src = path.join(appRoot, "skills");
+  try {
+    return fs.readdirSync(src).filter((n) => fs.existsSync(path.join(src, n, "SKILL.md")));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Bring skills the user already installed up to date with this copy (after an app update). Never
+ * adds a skill: installing them is part of connecting Gargona to Claude, which the user does.
+ */
+export function refreshInstalledSkills(appRoot: string): string[] {
+  const dir = claudeSkillsDir();
+  const updated: string[] = [];
+  // Only the copy the user connected (another copy's skills may be a different version on purpose).
+  const w = readWanted();
+  if (!w.wanted || !w.appRoot || !samePath(w.appRoot, appRoot)) return updated;
+  for (const name of shippedSkills(appRoot)) {
+    const to = path.join(dir, name);
+    if (!fs.existsSync(path.join(to, "SKILL.md"))) continue;
+    try {
+      let changed = false;
+      for (const f of fs.readdirSync(path.join(appRoot, "skills", name))) {
+        const fp = path.join(appRoot, "skills", name, f);
+        if (!fs.statSync(fp).isFile()) continue;
+        const next = fs.readFileSync(fp);
+        let prev: Buffer | null = null;
+        try {
+          prev = fs.readFileSync(path.join(to, f));
+        } catch {}
+        if (!prev || !prev.equals(next)) {
+          fs.writeFileSync(path.join(to, f), next);
+          changed = true;
+        }
+      }
+      if (changed) updated.push(name);
+    } catch {
+      /* in use or read-only: next start retries */
+    }
+  }
+  return updated;
+}
+
 /**
  * Install Gargona's craft guides as Claude skills (~/.claude/skills/<name>/SKILL.md), so Claude Code,
  * the Code tab of Claude Desktop and the in-app Brain load them on demand. Existing copies are updated.
  */
 export function installSkills(appRoot: string): { installed: string[]; dir: string; error?: string } {
   const src = path.join(appRoot, "skills");
-  const dir = path.join(os.homedir(), ".claude", "skills");
+  const dir = claudeSkillsDir();
   const installed: string[] = [];
   try {
     if (!fs.existsSync(src)) return { installed, dir };
@@ -348,9 +560,82 @@ export function installClaudeDesktop(appRoot: string): { ok: boolean; desktopCon
   return { ok: errors.length === 0 && written.length > 0, desktopConfig: primary, written, errors, backup, claudeCode, skills: skills.installed, message, claudeRunning: running };
 }
 
+export interface UnregisterResult {
+  desktop: { path: string; removed: boolean; reason?: string }[];
+  claudeCode: string;
+  skills: string[];
+}
+
+/**
+ * Undo «Connect to Claude» for THIS installation (the uninstaller runs `Gargona.exe --unregister-claude`):
+ * remove `gargona` from every Claude Desktop config and from Claude Code when it starts this copy's
+ * bridge, and remove Gargona's skills when no other copy of Gargona stays registered.
+ */
+export function unregisterClaude(appRoot: string): UnregisterResult {
+  const desktop = claudeDesktopConfigLocations().map((l) => {
+    try {
+      const r = removeOwnEntry(l.path, appRoot);
+      return { path: l.path, removed: r.removed, ...(r.reason ? { reason: r.reason } : {}) };
+    } catch (e: any) {
+      return { path: l.path, removed: false, reason: String(e?.message || e) };
+    }
+  });
+  let claudeCode: string;
+  try {
+    claudeCode = unregisterClaudeCode(appRoot);
+  } catch (e: any) {
+    claudeCode = `Claude Code: ${e?.message || e}`;
+  }
+  clearWanted(appRoot);
+  // Skills are shared by every copy: keep them while Claude still has another Gargona registered.
+  const stillRegistered = claudeDesktopConfigLocations().some((l) => !!readJsonConfig(l.path).mcpServers?.gargona) || !!claudeCodeEntry();
+  const skills: string[] = [];
+  if (!stillRegistered) {
+    for (const name of shippedSkills(appRoot)) {
+      const to = path.join(claudeSkillsDir(), name);
+      if (!fs.existsSync(path.join(to, "SKILL.md"))) continue;
+      try {
+        fs.rmSync(to, { recursive: true, force: true });
+        skills.push(name);
+      } catch {
+        /* in use: leave it */
+      }
+    }
+  }
+  return { desktop, claudeCode, skills };
+}
+
+/**
+ * After the install folder changed (a reinstall elsewhere), point Claude at this copy again, but only
+ * when the user had connected a packaged Gargona before. A developer checkout's registration is
+ * never taken over. Returns what was done, or null when nothing was needed.
+ */
+export function reregisterIfMoved(appRoot: string): { desktop: string[]; claudeCode: string; from: string } | null {
+  const w = readWanted();
+  if (!w.wanted || !w.appRoot || samePath(w.appRoot, appRoot) || !isPackagedRoot(w.appRoot) || !isPackagedRoot(appRoot)) return null;
+  const entry = serverEntry(appRoot, "Claude Desktop");
+  const desktop: string[] = [];
+  for (const l of claudeDesktopConfigLocations()) {
+    if (!l.exists) continue;
+    const cur = readJsonConfig(l.path).mcpServers?.gargona;
+    // Only move entries that still point at the old copy (the user may have changed them by hand).
+    if (cur && !entryBelongsTo(cur, w.appRoot)) continue;
+    try {
+      if (writeEntry(l.path, entry).ok) desktop.push(l.path);
+    } catch {
+      /* mid-write: the keeper retries */
+    }
+  }
+  let claudeCode = "Claude Code: unchanged";
+  const cc = claudeCodeEntry();
+  if (cc && entryBelongsTo(cc, w.appRoot)) claudeCode = registerClaudeCode(appRoot);
+  setWanted(appRoot);
+  return { desktop, claudeCode, from: w.appRoot };
+}
+
 export function isClaudeDesktopRunning(): boolean {
   if (process.platform !== "win32") return false;
-  const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq Claude.exe", "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true });
+  const r = spawnSync(sysExe("tasklist"), ["/FI", "IMAGENAME eq Claude.exe", "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true });
   return /"Claude\.exe"/i.test(r.stdout || "");
 }
 
@@ -361,9 +646,12 @@ export function isClaudeDesktopRunning(): boolean {
  */
 export function restartClaudeDesktop(appRoot: string): { ok: boolean; message: string } {
   if (process.platform !== "win32") return { ok: false, message: "Restart Claude Desktop manually on this platform." };
-  const script = path.join(appRoot, "scripts", "restart-claude-desktop.ps1");
+  // PowerShell reads real files only: a packaged build ships the script in app.asar.unpacked.
+  const script = unpackedPath(path.join(appRoot, "scripts", "restart-claude-desktop.ps1"));
   if (!fs.existsSync(script)) return { ok: false, message: `Missing ${script}` };
-  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script, "-AppRoot", appRoot], { detached: true, stdio: "ignore", windowsHide: true });
+  // An installed Gargona has no Node.js: the script re-registers with `Gargona.exe --register-claude`.
+  const exe = isPackagedRoot(appRoot) ? ["-Exe", process.execPath] : [];
+  const child = spawn(sysExe("powershell"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script, "-AppRoot", unpackedPath(appRoot), ...exe], { detached: true, stdio: "ignore", windowsHide: true });
   child.on("error", () => {});
   child.unref();
   return { ok: true, message: "Restarting Claude Desktop… it will reconnect to Gargona in a few seconds." };

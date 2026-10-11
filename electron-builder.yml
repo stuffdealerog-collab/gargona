@@ -1,0 +1,135 @@
+# Gargona-Core-<version>.exe: the per-user NSIS installer that Gargona-Setup (installer/) runs silently,
+# and the payload of auto-updates (latest.yml + .blockmap point to it). Build it with
+#   npm run dist      (stable)        npm run dist:qa   (QA flavour: «Gargona QA», own app id, no desktop shortcut)
+# scripts/release.mjs writes build/product.json, builds the app, runs electron-builder with this file
+# (plus the QA overrides) and then builds the Setup. See docs/RELEASE.md.
+appId: com.neyrozumer.gargona
+productName: Gargona
+executableName: Gargona
+copyright: "Copyright (c) 2026 Neyrozumer"
+
+directories:
+  output: release
+  buildResources: build
+
+# The Electron that `npm install` put into node_modules (no second download); no native modules.
+electronDist: node_modules/electron/dist
+npmRebuild: false
+# Drops Electron's default_app.asar from the copied dist.
+afterPack: ./build/after-pack.cjs
+# Keeps three/examples/jsm (three/addons), which electron-builder's default rules would drop.
+onNodeModuleFile: ./build/node-module-file.cjs
+
+# The install folder is %LOCALAPPDATA%\Programs\<name> for a per-user one-click installer.
+extraMetadata:
+  name: Gargona
+
+# app.asar holds the code and libraries. Files other programs read stay real files in
+# app.asar.unpacked: Python runs tools/stt/transcribe.py, PowerShell runs tools/gaze/winocr.ps1 and
+# scripts/restart-claude-desktop.ps1; skills and assets are copied out or handed to tools as-is.
+# The MCP bridge runs from inside app.asar (Gargona.exe with ELECTRON_RUN_AS_NODE=1 reads asar).
+asar: true
+asarUnpack:
+  - tools/**
+  - scripts/**
+  - assets/**
+  - skills/**
+
+files:
+  - package.json
+  - dist/main/**/*
+  - "!dist/main/**/*.map"
+  - dist/renderer/**/*
+  - assets/**/*
+  - skills/**/*
+  - tools/stt/*.py
+  - tools/stt/*.lock.txt
+  - tools/gaze/winocr.ps1
+  - scripts/restart-claude-desktop.ps1
+  - from: build
+    to: .
+    filter:
+      - product.json
+  # Renderer-only packages: Vite bundles them into dist/renderer.
+  - "!node_modules/{react,react-dom,scheduler,marked,dompurify}/**"
+  # Motion head libraries: only what gargona://lib serves (src/main/motion-host.ts).
+  - "!node_modules/lottie-web/{test,docs,tasks,player}/**"
+  - "!node_modules/lottie-web/build/old_parser/**"
+  - "!node_modules/lottie-web/build/player/{cjs,esm}/**"
+  - "!node_modules/lottie-web/build/player/!(lottie.min.js)"
+  - "!node_modules/three/src/**"
+  - "!node_modules/three/build/{three.cjs,three.tsl.js,three.webgpu.js,three.webgpu.nodes.js}"
+  - "!node_modules/gsap/{src,types,utils}/**"
+  - "!node_modules/gsap/*.js"
+  - "!node_modules/gsap/dist/!(*.min.js)"
+  - "!node_modules/animejs/dist/modules/**"
+  - "!node_modules/animejs/dist/bundles/{anime.esm.js,anime.umd.js}"
+  # Fonts: the variable woff2 files the CSS uses (no woff fallbacks, no opsz/standard axes, no scss).
+  - "!node_modules/@fontsource*/*/files/*.woff"
+  - "!node_modules/@fontsource-variable/*/files/*-{opsz,standard}-*.woff2"
+  - "!node_modules/@fontsource*/*/scss/**"
+  # Docs, sources maps and type declarations of every package.
+  - "!**/node_modules/**/*.{md,markdown,map,d.ts,d.mts,d.cts}"
+  - "!**/node_modules/**/{CHANGELOG,History,HISTORY,README,readme}*"
+  - "!**/node_modules/**/{test,tests,__tests__}/**"
+
+# Electron fuses (flipped in the exe before signing): Gargona.exe is not a general-purpose Node host.
+#  runAsNode stays ON: Claude's MCP bridge runs `Gargona.exe …\app.asar\dist\main\mcp\server.js` with
+#    ELECTRON_RUN_AS_NODE=1 (and yt-dlp may use it as its JavaScript runtime);
+#  NODE_OPTIONS / --inspect are ignored (no code injection through the environment or a debug port);
+#  app.asar is the only app it loads, and its integrity is checked against the hash built into the exe;
+#  cookies are encrypted with the OS key. grantFileProtocolExtraPrivileges stays ON: the UI is loaded with
+#  loadFile() from inside app.asar, which a «browser-like» file:// cannot read (ERR_FILE_NOT_FOUND).
+#  Turning it off needs the UI served from a custom protocol first.
+electronFuses:
+  runAsNode: true
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: true
+
+# Chromium UI strings: Russian and English (Gargona's own UI carries ru/uz/en itself).
+electronLanguages:
+  - en-US
+  - ru
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  requestedExecutionLevel: asInvoker
+  # Code signing: set CSC_LINK (path or base64 of the .pfx) and CSC_KEY_PASSWORD; without them the
+  # build is unsigned (SmartScreen warns on first runs). See docs/RELEASE.md.
+  signAndEditExecutable: true
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  # Runs the app after a manual (non-silent) install only; the Setup installs silently (/S) and
+  # launches Gargona itself with --from-installer, updates pass --force-run.
+  runAfterFinish: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Gargona
+  uninstallDisplayName: Gargona
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  artifactName: Gargona-Core-${version}.${ext}
+  # Projects live in Documents\Gargona and settings in ~/.gargona: both stay on uninstall.
+  deleteAppDataOnUninstall: false
+  differentialPackage: true
+  unicode: true
+  include: build/installer.nsh
+
+# Update feed: latest.yml (qa.yml for QA) + Gargona-Core-<v>.exe + .blockmap in the site's
+# downloads folder. The URL here is a placeholder: scripts/release.mjs sets the real one
+# (--update-url) and the app reads it from product.json.
+publish:
+  - provider: generic
+    url: https://example.invalid/downloads/
+    channel: latest

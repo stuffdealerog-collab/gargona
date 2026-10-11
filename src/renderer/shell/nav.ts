@@ -1,12 +1,14 @@
 // Which top-level screen the window shows (DESIGN §5): the boot intro sits over all of them.
+//   setup      — «Подготовка студии»: first run of a packaged app while FFmpeg is missing
 //   activation — no valid licence while one is required (§5.13)
 //   onboarding — first run (§5.2)
 //   home       — dashboard with projects (§5.3)
 //   workspace  — the open project (§5.5)
 import { useSyncExternalStore } from "react";
 import { openCoachTour } from "../../renderer-next/coach";
+import type { ComponentId } from "../../renderer-next/setup";
 
-export type Screen = "boot" | "activation" | "onboarding" | "home" | "workspace";
+export type Screen = "boot" | "setup" | "activation" | "onboarding" | "home" | "workspace";
 
 let screen: Screen = "boot";
 const listeners = new Set<() => void>();
@@ -44,7 +46,43 @@ export const FLAGS = {
   channel: "gargona.channel",
   /** Settings › Общие › «При запуске»: "home" (default) | "last" (written by ws/settings-sections) */
   startScreen: "gargona.startScreen",
+  /** «Подготовка студии» was shown at boot once (later: the Home notice and Settings › Компоненты) */
+  setupSeen: "gargona.setupSeen",
 } as const;
+
+// «Подготовка студии» over Home or the workspace (Settings › Компоненты, the Home notice, «Нужен FFmpeg»):
+// an overlay, so the open project is not unmounted.
+export interface SetupOverlay {
+  /** start these installs at once */
+  autoInstall?: ComponentId[];
+  /** bumps on every open, so a second open restarts the screen */
+  seq: number;
+}
+let overlay: SetupOverlay | null = null;
+let overlaySeq = 0;
+const overlayListeners = new Set<() => void>();
+
+export function openSetup(opts: { autoInstall?: ComponentId[] } = {}): void {
+  overlay = { autoInstall: opts.autoInstall, seq: ++overlaySeq };
+  overlayListeners.forEach((l) => l());
+}
+
+export function closeSetup(): void {
+  if (!overlay) return;
+  overlay = null;
+  overlayListeners.forEach((l) => l());
+}
+
+export function useSetupOverlay(): SetupOverlay | null {
+  return useSyncExternalStore(
+    (cb) => {
+      overlayListeners.add(cb);
+      return () => overlayListeners.delete(cb);
+    },
+    () => overlay,
+    () => overlay,
+  );
+}
 
 export function flag(key: string): string | null {
   try {

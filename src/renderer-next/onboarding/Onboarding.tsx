@@ -13,6 +13,7 @@ import { fmt, LANG_LABEL, LANGS, setLang, useLang, useT, type Lang } from "../i1
 import { setUiPrefs, useUiPrefs, type ThemePref } from "../prefs";
 import { isReducedMotion, withThemeReveal } from "../theme";
 import { Button, Pill, Segmented, Shortcut, TextField } from "../ui";
+import { Comet, errorText as setupErrorText, progressOf, setupMessages, sizeText, stageText } from "../setup";
 import { parseChannel } from "./channel";
 import { onbMessages } from "./messages";
 import { SampleStudio, type SamplePhase, type SampleStudioHandle } from "./SampleStudio";
@@ -22,6 +23,7 @@ import {
   INTERESTS,
   STEPS,
   type ChannelRef,
+  type ClaudeInstall,
   type ClaudeStatus,
   type Interest,
   type OnboardingHead,
@@ -305,6 +307,93 @@ function CopyRow({ text, copy }: { text: string; copy: (s: string) => void | Pro
   );
 }
 
+/** The manual route: Anthropic's native one-liner, sign in, check again. */
+function ClaudeGuide({ tm, commands, copy, title }: { tm: Tm; commands: { install: string; login: string }; copy: (s: string) => void | Promise<unknown>; title?: boolean }) {
+  return (
+    <>
+      {title && <p className="ob-guide-title">{tm("claude.guide.title")}</p>}
+      <ol>
+        <li>
+          <span>{tm("claude.guide.1")}</span>
+          <CopyRow text={commands.install} copy={copy} />
+        </li>
+        <li>
+          <span>{tm("claude.guide.2")}</span>
+          <CopyRow text={commands.login} copy={copy} />
+        </li>
+        <li>
+          <span>{tm("claude.guide.3")}</span>
+        </li>
+      </ol>
+    </>
+  );
+}
+
+/** One-click Claude Code: its stage and strand while it installs, the reason when it failed, the manual fallback. */
+function ClaudeInstallBlock({ tm, install, commands, copy, onRecheck }: { tm: Tm; install: ClaudeInstall; commands: { install: string; login: string }; copy: (s: string) => void | Promise<unknown>; onRecheck?: () => void }) {
+  const t = useT();
+  const ts = setupMessages.useT();
+  const lang = useLang();
+  const c = install.info;
+  const installing = c?.state === "installing";
+  const failed = c?.state === "error" && c.errorCode !== "cancelled";
+  const p = c && installing ? progressOf(c) : undefined;
+  const stage = c && installing ? stageText(ts, lang, c) : "";
+  return (
+    <div className="ob-install" data-state={c?.state ?? "missing"}>
+      {installing ? (
+        <div className="ob-install-run">
+          <div className="ob-install-line">
+            <span className="ob-install-stage" aria-hidden="true">
+              <span key={c?.stage ?? "start"}>{stage}</span>
+            </span>
+            {p !== undefined && <span className="ob-install-pct">{fmt.formatPercent(lang, Math.floor(p * 100))}</span>}
+            <Button size="s" variant="ghost" onClick={install.cancel}>
+              {ts("cancel")}
+            </Button>
+          </div>
+          <div
+            className="gs-track"
+            role="progressbar"
+            aria-label={tm("claude.installing")}
+            aria-valuemin={p === undefined ? undefined : 0}
+            aria-valuemax={p === undefined ? undefined : 100}
+            aria-valuenow={p === undefined ? undefined : Math.round(p * 100)}
+            aria-valuetext={stage}
+            data-indeterminate={p === undefined ? "" : undefined}
+          >
+            <i style={{ transform: `scaleX(${p ?? 0})` }} />
+          </div>
+        </div>
+      ) : failed && c ? (
+        <p className="ob-install-err" role="alert">
+          <Icon name="error" size={14} />
+          <span>{setupErrorText(ts, lang, c)}</span>
+        </p>
+      ) : (
+        <p className="ob-install-note">
+          <Icon name="lock" size={14} />
+          <span>{tm("claude.install.note", { size: sizeText(lang, c?.sizeHint || 72 * 1024 * 1024) })}</span>
+        </p>
+      )}
+      <details className="ob-manual">
+        <summary>
+          <Icon name="chevronRight" size={14} />
+          {tm("claude.manual")}
+        </summary>
+        <div className="ob-guide">
+          <ClaudeGuide tm={tm} commands={commands} copy={copy} />
+          {onRecheck && (
+            <Button size="s" variant="secondary" icon="refresh" onClick={onRecheck} className="ob-recheck">
+              {t("onb.recheck")}
+            </Button>
+          )}
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function ClaudeBody({
   tm,
   status,
@@ -318,8 +407,12 @@ function ClaudeBody({
   onLogin,
   copy,
   strip,
+  install,
+  onRecheck,
 }: {
   strip?: ReactNode;
+  install?: ClaudeInstall;
+  onRecheck?: () => void;
   tm: Tm;
   status: ClaudeStatus | null;
   checking: boolean;
@@ -336,10 +429,12 @@ function ClaudeBody({
   const code = status?.code;
   const desk = status?.desktop;
   const codeState = checking ? "checking" : code?.state ?? "checking";
+  const installing = codeState === "missing" && install?.info?.state === "installing";
   return (
     <div className="ob-stack">
-      <div className="ob-conn">
-        <div className="ob-conn-row" data-state={codeState}>
+      <div className="ob-conn" data-installing={installing || undefined}>
+        {installing && <Comet />}
+        <div className="ob-conn-row" data-state={installing ? "installing" : codeState}>
           <span className="ob-conn-ico" data-tone="agent">
             <Icon name="coil" size={18} />
           </span>
@@ -348,7 +443,9 @@ function ClaudeBody({
             <span className="ob-conn-d">
               {codeState === "checking"
                 ? tm("claude.checking")
-                : codeState === "found"
+                : installing && install?.info
+                  ? tm("claude.installing")
+                  : codeState === "found"
                   ? code?.version
                     ? tm("claude.found", { version: `v${code.version}` })
                     : tm("claude.ready")
@@ -362,31 +459,16 @@ function ClaudeBody({
               {tm("claude.ready")}
             </Pill>
           )}
-          {codeState === "signin" && onLogin && (
-            <Button size="s" variant="secondary" onClick={onLogin}>
-              {tm("claude.login")}
-            </Button>
-          )}
           {codeState === "checking" && <span className="ob-conn-slit" aria-hidden="true" />}
         </div>
-        {codeState === "missing" && (
-          <div className="ob-guide">
-            <p className="ob-guide-title">{tm("claude.guide.title")}</p>
-            <ol>
-              <li>
-                <span>{tm("claude.guide.1")}</span>
-                <CopyRow text={commands.install} copy={copy} />
-              </li>
-              <li>
-                <span>{tm("claude.guide.2")}</span>
-                <CopyRow text={commands.login} copy={copy} />
-              </li>
-              <li>
-                <span>{tm("claude.guide.3")}</span>
-              </li>
-            </ol>
-          </div>
-        )}
+        {codeState === "missing" &&
+          (install ? (
+            <ClaudeInstallBlock tm={tm} install={install} commands={commands} copy={copy} onRecheck={onRecheck} />
+          ) : (
+            <div className="ob-guide">
+              <ClaudeGuide tm={tm} commands={commands} copy={copy} title />
+            </div>
+          ))}
         <div className="ob-conn-sep" />
         <div className="ob-conn-row" data-state={desk?.state ?? "checking"}>
           <span className="ob-conn-ico">
@@ -669,6 +751,33 @@ export function Onboarding(props: OnboardingProps) {
     if (step !== "ask") setSample("idle");
   }, [step]);
 
+  // back from the terminal or the browser where Claude was installed or signed in: look again (≤ 1 per 3 s)
+  const needsClaude = step === "claude" && !!claude && claude.code.state !== "found";
+  useEffect(() => {
+    if (!needsClaude) return;
+    let last = 0;
+    const again = () => {
+      if (document.visibilityState === "hidden" || Date.now() - last < 3000) return;
+      last = Date.now();
+      void runCheck();
+    };
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", again);
+    };
+  }, [needsClaude, runCheck]);
+
+  // the one-click Claude Code install finished: look again (it is usually «войдите» next)
+  const installState = props.claudeInstall?.info?.state;
+  const prevInstall = useRef(installState);
+  useEffect(() => {
+    const was = prevInstall.current;
+    prevInstall.current = installState;
+    if (was === "installing" && installState !== "installing") void runCheck();
+  }, [installState, runCheck]);
+
   // enter animation of the step content
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -744,11 +853,20 @@ export function Onboarding(props: OnboardingProps) {
         if (parsed && (!studying || studying.url !== parsed.url)) startStudy();
         void go(index + 1);
         return;
-      case "claude":
+      case "claude": {
         if (checking) return;
+        const inst = latest.current.claudeInstall;
         if (claude?.code.state === "found") void go(index + 1);
-        else void runCheck();
+        else if (claude?.code.state === "signin" && latest.current.loginClaude) {
+          void (async () => {
+            await latest.current.loginClaude?.();
+            void runCheck();
+          })();
+        } else if (claude?.code.state === "missing" && inst) {
+          if (inst.info?.state !== "installing") inst.start();
+        } else void runCheck();
         return;
+      }
       case "ask":
         if (sample === "done") void go(index + 1);
         else if (sample !== "running") studio.current?.ask();
@@ -883,6 +1001,8 @@ export function Onboarding(props: OnboardingProps) {
             : undefined
         }
         copy={copy}
+        install={props.claudeInstall}
+        onRecheck={() => void runCheck()}
         strip={<HeadsStrip tm={tm} views={headViews} onHow={props.onHowToConnect} />}
       />
     );
@@ -947,6 +1067,13 @@ export function Onboarding(props: OnboardingProps) {
     );
   } else if (step === "claude") {
     const found = claude?.code.state === "found";
+    const inst = props.claudeInstall;
+    // Claude Code is missing and the app can install it: one click instead of a terminal
+    const canInstall = !checking && claude?.code.state === "missing" && !!inst;
+    const installing = canInstall && inst?.info?.state === "installing";
+    const instP = installing && inst?.info ? progressOf(inst.info) : undefined;
+    // installed but signed out: «Войти в Claude» is the step's main action, «Проверить снова» the quiet one
+    const signin = !checking && claude?.code.state === "signin" && !!props.loginClaude;
     actions = (
       <>
         {back}
@@ -955,9 +1082,29 @@ export function Onboarding(props: OnboardingProps) {
             {t("onb.later")}
           </Button>
         )}
-        <Button variant="primary" size="xl" kbd="Enter" onClick={primary} loading={checking} disabled={checking}>
-          {found ? t("nav.next") : t("onb.recheck")}
-        </Button>
+        {signin ? (
+          <>
+            <Button variant="secondary" size="xl" icon="refresh" onClick={() => void runCheck()}>
+              {t("onb.recheck")}
+            </Button>
+            <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+              {tm("claude.loginPrimary")}
+            </Button>
+          </>
+        ) : canInstall && installing ? (
+          // the button fills up while Claude Code installs («Устанавливаю · 42 %»)
+          <Button size="xl" className="gs-primary" data-progress="" aria-disabled aria-busy style={{ "--gs-p": instP ?? 0 } as CSSProperties}>
+            {instP === undefined ? setupMessages.t("installing") : setupMessages.t("installingP", { p: fmt.formatPercent(lang, Math.floor(instP * 100)) })}
+          </Button>
+        ) : canInstall ? (
+          <Button variant="primary" size="xl" kbd="Enter" icon="download" onClick={primary}>
+            {tm("claude.install")}
+          </Button>
+        ) : (
+          <Button variant="primary" size="xl" kbd="Enter" onClick={primary} loading={checking} disabled={checking}>
+            {found ? t("nav.next") : t("onb.recheck")}
+          </Button>
+        )}
       </>
     );
   } else if (step === "ask") {

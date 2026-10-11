@@ -2,6 +2,9 @@
   "name": "gargona",
   "version": "0.2.0",
   "description": "Gargona — AI creative studio: video editing, motion design and generation heads, with Claude as its brain (MCP).",
+  "author": {
+    "name": "Neyrozumer"
+  },
   "main": "dist/main/main/index.js",
   "private": true,
   "scripts": {
@@ -13,7 +16,7 @@
     "mcp": "node dist/main/mcp/server.js",
     "install-claude-desktop": "node scripts/install-claude-desktop.mjs",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/studio.mjs && node test/projects.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/license-site.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs",
+    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/studio.mjs && node test/projects.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/license-site.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs && node test/packaging.mjs",
     "test:ui": "node test/ui-drive.mjs",
     "test:app": "node test/backend-app.mjs",
     "connect": "node scripts/install-claude-desktop.mjs",
@@ -24,7 +27,13 @@
     "test:motion-robust": "node test/motion-robust.mjs && node test/motion-sandbox.mjs",
     "test:chat": "node test/chat-ui.mjs",
     "test:panels": "node test/panels-format.mjs && node test/panels-ui.mjs",
-    "test:site": "cd site && npm test"
+    "test:site": "cd site && npm test",
+    "dist": "node scripts/release.mjs",
+    "dist:qa": "node scripts/release.mjs --qa",
+    "dist:dir": "node scripts/release.mjs --dir",
+    "icons": "node build/icons/make-icons.mjs",
+    "test:packaging": "node test/packaging.mjs",
+    "test:packaging:built": "node test/packaging.mjs --built"
   },
   "license": "MIT",
   "devDependencies": {
@@ -33,6 +42,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "electron": "^44.7.0",
+    "electron-builder": "26.15.3",
     "typescript": "^7.0.2",
     "vite": "^8.3.4"
   },
@@ -50,6 +60,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "animejs": "^4.5.0",
     "dompurify": "^3.4.16",
+    "electron-updater": "6.8.9",
     "gsap": "^3.15.0",
     "lottie-web": "^5.13.0",
     "marked": "^18.1.0",

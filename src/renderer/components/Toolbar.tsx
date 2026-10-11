@@ -1,9 +1,12 @@
 // The workspace toolbar (DESIGN §5.5): 44 px, the window's drag region (native controls sit over the
 // right 146 px). Left: the nest mark with its crown (Home), the project ▾ menu and the save state, undo,
-// redo, Create. Centre: the layout switcher (Ctrl+1…4). Right: the Claude status pill (only while
-// Claude is active), Экспорт, ⋯ (view, settings, shortcuts, help, account).
+// redo, Create. Centre: the layout switcher (Ctrl+1…4). Right: the update pill («Обновление 1.2.0
+// готово · Перезапустить», or a quiet download / component progress), the Claude status pill (only
+// while Claude is active), Экспорт, ⋯ (view, settings, shortcuts, help, account).
 import { useRef, useState } from "react";
 import { Button, Icon, IconButton, Mark, Menu, Segmented, Shortcut, Tooltip, useT, type MenuEntry } from "../../renderer-next";
+import { SetupStatus } from "../../renderer-next/setup";
+import "../ws/setup.css";
 import { useBrain } from "../brain";
 import { goHome, setFlag, setScreen, startWorkspaceTour, FLAGS } from "../shell/nav";
 import { openClaudeTab, rpc, setLightsDown, setState, useStore, type Layout } from "../store";
@@ -156,6 +159,7 @@ export default function Toolbar({ compact }: { compact?: boolean }) {
         />
       </div>
       <div className="ws-bar-right">
+        <SetupStatus compact={compact} onOpenComponents={() => openSettings("components")} onOpenAbout={() => openSettings("about")} />
         <StatusPill st={status} />
         <Tooltip label={exporting ? tm("exportOpen") : tm("exportTip")} kbd="Ctrl+E">
           <Button variant="primary" size="l" icon="export" className="ws-export" data-region="export" data-exporting={exporting ? "" : undefined} onClick={() => setState({ showExport: true })}>

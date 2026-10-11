@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { gargonaHome } from "../shared/paths";
+import { product } from "./product";
 
 export type LicenseKind = "none" | "trial" | "active" | "expired" | "device_limit";
 export type LicenseFeature = "edit" | "claude" | "generate" | "export";
@@ -97,7 +98,7 @@ interface Claims {
 }
 
 export interface LicenseOptions {
-  /** Site origin; defaults to GARGONA_LICENSE_URL, the saved server, then http://localhost:8787. */
+  /** Site origin; defaults to product().licenseUrl (build/product.json, GARGONA_LICENSE_URL), the saved server, then http://localhost:8787. */
   server?: string;
   appVersion: string;
   /** safeStorage in the app; identity in tests. */
@@ -119,9 +120,9 @@ const AUDIENCE = "gargona-desktop";
 const sha256Hex = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 const iso = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString() : null);
 
-/** Is a licence required to edit? Off until the owner deploys the site (GARGONA_LICENSE_REQUIRED=1). */
+/** Is a licence required to edit? Off until the owner deploys the site: product.json `licenseRequired`, GARGONA_LICENSE_REQUIRED=1|0 overrides. */
 export function licenseRequired(): boolean {
-  return process.env.GARGONA_LICENSE_REQUIRED === "1";
+  return product().licenseRequired;
 }
 
 /** Windows MachineGuid (stable per OS install); elsewhere /etc/machine-id; last resort host + user. */
@@ -185,7 +186,7 @@ export class License {
     try {
       s = JSON.parse(fs.readFileSync(this.file, "utf8"));
     } catch {}
-    const server = (o.server || process.env.GARGONA_LICENSE_URL || s?.server || "http://localhost:8787").replace(/\/+$/, "");
+    const server = (o.server || product().licenseUrl || s?.server || "http://localhost:8787").replace(/\/+$/, "");
     // A different site means a different account system: start clean.
     this.saved = s && s.server === server ? s : { server };
     if (o.fingerprint) this.fp = o.fingerprint;

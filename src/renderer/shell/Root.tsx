@@ -1,21 +1,41 @@
-// The window's root (DESIGN §5): boot intro → activation (when a licence is required) → onboarding
-// (first run) → Home ⇄ the project workspace. The workspace is the editor (App.tsx); Home, onboarding,
-// activation and the intro come from the «Взгляд» shell in src/renderer-next.
+// The window's root (DESIGN §5): boot intro → «Подготовка студии» (first run of a packaged app while
+// FFmpeg is missing) → activation (when a licence is required) → onboarding (first run) → Home ⇄ the
+// project workspace. The workspace is the editor (App.tsx); Home, setup, onboarding, activation and
+// the intro come from the «Взгляд» shell in src/renderer-next. Opened by Gargona-Setup
+// (--from-installer), the full intro plays even on a later launch: the installer's last frame flows in.
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import App, { requestPalette } from "../App";
 import Heads from "../components/Heads";
 import SettingsDialog, { openSettings } from "../components/SettingsDialog";
 import { ToastBridge } from "../ws/viewer-toasts";
 import { brainSend } from "../brain";
-import { getState, setPrefs, setState, toast as oldToast, useStore, type HeadInfo } from "../store";
+import { getState, setPrefs, setState, subscribeStore, toast as oldToast, useStore, type HeadInfo } from "../store";
 import { showClaudeTab } from "../ws/side-state";
 import { UiRoot, getResolvedTheme, setUiPrefs, startThemeSync, useResolvedTheme } from "../../renderer-next";
-import { Intro, dismissBootIntro } from "../../renderer-next/intro";
+import { Intro, dismissBootIntro, introFromInstaller } from "../../renderer-next/intro";
+import {
+  FfmpegNeeded,
+  FfmpegNotice,
+  RECOMMENDED,
+  Setup,
+  SetupStatus,
+  appInfo,
+  cancelComponent,
+  getComponents,
+  installComponent,
+  isFfmpegMissingError,
+  isUsable,
+  loadComponents,
+  requestFfmpeg,
+  setSetupBridge,
+  startSetup,
+  useComponents,
+} from "../../renderer-next/setup";
 import { CoachTourHost, workspaceTour, type CoachStep } from "../../renderer-next/coach";
 import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProject } from "../../renderer-next/home";
 import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, type OnboardingHead, type OnboardingResult } from "../../renderer-next/onboarding";
 import { Activation, createRpcLicenseClient, deriveLicenseView, isLicensed, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
-import { FLAGS, flag, setFlag, setScreen, startWorkspaceTour, useScreen, type Screen } from "./nav";
+import { FLAGS, closeSetup, flag, openSetup, setFlag, setScreen, startWorkspaceTour, useScreen, useSetupOverlay, type Screen } from "./nav";
 import "./shell.css";
 
 const licenseClient = createRpcLicenseClient();
@@ -51,7 +71,17 @@ async function loadHeads(): Promise<OnboardingHead[]> {
 
 async function checkClaude(): Promise<ClaudeStatus> {
   const [st, inst] = await Promise.all([window.gargona.brain.status().catch(() => null), window.gargona.installStatus().catch(() => null)]);
-  const code: ClaudeStatus["code"] = !st?.cliPath ? { state: "missing" } : st.authError ? { state: "signin", version: st.cliVersion, path: st.cliPath } : { state: "found", version: st.cliVersion, path: st.cliPath };
+  // Just installed with one click (components): the Brain finds the CLI on its next sign-in, so the
+  // step asks to sign in («Войти» → brain.login) instead of saying it is missing.
+  const comp = getComponents().byId.claude;
+  const justInstalled = !st?.cliPath && isUsable(comp) && !!comp.path;
+  const code: ClaudeStatus["code"] = justInstalled
+    ? { state: "signin", version: comp.version ?? null, path: comp.path ?? null }
+    : !st?.cliPath
+      ? { state: "missing" }
+      : st.authError
+        ? { state: "signin", version: st.cliVersion, path: st.cliPath }
+        : { state: "found", version: st.cliVersion, path: st.cliPath };
   const registered = !!inst?.locations?.some((l) => l.kind !== "claude-code" && l.registered);
   const desktop: ClaudeStatus["desktop"] = { state: inst?.desktopInstalled ? (registered ? "connected" : "available") : "missing" };
   return { code, desktop };
@@ -142,8 +172,49 @@ function useThemeBridge() {
 
 function startScreen(): Screen | null {
   const q = new URLSearchParams(location.search).get("start");
-  return q === "workspace" || q === "home" || q === "onboarding" || q === "activation" ? q : null;
+  return q === "workspace" || q === "home" || q === "onboarding" || q === "activation" || q === "setup" ? q : null;
 }
+
+// ── FFmpeg missing in the workspace (dev, or the setup was skipped) ──
+// An import that failed on a missing FFmpeg raises «Нужен FFmpeg — Установить» instead of the raw engine
+// error, and Export asks for FFmpeg before opening when the components list already knows it is missing.
+// Store listeners run synchronously inside setState, so the raw toast is gone before React renders it.
+let ffmpegGuard = false;
+function installFfmpegGuard(): void {
+  if (ffmpegGuard) return;
+  ffmpegGuard = true;
+  startSetup();
+  let lastExport = getState().showExport;
+  subscribeStore(() => {
+    const s = getState();
+    const raw = s.toasts.find((t) => t.kind === "error" && isFfmpegMissingError(t.text));
+    if (raw) {
+      setState((st) => ({ toasts: st.toasts.filter((t) => t.id !== raw.id) }));
+      requestFfmpeg("import");
+    }
+    const ex = getState().showExport;
+    if (ex && !lastExport) {
+      const c = getComponents();
+      if (c.loaded && c.available && !isUsable(c.byId.ffmpeg)) {
+        lastExport = false;
+        setState({ showExport: false });
+        requestFfmpeg("export");
+        return;
+      }
+    }
+    lastExport = ex;
+  });
+}
+
+// Test harness hook (test/lib/drive.mjs): drive the setup UI with a mock components / updates bridge.
+(window as unknown as { __gargonaSetup: unknown }).__gargonaSetup = {
+  setBridge: setSetupBridge,
+  openSetup,
+  openSettings,
+  requestFfmpeg,
+  /** raise an editor error toast, as a failed UI import would (checks the «Нужен FFmpeg» mapping) */
+  engineError: (text: string) => oldToast(text, "error"),
+};
 
 export default function Root() {
   useThemeBridge();
@@ -157,7 +228,17 @@ export default function Root() {
   const [readOnly, setReadOnly] = useState(false);
   const showSettings = useStore((s) => s.showSettings);
   const welcomed = flag(FLAGS.welcomed) === "1";
-  const full = useRef(!welcomed).current;
+  // first run, or the window Gargona-Setup opened: the full 2.6 s intro (the installer's last frame flows in)
+  const full = useRef(!welcomed || introFromInstaller() || new URLSearchParams(location.search).get("intro") === "full").current;
+  const afterSetup = useRef<Screen>("home");
+  const overlay = useSetupOverlay();
+  const comps = useComponents();
+  useEffect(installFfmpegGuard, []);
+  // Claude Code arrived (one-click install): Home stops saying «Claude Code не найден»
+  const claudeUsable = isUsable(comps.byId.claude);
+  useEffect(() => {
+    if (claudeUsable) setClaudeReady(true);
+  }, [claudeUsable]);
 
   // Boot: decide the first screen from the cached licence (no network) and the first-run flag.
   useEffect(() => {
@@ -169,7 +250,15 @@ export default function Root() {
       setUser(u ? { name: u.name } : null);
       setClaudeReady(!!st?.cliPath);
       const forced = startScreen();
-      let next: Screen = forced ?? (lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home");
+      const after: Screen = lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home";
+      afterSetup.current = after;
+      let next: Screen = forced ?? after;
+      // «Подготовка студии» first (it continues the installer): a packaged app without FFmpeg, once
+      if (!forced && appInfo()?.packaged && flag(FLAGS.setupSeen) !== "1") {
+        // decide only on the main process's answer: a slow first scan never shows the screen by mistake
+        const c = await loadComponents(4000);
+        if (c.loaded && c.available && !isUsable(c.byId.ffmpeg)) next = "setup";
+      }
       // Settings › Общие › «При запуске»: «Последний проект» reopens it instead of Home (§5).
       if (!forced && next === "home" && flag(FLAGS.startScreen) === "last" && (await reopenLast())) next = "workspace";
       if (!live) return;
@@ -320,6 +409,19 @@ export default function Root() {
             <App />
           </div>
         )}
+        {screen === "setup" && (
+          <Setup
+            mode="boot"
+            holdEntrance={held}
+            // Gargona-Setup told the customer «the studio fetches its remaining tools by itself»: right after
+            // that install the needed ones (FFmpeg, speech, yt-dlp) start at once; later visits wait for a click
+            autoInstall={appInfo()?.fromInstaller ? RECOMMENDED : undefined}
+            onDone={() => {
+              setFlag(FLAGS.setupSeen, "1");
+              setScreen(afterSetup.current);
+            }}
+          />
+        )}
         {screen === "home" && (
           <Home
             onOpened={onOpened}
@@ -331,6 +433,8 @@ export default function Root() {
             onPickFolder={() => window.gargona.dialog.openFolder?.() ?? Promise.resolve(null)}
             holdEntrance={held}
             renderHeads={({ ask }) => <Heads onAsk={ask} />}
+            topBarExtra={<SetupStatus onOpenComponents={() => openSettings("components")} onOpenAbout={() => openSettings("about")} />}
+            notice={<FfmpegNotice onInstall={() => openSetup({ autoInstall: ["ffmpeg"] })} />}
           />
         )}
         {screen === "onboarding" && (
@@ -342,6 +446,7 @@ export default function Root() {
               return { ok: r.ok, message: r.message };
             }}
             loginClaude={() => window.gargona.brain.login()}
+            claudeInstall={comps.available ? { info: comps.byId.claude, start: () => void installComponent("claude"), cancel: () => void cancelComponent("claude") } : undefined}
             heads={loadHeads}
             onStudyChannel={onStudyChannel}
             onFinish={onFinish}
@@ -365,6 +470,8 @@ export default function Root() {
           />
         )}
         {screen === "home" && showSettings && <SettingsDialog />}
+        {overlay && <Setup key={overlay.seq} mode="overlay" autoInstall={overlay.autoInstall} onDone={closeSetup} />}
+        <FfmpegNeeded onExport={() => setState({ showExport: true })} />
       </Guard>
       {/* toasts raised anywhere (Home included) show at once; the ids already shown are module-level */}
       <ToastBridge />

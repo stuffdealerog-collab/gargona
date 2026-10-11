@@ -9,6 +9,10 @@
 // It reads the same localStorage keys as src/renderer-next/prefs.ts ("gargona.ui") plus
 // "gargona.welcomed" (set it to "1" when onboarding finishes). A query string ?intro=full|short
 // overrides the launch kind (the main process may pass it with loadFile(..., { query })).
+// Installer hand-off: when Gargona-Setup opened this window (--from-installer → the preload's
+// window.gargona.app.fromInstaller), the FULL intro plays once per window even on a later launch,
+// so the Setup's last frame (the G-coil on the void) flows into it; <html data-intro-from="installer">
+// tells the React side (Root) to run the full choreography too.
 (function () {
   var html = document.documentElement;
   var ui = {};
@@ -40,6 +44,17 @@
     welcomed = localStorage.getItem("gargona.welcomed") === "1";
   } catch (e) {
     welcomed = false;
+  }
+  var fromInstaller = false;
+  try {
+    fromInstaller = !!(window.gargona && window.gargona.app && window.gargona.app.fromInstaller) && sessionStorage.getItem("gargona.installerIntro") !== "1";
+    if (fromInstaller) sessionStorage.setItem("gargona.installerIntro", "1");
+  } catch (e) {
+    fromInstaller = false;
+  }
+  if (fromInstaller && kind !== "short") {
+    kind = "full";
+    html.setAttribute("data-intro-from", "installer");
   }
   if (kind === "short" || (kind !== "full" && welcomed)) html.setAttribute("data-intro", "short");
 })();

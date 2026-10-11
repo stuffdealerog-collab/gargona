@@ -20,6 +20,7 @@ import dnsCb from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import os from "node:os";
 import zlib from "node:zlib";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as ff from "./ffmpeg";
@@ -27,8 +28,11 @@ import type { CommandContext, Engine } from "./engine";
 import { assetDir } from "./studio";
 import { isUzbekModel, sttModelFor, UZBEK_STT_MODEL_SIZE } from "../shared/stt";
 import type { Reference } from "../shared/types";
+import { sysExe } from "../shared/sysexe";
 
 const APP_ROOT = path.resolve(__dirname, "..", "..", "..");
+/** tools/ next to the app; a packaged app keeps them outside app.asar (PowerShell/Python cannot read inside it). */
+const TOOLS_ROOT = path.join(APP_ROOT.replace(/app\.asar$/i, "app.asar.unpacked"), "tools");
 const DAY = 86400_000;
 
 // ---------------------------------------------------------------------------------------------
@@ -345,6 +349,8 @@ interface JsRuntime {
   kind: "node" | "deno";
   path: string;
   version: string;
+  /** Extra environment for yt-dlp so it can start this runtime (Gargona's own executable as Node). */
+  env?: Record<string, string>;
 }
 export interface JobInfo {
   id: string;
@@ -373,6 +379,8 @@ interface GazeState {
   root: string;
   ytdlp?: YtDlp | null;
   ytdlpCheckedAt: number;
+  /** ff.toolsGeneration() when the tools were looked up: a newer one means a tool was installed or removed. */
+  toolsGen?: number;
   /** The weekly yt-dlp update of this session (started at most once). */
   ytdlpUpdate?: Promise<YtDlpUpdateResult | null>;
   ytdlpUpdating?: boolean;
@@ -435,13 +443,40 @@ function checkBackoff(st: GazeState) {
 // Everything here runs in the Electron main process: child processes are asynchronous, never
 // spawnSync, so a slow `where` or ffmpeg never freezes the window.
 async function which(name: string): Promise<string | null> {
-  const r = await runProc(process.platform === "win32" ? "where" : "which", [name], { timeoutMs: 15_000 });
+  const r = await runProc(sysExe("where"), [name], { timeoutMs: 15_000 });
   if (r.code !== 0) return null;
   return r.stdout.toString("utf8").split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
 }
 
-/** deno, else node 22+ (yt-dlp solves YouTube's JavaScript challenges with it). Looked up once. */
+/** Forget looked-up tools when Settings › Components installed or removed one (ff.invalidateBinaries()). */
+function syncTools(st: GazeState) {
+  const g = ff.toolsGeneration();
+  if (st.toolsGen === g) return;
+  st.toolsGen = g;
+  st.ytdlp = undefined;
+  st.ytdlpCheckedAt = 0;
+  st.js = undefined;
+  st.jsP = undefined;
+  st.filters = undefined;
+  st.filtersP = undefined;
+  st.ffVersion = undefined;
+}
+
+/**
+ * Gargona itself as a Node runtime: Electron's executable runs as Node 22+ with ELECTRON_RUN_AS_NODE=1,
+ * so customers without Node.js still get YouTube's JavaScript challenges solved. Null outside Electron.
+ */
+async function electronAsNode(): Promise<JsRuntime | null> {
+  if (!process.versions.electron || process.env.GARGONA_JS_ELECTRON === "0") return null;
+  const env = { ELECTRON_RUN_AS_NODE: "1" };
+  const r = await runProc(process.execPath, ["--version"], { timeoutMs: 15_000, env: { ...process.env, ...env } });
+  const v = r.stdout.toString("utf8").trim().replace(/^v/, "");
+  return /^\d+\./.test(v) && Number(v.split(".")[0]) >= 22 ? { kind: "node", path: process.execPath, version: v, env } : null;
+}
+
+/** deno, else node 22+, else Gargona's own executable as Node (yt-dlp solves YouTube's JavaScript challenges with it). Looked up once. */
 function findJsRuntime(st: GazeState): Promise<JsRuntime | null> {
+  syncTools(st);
   st.jsP ||= (async () => {
     const deno = await which("deno");
     if (deno) {
@@ -456,12 +491,27 @@ function findJsRuntime(st: GazeState): Promise<JsRuntime | null> {
       const v = r.stdout.toString("utf8").trim().replace(/^v/, "");
       if (/^\d+\./.test(v) && Number(v.split(".")[0]) >= 22) return (st.js = { kind: "node", path: node, version: v });
     }
-    return (st.js = null);
+    return (st.js = await electronAsNode().catch(() => null));
   })();
   return st.jsP;
 }
 
+/**
+ * Gargona's own yt-dlp (Settings › Components): <GARGONA_HOME>/components/ytdlp/yt-dlp.exe, the same
+ * folder as componentsRoot() in src/main/components.ts (computed here so the engine needs no main-process code).
+ */
+export function managedYtDlpPath(): string {
+  const o = process.env.GARGONA_HOME;
+  const home = o && o.trim() ? o : path.join(os.homedir(), ".gargona");
+  return path.join(home, "components", "ytdlp", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
+}
+
+/**
+ * Order: GARGONA_YTDLP (the creator's, or Gargona's own set by components) → Gargona's own copy →
+ * tools/gaze (developer checkout) → the speech venvs → PATH.
+ */
 async function findYtDlp(st: GazeState): Promise<YtDlp | null> {
+  syncTools(st);
   if (st.ytdlp || (st.ytdlp === null && Date.now() - st.ytdlpCheckedAt < 60_000)) return st.ytdlp;
   st.ytdlpCheckedAt = Date.now();
   const venvPy = (dir: string) => path.join(dir, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
@@ -469,11 +519,14 @@ async function findYtDlp(st: GazeState): Promise<YtDlp | null> {
   const env = process.env.GARGONA_YTDLP;
   // The creator (or a test) can switch downloads off: GAZE then reads public pages only.
   if (env && /^(none|off|0|false)$/i.test(env.trim())) return (st.ytdlp = null);
-  if (env) cands.push(/python[\d.]*(\.exe)?$/i.test(env) ? { cmd: env, pre: ["-m", "yt_dlp"], via: "GARGONA_YTDLP" } : { cmd: env, pre: [], via: "GARGONA_YTDLP" });
-  cands.push({ cmd: path.join(APP_ROOT, "tools", "gaze", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp"), pre: [], via: "tools/gaze" });
-  cands.push({ cmd: venvPy(path.join(APP_ROOT, "tools", "gaze", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/gaze/.venv" });
+  const managed = managedYtDlpPath();
+  const isManaged = (p: string) => path.resolve(p).toLowerCase() === path.resolve(managed).toLowerCase();
+  if (env) cands.push(/python[\d.]*(\.exe)?$/i.test(env) ? { cmd: env, pre: ["-m", "yt_dlp"], via: "GARGONA_YTDLP" } : { cmd: env, pre: [], via: isManaged(env) ? "components" : "GARGONA_YTDLP" });
+  cands.push({ cmd: managed, pre: [], via: "components" });
+  cands.push({ cmd: path.join(TOOLS_ROOT, "gaze", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp"), pre: [], via: "tools/gaze" });
+  cands.push({ cmd: venvPy(path.join(TOOLS_ROOT, "gaze", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/gaze/.venv" });
   if (st.engine.sttPython) cands.push({ cmd: st.engine.sttPython, pre: ["-m", "yt_dlp"], via: "tools/stt/.venv" });
-  cands.push({ cmd: venvPy(path.join(APP_ROOT, "tools", "stt", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/stt/.venv" });
+  cands.push({ cmd: venvPy(path.join(TOOLS_ROOT, "stt", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/stt/.venv" });
   cands.push({ cmd: "yt-dlp", pre: [], via: "PATH" });
   const seen = new Set<string>();
   for (const c of cands) {
@@ -490,6 +543,7 @@ async function findYtDlp(st: GazeState): Promise<YtDlp | null> {
 
 /** ffmpeg's filter list (scdet, vidstabdetect, ebur128...) and version, read once. */
 function ffFilters(st: GazeState): Promise<Set<string>> {
+  syncTools(st);
   st.filtersP ||= (async () => {
     const set = new Set<string>();
     try {
@@ -1083,7 +1137,7 @@ function withYtLock<T>(st: GazeState, fn: () => Promise<T>): Promise<T> {
 
 async function ytdlp(st: GazeState, args: string[], o: { signal?: AbortSignal; timeoutMs?: number; client?: string; quiet?: boolean } = {}): Promise<ProcResult> {
   const y = await findYtDlp(st);
-  if (!y) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Run Install (install.ps1), or `tools\\stt\\.venv\\Scripts\\python -m pip install -U \"yt-dlp[default]\"`");
+  if (!y) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Install yt-dlp in Gargona (Settings › Components), or put yt-dlp on PATH");
   checkBackoff(st);
   const js = await findJsRuntime(st);
   const out = await withYtLock(st, async () => {
@@ -1099,12 +1153,12 @@ async function ytdlp(st: GazeState, args: string[], o: { signal?: AbortSignal; t
     // The creator's own choice (never set by Claude): reuse a browser's YouTube session.
     const cookies = process.env.GARGONA_YT_COOKIES_FROM_BROWSER;
     if (cookies && /^[a-z]+(:[^\s]+)?$/i.test(cookies)) base.push("--cookies-from-browser", cookies);
-    const r = await runProc(y.cmd, [...y.pre, ...base, ...args], { signal: o.signal, timeoutMs: o.timeoutMs ?? 120_000, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
+    const r = await runProc(y.cmd, [...y.pre, ...base, ...args], { signal: o.signal, timeoutMs: o.timeoutMs ?? 120_000, env: { ...process.env, ...(js?.env || {}), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
     if (r.aborted) throw new GazeError("CANCELLED", "cancelled");
     if (r.timedOut) throw new GazeError("TIMEOUT", `yt-dlp took longer than ${Math.round((o.timeoutMs ?? 120_000) / 1000)} s`, "YouTube may be slow; retry later or use depth glance");
     if (r.spawnError === "ENOENT") {
       st.ytdlp = null;
-      throw new GazeError("NO_YTDLP", `yt-dlp could not be started (${y.cmd})`, "Run Install again");
+      throw new GazeError("NO_YTDLP", `yt-dlp could not be started (${y.cmd})`, "Reinstall yt-dlp in Gargona (Settings › Components)");
     }
     if (r.code !== 0) {
       const e = classifyYtError(r.stderr);
@@ -2288,7 +2342,7 @@ export function ocrLineLooksReal(text: string, heightPct: number): boolean {
 async function ocrImages(st: GazeState, files: string[], signal?: AbortSignal): Promise<Map<string, OcrLine[]> | null> {
   if (process.platform !== "win32" || !files.length || process.env.GARGONA_OCR === "0") return null;
   if (st.ocr && !st.ocr.ok) return null;
-  const script = path.join(APP_ROOT, "tools", "gaze", "winocr.ps1");
+  const script = path.join(TOOLS_ROOT, "gaze", "winocr.ps1");
   if (!fs.existsSync(script)) return null;
   const list = path.join(st.root, `ocr-${uid()}.txt`);
   fs.writeFileSync(list, files.join("\n"), "utf8");
@@ -4589,7 +4643,7 @@ async function gazeStatus(st: GazeState, deep: boolean) {
   const lastUpdate = plan ? readJson<YtDlpUpdateResult | null>(plan.marker, null) : null;
   const updating: YtDlpUpdateResult | "running" | null = st.ytdlpUpdating ? "running" : st.ytdlpUpdate ? await st.ytdlpUpdate : null;
   if (deep && process.platform === "win32" && !st.ocr) {
-    const probe = path.join(APP_ROOT, "tools", "gaze", "winocr.ps1");
+    const probe = path.join(TOOLS_ROOT, "gaze", "winocr.ps1");
     if (fs.existsSync(probe)) {
       const r = await runProc("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probe, "-ListOnly"], { timeoutMs: 60_000 });
       try {
@@ -4611,7 +4665,7 @@ async function gazeStatus(st: GazeState, deep: boolean) {
           path: y.cmd,
           update: autoUpdateOff() ? "off (GARGONA_YTDLP_AUTOUPDATE=0)" : !plan ? "not managed by Gargona (update it the way it was installed)" : updating === "running" ? "updating now" : { weekly: plan.how, last: lastUpdate || (updating && typeof updating === "object" ? updating : null), due: ytdlpUpdateDue(plan) },
         }
-      : { missing: true, fix: "Run Install (install.ps1) or: tools\\stt\\.venv\\Scripts\\python -m pip install -U \"yt-dlp[default]\"" },
+      : { missing: true, fix: "Install yt-dlp in Gargona (Settings › Components), or put yt-dlp on PATH" },
     jsRuntime: js ? `${js.kind} ${js.version}` : "none (YouTube may offer fewer formats; install Node.js 22+)",
     ffmpeg: ffOk ? { version: st.ffVersion || null, scdet: filters.has("scdet"), vidstab: filters.has("vidstabdetect"), ebur128: filters.has("ebur128") } : "missing",
     whisper: !!(st.engine.sttPython && fs.existsSync(st.engine.sttPython) && st.engine.sttScript && fs.existsSync(st.engine.sttScript)),
@@ -4660,7 +4714,7 @@ export function registerResearch(engine: Engine) {
     handler: async (q) => {
       // updateYtDlp: the creator (or Claude for them) asks for the update now; it runs in the background.
       if (q.updateYtDlp) {
-        if (!(await findYtDlp(st))) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Run Install (install.ps1) first");
+        if (!(await findYtDlp(st))) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Install yt-dlp in Gargona (Settings › Components) first");
         if (!maybeUpdateYtDlp(st, true)) throw new GazeError("NO_UPDATE", `this yt-dlp (${st.ytdlp?.via}) is not Gargona's own install or GARGONA_YTDLP_AUTOUPDATE=0`, "Update it the way it was installed");
       }
       return gazeStatus(st, q.deep !== false);

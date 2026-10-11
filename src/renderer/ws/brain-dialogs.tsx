@@ -3,10 +3,11 @@
 // back), and the Claude connection (Claude Code, Claude Desktop).
 import { useEffect, useState } from "react";
 import { Button, Chip, Dialog, Icon, Pill, fmt, toast, useLang } from "../../renderer-next";
-import { STUDIO_INSTRUCTIONS_MAX, brainArchives, brainLogin, brainRestoreArchive, getStudioInstructions, setStudioInstructions, useBrain, type BrainMessage } from "../brain";
+import { STUDIO_INSTRUCTIONS_MAX, brainArchives, brainCheck, brainLogin, brainRestoreArchive, getStudioInstructions, setStudioInstructions, useBrain, type BrainMessage } from "../brain";
 import { setPrefs, setState, useStore } from "../store";
 import { bm } from "./brain.messages";
 import { hhmm } from "./brain-parts";
+import { ClaudeInstallInline } from "./settings-components";
 
 // ─────────────────────────────────────────────────────────── studio instructions
 
@@ -259,11 +260,12 @@ export function ConnectionDialog({ open, onClose }: { open: boolean; onClose: ()
             {bm.t("conn.signin")}
           </Button>
         )}
-        {!cliPath && (
+        {/* A customer has no Node.js: Claude Code installs in one click (Settings › Components › Claude Code). */}
+        {!cliPath && (window.gargona?.components ? <ClaudeInstallInline onDone={() => void brainCheck()} /> : (
           <Button variant="secondary" icon="copy" onClick={() => void copyCmd()}>
             {bm.t("conn.copyCmd")}
           </Button>
-        )}
+        ))}
         <Button
           variant="ghost"
           icon="list"
@@ -285,7 +287,7 @@ export function ConnectionDialog({ open, onClose }: { open: boolean; onClose: ()
           {bm.t("conn.transcript")}
         </Button>
       </div>
-      {!cliPath && <pre className="gb-mono">npm install -g @anthropic-ai/claude-code</pre>}
+      {!cliPath && !window.gargona?.components && <pre className="gb-mono">npm install -g @anthropic-ai/claude-code</pre>}
       {!!install?.locations?.length && (
         <div className="gb-conn-files">
           <span className="gb-conn-label">{bm.t("conn.files")}</span>

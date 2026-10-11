@@ -22,9 +22,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findClaudeCli, serverEntry } from "./install";
+import { findClaudeCli, isPackagedRoot, serverEntry } from "./install";
 import { cacheDir, gargonaHome } from "../shared/paths";
 import type { BrainAccess, HeadsRegistry } from "./heads";
+import { sysExe } from "../shared/sysexe";
 
 export type Autonomy = "studio" | "full";
 export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
@@ -534,7 +535,7 @@ function atomicWrite(file: string, data: string) {
 function killTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null) return;
   try {
-    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 });
+    if (process.platform === "win32") spawnSync(sysExe("taskkill"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 });
     else child.kill("SIGTERM");
   } catch {
     /* already gone */
@@ -720,6 +721,23 @@ export class Brain extends EventEmitter {
     } catch {
       /* not critical */
     }
+  }
+
+  /**
+   * Claude Code was installed (or removed) while Gargona runs (Settings › Components › Claude Code):
+   * find the CLI again, check the sign-in and tell the UI. No-op while a turn is running.
+   */
+  recheckCli(): boolean {
+    if (this.turn || this.options.cli) return false;
+    // Only when the CLI path changed (refreshCli runs `claude --version` synchronously).
+    if ((findClaudeCli()?.script || null) === (this.cli?.script || null)) return false;
+    this.refreshCli();
+    if (this.cli && this.options.probeOnStart !== false) {
+      this.checkAuth().catch(() => {});
+      this.probeModels().catch(() => {});
+    }
+    this.emitInfo();
+    return true;
   }
 
   private refreshCli() {
@@ -1197,7 +1215,7 @@ export class Brain extends EventEmitter {
 
   send(raw: string, opts: { model?: string; effort?: string; autonomy?: string } = {}): { ok: boolean; message?: string; turnId?: string; errorKind?: ErrorKind; projectId?: string; moved?: boolean } {
     if (!this.cli) this.refreshCli();
-    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Run Install.cmd, or: npm install -g @anthropic-ai/claude-code", errorKind: "cli" };
+    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Install it in Settings › Components › Claude Code (one click), then sign in.", errorKind: "cli" };
     if (this.turn) return { ok: false, message: "Claude is still working. Wait for it to finish or press Stop.", errorKind: "busy" };
     const env = parseEnvelope(String(raw || ""));
     if (!env.text.trim()) return { ok: false, message: "Empty message" };
@@ -1372,7 +1390,7 @@ export class Brain extends EventEmitter {
         for (const m of j.mcp_servers || []) if (m?.name) this.heads?.setLive(String(m.name), String(m.status));
         if (turn) turn.model = j.model;
         const bad = (j.mcp_servers || []).filter((m: any) => m && m.name === "gargona" && m.status && m.status !== "connected" && m.status !== "pending");
-        for (const m of bad) this.emit("event", { kind: "error", message: `The editor bridge failed to start inside Claude Code (${m.status}). Rebuild Gargona (npm run build) and retry.`, turnId: turn?.id, errorKind: "cli" } satisfies BrainEvent);
+        for (const m of bad) this.emit("event", { kind: "error", message: `The editor bridge failed to start inside Claude Code (${m.status}). ${isPackagedRoot(this.appRoot) ? "Restart Gargona and retry; if it repeats, reinstall Gargona." : "Rebuild Gargona (npm run build) and retry."}`, turnId: turn?.id, errorKind: "cli" } satisfies BrainEvent);
         if (turn && this.heads) this.emit("event", { kind: "info", status: this.status() } satisfies BrainEvent);
       } else if (j.subtype === "status" && turn) {
         const s = String(j.status || "");
@@ -1837,13 +1855,13 @@ export class Brain extends EventEmitter {
   /** Open a terminal where the creator signs in to Claude in the browser; watch until it is done. */
   login(): { ok: boolean; message: string } {
     if (!this.cli) this.refreshCli();
-    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Run Install.cmd, or: npm install -g @anthropic-ai/claude-code" };
+    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Install it in Settings › Components › Claude Code (one click), then sign in." };
     const sub = this.loginArgs();
     const argv = this.cli.node ? [this.cli.node, this.cli.script, ...sub] : [this.cli.script, ...sub];
     try {
       if (process.platform === "win32") {
         // Separate argv entries: libuv quotes each one so cmd /k receives a runnable command line.
-        const child = spawn("cmd.exe", ["/c", "start", "Gargona: sign in to Claude", "cmd", "/k", ...argv], { detached: true, stdio: "ignore", windowsHide: false });
+        const child = spawn(sysExe("cmd"), ["/c", "start", "Gargona: sign in to Claude", sysExe("cmd"), "/k", ...argv], { detached: true, stdio: "ignore", windowsHide: false });
         child.on("error", () => {});
         child.unref();
       } else if (process.platform === "darwin") {

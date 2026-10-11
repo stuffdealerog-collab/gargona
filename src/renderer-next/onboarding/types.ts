@@ -1,6 +1,7 @@
 // Onboarding API (DESIGN §5.2). Everything the app must supply comes in through props; the
 // onboarding never touches window.gargona itself, so it runs the same in the playground and the app.
 import type { Lang, ThemePref } from "../prefs";
+import type { ComponentInfo } from "../setup/types";
 
 /** «Много голов» is a strip inside "claude"; "ask" is the sample project where the snake edits (§5.2 step 5). */
 export type StepId = "welcome" | "language" | "interests" | "channel" | "claude" | "ask" | "done";
@@ -104,6 +105,12 @@ export interface OnboardingProps {
   onFinish: (result: OnboardingResult) => void;
   /** Commands shown in the «Claude Code не найден» guide. */
   commands?: { install: string; login: string };
+  /**
+   * One-click Claude Code (components.install("claude")): the row of the "claude" component, start and
+   * cancel. While it is missing the step's primary action becomes «Установить Claude Code», shows the
+   * stage and a 2 px strand, and checks again when it finishes; the manual one-liner stays as a fallback.
+   */
+  claudeInstall?: ClaudeInstall;
   /** Background study estimate, minutes (default 4). */
   studyMinutes?: number;
   initialStep?: StepId;
@@ -112,7 +119,15 @@ export interface OnboardingProps {
   initialChannel?: string;
 }
 
+export interface ClaudeInstall {
+  /** the "claude" component as components.list reports it (null: unknown yet) */
+  info: ComponentInfo | null;
+  start: () => void;
+  cancel: () => void;
+}
+
+/** Anthropic's native installer for Windows (PowerShell), then `claude` to sign in. */
 export const DEFAULT_COMMANDS = {
-  install: "npm install -g @anthropic-ai/claude-code",
+  install: "irm https://claude.ai/install.ps1 | iex",
   login: "claude",
 } as const;

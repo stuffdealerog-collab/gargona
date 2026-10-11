@@ -84,9 +84,24 @@ async function healthy(b: Bridge): Promise<boolean> {
 
 const samePath = (a?: string, b?: string) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
+/**
+ * A packaged Gargona runs this bridge in its own Gargona.exe (ELECTRON_RUN_AS_NODE=1) from
+ * resources/app.asar: the editor is that same exe started normally. A dev checkout uses the electron
+ * package from node_modules.
+ */
+function packagedExe(): string | null {
+  if (!process.versions.electron) return null;
+  const res = (process as any).resourcesPath as string | undefined;
+  const inAsar = /^app\.asar$/i.test(path.basename(appRoot));
+  if (!inAsar && !(res && samePath(appRoot, path.join(res, "app")))) return null;
+  return process.execPath;
+}
+
 function launchCommand(prev: Bridge | null): { cmd: string; args: string[] } {
-  // Only reuse a recorded launch command if it belongs to this checkout (or a packaged build).
+  // Only reuse a recorded launch command if it belongs to this checkout (or this packaged build).
   if (prev?.launch && fs.existsSync(prev.launch.cmd) && (!prev.appRoot || samePath(prev.appRoot, appRoot))) return prev.launch;
+  const exe = packagedExe();
+  if (exe) return { cmd: exe, args: [] };
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const electron = require("electron") as unknown as string;
   return { cmd: electron, args: [appRoot] };

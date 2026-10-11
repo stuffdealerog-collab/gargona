@@ -1,0 +1,7 @@
+<Project>
+  <!-- scripts/build-setup.mjs passes -p:SetupOut=<scratch> so bin/obj stay out of the source tree -->
+  <PropertyGroup Condition="'$(SetupOut)' != ''">
+    <BaseOutputPath>$(SetupOut)\bin\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(SetupOut)\obj\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,5 @@
+/* #setup playground views: a toolbar strip to show the pills, a plain page under «Нужен FFmpeg». */
+.pg-setup-bar { position: fixed; inset: 0; background: var(--bg-0); padding: 6px; }
+.pg-setup-bar-in { display: flex; align-items: center; gap: 10px; height: var(--toolbar-h); padding: 0 12px; border-radius: var(--r-l); background: var(--bg-1); box-shadow: var(--e-1); }
+.pg-setup-bar-title { font: var(--t-title); color: var(--text-1); }
+.pg-setup-need { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg-0); }

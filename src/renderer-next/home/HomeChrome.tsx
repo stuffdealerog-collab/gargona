@@ -26,7 +26,7 @@ export function connectedHeads(heads: readonly HeadLite[] | null | undefined): n
 
 // ── top bar ──
 
-export function HomeTopBar({ crown, user, onSearch, onLink, inset }: { crown: CrownState[]; user?: { name: string }; onSearch: () => void; onLink: (l: HomeLink) => void; inset: number }) {
+export function HomeTopBar({ crown, user, onSearch, onLink, inset, extra }: { crown: CrownState[]; user?: { name: string }; onSearch: () => void; onLink: (l: HomeLink) => void; inset: number; extra?: ReactNode }) {
   const { t } = useI18n();
   const tm = hm.useT();
   const { theme } = useResolvedTheme();
@@ -41,6 +41,7 @@ export function HomeTopBar({ crown, user, onSearch, onLink, inset }: { crown: Cr
         <Shortcut combo="Ctrl+K" />
       </button>
       <div className="gh-top-end">
+        {extra}
         <IconButton
           icon={theme === "dark" ? "sun" : "moon"}
           label={theme === "dark" ? tm("top.toLight") : tm("top.toDark")}

@@ -7,6 +7,8 @@ import { Dialog, Icon, useT } from "../../renderer-next";
 import { setState, useStore } from "../store";
 import { useScreen } from "../shell/nav";
 import { sm } from "../ws/dialogs.messages";
+import { setupMessages } from "../../renderer-next/setup";
+import { ComponentsSection } from "../ws/settings-components";
 import {
   AboutSection,
   AppearanceSection,
@@ -35,11 +37,12 @@ export function openSettings(section?: SettingsSection) {
   setState({ showSettings: true });
 }
 
-const ORDER: readonly SettingsSection[] = ["general", "appearance", "claude", "editing", "project", "heads", "shortcuts", "subscription", "about"];
+const ORDER: readonly SettingsSection[] = ["general", "appearance", "claude", "editing", "project", "heads", "components", "shortcuts", "subscription", "about"];
 
 export default function SettingsDialog() {
   const t = useT();
   const ts = sm.useT();
+  const tc = setupMessages.useT();
   const open = useStore((s) => s.showSettings);
   const project = useStore((s) => s.project);
   const screen = useScreen();
@@ -80,7 +83,7 @@ export default function SettingsDialog() {
     e.currentTarget.querySelector<HTMLElement>(`[data-section="${next}"]`)?.focus();
   };
 
-  const label = (s: SettingsSection) => ts(`nav.${s}`);
+  const label = (s: SettingsSection) => (s === "components" ? tc("set.nav") : ts(`nav.${s}`));
 
   return (
     <Dialog open={open} onClose={close} size="xl" className="set" title={t("common.settings")} closeLabel={t("common.close")} initialFocus=".set-nav [aria-selected='true']">
@@ -117,6 +120,7 @@ export default function SettingsDialog() {
           {section === "editing" && <EditingSection />}
           {section === "project" && <ProjectSection />}
           {section === "heads" && <HeadsSection onLeave={close} />}
+          {section === "components" && <ComponentsSection onLeave={close} />}
           {section === "shortcuts" && <ShortcutsSection />}
           {section === "subscription" && <SubscriptionSection onLeave={close} />}
           {section === "about" && <AboutSection onLeave={close} />}

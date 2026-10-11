@@ -256,6 +256,7 @@ export const uz: CoreDict = {
   "download.sha": "SHA-256",
   "download.whatsNew": "Yangiliklar",
   "download.requirements": "Windows 10 yoki 11, 64 bit",
+  "download.smartscreen": "Windows «Windows kompyuteringizni himoya qildi» oynasini koʻrsatishi mumkin — yangi dasturlarda shunday boʻladi. «Batafsil» → «Baribir ishga tushirish»ni bosing.",
   "download.unavailable": "Windows uchun oʻrnatuvchi tez orada chiqadi.",
 
   // legal

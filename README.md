@@ -23,13 +23,22 @@ An AI creative studio — editor, motion designer and generation hub — whose b
 
 ## Install (Windows)
 
-Double-click **`Install.cmd`** (or `powershell -ExecutionPolicy Bypass -File install.ps1`). It installs what is missing (Node.js, FFmpeg, Python via winget; Claude Code CLI), builds the app, sets up local speech-to-text, registers the `gargona` MCP server in Claude Desktop and Claude Code, installs the Gargona skills into `~/.claude/skills`, restarts Claude Desktop so it loads Gargona, and creates shortcuts.
+**Customers** download **`Gargona-Setup-<version>.exe`** from the site's /download page («Нейрозумер») and run it. The animated Setup installs Gargona for the current user — no administrator rights, no Node.js, Python or FFmpeg needed — into `%LOCALAPPDATA%\Programs\Gargona`, adds Start Menu and desktop shortcuts, and opens Gargona with its boot intro.
+
+- Tools are installed when they are needed, from **Settings › Components**: FFmpeg, speech-to-text (and the Uzbek model), yt-dlp, Claude Code (`~/.gargona/components`).
+- **Connect Claude** in onboarding (or in the Brain panel): Gargona registers itself in Claude Desktop (classic and Microsoft Store builds) and Claude Code, and installs its skills into `~/.claude/skills`. The bridge runs inside `Gargona.exe` itself, so Claude starts Gargona on the first tool call.
+- **Updates** download in the background (only the changed parts) and install when you click «Обновить»; Gargona restarts by itself.
+- **Uninstall** from Windows Settings › Apps › Gargona: it removes Gargona's entries from Claude; your projects (`Documents\Gargona`) and settings (`~/.gargona`) stay.
+
+**Developers** (from source): double-click **`Install.cmd`** (or `powershell -ExecutionPolicy Bypass -File install.ps1`). It installs what is missing (Node.js, FFmpeg, Python via winget; Claude Code CLI), builds the app, sets up local speech-to-text, registers the `gargona` MCP server in Claude Desktop and Claude Code, installs the Gargona skills into `~/.claude/skills`, restarts Claude Desktop so it loads Gargona, and creates shortcuts.
 
 Options: `-SkipSTT`, `-WithUzbek` (download the Uzbek speech model now, see below), `-SkipShortcuts`, `-NoRestartClaude`.
 
 Then start **Gargona** from the shortcut (or ask Claude, which starts it on the first tool call), and sign in once in the Brain panel for the in-app Brain.
 
 `npm run connect:status` shows where Gargona is registered. Gargona keeps its data in `~/.gargona` (Claude Desktop virtualizes `%APPDATA%`).
+
+**Building the installers:** `npm run dist -- --license-url https://<site> --update-url https://<site>/downloads/` builds `release/Gargona-Setup-<v>.exe`, the Core installer and update feed, and the site's `release.json`; `npm run dist:qa` builds the side-by-side «Gargona QA» flavour for tests. See [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Interface
 

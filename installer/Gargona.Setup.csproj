@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Gargona Setup: the native, animated WPF window customers download (Gargona-Setup-<v>.exe).
+    It embeds the electron-builder Core installer as an appended payload (scripts/build-setup.mjs),
+    extracts it to a private temp folder, verifies its SHA-256, runs it silently and shows progress.
+    .NET Framework 4.8 is in-box on Windows 10 1903+ and 11, so customers need nothing extra.
+    Code-only WPF (no XAML): every animation runs on one deterministic clock, which lets
+    `-snapshot` / `-frames` render any state offscreen. Build: scripts/build-setup.mjs (or dotnet build).
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>GargonaSetup</AssemblyName>
+    <RootNamespace>Gargona.Setup</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <Optimize>true</Optimize>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- version info (overridden by build-setup.mjs) -->
+    <Version>0.0.0</Version>
+    <FileVersion>0.0.0.0</FileVersion>
+    <InformationalVersion>0.0.0-dev</InformationalVersion>
+    <Product>Gargona</Product>
+    <AssemblyTitle>Gargona Setup</AssemblyTitle>
+    <Description>Gargona Setup</Description>
+    <Company>Нейрозумер</Company>
+    <Copyright>© 2026 Нейрозумер</Copyright>
+    <NeutralLanguage>ru</NeutralLanguage>
+    <SetupIcon Condition="'$(SetupIcon)' == ''">..\assets\icon.ico</SetupIcon>
+    <ApplicationIcon>$(SetupIcon)</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WMI (Win32_Process): which Gargona processes run, with their command lines, regardless of bitness -->
+    <Reference Include="System.Management" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="..\build\setup\fonts\*.ttf" Link="fonts\%(Filename)%(Extension)" />
+    <Resource Include="$(SetupIcon)" Link="icon.ico" />
+    <EmbeddedResource Include="..\build\setup\geometry.json" LogicalName="geometry.json" />
+  </ItemGroup>
+</Project>

@@ -245,8 +245,8 @@ export class HeadsRegistry {
     const heads: Head[] = BUILT_IN.map((h) => ({ ...h, registry }));
     const ears = heads.find((h) => h.id === "ears")!;
     if (!this.sttReady()) {
-      ears.role += " (speech model not installed: run the installer)";
-      ears.blurb += " The speech model is not installed yet: run Install.cmd.";
+      ears.role += " (speech engine not installed yet)";
+      ears.blurb += " The speech engine is not installed yet: the creator installs it in Gargona (Settings › Components › Speech recognition, one click).";
     }
     const seen = new Set<string>();
     for (const s of this.cache?.code || []) {

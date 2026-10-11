@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="Neyrozumer.Gargona.Setup" type="win32" />
+  <description>Gargona Setup</description>
+  <!-- The CLR loads these two before Main (before Native.HardenDllSearch can run), and they are not
+       KnownDLLs: without the pin a cryptbase.dll planted next to the Setup in Downloads would be loaded.
+       test/setup.mjs ("DLL planting") checks that nothing is loaded from the Setup's own folder. -->
+  <file name="cryptbase.dll" loadFrom="%SystemRoot%\System32\cryptbase.dll" />
+  <file name="cryptsp.dll" loadFrom="%SystemRoot%\System32\cryptsp.dll" />
+  <!-- Never elevate: Gargona installs per user into %LOCALAPPDATA%\Programs. asInvoker also turns off
+       Windows' "installer detection" heuristic for files named *setup*. -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

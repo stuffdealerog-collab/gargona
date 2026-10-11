@@ -5,10 +5,12 @@
   3. Re-writes the Gargona registration after Claude Desktop has exited: a running Claude Desktop
      rewrites its config from memory and can drop entries added while it was open.
   4. Starts Claude Desktop again.
-  Usage: powershell -ExecutionPolicy Bypass -File restart-claude-desktop.ps1 -AppRoot <gargona folder> [-NoStart]
+  Usage: powershell -ExecutionPolicy Bypass -File restart-claude-desktop.ps1 -AppRoot <gargona folder> [-Exe <Gargona.exe>] [-NoStart]
+  -Exe: an installed Gargona (no Node.js on a customer's PC) re-registers itself with `Gargona.exe --register-claude`.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$AppRoot,
+  [string]$Exe = "",
   [switch]$NoStart
 )
 $ErrorActionPreference = "Continue"
@@ -53,14 +55,20 @@ if ($procs.Count) {
 }
 
 # ---- 3. re-write the registration ----
-$node = (Get-Command node -ErrorAction SilentlyContinue).Source
-if (-not $node -and (Test-Path "C:\Program Files\nodejs\node.exe")) { $node = "C:\Program Files\nodejs\node.exe" }
-$script = Join-Path $AppRoot "scripts\install-claude-desktop.mjs"
-if ($node -and (Test-Path $script)) {
-  $out = & $node $script 2>&1 | Out-String
+if ($Exe -and (Test-Path -LiteralPath $Exe)) {
+  # Installed Gargona: its own exe registers this copy (prints one JSON line; piping waits for it).
+  $out = & $Exe --register-claude 2>&1 | Out-String
   Log "registration: $($out.Trim())"
 } else {
-  Log "node or install script not found; registration not refreshed"
+  $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+  if (-not $node -and (Test-Path "C:\Program Files\nodejs\node.exe")) { $node = "C:\Program Files\nodejs\node.exe" }
+  $script = Join-Path $AppRoot "scripts\install-claude-desktop.mjs"
+  if ($node -and (Test-Path $script)) {
+    $out = & $node $script 2>&1 | Out-String
+    Log "registration: $($out.Trim())"
+  } else {
+    Log "node or install script not found; registration not refreshed"
+  }
 }
 
 # ---- 4. start it again ----

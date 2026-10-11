@@ -1,8 +1,18 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "components", "update"];
 // Per-launch key for gargona://file (see main/index.ts); only the editor's main frame gets it.
 const mediaKey = (process.argv.find((a) => a.startsWith("--gargona-media-key=")) || "").slice("--gargona-media-key=".length);
+// App identity from the main process (packaged build, version, opened by Gargona-Setup).
+const appInfo = (() => {
+  const raw = (process.argv.find((a) => a.startsWith("--gargona-app=")) || "").slice("--gargona-app=".length);
+  try {
+    const j = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    return { packaged: j.packaged === true, version: String(j.version || ""), fromInstaller: j.fromInstaller === true };
+  } catch {
+    return { packaged: false, version: "", fromInstaller: false };
+  }
+})();
 
 contextBridge.exposeInMainWorld("gargona", {
   rpc: (method: string, params?: any) => ipcRenderer.invoke("rpc", { method, params }),
@@ -52,4 +62,18 @@ contextBridge.exposeInMainWorld("gargona", {
     restoreArchive: (file: string) => ipcRenderer.invoke("brain.restoreArchive", file),
   },
   installStatus: () => ipcRenderer.invoke("install.status"),
+  // Settings › Components: managed FFmpeg, speech-to-text, yt-dlp, Claude Code (push channel "components").
+  components: {
+    list: () => ipcRenderer.invoke("components.list"),
+    install: (id: string) => ipcRenderer.invoke("components.install", id),
+    cancel: (id: string) => ipcRenderer.invoke("components.cancel", id),
+    remove: (id: string) => ipcRenderer.invoke("components.remove", id),
+  },
+  // Auto-update (push channel "update"); install() saves, installs silently and restarts Gargona.
+  updates: {
+    status: () => ipcRenderer.invoke("updates.status"),
+    check: () => ipcRenderer.invoke("updates.check"),
+    install: () => ipcRenderer.invoke("updates.install"),
+  },
+  app: Object.freeze(appInfo),
 });

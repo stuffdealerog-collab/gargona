@@ -212,7 +212,7 @@ All are optional; each appears on the site only when its keys are set. Card data
 
 **Email** (optional sign-in and receipts): `SMTP_URL=smtps://user:pass@smtp.yandex.ru:465`, `MAIL_FROM`.
 
-**Downloads:** copy `release.example.json` to `DATA_DIR/release.json` (or set `RELEASE_FILE`), put the installer into `./downloads/` next to `docker-compose.yml`; it is served at `https://<domain>/downloads/<file>`.
+**Downloads and updates:** build a release in the app repo with `npm run dist -- --license-url https://<domain> --update-url https://<domain>/downloads/` (see `../docs/RELEASE.md`). Put into `./downloads/` next to `docker-compose.yml` (served at `https://<domain>/downloads/<file>`): `Gargona-Setup-<v>.exe` (what /download offers), `Gargona-Core-<v>.exe` + `Gargona-Core-<v>.exe.blockmap` (auto-updates download it, differentially), and `latest.yml` **last** (the installed apps' update feed). Keep older `.blockmap` files there: they make updates small. Copy the generated `release/release.json` to `DATA_DIR/release.json` (or set `RELEASE_FILE`); its `url` points to the Setup, with size, SHA-256 and «Что нового» in ru/uz/en from `CHANGELOG.md`. `release.example.json` shows the format.
 
 Later options from the research (not built): Robokassa / Prodamus once the owner is self-employed in Russia; Payme / Click for an Uzbek legal entity. Add them as new `PaymentProvider` adapters in `server/payments/`.
 

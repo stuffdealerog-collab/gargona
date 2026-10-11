@@ -1,0 +1,22 @@
+/* Workspace side of the app's own tools: Settings › Компоненты rows, the update rows of «О программе»
+   and the update pill / components chip in the toolbar. The pills themselves are styled in
+   src/renderer-next/setup/setup.css (.gs-pill, .gs-chip). */
+
+/* ── Settings › Компоненты ── */
+.set-comp-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 56px; padding: 10px 14px; }
+.set-comp-row[data-state="installing"] .set-head-glyph { background: var(--agent-soft); color: var(--agent); }
+.set-comp-row[data-state="ready"] .set-head-glyph { color: var(--ok); background: var(--ok-soft); }
+.set-comp-letters { font: 600 10px/1 var(--font-display); letter-spacing: .04em; }
+.set-comp-stage { color: var(--text-1); font-weight: 550; font-variant-numeric: tabular-nums; }
+.set-comp-err { color: var(--danger); }
+.set-comp-pct { font: var(--t-caption); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.set-comp-track { margin-top: 8px; max-width: 360px; }
+.set-comp-row .set-row-hint { overflow-wrap: anywhere; }
+
+/* ── О программе › Обновления ── */
+.set-upd-track { width: 160px; }
+.set-notes { max-height: 180px; overflow: auto; padding: 10px 12px; border-radius: var(--r-m); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--line-1); font: var(--t-body); color: var(--text-2); white-space: pre-wrap; }
+
+/* ── toolbar ── */
+.ws-bar-right > .gs-pill, .ws-bar-right > .gs-chip { flex: 0 1 auto; min-width: 0; }
+@container bar (max-width: 1240px) { .ws-bar-right > .gs-pill .gs-pill-text, .ws-bar-right > .gs-pill .gs-pill-sep { display: none; } }

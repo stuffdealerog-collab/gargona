@@ -42,6 +42,26 @@ export const BOOT_T = {
   short: 500,
 } as const;
 
+/**
+ * Opened by Gargona-Setup (<html data-intro-from="installer">): the Setup ends on the drawn G alone,
+ * mid-window, 64 px, on the void with the bloom; the app's window appears showing exactly that frame
+ * (it is shown only once painted) while the Setup dissolves above it in 150 ms. From there the intro
+ * continues instead of starting over: the G glides left into the lock-up as the letters rise, then the
+ * line, then the usual hand-off to Home — no second drawing of the coil.
+ */
+export const BOOT_HANDOFF = {
+  /** the Setup's last frame is held while the Setup window dissolves above it */
+  holdStill: 150,
+  /** the G slides from the window centre to its lock-up place */
+  slide: 600,
+  /** wordmark letters start to rise (30 ms stagger) */
+  word: 230,
+  /** «Много голов. Один взгляд.» */
+  line: 640,
+  /** resolved: the hand-off to Home / onboarding starts */
+  hold: 1150,
+} as const;
+
 const f = (n: number) => {
   const r = Math.round(n * 100) / 100;
   return Object.is(r, -0) ? "0" : String(r);
@@ -217,6 +237,13 @@ function css(geo: BootGeometry): string {
   // reveal end r = clamp(0, g − lag, revealEnd), where g is the comet's progress along the G
   const lag = 3.2 / geo.revealLen;
   const gOf = `(var(--gb-p) * ${n(LT)} - ${n(geo.leadLen)} + 0.9) / ${n(geo.revealLen)}`;
+  // installer hand-off: how far the resolved mark's centre sits above the window's centre. The centred
+  // column holds the lock-up (the mark box stands on the word's baseline, the word's descender hangs
+  // ~0.14 em below it), a 26 px gap and the 22 px line; its 3vh bottom padding adds 1.5vh (in the CSS).
+  const HO = BOOT_HANDOFF;
+  const wordPx = S * 0.62;
+  const lockupH = S + 0.143 * wordPx; // measured: 69.7 px at 64 px (Unbounded 500, line-height 1)
+  const handoffDy = (lockupH + 26 + 22) / 2 - (drop + S / 2);
   return `
 @property --gb-p { syntax: "<number>"; inherits: true; initial-value: 0; }
 #g-boot{--gb-bg:var(--bg-0,#08080A);--gb-ink:var(--text-1,#EDEDF0);--gb-dim:var(--text-3,#8F8F9A);--gb-agent:var(--agent,#B6A8FF);--gb-core:var(--agent-core,#8E74FF);--gb-glow:var(--agent-glow,rgba(142,116,255,.42));--gb-note:var(--note-fill,#FF5F45);--gb-spark:#ECE8FF;--gb-glow-on:1;
@@ -271,6 +298,17 @@ html[data-intro="short"] #g-boot .gb-spark{animation:gb-out 140ms ease-in ${T.sh
 html[data-intro="short"] #g-boot .gb-head{animation:gb-pop 360ms var(--gb-spring) ${T.short - 140}ms both,gb-in 80ms linear ${T.short - 140}ms both}
 html[data-intro="short"] #g-boot .gb-eye{animation:gb-open 140ms var(--gb-ease-out) ${T.short - 40}ms both,gb-eyelit 1ms linear 0ms both}
 html[data-intro="short"] #g-boot .gb-bloom{animation:none;opacity:.35}
+html[data-intro-from="installer"] #g-boot{animation:gb-p-done ${HO.hold}ms linear both}
+html[data-intro-from="installer"] #g-boot :is(.gb-strand,.gb-spark,.gb-tongue){display:none}
+html[data-intro-from="installer"] #g-boot .gb-mark{animation:none;color:var(--gb-ink)}
+html[data-intro-from="installer"] #g-boot .gb-head{animation:none}
+html[data-intro-from="installer"] #g-boot .gb-eye{animation:none;fill:var(--gb-agent)}
+html[data-intro-from="installer"] #g-boot .gb-bloom{animation:none;opacity:.4}
+html[data-intro-from="installer"] #g-boot .gb-lockup{animation:gb-handoff ${HO.slide}ms cubic-bezier(.16,1,.3,1) ${HO.holdStill}ms both}
+${[1, 2, 3, 4, 5, 6, 7].map((k) => `html[data-intro-from="installer"] #g-boot .gb-word>i:nth-child(${k}){animation-delay:${HO.word + (k - 1) * 30}ms}`).join("")}
+html[data-intro-from="installer"] #g-boot .gb-line{animation-delay:${HO.line}ms}
+@keyframes gb-p-done{from{--gb-p:1}to{--gb-p:1}}
+@keyframes gb-handoff{from{transform:translate(calc(50% - ${f(S / 2)}px),calc(1.5vh + ${f(handoffDy)}px))}}
 html[data-motion="reduce"] #g-boot,html[data-motion="reduce"] #g-boot *{animation-duration:1ms!important;animation-delay:0s!important}
 html[data-motion="reduce"] #g-boot .gb-strand,html[data-motion="reduce"] #g-boot .gb-spark,html[data-motion="reduce"] #g-boot .gb-tongue{display:none}
 @media (prefers-reduced-motion:reduce){

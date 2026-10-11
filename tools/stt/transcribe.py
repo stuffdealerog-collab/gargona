@@ -42,13 +42,57 @@ def add_nvidia_dlls() -> None:
                         pass
 
 
+def model_dirs() -> list:
+    """Model caches from GARGONA_STT_MODELS: one folder, or several joined with os.pathsep (Gargona's
+    components keep the Whisper model and the Uzbek model in their own folders). New downloads go to
+    the first one. Empty: Hugging Face's default cache."""
+    raw = os.environ.get("GARGONA_STT_MODELS") or ""
+    return [d for d in raw.split(os.pathsep) if d.strip()]
+
+
+def first_model_dir():
+    dirs = model_dirs()
+    return dirs[0] if dirs else None
+
+
+def short_path(path: str) -> str:
+    """CTranslate2 opens model files through narrow (ANSI) paths on Windows, so a model under a
+    non-ASCII user profile (C:\\Users\\Алишер\\...) fails to load. The 8.3 short name of the same folder
+    is plain ASCII; use it when the volume has one."""
+    if os.name != "nt" or not path or path.isascii() or not os.path.exists(path):
+        return path
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))  # type: ignore[attr-defined]
+        if 0 < n < len(buf) and buf.value.isascii():
+            return buf.value
+    except Exception:  # noqa: BLE001
+        pass
+    return path
+
+
 def ensure_model(name: str, size_hint: str = "") -> str:
     """Resolve a Hugging Face repo id to a local snapshot, downloading it once with visible progress.
 
-    faster-whisper downloads silently; a 2.9 GB model would look like a hang. Size names ("small")
-    and local folders are passed through unchanged.
+    faster-whisper downloads silently; a 2.9 GB model would look like a hang. Local folders are passed
+    through; size names ("small") are looked up in every model cache and otherwise left to faster-whisper.
     """
-    if os.path.isdir(name) or "/" not in name:
+    if os.path.isdir(name):
+        return name
+    dirs = model_dirs()
+    if "/" not in name:
+        try:
+            from faster_whisper.utils import download_model
+
+            for d in dirs or [None]:
+                try:
+                    return download_model(name, local_files_only=True, cache_dir=d)
+                except Exception:  # noqa: BLE001 - not in this cache
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
         return name
     # Classic HTTP downloads grow a *.incomplete blob we can measure (xet assembles files at the end),
     # and Hugging Face's own tqdm bars would garble the status line the editor shows.
@@ -56,11 +100,12 @@ def ensure_model(name: str, size_hint: str = "") -> str:
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     from huggingface_hub import snapshot_download
 
-    kw = {"repo_id": name, "cache_dir": os.environ.get("GARGONA_STT_MODELS") or None}
-    try:
-        return snapshot_download(local_files_only=True, **kw)
-    except Exception:  # noqa: BLE001 - not cached yet
-        pass
+    for d in dirs or [None]:
+        try:
+            return snapshot_download(repo_id=name, cache_dir=d, local_files_only=True)
+        except Exception:  # noqa: BLE001 - not cached here yet
+            pass
+    kw = {"repo_id": name, "cache_dir": first_model_dir()}
     log(f"downloading model {name}{f' ({size_hint})' if size_hint else ''}, first use only…")
     import threading
 
@@ -116,10 +161,25 @@ def load_model(size: str, device: str, compute: str = "", label: str = ""):
         attempts.append(("cuda", compute or "float16"))
     attempts.append(("cpu", "int8" if not compute or "float16" in compute else compute))
     last = None
+    where = short_path(size)
+    files = None
+    if os.name == "nt" and os.path.isdir(where) and not where.isascii():
+        # No 8.3 short name on this volume (Dev Drive, some corporate images, non-system disks): CTranslate2
+        # cannot open the Unicode path, so the model is handed over from memory instead (needs RAM ≈ its size).
+        log("model folder has no ASCII path; loading it from memory")
+        files = {}
+        for n in os.listdir(where):
+            p = os.path.join(where, n)
+            if os.path.isfile(p):
+                with open(p, "rb") as fh:
+                    files[n] = fh.read()
     for dev, ctype in attempts:
         try:
             t0 = time.time()
-            m = WhisperModel(size, device=dev, compute_type=ctype, download_root=os.environ.get("GARGONA_STT_MODELS"))
+            if files is not None:
+                m = WhisperModel(os.path.basename(where) or "model", device=dev, compute_type=ctype, files=files)
+            else:
+                m = WhisperModel(where, device=dev, compute_type=ctype, download_root=first_model_dir())
             log(f"model {label or size} loaded on {dev}/{ctype} in {time.time() - t0:.1f}s")
             return m, dev
         except Exception as e:  # noqa: BLE001 - fall back to the next device

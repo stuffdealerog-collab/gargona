@@ -6,19 +6,78 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
 import { ControlServer } from "./control-server";
-import { installClaudeDesktop, installStatus, keepClaudeDesktopRegistration, restartClaudeDesktop } from "./install";
+import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
 import { Brain } from "./brain";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
 import { ProjectStore, registerProjects } from "../engine/projects";
 import { License, licenseRpc } from "./license";
 import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
+import { appId, flavorHome, product, unpackedPath } from "./product";
+import { initUpdater, registerUpdaterIpc, scheduleUpdateChecks, stopUpdater } from "./updater";
+import { applyToEngine, initComponents, registerComponentsIpc, removeAllComponents, shutdownComponents } from "./components";
 
+// resources/app.asar in a packaged build. Files other programs must read (Python reads
+// tools/stt/transcribe.py) come from its real-file twin, app.asar.unpacked (see electron-builder.yml).
 const appRoot = path.resolve(__dirname, "..", "..", "..");
+const filesRoot = unpackedPath(appRoot);
+/** A file shipped with the app as a real file on disk (the unpacked copy when there is one). */
+const shippedFile = (...p: string[]) => {
+  const real = path.join(filesRoot, ...p);
+  return filesRoot !== appRoot && fs.existsSync(real) ? real : path.join(appRoot, ...p);
+};
+
+// Command-line modes that never open a window (the uninstaller, the Setup):
+//   --unregister-claude  remove this installation's `gargona` entries from Claude Desktop / Claude Code;
+//                        exit 0, or 3 when an entry was removed while Claude Desktop runs (it may write the
+//                        entry back from memory: the uninstaller then asks the user to restart Claude)
+//   --register-claude    connect this installation to Claude Desktop and Claude Code (+ skills)
+//   --remove-components  delete the downloaded tools (<data>/components: FFmpeg, speech engine, models);
+//                        projects and settings stay (the uninstaller, after asking)
+// They print one JSON line and exit. GARGONA_CLAUDE_CONFIG_DIR points them at a stand-in profile (tests).
+const CLI_MODE = ["--unregister-claude", "--register-claude", "--remove-components"].find((f) => process.argv.includes(f));
+/** Started by Gargona-Setup: the boot intro plays in full so the Setup's last frame flows into it. */
+const FROM_INSTALLER = process.argv.includes("--from-installer");
+
+function runCli(mode: string): number {
+  try {
+    if (mode === "--unregister-claude") {
+      const r = unregisterClaude(appRoot);
+      // A stand-in profile (tests) is never the one a running Claude Desktop holds in memory.
+      const claudeRunning = process.env.GARGONA_TEST_CLAUDE_RUNNING === "1" || (!process.env.GARGONA_CLAUDE_CONFIG_DIR && r.desktop.some((d) => d.removed) && isClaudeDesktopRunning());
+      process.stdout.write(`${JSON.stringify({ ok: true, ...r, claudeRunning })}\n`);
+      return claudeRunning && r.desktop.some((d) => d.removed) ? 3 : 0;
+    }
+    if (mode === "--remove-components") {
+      const r = removeAllComponents();
+      process.stdout.write(`${JSON.stringify(r)}\n`);
+      return r.ok ? 0 : 1;
+    }
+    const r = installClaudeDesktop(appRoot);
+    process.stdout.write(`${JSON.stringify(r)}\n`);
+    return r.ok ? 0 : 1;
+  } catch (e: any) {
+    process.stderr.write(`${mode} failed: ${e?.stack || e}\n`);
+    // The uninstaller must never get stuck on these steps.
+    return mode === "--register-claude" ? 1 : 0;
+  }
+}
+
+/** What the preload exposes as window.gargona.app. */
+const APP_INFO = { packaged: app.isPackaged, version: app.getVersion(), fromInstaller: FROM_INSTALLER };
+
+
+// The QA flavour lives in ~/.gargona-qa unless GARGONA_HOME says otherwise (product.ts flavorHome).
+if (app.isPackaged && !process.env.GARGONA_HOME?.trim()) {
+  const home = flavorHome();
+  if (home) process.env.GARGONA_HOME = home;
+}
 
 // One data location for every way the editor can be started (shortcut, Claude Desktop, Claude Code):
 // see shared/paths.ts for why it is not %APPDATA%.
 app.setPath("userData", dataDir());
+// Shortcuts carry the appId as their AppUserModelID: the taskbar groups the window with them.
+if (app.isPackaged) app.setAppUserModelId(appId());
 
 protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
 
@@ -134,10 +193,28 @@ async function createWindow() {
     ...(CHROMELESS ? { titleBarStyle: "hidden" as const, titleBarOverlay: { ...WINDOW_CHROME[theme].overlay } } : {}),
     title: "Gargona",
     autoHideMenuBar: true,
+    // Opened by the Setup: show the window only once its first frame is painted (the G on the void,
+    // exactly where the Setup's last frame has it), so the Setup dissolves into the intro, not into an
+    // empty window. Other launches show at once (the dark background is the fastest first frame).
+    show: !FROM_INSTALLER,
     icon: path.join(appRoot, "assets", "icon.ico"),
-    webPreferences: { preload: path.join(__dirname, "..", "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, additionalArguments: [`--gargona-media-key=${MEDIA_KEY}`] },
+    webPreferences: {
+      preload: path.join(__dirname, "..", "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      additionalArguments: [`--gargona-media-key=${MEDIA_KEY}`, `--gargona-app=${Buffer.from(JSON.stringify(APP_INFO), "utf8").toString("base64url")}`],
+    },
   });
   win.on("closed", () => (win = null));
+  if (FROM_INSTALLER) {
+    const w = win;
+    const reveal = () => {
+      if (!w.isDestroyed() && !w.isVisible()) w.show();
+    };
+    w.once("ready-to-show", reveal);
+    setTimeout(reveal, 5000).unref?.();
+  }
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   // Composition iframes may only navigate inside Gargona's own schemes.
   win.webContents.on("will-frame-navigate", (e: any) => {
@@ -158,13 +235,29 @@ async function createWindow() {
   const query: Record<string, string> = {};
   if (start) query.start = start;
   if (process.env.GARGONA_LANG) query.lang = process.env.GARGONA_LANG;
+  // Opened by the Setup: the full boot intro, even on a later launch (boot-flags.js reads ?intro=).
+  if (FROM_INSTALLER) query.intro = "full";
   await win.loadFile(path.join(rendererDir, "index.html"), Object.keys(query).length ? { query } : undefined);
 }
 
 async function start() {
-  const sttPython = process.env.GARGONA_STT_PYTHON || path.join(appRoot, "tools", "stt", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-  const eng = new Engine({ cacheDir: cacheDir(), sttPython, sttScript: path.join(appRoot, "tools", "stt", "transcribe.py") });
+  // Managed tools first (Settings › Components, components.ts): initComponents() points GARGONA_FFMPEG /
+  // _FFPROBE / _STT_PYTHON / _YTDLP at installed components (or system ones) before the engine looks.
+  try {
+    initComponents();
+  } catch (e: any) {
+    console.error(`[gargona] components init failed: ${e?.message || e}`);
+  }
+  const sttPython = process.env.GARGONA_STT_PYTHON || path.join(filesRoot, "tools", "stt", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+  const eng = new Engine({ cacheDir: cacheDir(), sttPython, sttScript: shippedFile("tools", "stt", "transcribe.py") });
   engine = eng;
+  try {
+    // Remembers the engine: a later install or removal re-points eng.sttPython (FFmpeg and yt-dlp are
+    // looked up again on their next use).
+    applyToEngine(eng);
+  } catch (e: any) {
+    console.error(`[gargona] components could not configure the engine: ${e?.message || e}`);
+  }
   // Motion head: HTML/GSAP/three.js compositions rendered by offscreen Chromium.
   const motion = new MotionHost(appRoot);
   motion.onProgress = (p) => send("motion-progress", p);
@@ -181,7 +274,11 @@ async function start() {
   // Heads: built-in + every MCP server the user connected to Claude Code / claude.ai / Claude Desktop.
   // Optional: a broken Claude Desktop/Code config or a missing CLI must never keep the editor from opening.
   const heads = new HeadsRegistry();
-  heads.sttReady = () => fs.existsSync(sttPython);
+  // The speech component may be installed while the editor runs (applyToEngine updates eng.sttPython).
+  heads.sttReady = () => {
+    const py = eng.sttPython || sttPython;
+    return !!py && fs.existsSync(py);
+  };
   const headsList = () => {
     try {
       return heads.list().map(({ config, ...h }) => (void config, h));
@@ -225,7 +322,9 @@ async function start() {
       return headsList();
     },
   });
-  const launch = { cmd: process.execPath, args: app.isPackaged ? ([] as string[]) : [appRoot], appRoot: app.isPackaged ? "" : appRoot };
+  // How an MCP bridge starts this editor when it is closed. The app root is recorded so a bridge of
+  // another copy (a dev checkout next to an installed Gargona) never starts this one by mistake.
+  const launch = { cmd: process.execPath, args: app.isPackaged ? ([] as string[]) : [appRoot], appRoot };
   const ctl = new ControlServer(eng, bridgeFilePath(), launch);
   control = ctl;
   ctl.onClientsChanged = (clients) => send("clients", clients);
@@ -396,6 +495,21 @@ async function start() {
     if (!st.isDirectory() && !OPENABLE.test(p)) return "only media files and folders can be opened from Gargona";
     return shell.openPath(p);
   });
+  // Settings › Components: components.list | install | cancel | remove; pushes "components".
+  registerComponentsIpc(ipcMain, (channel, payload) => {
+    send(channel, payload);
+    // Claude Code installed from Settings › Components: the Brain and the heads list find it at once.
+    const c = payload as { id?: string; state?: string } | null;
+    if (channel === "components" && c?.id === "claude" && (c.state === "ready" || c.state === "external" || c.state === "missing")) {
+      if (brain?.recheckCli()) heads.refresh().then(() => send("heads", headsList())).catch(() => {});
+    }
+  });
+
+  // Auto-update (packaged builds with an update URL; see updater.ts). The project is saved before the
+  // installer replaces the app.
+  initUpdater({ send, flush: () => projects?.flush() });
+  registerUpdaterIpc(ipcMain);
+
   ipcMain.handle("install.claudeDesktop", () => installClaudeDesktop(appRoot));
   ipcMain.handle("install.status", () => installStatus(appRoot));
   ipcMain.handle("install.restartClaude", () => restartClaudeDesktop(appRoot));
@@ -454,9 +568,28 @@ async function start() {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+  scheduleUpdateChecks();
+
+  // A packaged Gargona that the user connected to Claude from another install folder: point Claude at
+  // this copy, and keep the skills the user installed up to date. Never for the QA flavour.
+  if (app.isPackaged && product().channel === "stable") {
+    setTimeout(() => {
+      try {
+        const moved = reregisterIfMoved(appRoot);
+        if (moved) eng.emit("activity", { id: `r${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Gargona moved: Claude now starts it from the new folder (${moved.desktop.length} Claude Desktop config${moved.desktop.length === 1 ? "" : "s"}; ${moved.claudeCode})`, ok: true });
+        refreshInstalledSkills(appRoot);
+      } catch (e: any) {
+        console.error(`[gargona] re-registration failed: ${e?.message || e}`);
+      }
+    }, 5000).unref?.();
+  }
 }
 
 function shutdown() {
+  stopUpdater();
+  try {
+    shutdownComponents();
+  } catch {}
   projects?.flush();
   stopKeeper?.();
   license?.stop();
@@ -467,7 +600,10 @@ function shutdown() {
 
 // One editor per user: a second launch (shortcut, Claude Desktop, Claude Code) focuses the first one,
 // which keeps serving every bridge from the same bridge.json.
-if (!app.requestSingleInstanceLock()) {
+if (CLI_MODE) {
+  process.exitCode = runCli(CLI_MODE);
+  app.exit(process.exitCode);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => showWindow());

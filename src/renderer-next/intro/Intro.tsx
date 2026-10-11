@@ -10,7 +10,7 @@
 //   <Intro full={!prefs.welcomed} ready={booted} onHandoff={() => setShowHome(true)} onDone={…} />
 //   …and mark the landing spot:  <Mark data-intro-target="mark" …/>  <Wordmark data-intro-target="word" …/>
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { BOOT_ROOT_ID, BOOT_T, bootIntroMarkup } from "./boot";
+import { BOOT_HANDOFF, BOOT_ROOT_ID, BOOT_T, bootIntroMarkup } from "./boot";
 import { isReducedMotion } from "../theme";
 
 export interface IntroTarget {
@@ -53,6 +53,9 @@ const FLOOR_HOLD = 0.55;
 
 /** Pending removal after an unmount; a remount within the same tick (StrictMode) cancels it. */
 let pendingRemoval: number | undefined;
+
+/** Opened by Gargona-Setup: the intro continues from the Setup's last frame (boot.ts BOOT_HANDOFF). */
+const fromInstaller = () => document.documentElement.dataset.introFrom === "installer";
 
 function bootRoot(): HTMLElement | null {
   return document.getElementById(BOOT_ROOT_ID);
@@ -159,9 +162,10 @@ class IntroController {
       window.addEventListener("pointerdown", this.onPointer, true);
     }
     const t = this.elapsed();
-    const total = reduce ? 700 : p.full ? BOOT_T.hold : BOOT_T.short;
+    const handoff = p.full && fromInstaller();
+    const total = reduce ? 700 : handoff ? BOOT_HANDOFF.hold : p.full ? BOOT_T.hold : BOOT_T.short;
     // the next screen mounts under the floor while the tagline fades in (compositor-only animations)
-    this.later(Math.max(0, (p.full && !reduce ? BOOT_T.line : total) - t), () => this.prepare());
+    this.later(Math.max(0, (p.full && !reduce ? (handoff ? BOOT_HANDOFF.line : BOOT_T.line) : total) - t), () => this.prepare());
     this.later(Math.max(0, total - t), () => this.reachHold());
   }
 
@@ -213,7 +217,7 @@ class IntroController {
   skip() {
     if (!this.root || (this.phase !== "playing" && this.phase !== "holding")) return;
     const p = this.props.current;
-    const to = p.full ? BOOT_T.hold : BOOT_T.short;
+    const to = p.full && fromInstaller() ? BOOT_HANDOFF.hold : p.full ? BOOT_T.hold : BOOT_T.short;
     for (const a of this.root.getAnimations({ subtree: true })) {
       try {
         const end = a.effect?.getComputedTiming().endTime;

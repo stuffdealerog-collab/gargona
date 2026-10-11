@@ -205,7 +205,7 @@
 .ob-research-empty > .g-icon { color: var(--text-3); flex: none; }
 
 /* ── 5 · connect Claude ── */
-.ob-conn { border-radius: var(--r-l); background: var(--bg-1); box-shadow: var(--e-1); overflow: hidden; }
+.ob-conn { position: relative; border-radius: var(--r-l); background: var(--bg-1); box-shadow: var(--e-1); overflow: hidden; transition: background-color var(--dur-scene) var(--ease-out); }
 .ob-conn-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 12px 16px; }
 .ob-conn-ico { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--r-m); background: var(--bg-3); color: var(--text-2); }
 .ob-conn-ico[data-tone="agent"] { background: var(--agent-soft); color: var(--agent); }
@@ -410,3 +410,26 @@ li[data-state="done"] > .ob-ask-n { background: var(--accent); color: var(--on-a
 :root[data-motion="reduce"] .ob-nest[data-eye="scan"] .g-mark-eye,
 :root[data-motion="reduce"] .ob-nest[data-flick] .g-mark-tongue,
 :root[data-motion="reduce"] .ob-conn-slit::after { animation: none; }
+
+/* ── one-click Claude Code (components.install("claude")): stage, 2 px strand, the comet on the card ── */
+.ob-conn .gs-comet rect { rx: 11.25px; ry: 11.25px; }
+.ob-conn[data-installing] { background: color-mix(in srgb, var(--agent-soft) 42%, var(--bg-1)); }
+.ob-conn-row[data-state="installing"] .ob-conn-d { color: var(--text-2); }
+.ob-install { margin: 0 16px 16px 64px; display: grid; gap: 10px; }
+.ob-install-run { display: grid; gap: 10px; }
+.ob-install-line { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.ob-install-stage { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--t-caption); font-weight: 550; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.ob-install-stage > span { display: inline-block; animation: gs-stage-in 420ms var(--ease-out) both; }
+.ob-install-pct { font: var(--t-caption); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ob-install-note, .ob-install-err { display: flex; align-items: flex-start; gap: 6px; margin: 0; font: var(--t-caption); color: var(--text-3); text-wrap: pretty; }
+.ob-install-err { color: var(--danger); }
+.ob-install-note > .g-icon, .ob-install-err > .g-icon { flex: none; margin-top: 1px; }
+.ob-manual { font: var(--t-caption); }
+.ob-manual > summary { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: var(--r-xs); color: var(--text-2); cursor: pointer; list-style: none; }
+.ob-manual > summary::-webkit-details-marker { display: none; }
+.ob-manual > summary:hover { color: var(--text-1); }
+.ob-manual > summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.ob-manual > summary > .g-icon { transition: transform var(--dur-fast) var(--ease-out); }
+.ob-manual[open] > summary > .g-icon { transform: rotate(90deg); }
+.ob-manual .ob-guide { margin: 10px 0 0; }
+.ob-recheck { margin-top: 12px; }

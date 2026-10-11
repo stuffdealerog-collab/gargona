@@ -250,6 +250,7 @@ export const en: CoreDict = {
   "download.sha": "SHA-256",
   "download.whatsNew": "What's new",
   "download.requirements": "Windows 10 or 11, 64-bit",
+  "download.smartscreen": "Windows may show “Windows protected your PC” — it does that for new apps. Click “More info” → “Run anyway”.",
   "download.unavailable": "The Windows installer is coming soon.",
 
   // legal

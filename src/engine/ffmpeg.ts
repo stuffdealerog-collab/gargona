@@ -1,50 +1,175 @@
 // FFmpeg / FFprobe wrappers. Pure Node, no Electron dependency.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { MediaItem, SilenceRange } from "../shared/types";
+import { sysExe } from "../shared/sysexe";
 
 export interface Binaries {
   ffmpeg: string;
   ffprobe: string;
 }
 
-let cached: Binaries | null = null;
-
-function which(name: string): string | null {
-  const cmd = process.platform === "win32" ? "where" : "which";
-  const r = spawnSync(cmd, [name], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const line = r.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-  return line || null;
+/** Where a pair of binaries came from (Settings › Components shows it). */
+export type BinariesSource = "env" | "components" | "path" | "common" | "static";
+export interface LocatedBinaries extends Binaries {
+  source: BinariesSource;
 }
 
+/** Stable code in the message when FFmpeg is missing: the UI maps it to «install FFmpeg» (components). */
+export const FFMPEG_MISSING = "ffmpeg_missing";
+export class FfmpegMissingError extends Error {
+  readonly code = FFMPEG_MISSING;
+  constructor() {
+    super(`[${FFMPEG_MISSING}] FFmpeg is not installed. Install it in Gargona (Settings › Components), or set GARGONA_FFMPEG / GARGONA_FFPROBE.`);
+  }
+}
+
+let cached: LocatedBinaries | null = null;
+let missAt = 0;
+let generation = 0;
+const EXE = process.platform === "win32" ? ".exe" : "";
+
+/**
+ * Forget every resolved tool (binaries, encoder and filter lists). Called after FFmpeg (or another
+ * tool) is installed or removed while the app runs, so the next call finds the new one.
+ */
+export function invalidateBinaries(): void {
+  cached = null;
+  missAt = 0;
+  encoderCache = null;
+  drawtextOpts = null;
+  generation++;
+}
+
+/** Bumped by invalidateBinaries(): other tool caches (GAZE's yt-dlp lookup) compare it to know they are stale. */
+export function toolsGeneration(): number {
+  return generation;
+}
+
+/**
+ * Gargona's own FFmpeg: <GARGONA_HOME>/components/ffmpeg/bin. The same folder as componentsRoot() in
+ * src/main/components.ts, computed here without side effects so the engine needs no main-process code.
+ */
+export function managedFfmpegDir(): string {
+  const o = process.env.GARGONA_HOME;
+  const home = o && o.trim() ? o : path.join(os.homedir(), ".gargona");
+  return path.join(home, "components", "ffmpeg", "bin");
+}
+
+function which(name: string): string | null {
+  const cmd = sysExe("where");
+  const r = spawnSync(cmd, [name], { encoding: "utf8", windowsHide: true, timeout: 15000 });
+  if (r.status !== 0 || !r.stdout) return null;
+  const lines = r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  return (process.platform === "win32" ? lines.find((l) => /\.exe$/i.test(l)) : lines[0]) || null;
+}
+
+const isFile = (p: string | undefined | null): p is string => {
+  if (!p) return false;
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+/** ffprobe next to an ffmpeg (same build), else null. */
+const sibling = (ffmpeg: string) => {
+  const p = path.join(path.dirname(ffmpeg), `ffprobe${EXE}`);
+  return isFile(p) ? p : null;
+};
+
+/** Folders where FFmpeg is often installed without being on the PATH Gargona was started with. */
+function commonDirs(): string[] {
+  if (process.platform === "darwin") return ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+  if (process.platform !== "win32") return ["/usr/bin", "/usr/local/bin", "/snap/bin"];
+  const home = os.homedir();
+  const local = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+  const out = [path.join(local, "Microsoft", "WinGet", "Links")];
+  // winget's Gyan.FFmpeg package: Packages\Gyan.FFmpeg_<id>\ffmpeg-<version>-full_build\bin
+  const pkgs = path.join(local, "Microsoft", "WinGet", "Packages");
+  try {
+    for (const p of fs.readdirSync(pkgs).filter((n) => /^(Gyan\.FFmpeg|BtbN\.FFmpeg)/i.test(n))) {
+      try {
+        for (const sub of fs.readdirSync(path.join(pkgs, p))) out.push(path.join(pkgs, p, sub, "bin"));
+      } catch {
+        /* not a folder */
+      }
+    }
+  } catch {
+    /* no winget packages */
+  }
+  const pf = process.env.ProgramFiles || "C:\\Program Files";
+  out.push(path.join(home, "scoop", "shims"), path.join(home, "scoop", "apps", "ffmpeg", "current", "bin"), path.join(process.env.ProgramData || "C:\\ProgramData", "chocolatey", "bin"), path.join(pf, "ffmpeg", "bin"), "C:\\ffmpeg\\bin");
+  return out;
+}
+
+/**
+ * Find FFmpeg without caching. Order: GARGONA_FFMPEG / GARGONA_FFPROBE → Gargona's own copy
+ * (components) → PATH → common install folders → ffmpeg-static (when present). `env: false` and
+ * `managed: false` skip those steps (Settings › Components looks for a system FFmpeg that way).
+ */
+export function locateBinaries(o: { env?: boolean; managed?: boolean } = {}): LocatedBinaries | null {
+  const managed = managedFfmpegDir();
+  const inManaged = (p: string) => path.resolve(p).toLowerCase().startsWith(path.resolve(managed).toLowerCase() + path.sep);
+  const envF = process.env.GARGONA_FFMPEG;
+  const envP = process.env.GARGONA_FFPROBE;
+  if (o.env !== false && isFile(envF)) {
+    const ffprobe = isFile(envP) ? envP : sibling(envF) || which("ffprobe");
+    if (ffprobe) return { ffmpeg: envF, ffprobe, source: inManaged(envF) ? "components" : "env" };
+  }
+  const own = path.join(managed, `ffmpeg${EXE}`);
+  if (o.managed !== false && isFile(own) && sibling(own)) return { ffmpeg: own, ffprobe: sibling(own)!, source: "components" };
+  const onPath = which("ffmpeg");
+  if (onPath) {
+    const ffprobe = sibling(onPath) || which("ffprobe");
+    if (ffprobe) return { ffmpeg: onPath, ffprobe, source: "path" };
+  }
+  for (const dir of commonDirs()) {
+    const f = path.join(dir, `ffmpeg${EXE}`);
+    if (isFile(f) && sibling(f)) return { ffmpeg: f, ffprobe: sibling(f)!, source: "common" };
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const f = require("ffmpeg-static");
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const p = require("ffprobe-static").path;
+    if (isFile(f) && isFile(p)) return { ffmpeg: f, ffprobe: p, source: "static" };
+  } catch {
+    /* not installed */
+  }
+  return null;
+}
+
+/**
+ * The FFmpeg pair every command uses. Cached; a miss is remembered for 5 s (no `where` storm while
+ * FFmpeg is being installed) and invalidateBinaries() forgets both. Throws FfmpegMissingError.
+ */
 export function findBinaries(): Binaries {
-  if (cached) return cached;
-  const envFfmpeg = process.env.GARGONA_FFMPEG;
-  const envFfprobe = process.env.GARGONA_FFPROBE;
-  let ffmpeg = envFfmpeg && fs.existsSync(envFfmpeg) ? envFfmpeg : which("ffmpeg");
-  let ffprobe = envFfprobe && fs.existsSync(envFfprobe) ? envFfprobe : which("ffprobe");
-  if (!ffmpeg || !ffprobe) {
-    // Try ffmpeg-static / ffprobe-static if installed
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      ffmpeg = ffmpeg || require("ffmpeg-static");
-    } catch {
-      /* ignore */
-    }
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      ffprobe = ffprobe || require("ffprobe-static").path;
-    } catch {
-      /* ignore */
-    }
+  if (cached) {
+    if (isFile(cached.ffmpeg)) return cached;
+    invalidateBinaries(); // removed or moved underneath us
   }
-  if (!ffmpeg || !ffprobe) {
-    throw new Error("FFmpeg/FFprobe not found. Install FFmpeg and put it on PATH, or set GARGONA_FFMPEG / GARGONA_FFPROBE.");
+  if (missAt && Date.now() - missAt < 5000) throw new FfmpegMissingError();
+  const found = locateBinaries();
+  if (!found) {
+    missAt = Date.now();
+    throw new FfmpegMissingError();
   }
-  cached = { ffmpeg, ffprobe };
+  missAt = 0;
+  cached = found;
   return cached;
+}
+
+/** findBinaries() with its source, or null when FFmpeg is missing. */
+export function binariesInfo(): LocatedBinaries | null {
+  try {
+    findBinaries();
+    return cached;
+  } catch {
+    return null;
+  }
 }
 
 export function run(bin: string, args: string[], opts: { stdoutBinary?: boolean; onStderr?: (line: string) => void; signal?: AbortSignal } = {}): Promise<{ stdout: Buffer; stderr: string; code: number }> {

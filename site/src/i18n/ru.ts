@@ -259,6 +259,7 @@ export const ru = {
   "download.sha": "SHA-256",
   "download.whatsNew": "Что нового",
   "download.requirements": "Windows 10 или 11, 64 бит",
+  "download.smartscreen": "Windows может показать «Windows защитила ваш компьютер» — так бывает с новыми программами. Нажмите «Подробнее» → «Выполнить в любом случае».",
   "download.unavailable": "Установщик для Windows скоро появится.",
 
   // ── legal ───────────────────────────────────────────────────────────────────

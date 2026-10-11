@@ -65,6 +65,8 @@ export default function Download() {
                     {t("download.cta")}
                   </a>
                   <p className="mk-meta num">{[...meta, release.minOs ?? t("download.requirements")].join(" · ")}</p>
+                  {/* until the installer has a code-signing reputation, SmartScreen asks once */}
+                  <p className="mk-meta mk-download__smartscreen">{t("download.smartscreen")}</p>
                 </>
               )}
               {release && !ready && (

@@ -1,6 +1,7 @@
 // Settings sections (DESIGN §5.12). Every change applies live; there is no Save button.
-//   Общие · Внешний вид · Claude · Монтаж · Проект · Головы · Горячие клавиши · Подписка · О программе
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+//   Общие · Внешний вид · Claude · Монтаж · Проект · Головы · Компоненты · Горячие клавиши · Подписка · О программе
+// (Компоненты and the update rows of «О программе» live in ./settings-components.)
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Button,
   Icon,
@@ -10,7 +11,6 @@ import {
   Segmented,
   Select,
   Shortcut,
-  Switch,
   TextArea,
   TextField,
   detectLang,
@@ -35,10 +35,12 @@ import { sm } from "./dialogs.messages";
 import { middlePath, saveTextFile } from "./export-model";
 import { LOCAL_KEYS, readLocal, writeLocal } from "./local-prefs";
 import { replayIntro } from "./settings-intro";
+import { Group, Head, Row, StatusPill, SwitchRow } from "./settings-kit";
+import { ClaudeInstallInline, UpdatesGroup, useAppVersion } from "./settings-components";
 import { useShortcutGroups } from "./ShortcutSheet";
 import { fmtPro, setTimeMode, timeMode } from "./time";
 
-export type SettingsSection = "general" | "appearance" | "claude" | "editing" | "project" | "heads" | "shortcuts" | "subscription" | "about";
+export type SettingsSection = "general" | "appearance" | "claude" | "editing" | "project" | "heads" | "components" | "shortcuts" | "subscription" | "about";
 
 export const SECTION_ICON: Record<SettingsSection, IconName> = {
   general: "settings",
@@ -47,6 +49,7 @@ export const SECTION_ICON: Record<SettingsSection, IconName> = {
   editing: "scissors",
   project: "film",
   heads: "heads",
+  components: "download",
   shortcuts: "keyboard",
   subscription: "card",
   about: "info",
@@ -68,49 +71,7 @@ function useLocalPref(key: string, fallback: string): [string, (v: string) => vo
   ];
 }
 
-// ---------------------------------------------------------------- building blocks
-
-function Head({ title, sub }: { title: ReactNode; sub?: ReactNode }) {
-  return (
-    <header className="set-head">
-      <h2 className="set-title">{title}</h2>
-      {sub && <p className="set-sub">{sub}</p>}
-    </header>
-  );
-}
-
-function Group({ label, children }: { label?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="set-group">
-      {label && <h3 className="set-group-label">{label}</h3>}
-      <div className="set-card">{children}</div>
-    </section>
-  );
-}
-
-function Row({ label, hint, children, stack, labelId, field }: { label: ReactNode; hint?: ReactNode; children?: ReactNode; stack?: boolean; labelId?: string; field?: string }) {
-  return (
-    <div className="set-row" data-stack={stack || undefined} data-inspector-field={field}>
-      <div className="set-row-text">
-        <div className="set-row-label" id={labelId}>
-          {label}
-        </div>
-        {hint && <div className="set-row-hint">{hint}</div>}
-      </div>
-      {children !== undefined && <div className="set-row-control">{children}</div>}
-    </div>
-  );
-}
-
-/** A switch row: the whole row is the label, the switch sits on the right. */
-function SwitchRow({ label, hint, checked, onChange, field }: { label: string; hint?: ReactNode; checked: boolean; onChange: (v: boolean) => void; field?: string }) {
-  const id = useId();
-  return (
-    <Row label={<label htmlFor={id}>{label}</label>} hint={hint} field={field}>
-      <Switch id={id} checked={checked} onChange={(e) => onChange(e.target.checked)} />
-    </Row>
-  );
-}
+// Building blocks (Head, Group, Row, SwitchRow, StatusPill) live in ./settings-kit.
 
 // ---------------------------------------------------------------- Общие
 
@@ -276,15 +237,6 @@ interface CodeStatus {
 
 type InstallStatus = Awaited<ReturnType<GargonaAPI["installStatus"]>>;
 
-function StatusPill({ tone, children }: { tone: PillTone; children: ReactNode }) {
-  // ok / warn / danger pills carry their own 6 px dot (§4.5); neutral gets one too
-  return (
-    <Pill tone={tone} data-dot={tone === "neutral" ? "" : undefined} className="set-status">
-      {children}
-    </Pill>
-  );
-}
-
 function ConnectionGroup() {
   const t = useT();
   const ts = sm.useT();
@@ -359,6 +311,7 @@ function ConnectionGroup() {
             </>
           )}
           {codeState === "missing" && <StatusPill tone="danger">{ts("code.missing")}</StatusPill>}
+          {codeState === "missing" && <ClaudeInstallInline onDone={() => void check()} />}
           {codeState !== "found" && (
             <Button size="s" variant="ghost" icon="refresh" loading={busy === "check"} onClick={() => void check()}>
               {ts("code.recheck")}
@@ -948,10 +901,7 @@ export function SubscriptionSection({ onLeave }: { onLeave: () => void }) {
 export function AboutSection({ onLeave }: { onLeave: () => void }) {
   const t = useT();
   const ts = sm.useT();
-  const [version, setVersion] = useState<string | null>(null);
-  useEffect(() => {
-    void window.gargona.systemUser?.().then((u) => setVersion(u?.version || null)).catch(() => {});
-  }, []);
+  const version = useAppVersion();
   const saveLog = () => {
     const s = getState();
     const lines = [
@@ -975,6 +925,7 @@ export function AboutSection({ onLeave }: { onLeave: () => void }) {
           <p className="set-sub g-num">{version ? ts("about.version", { v: version }) : " "}</p>
         </div>
       </div>
+      <UpdatesGroup version={version} />
       <Group>
         <Row label={ts("about.tour.label")} hint={ts("about.tour.hint")}>
           <Button
