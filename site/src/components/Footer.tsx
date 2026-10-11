@@ -1,4 +1,4 @@
-/** Site footer: channel link (only when configured), legal links, support, language. */
+/** Site footer: channel link (only when configured), legal links, support, publisher (© ARTIFICIUM), language. */
 import { Link } from "react-router";
 import { useI18n } from "../i18n/index.tsx";
 import { useConfig } from "../lib/config.tsx";
@@ -41,7 +41,7 @@ export function Footer() {
         </div>
       </div>
       <div className="container site-footer__bottom">
-        <span className="meta">{t("footer.copyright", { year: new Date().getFullYear() })}</span>
+        <span className="meta">{t("footer.copyright")}</span>
         <LanguageSwitcher placement="up" />
       </div>
     </footer>

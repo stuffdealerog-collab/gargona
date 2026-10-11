@@ -1,6 +1,6 @@
 // #onboarding — first run (DESIGN §5.2) with mock callbacks.
 //   #onboarding?motion=full&step=claude&claude=missing&desktop=available
-//   #onboarding?step=channel&channel=t.me/neyrozumer   ·   #onboarding?step=done&card=pro
+//   #onboarding?step=channel&channel=t.me/gargona_app  ·   #onboarding?step=done&card=pro
 //   #onboarding?intro=1&motion=full                    the intro flies into the nest first
 //   #onboarding?interests=shorts,telegram              pre-selected «Что вы снимаете?»
 //   #onboarding?step=ask                               «Выделите — и спросите»: the sample project (Ctrl+Enter)

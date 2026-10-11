@@ -1,5 +1,5 @@
 /*
- * Gargona «Взгляд» v1 design tokens for the «Нейрозумер» website.
+ * Gargona «Взгляд» v1 design tokens for the Gargona website.
  * Copied from docs/DESIGN.md §3 (colour §3.2, type §3.5, spacing §3.6, radii §3.7, elevation §3.8,
  * motion §3.9). Components use tokens only: no raw hex values outside this file.
  * Meaning colours: paper white = you (actions), lilac --agent = Claude ONLY,

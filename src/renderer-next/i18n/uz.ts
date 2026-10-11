@@ -7,8 +7,8 @@ export const uz: Dict = {
   // brand
   "brand.line": "Koʻp bosh. Bitta nigoh.",
   "brand.tagline": "Claude montaj qiladigan studiya",
-  "brand.channel": "Neyrozumer",
-  "brand.channel.tg": "Telegramdagi Neyrozumer kanali",
+  "brand.publisher": "ARTIFICIUM",
+  "brand.channel.tg": "Telegram kanalimiz",
   "brand.system": "Nigoh",
 
   // common actions
@@ -73,7 +73,7 @@ export const uz: Dict = {
   "home.getstarted": "Ilk qadamlar",
   "home.templates": "Shablondan boshlash",
   "home.templates.all": "Barcha shablonlar",
-  "home.learn": "Neyrozumer bilan oʻrganing",
+  "home.learn": "Darslar va tahlillar",
   "home.sort.modified": "Oʻzgartirilgan",
   "home.sort.name": "Nomi",
   "home.sort.duration": "Davomiyligi",
@@ -271,8 +271,8 @@ export const uz: Dict = {
   "plan.expired": "Obuna tugadi · Uzaytirish",
   "plan.manage": "Boshqarish",
   "plan.renew": "Uzaytirish",
-  "act.title": "Neyrozumer obunasi",
-  "act.sub": "Gargona Neyrozumer kanali orqali obuna asosida sotiladi.",
+  "act.title": "Gargona obunasi",
+  "act.sub": "Gargona obuna asosida ishlaydi: obunani saytda rasmiylashtiring yoki Telegram orqali kiring.",
   "act.tg": "Telegram orqali kirish",
   "act.openBot": "Botni ochish",
   "act.code": "Botga ushbu kodni yuboring",

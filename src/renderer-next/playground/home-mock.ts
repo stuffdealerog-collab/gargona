@@ -44,7 +44,7 @@ const title = (words: string[], sub?: string): Caption => ({ words, sub, style: 
 const SEEDS: Seed[] = [
   {
     name: { ru: "Интро канала", uz: "Kanal introsi", en: "Channel intro" },
-    brief: { ru: "Интро для «Нейрозумера»: 3 факта о новом Kling, дерзко, 45 секунд", uz: "Neyrozumer uchun intro: yangi Kling haqida 3 fakt, dadil, 45 soniya", en: "An intro for Neyrozumer: 3 facts about the new Kling, bold, 45 seconds" },
+    brief: { ru: "Интро: 3 факта о новом Kling, дерзко, 45 секунд", uz: "Intro: yangi Kling haqida 3 fakt, dadil, 45 soniya", en: "An intro: 3 facts about the new Kling, bold, 45 seconds" },
     scene: "neon", w: 1080, h: 1920, fps: 30, duration: 48, clips: 14, media: 9, ago: 2 * H,
     caption: { ru: shorts(["3", "ФАКТА", "О", "KLING"], 1), uz: shorts(["KLING", "HAQIDA", "3", "FAKT"], 3), en: shorts(["3", "FACTS", "ABOUT", "KLING"], 1) },
     pinned: true, claudeUnread: 2,

@@ -8,7 +8,7 @@ import type { PluralMsg } from "../types.ts";
 
 export const ruMarketing = {
   // ── hero ────────────────────────────────────────────────────────────────────
-  "home.hero.eyebrow": "Нейрозумер × Gargona",
+  "home.hero.eyebrow": "Gargona · ARTIFICIUM",
   "home.hero.sub": "Студия, где монтирует Claude: идея, генерация, монтаж, моушн и звук — в одном окне.",
   "home.cta.trial": { one: "Попробовать {n} день", few: "Попробовать {n} дня", many: "Попробовать {n} дней", other: "Попробовать {n} дня" },
   "home.hero.meta": "{days} бесплатно · карта не нужна · Windows 10 и 11",
@@ -55,7 +55,7 @@ export const ruMarketing = {
   "mock.composer": "Что поменять?",
   "mock.gaze": "Что я посмотрел",
   "mock.reply": "Убрал 3 паузы, добавил субтитры по словам и проверил кадры. Если что-то не так — отметьте на кадре, поправлю.",
-  "mock.cap.1": "Привет, это Нейрозумер",
+  "mock.cap.1": "Привет! Это мой канал",
   "mock.cap.2": "Сегодня — три приёма",
   "mock.cap.3": "как монтировать быстрее",
   "mock.cap.4": "Первый: режем паузы",
@@ -160,6 +160,7 @@ export const ruMarketing = {
   "home.notes.s3.title": "Claude исправит и ответит",
   "home.notes.s3.text": "Посмотрит кадр, поправит и ответит в заметке. Вам останется нажать «Решено».",
   "notes.mock.you": "Вы",
+  "notes.mock.logo": "Ваш канал",
   "notes.mock.note": "Логотип мелковат — сделай крупнее и выше",
   "notes.mock.send": "Отправить Claude",
   "notes.mock.reply": "Увеличил логотип на 20 % и поднял. Посмотрел кадр — читается.",
@@ -213,7 +214,7 @@ export const ruMarketing = {
   "pricing.cta.pro": "Оформить Pro",
   "pricing.claudeNote": "Для работы Claude нужна ваша подписка Claude и установленный Claude Code. Отдельные ключи не нужны.",
   "pricing.compare": "Сравнить возможности",
-  "pricing.channel": "Gargona продаётся по подписке через Telegram-канал «Нейрозумер».",
+  "pricing.channel": "Новости, уроки и разборы — в нашем Telegram-канале.",
   "pricing.channelLink": "Открыть канал",
   "pricing.why.title": "Мы не продаём кредиты",
   "pricing.why.lead": "Подписка Gargona — это студия. Генерации идут через сервисы, которые вы подключили сами, по их ценам.",
@@ -308,7 +309,7 @@ export const ruMarketing = {
   "download.noSub": "Ещё нет подписки?",
   "download.soonTitle": "Сборка скоро появится",
   "download.soonText": "Когда установщик выйдет, он появится на этой странице и в кабинете.",
-  "download.soonChannel": "О выходе напишем в канале «Нейрозумер».",
+  "download.soonChannel": "О выходе напишем в нашем Telegram-канале.",
   "download.iconAlt": "Значок приложения Gargona",
 
   // ── legal ───────────────────────────────────────────────────────────────────

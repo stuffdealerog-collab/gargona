@@ -80,7 +80,7 @@ namespace Gargona.Setup
 
             // + the tools the studio fetches on first launch (FFmpeg, speech, yt-dlp): ≈0.9 GB, ≈2.2 GB with an NVIDIA GPU
             ["footer.version"] = new[] { "Версия {v} · {size} + 1–2 ГБ при первом запуске", "Versiya {v} · {size} + birinchi ishga tushirishda 1–2 GB", "Version {v} · {size} + 1–2 GB on first launch" },
-            ["footer.brand"] = new[] { "Нейрозумер", "Neyrozumer", "Neyrozumer" },
+            ["footer.brand"] = new[] { "ARTIFICIUM", "ARTIFICIUM", "ARTIFICIUM" },
             ["footer.terms"] = new[] { "Условия", "Shartlar", "Terms" },
 
             ["update.title"] = new[] { "Обновить до {v}", "{v} versiyasiga\nyangilash", "Update to {v}" },
@@ -156,9 +156,9 @@ namespace Gargona.Setup
                 "Gargona hali ochiq. Uni yoping va «Qayta urinish»ni bosing.",
                 "Gargona is still open. Close it and press Retry." },
             ["error.payload"] = new[] {
-                "Файл установщика повреждён. Скачайте его заново с сайта «Нейрозумер».",
-                "Oʻrnatuvchi fayli shikastlangan. Uni «Neyrozumer» saytidan qayta yuklab oling.",
-                "This installer file is damaged. Download it again from the Neyrozumer site." },
+                "Установщик повреждён. Скачайте его заново с официального сайта.",
+                "Oʻrnatuvchi fayli shikastlangan. Uni rasmiy saytdan qayta yuklab oling.",
+                "This installer file is damaged. Download it again from the official site." },
             ["error.missing"] = new[] {
                 "Установка закончилась, но Gargona не появилась в папке:\n{dir}",
                 "Oʻrnatish tugadi, lekin Gargona bu papkada paydo boʻlmadi:\n{dir}",

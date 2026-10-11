@@ -2,7 +2,7 @@
  * Uzbek (Latin script). Orthography: oʻ and gʻ use ʻ (U+02BB MODIFIER LETTER TURNED COMMA);
  * the tutuq belgisi (maʼlumot, aʼzo) uses ʼ (U+02BC MODIFIER LETTER APOSTROPHE).
  * Never an ASCII apostrophe or a backtick: test/i18n.test.ts checks this.
- * Brand: «Neyrozumer».
+ * Publisher: ARTIFICIUM (always in capitals, in every language).
  */
 import { uzMarketing } from "./marketing/uz.ts";
 import type { CoreDict } from "./types.ts";
@@ -13,7 +13,7 @@ export const uz: CoreDict = {
   // meta
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — Claude montaj qiladigan studiya",
-  "meta.home.description": "Gʻoya, generatsiya, montaj, motion-dizayn va ovoz — bitta oynada. Obuna «Neyrozumer» kanali orqali.",
+  "meta.home.description": "Gʻoya, generatsiya, montaj, motion-dizayn va ovoz — bitta oynada. Gargona obunasi bilan ishlaydigan Windows studiyasi.",
   "meta.pricing.title": "Tariflar — Gargona",
   "meta.pricing.description":
     "7 kunlik bepul sinov, bir oylik yoki bir yillik Pro. Generatsiyalar sizning obunalaringiz orqali ishlaydi — biz kredit sotmaymiz.",
@@ -28,11 +28,11 @@ export const uz: CoreDict = {
   "meta.legal.offer.title": "Ommaviy oferta — Gargona",
   "meta.legal.privacy.title": "Maxfiylik siyosati — Gargona",
   "meta.legal.refunds.title": "Pulni qaytarish — Gargona",
-  "meta.legal.description": "Gargona «Neyrozumer» obunasining huquqiy hujjatlari.",
+  "meta.legal.description": "Gargona obunasining huquqiy hujjatlari.",
   "meta.notFound.title": "Sahifa topilmadi — Gargona",
 
   // brand
-  "brand.channel": "Neyrozumer",
+  "brand.publisher": "ARTIFICIUM",
   "brand.line": "Koʻp boshlar. Bitta nigoh.",
   "brand.tagline": "Claude montaj qiladigan studiya",
 
@@ -55,13 +55,13 @@ export const uz: CoreDict = {
   "lang.change": "Tilni oʻzgartirish: hozir {name}",
 
   // footer
-  "footer.channel": "«Neyrozumer» Telegram kanali",
+  "footer.channel": "Telegram kanalimiz",
   "footer.legal": "Hujjatlar",
   "footer.offer": "Oferta",
   "footer.privacy": "Maxfiylik siyosati",
   "footer.refunds": "Pulni qaytarish",
   "footer.support": "Qoʻllab-quvvatlash",
-  "footer.copyright": "© {year} Gargona",
+  "footer.copyright": "© 2026 ARTIFICIUM",
 
   // common
   "common.loading": "Yuklanmoqda…",

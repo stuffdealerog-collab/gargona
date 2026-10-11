@@ -756,7 +756,7 @@ End-card (words,lines) and three-orbit (chars/chars) are already correct.
 
 **Причина.** SettingsDialog.tsx was grown ad hoc (SettingsDialog.tsx:83-84 'Hairlines', 'Track tints').
 
-**Исправление.** Split it into Project settings (from the project-name menu) and App Preferences (gear icon plus Ctrl+, shortcut) with a left nav: General, Appearance, Claude & Heads, Transcription (filler words as removable chips), Shortcuts, Account & Subscription (Neyrozumer plan, renew link). Replace designer jargon: Hairlines → 'Panel borders', Track tints → 'Color-code tracks'.
+**Исправление.** Split it into Project settings (from the project-name menu) and App Preferences (gear icon plus Ctrl+, shortcut) with a left nav: General, Appearance, Claude & Heads, Transcription (filler words as removable chips), Shortcuts, Account & Subscription (Gargona plan, renew link). Replace designer jargon: Hairlines → 'Panel borders', Track tints → 'Color-code tracks'.
 
 ## UI-19 [P2] Empty states are text-only and give no starting momentum
 *Область:* Empty states · *Файлы:* src/renderer/components/Preview.tsx, src/renderer/components/MediaBin.tsx, src/renderer/components/Inspector.tsx, src/renderer/components/Transcript.tsx
@@ -851,7 +851,7 @@ End-card (words,lines) and three-orbit (chars/chars) are already correct.
 
 **Воспроизведение.** Press T at the playhead.
 
-**Доказательства.** UA\12-inspector-text.png: the default text 'Subscribe to Neyrozumer' is bold white sans in a hard black box at y=0.85, overlapping the lower third (also visible in UA\10-inspector-image-kenburns.png). UA\13-inspector-full-text.png: the text inspector has only Size, X, Y, Color, Box, Bold and Fade. There is no font family, alignment, style presets or animation.
+**Доказательства.** UA\12-inspector-text.png: the default text (a hard-coded «subscribe to the channel» call to action) is bold white sans in a hard black box at y=0.85, overlapping the lower third (also visible in UA\10-inspector-image-kenburns.png). UA\13-inspector-full-text.png: the text inspector has only Size, X, Y, Color, Box, Bold and Fade. There is no font family, alignment, style presets or animation.
 
 **Причина.** timeline.addText uses a single hardcoded style, and the Inspector exposes raw normalized coordinates.
 

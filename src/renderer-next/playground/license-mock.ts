@@ -121,7 +121,7 @@ export function createMockLicenseClient(opts: MockLicenseOptions): MockLicenseCl
       return {
         userCode: code,
         verifyUrl: `https://gargona.example/activate?code=${code}`,
-        botDeepLink: `https://t.me/neyrozumer_bot?start=link_${code}`,
+        botDeepLink: `https://t.me/gargona_bot?start=link_${code}`,
         expiresAt: iso(startedAt + ttl),
         interval: 2,
       };

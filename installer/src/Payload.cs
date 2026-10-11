@@ -12,7 +12,7 @@ namespace Gargona.Setup
     sealed class BuildInfo
     {
         public string Product = "Gargona";
-        public string AppId = "com.neyrozumer.gargona";
+        public string AppId = "com.artificium.gargona";
         public string Exe = "Gargona.exe";
         public string Version = "0.0.0";
         public string Guid;

@@ -97,7 +97,7 @@ export default function DossierRoute() {
       if (!live) return;
       const c = COPY[lang];
       setData({
-        source: { kind: telegram ? "telegram" : "youtube", handle: "@neyrozumer" },
+        source: { kind: telegram ? "telegram" : "youtube", handle: "@gargona_app" },
         videos: 6,
         posts: 50,
         rhythm: { bars: [2, 3, 5, 7, 5, 3, 2, 1, 2, 6, 8, 6, 3], secondsPerCut: 1.8, note: c.rhythmNote },
@@ -108,7 +108,7 @@ export default function DossierRoute() {
         sound: c.sound,
         structure: c.structure,
         tone: c.tone,
-        frames: FRAMES.map((f, i) => ({ src: footage({ scene: f.scene, w: 176, h: 99, seed: 120 + i, t: (i % 5) / 4 }), time: f.time, source: "@neyrozumer" })),
+        frames: FRAMES.map((f, i) => ({ src: footage({ scene: f.scene, w: 176, h: 99, seed: 120 + i, t: (i % 5) / 4 }), time: f.time, source: "@gargona_app" })),
         approaches: c.approaches,
       });
     });

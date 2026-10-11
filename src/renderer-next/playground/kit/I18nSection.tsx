@@ -10,7 +10,7 @@ export function I18nSection() {
   const now = Date.now();
   const rows: { label: string; render: (l: (typeof LANGS)[number]) => string }[] = [
     { label: "brand.line", render: (l) => translate(l, "brand.line") },
-    { label: "brand.channel", render: (l) => `${translate(l, "act.title")} · ${translate(l, "brand.channel.tg")}` },
+    { label: "act.title · brand.channel.tg", render: (l) => `${translate(l, "act.title")} · ${translate(l, "brand.channel.tg")}` },
     { label: "count.clips 1·2·5·21", render: (l) => [1, 2, 5, 21].map((n) => translate(l, "count.clips", { n })).join(" · ") },
     { label: "plan.trial 1·3·5", render: (l) => [1, 3, 5].map((n) => translate(l, "plan.trial", { n })).join(" · ") },
     { label: "checkpoint", render: (l) => translate(l, "checkpoint", { time: "14:32", n: 7 }) },

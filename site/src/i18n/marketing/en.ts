@@ -1,9 +1,9 @@
-/** Marketing pages: English. Brand: Neyrozumer. Same keys as ./ru.ts (enforced by `MarketingDict`). */
+/** Marketing pages: English. Publisher: ARTIFICIUM. Same keys as ./ru.ts (enforced by `MarketingDict`). */
 import type { MarketingDict } from "./ru.ts";
 
 export const enMarketing: MarketingDict = {
   // hero
-  "home.hero.eyebrow": "Neyrozumer × Gargona",
+  "home.hero.eyebrow": "Gargona · ARTIFICIUM",
   "home.hero.sub": "The studio where Claude edits: idea, generation, editing, motion and sound in one window.",
   "home.cta.trial": { one: "Try free for {n} day", other: "Try free for {n} days" },
   "home.hero.meta": "{days} free · no card needed · Windows 10 and 11",
@@ -50,7 +50,7 @@ export const enMarketing: MarketingDict = {
   "mock.composer": "What should change?",
   "mock.gaze": "What I looked at",
   "mock.reply": "Cut 3 pauses, added word-by-word captions and checked the frames. If anything looks off, mark it on the frame and I will fix it.",
-  "mock.cap.1": "Hi, this is Neyrozumer",
+  "mock.cap.1": "Hi! This is my channel",
   "mock.cap.2": "Today: three tricks",
   "mock.cap.3": "to edit faster",
   "mock.cap.4": "One: cut the pauses",
@@ -155,6 +155,7 @@ export const enMarketing: MarketingDict = {
   "home.notes.s3.title": "Claude fixes it and replies",
   "home.notes.s3.text": "It looks at the frame, fixes it and replies on the note. All that's left is to press Resolved.",
   "notes.mock.you": "You",
+  "notes.mock.logo": "Your channel",
   "notes.mock.note": "The logo is too small. Make it bigger and higher",
   "notes.mock.send": "Send to Claude",
   "notes.mock.reply": "Made the logo 20% bigger and moved it up. Checked the frame: it reads well.",
@@ -203,7 +204,7 @@ export const enMarketing: MarketingDict = {
   "pricing.cta.pro": "Get Pro",
   "pricing.claudeNote": "Claude needs your own Claude subscription and Claude Code installed. No separate keys needed.",
   "pricing.compare": "Compare features",
-  "pricing.channel": "Gargona is sold by subscription through the Neyrozumer Telegram channel.",
+  "pricing.channel": "News, lessons and breakdowns are in our Telegram channel.",
   "pricing.channelLink": "Open the channel",
   "pricing.why.title": "We don't sell credits",
   "pricing.why.lead": "A Gargona subscription is the studio. Generations run through the services you connect yourself, at their prices.",
@@ -297,7 +298,7 @@ export const enMarketing: MarketingDict = {
   "download.noSub": "No subscription yet?",
   "download.soonTitle": "The build is coming soon",
   "download.soonText": "When the installer is out, it will appear on this page and in your account.",
-  "download.soonChannel": "We will announce it in the Neyrozumer channel.",
+  "download.soonChannel": "We will announce it in our Telegram channel.",
   "download.iconAlt": "The Gargona app icon",
 
   // legal

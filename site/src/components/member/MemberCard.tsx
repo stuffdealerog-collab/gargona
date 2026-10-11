@@ -71,7 +71,7 @@ export function MemberCard({ me, config, flip = false }: { me: MeResponse; confi
             <Mark size={32} className="mcard__mark" />
             <span className="mcard__word">gargona</span>
           </span>
-          <span className="mcard__channel">{t("brand.channel")}</span>
+          <span className="mcard__publisher">{t("brand.publisher")}</span>
         </div>
         <div className="mcard__who">
           <p className="mcard__name" title={me.user.displayName}>

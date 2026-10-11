@@ -1,4 +1,4 @@
-// End to end: the desktop licence client (src/main/license.ts) against the real «Нейрозумер» site
+// End to end: the desktop licence client (src/main/license.ts) against the real Gargona site
 // server (site/, mock sign-in on loopback): link this computer with a code confirmed by a signed-in
 // member, start the trial, verify the Ed25519 licence offline, rotate the refresh token, sign out.
 //   node test/license-site.mjs        (needs `npm install` in site/; no network)
@@ -54,7 +54,7 @@ try {
     if (!r.ok) throw new Error(`${p}: ${r.status} ${JSON.stringify(j)}`);
     return j;
   };
-  await web("POST", "/api/auth/mock", { name: "Тест Нейрозумер" });
+  await web("POST", "/api/auth/mock", { name: "Тест Участник" });
   await web("POST", "/api/trial/start", {});
   ok("member signed in and started the trial");
 
@@ -79,7 +79,7 @@ try {
   assert.equal(st.plan, "trial");
   assert.ok(st.features.includes("edit") && st.features.includes("claude"));
   assert.ok(st.connectivity.online && st.connectivity.offlineUntil);
-  assert.equal(st.holder?.name, "Тест Нейрозумер");
+  assert.equal(st.holder?.name, "Тест Участник");
   assert.ok(st.holder.memberNo >= 1 && st.holder.telegram === "gargona_tester" && Date.parse(st.holder.memberSince) > 0, JSON.stringify(st.holder));
   ok("confirmed on the site → the app holds a verified trial licence and the member card (name, @username, №)");
 

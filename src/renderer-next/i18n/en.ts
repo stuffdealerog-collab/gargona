@@ -5,8 +5,8 @@ export const en: Dict = {
   // brand
   "brand.line": "Many heads. One gaze.",
   "brand.tagline": "The studio where Claude edits",
-  "brand.channel": "Neyrozumer",
-  "brand.channel.tg": "Neyrozumer channel on Telegram",
+  "brand.publisher": "ARTIFICIUM",
+  "brand.channel.tg": "Our Telegram channel",
   "brand.system": "Gaze",
 
   // common actions
@@ -71,7 +71,7 @@ export const en: Dict = {
   "home.getstarted": "Get started",
   "home.templates": "Start from a template",
   "home.templates.all": "All templates",
-  "home.learn": "Learn with Neyrozumer",
+  "home.learn": "Lessons and breakdowns",
   "home.sort.modified": "Modified",
   "home.sort.name": "Name",
   "home.sort.duration": "Duration",
@@ -269,8 +269,8 @@ export const en: Dict = {
   "plan.expired": "Subscription ended · Renew",
   "plan.manage": "Manage",
   "plan.renew": "Renew",
-  "act.title": "Neyrozumer subscription",
-  "act.sub": "Gargona is sold by subscription through the Neyrozumer channel.",
+  "act.title": "Gargona subscription",
+  "act.sub": "Gargona works on a subscription: get one on the website or sign in with Telegram.",
   "act.tg": "Sign in with Telegram",
   "act.openBot": "Open the bot",
   "act.code": "Send this code to the bot",

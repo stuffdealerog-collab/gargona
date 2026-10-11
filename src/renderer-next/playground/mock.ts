@@ -69,7 +69,7 @@ function params(): URLSearchParams {
 }
 
 const RAW_PROJECTS: Omit<MockProject, "path" | "thumb">[] = [
-  { name: "Интро канала", modifiedAt: now - 2 * 3600e3, width: 1080, height: 1920, fps: 30, duration: 48, clips: 14, media: 9, brief: "Интро для «Нейрозумера»: 3 факта о новом Kling", pinned: true, claudeUnread: 2 },
+  { name: "Интро канала", modifiedAt: now - 2 * 3600e3, width: 1080, height: 1920, fps: 30, duration: 48, clips: 14, media: 9, brief: "Интро: 3 факта о новом Kling", pinned: true, claudeUnread: 2 },
   { name: "Шортс №12", modifiedAt: now - 1 * DAY - 3600e3, width: 1080, height: 1920, fps: 30, duration: 31, clips: 9, media: 4, openNotes: 1, pinned: true },
   { name: "Reels: кофе", modifiedAt: now - 3 * DAY, width: 1080, height: 1350, fps: 25, duration: 15, clips: 6, media: 6 },
   { name: "Подкаст 7", modifiedAt: now - 9 * DAY, width: 1920, height: 1080, fps: 25, duration: 370, clips: 41, media: 3 },
@@ -136,7 +136,7 @@ registerMock("projects.root", () => "C:/Users/islam/Gargona Projects");
 registerMock("heads.get", () => MOCK_HEADS);
 registerMock("heads.list", () => "Gargona heads (mock)");
 registerMock("licence.status", () => mockLicence());
-registerMock("licence.telegramStart", () => ({ code: "K7Q-2MX", url: "https://t.me/neyrozumer_bot?start=K7Q2MX" }));
+registerMock("licence.telegramStart", () => ({ code: "K7Q-2MX", url: "https://t.me/gargona_bot?start=K7Q2MX" }));
 registerMock("licence.activate", (p: { key?: string }) => (p?.key?.replace(/-/g, "").length === 15 ? { ok: true, licence: mockLicence("pro") } : { ok: false, error: "badkey" }));
 registerMock("system.user", () => MOCK.user);
 registerMock("project.open", () => ({ ok: true }));

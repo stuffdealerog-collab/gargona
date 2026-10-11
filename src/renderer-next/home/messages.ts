@@ -2,7 +2,8 @@
 // the schema; Uzbek (Latin, ʻ U+02BB after o/g, ʼ U+02BC for the tutuq belgisi) and English must
 // mirror it or the file does not compile. Shared strings (home.question, np.*, mode.*, format.*,
 // plan.*) come from the core dictionaries through useT().
-// Channel: «Нейрозумер» in RU, Neyrozumer in UZ and EN.
+// Publisher: ARTIFICIUM (one spelling in every language). The Telegram channel is never named:
+// «Наш Telegram-канал» · «Telegram kanalimiz» · «Our Telegram channel».
 import { defineMessages } from "../i18n";
 
 const ru = {
@@ -17,7 +18,7 @@ const ru = {
   "top.toLight": "Светлая тема",
   "top.toDark": "Тёмная тема",
   "top.account": "Профиль · {name}",
-  "rail.channel": "Канал «Нейрозумер» в Telegram",
+  "rail.channel": "Наш Telegram-канал",
   "rail.headsWorking": "Головы: одна работает",
 
   // hero prompt
@@ -201,7 +202,7 @@ export const hm = defineMessages("home", ru, {
   "top.toLight": "Yorugʻ mavzu",
   "top.toDark": "Qorongʻi mavzu",
   "top.account": "Profil · {name}",
-  "rail.channel": "Telegramdagi Neyrozumer kanali",
+  "rail.channel": "Telegram kanalimiz",
   "rail.headsWorking": "Boshlar: bittasi ishlamoqda",
 
   "prompt.label": "Yangi loyiha uchun gʻoya",
@@ -367,7 +368,7 @@ export const hm = defineMessages("home", ru, {
   "top.toLight": "Light theme",
   "top.toDark": "Dark theme",
   "top.account": "Profile · {name}",
-  "rail.channel": "Neyrozumer channel on Telegram",
+  "rail.channel": "Our Telegram channel",
   "rail.headsWorking": "Heads: one is working",
 
   "prompt.label": "Idea for a new project",

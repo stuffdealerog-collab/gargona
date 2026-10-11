@@ -15,7 +15,7 @@ export interface ChannelRef {
   /** normalised https URL */
   url: string;
   kind: "youtube" | "telegram";
-  /** «@neyrozumer», «UCx…», or a short path for a single video */
+  /** «@gargona_app», «UCx…», or a short path for a single video */
   handle: string;
   /** the link points at one video, not a channel (Claude studies that video's channel) */
   video?: boolean;

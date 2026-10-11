@@ -47,7 +47,7 @@
 
 .g-mcard-top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .g-mcard-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--text-1); }
-.g-mcard-channel { font: var(--t-micro); letter-spacing: .02em; color: var(--text-3); }
+.g-mcard-issuer { font: var(--t-micro); letter-spacing: .16em; color: var(--text-3); }
 .g-mcard-who { position: relative; z-index: 2; min-width: 0; margin-top: auto; padding-bottom: 14px; }
 .g-mcard-name {
   display: block; max-width: 100%; font: 400 24px/30px var(--font-display); letter-spacing: -.02em; color: var(--text-1);

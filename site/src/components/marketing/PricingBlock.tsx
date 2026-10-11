@@ -178,16 +178,16 @@ export function PricingBlock({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
 
       <div className="mk-pricing__notes">
         <p>{t("pricing.claudeNote")}</p>
-        <p>
-          {t("pricing.channel")}{" "}
-          {config?.channelUrl && (
+        {config?.channelUrl && (
+          <p>
+            {t("pricing.channel")}{" "}
             <a href={config.channelUrl} target="_blank" rel="noopener noreferrer" className="mk-link">
               {t("pricing.channelLink")}
               <IconArrowUpRight size={14} />
               <span className="sr-only">({t("common.newTab")})</span>
             </a>
-          )}
-        </p>
+          </p>
+        )}
         {placeholders && <p className="mk-pricing__placeholder">{t("plan.placeholderNote")}</p>}
       </div>
     </div>

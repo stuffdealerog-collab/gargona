@@ -12,13 +12,12 @@ export const legalEn: LegalSet = {
         body: [
           {
             list: [
-              "Provider: [name of the service owner, legal status: sole trader, self-employed or company], who gives access to Gargona.",
+              "Provider: ARTIFICIUM [full legal name and legal form], the publisher and rights holder of Gargona, who gives access to the Service.",
               "User: a person with full legal capacity who has accepted this offer.",
               "Gargona, the Service: the Windows program (“the studio”) and the website with an account area where the subscription is managed and the licence is issued.",
               "Subscription: the right to use the Service during a paid period: a month, a year or another term of the plan.",
               "Trial: free access to every feature for 7 days, once per account and once per computer.",
               "Licence: the electronic access key that the website issues to the app on a linked device.",
-              "Channel: the Neyrozumer Telegram channel through which the subscription is sold.",
             ],
           },
         ],
@@ -133,7 +132,7 @@ export const legalEn: LegalSet = {
         body: [
           {
             list: [
-              "Provider: [name]",
+              "Provider: ARTIFICIUM [full legal name and legal form]",
               "[Tax or registration number]",
               "Address: [address]",
               "Email: [email address]",
@@ -153,7 +152,7 @@ export const legalEn: LegalSet = {
         id: "operator",
         title: "Who processes your data",
         body: [
-          "The personal data operator is [name]; contacts are at the end of this document. This policy takes into account Russian Federal Law No. 152-FZ “On Personal Data”.",
+          "The personal data operator is ARTIFICIUM [full legal name and legal form]; contacts are at the end of this document. This policy takes into account Russian Federal Law No. 152-FZ “On Personal Data”.",
         ],
       },
       {
@@ -255,13 +254,13 @@ export const legalEn: LegalSet = {
         id: "changes",
         title: "Changes to this policy",
         body: [
-          "We publish each new version on this page with its date. We announce significant changes in the Neyrozumer channel or by email.",
+          "We publish each new version on this page with its date. We announce significant changes in our Telegram channel or by email.",
         ],
       },
       {
         id: "contacts",
         title: "Contacts",
-        body: [{ list: ["Operator: [name]", "Email: [email address]", "Telegram: [@support]"] }],
+        body: [{ list: ["Operator: ARTIFICIUM [full legal name and legal form]", "Email: [email address]", "Telegram: [@support]"] }],
       },
     ],
   },

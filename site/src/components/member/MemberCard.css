@@ -73,7 +73,7 @@
 .mcard__brand { display: inline-flex; align-items: center; gap: 10px; }
 .mcard__mark { color: var(--text-1); }
 .mcard__word { font: 500 17px/1 var(--font-display); letter-spacing: -0.01em; }
-.mcard__channel { font: 550 12px/16px var(--font-ui); color: var(--text-3); letter-spacing: .01em; }
+.mcard__publisher { font: 550 11px/16px var(--font-ui); color: var(--text-3); letter-spacing: .12em; }
 
 .mcard__who { position: relative; align-self: center; min-width: 0; }
 .mcard__name {
@@ -112,5 +112,5 @@
 
 @media (max-width: 420px) {
   .mcard__facts { gap: var(--sp-4); }
-  .mcard__channel { display: none; }
+  .mcard__publisher { display: none; }
 }

@@ -79,6 +79,19 @@ const gargonaEntryOf = (file) => {
 const realSnapshot = () => Object.fromEntries([...realDesktopConfigs(), path.join(realHome, ".claude.json")].map((f) => [f, gargonaEntryOf(f)]));
 const realBefore = realSnapshot();
 
+/** The publisher Windows shows for Gargona (exe version info, «Apps» entry): package.json author. */
+const PUBLISHER = "ARTIFICIUM";
+/** Windows version resource of an exe (CompanyName, LegalCopyright, ProductName, FileDescription). */
+function versionInfo(file) {
+  const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Item -LiteralPath $env:GARGONA_VI_FILE).VersionInfo | Select-Object CompanyName, LegalCopyright, ProductName, FileDescription | ConvertTo-Json -Compress"], { encoding: "utf8", windowsHide: true, env: { ...process.env, GARGONA_VI_FILE: file } });
+  try {
+    return JSON.parse((r.stdout || "").trim());
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- unit: entries, product.json
 section("MCP bridge entry");
 const inst = require(dist("main/install.js"));
@@ -108,7 +121,7 @@ section("product.json");
   resetProductCache();
   let p = product(packed);
   ok(p.licenseUrl === "https://site.test" && p.licenseRequired === true && p.updateUrl === "https://site.test/downloads/" && p.channel === "qa", "app-root product.json wins over build/product.json (URLs normalised)");
-  ok(appId(p) === "com.neyrozumer.gargona.qa", "QA channel → app id com.neyrozumer.gargona.qa");
+  ok(appId(p) === "com.artificium.gargona.qa", "QA channel → app id com.artificium.gargona.qa");
   process.env.GARGONA_LICENSE_URL = "https://override.test";
   process.env.GARGONA_LICENSE_REQUIRED = "0";
   process.env.GARGONA_UPDATE_URL = "";
@@ -519,6 +532,14 @@ if (runBuilt) {
   ok(packedProduct && typeof packedProduct.channel === "string", `ELECTRON_RUN_AS_NODE reads app.asar (product.json: ${JSON.stringify(packedProduct)})`);
   const flavor = packedProduct?.channel === "qa" ? "QA" : "stable";
 
+  section("Packaged app: publisher (package.json author, electron-builder.yml copyright)");
+  {
+    const vi = versionInfo(exe);
+    ok(vi?.CompanyName === PUBLISHER && vi?.LegalCopyright === `Copyright (c) 2026 ${PUBLISHER}`, `${path.basename(exe)} version info: CompanyName ${vi?.CompanyName}, «${vi?.LegalCopyright}»`);
+    const packedPkg = JSON.parse(asar.extractFile(asarRoot, "package.json").toString("utf8"));
+    ok(packedPkg.author?.name === PUBLISHER, `app.asar package.json author: ${packedPkg.author?.name}`);
+  }
+
   section("Packaged app: Electron fuses (electron-builder.yml electronFuses)");
   {
     const { getCurrentFuseWire, FuseV1Options: O } = require("@electron/fuses");
@@ -643,6 +664,24 @@ const dirBytes = (d) => {
   return b;
 };
 const uninstallKeyOf = (product) => spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "/s", "/f", product, "/d"], { encoding: "utf8" }).stdout || "";
+/** RFC 4122 v5 UUID of the app id: the key electron-builder's NSIS writes under …\Uninstall (namespace 50e065bc-…). */
+function appGuid(id) {
+  const h = crypto.createHash("sha1").update(Buffer.from("50e065bc313411e69bab38c9862bdaf3", "hex")).update(Buffer.from(id, "utf8")).digest();
+  h[6] = (h[6] & 0x0f) | 0x50;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  const x = h.subarray(0, 16).toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+/** The «Apps» entry of an app id: { DisplayName, DisplayVersion, Publisher, UninstallString } or null. */
+function uninstallEntry(id) {
+  const ps = `$k = Get-ItemProperty -LiteralPath ('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + $env:GARGONA_GUID) -ErrorAction SilentlyContinue; if ($k) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $k | Select-Object DisplayName, DisplayVersion, Publisher, UninstallString | ConvertTo-Json -Compress }`;
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", timeout: 60_000, windowsHide: true, env: { ...process.env, GARGONA_GUID: appGuid(id) } });
+  try {
+    return JSON.parse((r.stdout || "").trim());
+  } catch {
+    return null;
+  }
+}
 
 if (argv.includes("--install")) {
   const unpacked = pickUnpacked();
@@ -674,6 +713,12 @@ if (argv.includes("--install")) {
   ok(fs.existsSync(startMenuLink), `Start Menu shortcut «${info.product}»`);
   ok(!fs.existsSync(desktopLink), "QA flavour: no desktop shortcut");
   ok(uninstallKey().includes(info.product), "registered in Windows «Apps» (HKCU Uninstall)");
+  {
+    const e = uninstallEntry(info.appId);
+    ok(e?.Publisher === PUBLISHER && e?.DisplayName?.startsWith(info.product), `«Apps» entry ${appGuid(info.appId)} (app id ${info.appId}): publisher ${e?.Publisher}, «${e?.DisplayName}»`);
+    const cv = versionInfo(core);
+    ok(cv?.CompanyName === PUBLISHER && cv?.LegalCopyright === `Copyright (c) 2026 ${PUBLISHER}`, `${path.basename(core)} version info: CompanyName ${cv?.CompanyName}, «${cv?.LegalCopyright}»`);
+  }
   ok(fs.existsSync(path.join(instDir, "resources", "app.asar.unpacked", "tools", "stt", "transcribe.py")), "app.asar.unpacked installed");
 
   // Run the installed app, then reinstall over it while it runs (what an update or a Setup re-run does).
@@ -795,6 +840,12 @@ if (argv.includes("--setup")) {
   ok(tempSetups().every((n) => tempBefore.has(n)), "the Core's private %TEMP%\\gargona-setup-* folder is gone");
   ok(fs.existsSync(path.join(instDir, `Uninstall ${info.product}.exe`)) && fs.existsSync(startMenuLink) && !fs.existsSync(desktopLink), `uninstaller + Start Menu «${info.product}», no desktop shortcut (QA)`);
   ok(uninstallKeyOf(info.product).includes(info.product), "registered in Windows «Apps» (HKCU Uninstall)");
+  {
+    const e = uninstallEntry(info.appId);
+    ok(e?.Publisher === PUBLISHER && e?.DisplayName?.startsWith(info.product) && (e?.UninstallString || "").toLowerCase().includes((instDir + path.sep).toLowerCase()), `«Apps» entry ${appGuid(info.appId)} (app id ${info.appId}): publisher ${e?.Publisher}, «${e?.DisplayName}», in the chosen folder`);
+    const sv = versionInfo(setupExe);
+    ok(sv?.CompanyName === PUBLISHER && sv?.LegalCopyright === `© 2026 ${PUBLISHER}`, `${path.basename(setupExe)} version info: CompanyName ${sv?.CompanyName}, «${sv?.LegalCopyright}»`);
+  }
   const instBytes = dirBytes(instDir);
   ok(instBytes > 100 * 1048576, `installed folder ${(instBytes / 1048576).toFixed(1)} MB`);
   ok(fs.existsSync(path.join(instDir, "resources", "app.asar")) && fs.existsSync(path.join(instDir, "resources", "app.asar.unpacked", "tools", "stt", "transcribe.py")) && !fs.existsSync(path.join(instDir, "resources", "default_app.asar")), "app.asar + app.asar.unpacked, no default_app.asar");
@@ -852,7 +903,7 @@ if (argv.includes("--setup")) {
   for (let i = 0; i < 40 && uninstallKeyOf(info.product).includes(info.product); i++) await sleep(250);
   ok(!fs.existsSync(appExe) && !fs.existsSync(path.join(instDir, "resources")), `silent uninstall removed the app (${((Date.now() - t) / 1000).toFixed(1)} s)`);
   ok(bridge && !alive(bridge.pid), "the running app was closed first");
-  ok(!fs.existsSync(startMenuLink) && !uninstallKeyOf(info.product).includes(info.product), "Start Menu shortcut and the Windows «Apps» entry removed");
+  ok(!fs.existsSync(startMenuLink) && !uninstallKeyOf(info.product).includes(info.product) && !uninstallEntry(info.appId), "Start Menu shortcut and the Windows «Apps» entry removed");
   ok(!prof.classic().mcpServers.gargona && !!prof.classic().mcpServers.other, "--unregister-claude ran: our Claude entry removed, the other server kept");
   ok(fs.existsSync(sentinel) && fs.readFileSync(sentinel, "utf8").startsWith("user data"), "the user's data folder (GARGONA_HOME) is untouched");
   await sleep(1500);

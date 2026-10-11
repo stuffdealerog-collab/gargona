@@ -334,7 +334,7 @@ export function LearnRow({ items, version, onOpen, onWhatsNew, onChannel }: { it
     <section className="gh-sec" aria-labelledby="gh-learn-h" id="gh-learn">
       <SectionHead title={t("home.learn")} id="gh-learn-h">
         <Button variant="ghost" size="s" icon="telegram" onClick={onChannel}>
-          {t("brand.channel")}
+          {t("brand.channel.tg")}
         </Button>
         {version && (
           <Button variant="ghost" size="s" iconEnd="arrowRight" onClick={onWhatsNew}>

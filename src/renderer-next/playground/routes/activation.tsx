@@ -1,4 +1,4 @@
-// #activation — subscription «Нейрозумер» (DESIGN §5.13) with a scripted LicenseClient.
+// #activation — the Gargona subscription (DESIGN §5.13) with a scripted LicenseClient.
 //   view   = screen (full window) · settings (Settings › Подписка) · chips (plan chip, toolbar pill,
 //            workspace bar, member cards, QR) · card (member card flip)
 //   state  = none · trial · active · expiring · expired · offline · offline-ended · devices
@@ -28,7 +28,7 @@ import { Button, IconButton, Segmented, Select, toast } from "../../ui";
 import { createMockLicenseClient, mockLicenseStatus, MOCK_STATES, MOCK_TG, registerLicenseRpc, type MockLicenseState, type MockTgScenario } from "../license-mock";
 import "./activation-route.css";
 
-export const meta = { title: "Активация «Нейрозумер» (§5.13)", order: 50 };
+export const meta = { title: "Активация подписки (§5.13)", order: 50 };
 
 type View = "screen" | "settings" | "chips" | "card";
 const VIEWS: readonly View[] = ["screen", "settings", "chips", "card"];
@@ -36,8 +36,8 @@ const VIEWS: readonly View[] = ["screen", "settings", "chips", "card"];
 const LINKS: ActivationLinks = {
   buy: "https://gargona.example/pricing",
   account: "https://gargona.example/app/devices",
-  support: { label: "@neyrozumer_help", url: "https://t.me/neyrozumer_help" },
-  channel: "https://t.me/neyrozumer",
+  support: { label: "gargona.example/app/help", url: "https://gargona.example/app/help" },
+  channel: "https://t.me/gargona_app",
 };
 
 // Settings sheet navigation (mock chrome around the inline variant, §5.12)
@@ -227,10 +227,10 @@ function Gallery() {
       <section className="pga-sec">
         <h2 className="pga-h">QrCode</h2>
         <div className="pga-qrs">
-          <QrCode value="https://t.me/neyrozumer_bot?start=link_K7Q2MX" size={96} />
-          <QrCode value="https://t.me/neyrozumer_bot?start=link_K7Q2MX" size={120} />
-          <QrCode value="https://t.me/neyrozumer_bot?start=link_K7Q2MX" size={148} />
-          <QrCode value="https://t.me/neyrozumer_bot?start=link_K7Q2MX" size={148} logo={false} ecc="M" />
+          <QrCode value="https://t.me/gargona_bot?start=link_K7Q2MX" size={96} />
+          <QrCode value="https://t.me/gargona_bot?start=link_K7Q2MX" size={120} />
+          <QrCode value="https://t.me/gargona_bot?start=link_K7Q2MX" size={148} />
+          <QrCode value="https://t.me/gargona_bot?start=link_K7Q2MX" size={148} logo={false} ecc="M" />
           <QrCode value="https://gargona.example/activate?code=K7Q2MX&utm_source=app&utm_medium=desktop&lang=uz" size={148} />
         </div>
       </section>

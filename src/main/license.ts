@@ -1,4 +1,4 @@
-// Subscription licence of the desktop app, against the «Нейрозумер» / Neyrozumer site API (site/).
+// Subscription licence of the desktop app, against the Gargona site API (site/).
 //
 //   POST /api/device/start   → a short code the member confirms in the Telegram bot or on /activate
 //   GET  /api/device/poll    → pending | approved {refreshToken, deviceId, entitlement}

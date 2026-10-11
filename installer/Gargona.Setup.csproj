@@ -31,8 +31,8 @@
     <Product>Gargona</Product>
     <AssemblyTitle>Gargona Setup</AssemblyTitle>
     <Description>Gargona Setup</Description>
-    <Company>Нейрозумер</Company>
-    <Copyright>© 2026 Нейрозумер</Copyright>
+    <Company>ARTIFICIUM</Company>
+    <Copyright>© 2026 ARTIFICIUM</Copyright>
     <NeutralLanguage>ru</NeutralLanguage>
     <SetupIcon Condition="'$(SetupIcon)' == ''">..\assets\icon.ico</SetupIcon>
     <ApplicationIcon>$(SetupIcon)</ApplicationIcon>

@@ -69,8 +69,8 @@ test("session cookie: httpOnly, SameSite=Lax, __Host- prefix and Secure on https
   assert.equal((await h.json("/api/me")).status, 401);
 
   // on https (mocks are loopback-only, so sign in with an email link)
-  const hs = await createHarness({ PUBLIC_URL: "https://neyrozumer.example", MOCK_AUTH: "0", MOCK_PAYMENTS: "0" });
-  const origin = { origin: "https://neyrozumer.example" };
+  const hs = await createHarness({ PUBLIC_URL: "https://gargona.example", MOCK_AUTH: "0", MOCK_PAYMENTS: "0" });
+  const origin = { origin: "https://gargona.example" };
   assert.equal((await hs.json("/api/auth/email/start", { method: "POST", headers: origin, json: { email: "me@example.com" } })).status, 200);
   const token = /token=([^&\s]+)/.exec(hs.mails[0].text)![1];
   const r2 = await hs.req("/api/auth/email/verify", { method: "POST", headers: origin, json: { token: decodeURIComponent(token) } });
@@ -136,7 +136,7 @@ test("SPA serving: localized head, hreflang, 404 for unknown routes, hashed asse
       "_shared-5.js": { file: "assets/shared-5.js" },
     }),
   );
-  const h = await createHarness({ PUBLIC_URL: "https://neyrozumer.example", MOCK_AUTH: "0", MOCK_PAYMENTS: "0" });
+  const h = await createHarness({ PUBLIC_URL: "https://gargona.example", MOCK_AUTH: "0", MOCK_PAYMENTS: "0" });
   const app = createApp(h.deps, createStaticSite(dir));
 
   const ru = await app.request("/pricing");
@@ -144,9 +144,10 @@ test("SPA serving: localized head, hreflang, 404 for unknown routes, hashed asse
   assert.equal(ru.status, 200);
   assert.match(html, /<html lang="ru"/);
   assert.match(html, /<title>Тарифы[ \u00a0]— Gargona<\/title>/);
-  assert.match(html, /<link rel="alternate" hreflang="uz" href="https:\/\/neyrozumer.example\/pricing\?lang=uz">/);
-  assert.match(html, /hreflang="x-default" href="https:\/\/neyrozumer.example\/pricing"/);
+  assert.match(html, /<link rel="alternate" hreflang="uz" href="https:\/\/gargona.example\/pricing\?lang=uz">/);
+  assert.match(html, /hreflang="x-default" href="https:\/\/gargona.example\/pricing"/);
   assert.match(html, /<meta name="robots" content="index, follow">/);
+  assert.match(html, /<meta name="author" content="ARTIFICIUM">/, "the publisher is in the head");
   const csp = ru.headers.get("content-security-policy") ?? "";
   assert.match(csp, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/, "inline script allowed by hash only");
   // the visitor's dictionary, the page chunk, its CSS and the language's font subsets are preloaded
@@ -166,7 +167,7 @@ test("SPA serving: localized head, hreflang, 404 for unknown routes, hashed asse
   assert.doesNotMatch(uz, /inter-cyrillic/, "a Latin-only language preloads no Cyrillic fonts");
   assert.match(uz, /<html lang="uz"/);
   assert.match(uz, /Claude montaj qiladigan studiya/);
-  assert.match(uz, /<link rel="canonical" href="https:\/\/neyrozumer.example\/\?lang=uz">/);
+  assert.match(uz, /<link rel="canonical" href="https:\/\/gargona.example\/\?lang=uz">/);
   const en = await (await app.request("/download", { headers: { "accept-language": "de-DE,en;q=0.8" } })).text();
   assert.match(en, /<html lang="en"/);
   const uzAccept = await (await app.request("/", { headers: { "accept-language": "uz-UZ,ru;q=0.9" } })).text();
@@ -187,8 +188,8 @@ test("SPA serving: localized head, hreflang, 404 for unknown routes, hashed asse
   assert.equal(await range.text(), "console");
 
   const sitemap = await (await app.request("/sitemap.xml")).text();
-  assert.match(sitemap, /<loc>https:\/\/neyrozumer.example\/pricing<\/loc>/);
-  assert.match(sitemap, /hreflang="uz" href="https:\/\/neyrozumer.example\/pricing\?lang=uz"/);
-  assert.match(await (await app.request("/robots.txt")).text(), /Sitemap: https:\/\/neyrozumer.example\/sitemap.xml/);
+  assert.match(sitemap, /<loc>https:\/\/gargona.example\/pricing<\/loc>/);
+  assert.match(sitemap, /hreflang="uz" href="https:\/\/gargona.example\/pricing\?lang=uz"/);
+  assert.match(await (await app.request("/robots.txt")).text(), /Sitemap: https:\/\/gargona.example\/sitemap.xml/);
   fs.rmSync(dir, { recursive: true, force: true });
 });

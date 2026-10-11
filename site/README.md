@@ -1,6 +1,6 @@
-# «Нейрозумер» × Gargona — subscription website
+# Gargona — subscription website
 
-The website that sells the Gargona subscription through the Telegram channel **«Нейрозумер»** (RU) / **Neyrozumer** (UZ, EN), takes payment on the provider's own page, gives members a dashboard, and issues offline-verifiable licences to the desktop app. Trilingual: Russian (default), Uzbek (Latin), English.
+The website that sells the Gargona subscription (publisher: **ARTIFICIUM**), takes payment on the provider's own page, gives members a dashboard, and issues offline-verifiable licences to the desktop app. Trilingual: Russian (default), Uzbek (Latin), English.
 
 Spec: `../docs/DESIGN.md` §8 (site), §3 (tokens), §5.13 (app activation), §7 (copy voice); `../docs/research/site-payments.md` (providers, licensing, data model, security).
 
@@ -90,11 +90,12 @@ Other commands:
 | `npm start` | production-like single process (set `PUBLIC_URL=http://localhost:8787` locally) |
 | `npm run telegram:setup` | after deploy: register the bot webhook (with secret) and /start /status /buy /help in ru/uz/en |
 | `npm run backup [-- --out dir]` | consistent SQLite backup (keeps 14) |
+| `npm run og [-- ru uz en] [-- --out dir]` | regenerate the link-preview images `public/og-{ru,uz,en}.png` (1200×630: Coil + wordmark, «ARTIFICIUM» from `brand.publisher`, `brand.line`, `brand.tagline`, site fonts and tokens). Renders offscreen with Electron from the parent repo (`../node_modules/electron`, or `ELECTRON_PATH`); nothing is shown on screen |
 
 ## For page work (conventions)
 
 - **Strings:** add every key to `src/i18n/ru.ts` first, then `uz.ts` and `en.ts`; `npm run typecheck` fails until all three match. `t("key", { name })`, plurals `tp("plural.days", n)` (`{ one, few, many, other }`), formatters `fmt.money(minor, "RUB")`, `fmt.date(iso)`, `fmt.dayMonth`, `fmt.relative`, `fmt.bytes`. Inline links: `<Rich text={t("checkout.agree")} tags={{ offer: (s) => <Link to="/legal/offer">{s}</Link> }} />`.
-- **Uzbek:** Latin script, `oʻ`/`gʻ` with **ʻ U+02BB**, tutuq belgisi with **ʼ U+02BC** (`maʼlumot`, `aʼzo`); never `'` or `’`. `test/i18n.test.ts` checks this. Brand: «Нейрозумер» in RU, «Neyrozumer» in UZ and EN.
+- **Uzbek:** Latin script, `oʻ`/`gʻ` with **ʻ U+02BB**, tutuq belgisi with **ʼ U+02BC** (`maʼlumot`, `aʼzo`); never `'` or `’`. `test/i18n.test.ts` checks this. Product: **Gargona**; publisher: **ARTIFICIUM** (always in capitals, every language; `brand.publisher`, footer «© 2026 ARTIFICIUM»). The Telegram channel is never named: «Наш Telegram-канал» / «Telegram kanalimiz» / «Our Telegram channel».
 - **Long texts** (legal drafts, FAQ answers) can live in per-locale modules loaded by their page (e.g. `src/content/legal/{ru,uz,en}.ts` with a dynamic `import()`), so the main bundle does not carry all three languages of long copy. Keep UI strings in the dictionaries.
 - **New page:** `src/pages/Name.tsx` (default export) → `src/router.tsx` → head metadata in `src/config/seo.ts` (+ `meta.*` keys). The server writes the same localized title/description/hreflang into the HTML for link previews.
 - **Locale:** `?lang=ru|uz|en` (hreflang URLs) → saved choice (localStorage + `grg_lang` cookie) → `navigator.languages` (uz* → uz, ru* → ru, else en). `<html lang>` follows.
@@ -183,7 +184,7 @@ The types and paths live in `src/shared/api-types.ts` («Desktop app contract»,
 |---|---|
 | `/` | Hero «Много голов. Один взгляд.» with an animated mock of the app window (the snake uncoils from the G mark, gazes at the frame, cuts three pauses, inks captions, coils back; 22 s loop). Then «Claude работает у вас на глазах» (`#how`: strike, carry, gaze loops), «Головы» (crown + heads), «Изучает ваш канал» (Style Dossier), «Правки по кадру» (notes flow), «Вместо пяти вкладок», pricing, FAQ, closing call to action. |
 | `/pricing` | Monthly / yearly toggle, trial and Pro cards, RUB / UZS / USD, «мы не продаём кредиты», feature matrix (`#compare`), how payment works, payment questions. `?cancelled=1` shows the cancelled notice. |
-| `/download` | Installer from `release.json` (`RELEASE_FILE`): version, date, size, SHA-256 with copy, «Что нового» per language; steps after installing. Without a release: «Сборка скоро появится» and the channel link (if set). |
+| `/download` | Installer from `release.json` (`RELEASE_FILE`): version, date, size, SHA-256 with copy, «Что нового» per language; steps after installing. Without a release: «Сборка скоро появится» and «Наш Telegram-канал» (if `TELEGRAM_CHANNEL_URL` is set). |
 | `/legal/offer`, `/legal/privacy`, `/legal/refunds` | Trilingual **drafts** with a draft notice; text in `[square brackets]` is highlighted for the owner to fill in. |
 
 - Strings: `src/i18n/marketing/{ru,uz,en}.ts`. Legal drafts: `src/content/legal/{ru,uz,en}.ts` (a missing locale or document fails the typecheck; `test/marketing.test.ts` checks that sections, lists and placeholders match across languages and that Uzbek uses ʻ / ʼ).
@@ -202,7 +203,7 @@ All are optional; each appears on the site only when its keys are set. Card data
 3. After deploy: `docker compose exec site npm run telegram:setup`.
 4. Telegram Login (optional, the «Войти через Telegram» button): @BotFather → bot → Login Widget → add `https://<domain>` and `https://<domain>/api/auth/telegram/callback` to Allowed URLs → copy Client ID / Secret into `TELEGRAM_OIDC_CLIENT_ID` / `TELEGRAM_OIDC_CLIENT_SECRET`. Keep the default RS256 signing (EdDSA there disables the `profile` scope we need for the Telegram id).
 
-**Tribute** (subscription inside Telegram, Russian cards): create the subscription «Нейрозумер · Pro» (monthly/quarterly/yearly periods; prices set in Tribute must match `plans.ts`) → Creator Dashboard → Settings → API Keys → `TRIBUTE_API_KEY`; webhook URL `https://<domain>/api/webhooks/tribute`; `TRIBUTE_CHECKOUT_URL` = the subscription link; `TRIBUTE_SUBSCRIPTION_ID` = its numeric id. Buyers are matched by Telegram id, so they should sign in to the site with Telegram.
+**Tribute** (subscription inside Telegram, Russian cards): create the subscription «Gargona Pro» (monthly/quarterly/yearly periods; prices set in Tribute must match `plans.ts`) → Creator Dashboard → Settings → API Keys → `TRIBUTE_API_KEY`; webhook URL `https://<domain>/api/webhooks/tribute`; `TRIBUTE_CHECKOUT_URL` = the subscription link; `TRIBUTE_SUBSCRIPTION_ID` = its numeric id. Buyers are matched by Telegram id, so they should sign in to the site with Telegram.
 
 **lava.top** (cards RUB/USD/EUR, SBP, PayPal): create a product with one offer per period (monthly / 90 days / year; RUB and USD prices) → `LAVA_OFFER_PRO_MONTH` / `_QUARTER` / `_YEAR`; API key → `LAVA_API_KEY`; Webhooks → URL `https://<domain>/api/webhooks/lava`, auth «API key» = your random `LAVA_WEBHOOK_KEY`. lava.top has no webhook signature, so every purchase, failure and cancellation event is re-read with `GET /api/v1/invoices/{id}` and only the API's answer counts: the contract (or its parent, for renewals) must be the invoice our checkout created, the first payment's amount and currency must match the checkout, a failure must be FAILED and a cancellation CANCELLED in the API. Refunds/chargebacks carry no contract id: one is applied only to the single paid lava.top payment with the same buyer email, amount and currency — otherwise it is logged («lava.top refund not applied automatically») for you to handle in the dashboard. Buyers need an email on their account (they add it in /app or sign in by email).
 

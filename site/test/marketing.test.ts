@@ -40,6 +40,21 @@ test("legal drafts: placeholders in [brackets] appear in every locale of a secti
   }
 });
 
+test("legal drafts: ARTIFICIUM is the provider and the data operator in every locale, no channel term", () => {
+  for (const l of LOCALES) {
+    const offer = JSON.stringify(LEGAL[l].offer);
+    const privacy = JSON.stringify(LEGAL[l].privacy);
+    const terms = JSON.stringify(LEGAL[l].offer.sections.find((s) => s.id === "terms"));
+    const contacts = (doc: "offer" | "privacy") => JSON.stringify(LEGAL[l][doc].sections.find((s) => s.id === "contacts"));
+    assert.match(terms, /ARTIFICIUM \[/, `${l}: the provider is ARTIFICIUM, legal details left as [placeholders]`);
+    assert.match(contacts("offer"), /ARTIFICIUM \[/, `${l}: offer contacts`);
+    assert.match(JSON.stringify(LEGAL[l].privacy.sections.find((s) => s.id === "operator")), /ARTIFICIUM \[/, `${l}: data operator`);
+    assert.match(contacts("privacy"), /ARTIFICIUM \[/, `${l}: privacy contacts`);
+    assert.ok(!/(Канал|Kanal|Channel) ?[—:]/.test(offer), `${l}: the offer has no «Channel» term`);
+    assert.ok(!/artificium/i.test((offer + privacy).replaceAll("ARTIFICIUM", "")), `${l}: ARTIFICIUM in capitals`);
+  }
+});
+
 test("Uzbek legal text and marketing strings use ʻ (U+02BB) and ʼ (U+02BC), never ASCII apostrophes", () => {
   const all = JSON.stringify(LEGAL.uz) + JSON.stringify(DICTS.uz);
   assert.ok(!/[A-Za-z]['`‘’][A-Za-z]/.test(all), "no ASCII or curly apostrophes inside Uzbek words");

@@ -1,6 +1,6 @@
 // Strings of the «voices» panels: Board (+ research cards, Style Dossier), Heads and Transcript.
 // RU is the schema; UZ (Latin, ʻ U+02BB in oʻ/gʻ, ʼ U+02BC for the tutuq belgisi) and EN mirror it.
-// Brand: «Нейрозумер» (RU) / Neyrozumer (UZ, EN). DESIGN §7: short, human, no jargon, no raw ids.
+// Brand: Gargona, publisher ARTIFICIUM (same spelling in every language). DESIGN §7: short, human, no jargon, no raw ids.
 import { defineMessages } from "../../renderer-next";
 
 export const vm = defineMessages(

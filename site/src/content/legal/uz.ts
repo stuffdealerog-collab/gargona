@@ -15,13 +15,12 @@ export const legalUz: LegalSet = {
         body: [
           {
             list: [
-              "Ijrochi — Gargona xizmatidan foydalanish huquqini beruvchi [xizmat egasining nomi yoki F.I.Sh., maqomi: YaTT, oʻzini oʻzi band qilgan shaxs yoki yuridik shaxs].",
+              "Ijrochi — Xizmatdan foydalanish huquqini beruvchi, Gargonaning noshiri va huquq egasi ARTIFICIUM [toʻliq nomi va tashkiliy-huquqiy shakli].",
               "Foydalanuvchi — ushbu oferta shartlarini qabul qilgan muomalaga layoqatli jismoniy shaxs.",
               "Gargona, Xizmat — Windows uchun dastur («studiya») hamda obuna rasmiylashtiriladigan va litsenziya beriladigan shaxsiy kabinetli sayt.",
               "Obuna — toʻlangan davr davomida Xizmatdan foydalanish huquqi: tarifga koʻra bir oy, bir yil yoki boshqa muddat.",
               "Sinov muddati — barcha funksiyalardan 7 kun bepul foydalanish, har bir hisob va har bir kompyuter uchun bir marta.",
               "Litsenziya — sayt ulangan qurilmadagi ilovaga beradigan elektron kirish kaliti.",
-              "Kanal — obuna sotiladigan «Neyrozumer» Telegram kanali.",
             ],
           },
         ],
@@ -136,7 +135,7 @@ export const legalUz: LegalSet = {
         body: [
           {
             list: [
-              "Ijrochi: [nomi yoki F.I.Sh.]",
+              "Ijrochi: ARTIFICIUM [toʻliq nomi va tashkiliy-huquqiy shakli]",
               "[STIR yoki boshqa roʻyxatdan oʻtish raqami]",
               "Manzil: [manzil]",
               "Email: [pochta manzili]",
@@ -156,7 +155,7 @@ export const legalUz: LegalSet = {
         id: "operator",
         title: "Maʼlumotlarni kim qayta ishlaydi",
         body: [
-          "Shaxsga doir maʼlumotlar operatori — [nomi yoki F.I.Sh.], aloqa maʼlumotlari hujjat oxirida keltirilgan. Siyosat «Shaxsga doir maʼlumotlar toʻgʻrisida»gi 152-FZ-son Federal qonun talablari hisobga olingan holda tuzilgan.",
+          "Shaxsga doir maʼlumotlar operatori — ARTIFICIUM [toʻliq nomi va tashkiliy-huquqiy shakli], aloqa maʼlumotlari hujjat oxirida keltirilgan. Siyosat «Shaxsga doir maʼlumotlar toʻgʻrisida»gi 152-FZ-son Federal qonun talablari hisobga olingan holda tuzilgan.",
         ],
       },
       {
@@ -258,13 +257,13 @@ export const legalUz: LegalSet = {
         id: "changes",
         title: "Siyosatdagi oʻzgarishlar",
         body: [
-          "Yangi tahrirni shu sahifada sanasi bilan eʼlon qilamiz. Muhim oʻzgarishlar haqida «Neyrozumer» kanalida yoki email orqali xabar beramiz.",
+          "Yangi tahrirni shu sahifada sanasi bilan eʼlon qilamiz. Muhim oʻzgarishlar haqida Telegram kanalimizda yoki email orqali xabar beramiz.",
         ],
       },
       {
         id: "contacts",
         title: "Aloqa",
-        body: [{ list: ["Operator: [nomi yoki F.I.Sh.]", "Email: [pochta manzili]", "Telegram: [@yordam]"] }],
+        body: [{ list: ["Operator: ARTIFICIUM [toʻliq nomi va tashkiliy-huquqiy shakli]", "Email: [pochta manzili]", "Telegram: [@yordam]"] }],
       },
     ],
   },

@@ -18,7 +18,7 @@ export const ru = {
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — студия, где монтирует Claude",
   "meta.home.description":
-    "Идея, генерация, монтаж, моушн и звук — в одном окне. Подписка через канал «Нейрозумер».",
+    "Идея, генерация, монтаж, моушн и звук — в одном окне. Студия для Windows по подписке Gargona.",
   "meta.pricing.title": "Тарифы — Gargona",
   "meta.pricing.description":
     "Пробный период 7 дней бесплатно, Pro на месяц или год. Генерации идут через ваши подписки — мы не продаём кредиты.",
@@ -33,11 +33,11 @@ export const ru = {
   "meta.legal.offer.title": "Публичная оферта — Gargona",
   "meta.legal.privacy.title": "Политика конфиденциальности — Gargona",
   "meta.legal.refunds.title": "Возвраты — Gargona",
-  "meta.legal.description": "Юридические документы подписки Gargona «Нейрозумер».",
+  "meta.legal.description": "Юридические документы подписки Gargona.",
   "meta.notFound.title": "Страница не найдена — Gargona",
 
   // ── brand ───────────────────────────────────────────────────────────────────
-  "brand.channel": "Нейрозумер",
+  "brand.publisher": "ARTIFICIUM",
   "brand.line": "Много голов. Один взгляд.",
   "brand.tagline": "Студия, где монтирует Claude",
 
@@ -60,13 +60,13 @@ export const ru = {
   "lang.change": "Сменить язык: сейчас {name}",
 
   // ── footer ──────────────────────────────────────────────────────────────────
-  "footer.channel": "Канал «Нейрозумер» в Telegram",
+  "footer.channel": "Наш Telegram-канал",
   "footer.legal": "Документы",
   "footer.offer": "Оферта",
   "footer.privacy": "Политика конфиденциальности",
   "footer.refunds": "Возвраты",
   "footer.support": "Поддержка",
-  "footer.copyright": "© {year} Gargona",
+  "footer.copyright": "© 2026 ARTIFICIUM",
 
   // ── common ──────────────────────────────────────────────────────────────────
   "common.loading": "Загрузка…",

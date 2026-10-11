@@ -27,7 +27,7 @@ const PLANNED: { id: string; title: string }[] = [
   { id: "onboarding", title: "Онбординг (§5.2)" },
   { id: "home", title: "Главная (§5.3)" },
   { id: "new-project", title: "Новый проект и досье стиля (§5.4)" },
-  { id: "activation", title: "Активация «Нейрозумер» (§5.13)" },
+  { id: "activation", title: "Активация подписки (§5.13)" },
   { id: "presence", title: "Змея — присутствие Claude (§6)" },
 ];
 

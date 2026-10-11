@@ -179,7 +179,7 @@ export function mediaName(m: MediaItem | undefined | null): string | undefined {
 }
 
 /**
- * A motion graphic by what it says («НЕЙРОЗУМЕР»), else its template in the UI language («Плашка с
+ * A motion graphic by what it says («НОВЫЙ KLING»), else its template in the UI language («Плашка с
  * именем»), else the name Claude gave it; never the engine's English template name. Other media: the file.
  */
 export function motionMediaName(m: MediaItem | undefined | null, ctx: NameCtx): string | undefined {

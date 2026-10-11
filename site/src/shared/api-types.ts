@@ -65,7 +65,7 @@ export interface PublicConfig {
   env: "development" | "production" | "test";
   publicUrl: string;
   defaultLocale: Locale;
-  /** t.me link of the «Нейрозумер» channel; null when the owner has not set it (hide the link). */
+  /** t.me link of our Telegram channel (shown unnamed: «Наш Telegram-канал»); null when the owner has not set it (hide the link). */
   channelUrl: string | null;
   /** Bot username without @; null when the bot is not configured. */
   botUsername: string | null;

@@ -151,7 +151,7 @@ export function NotesDemo() {
               <div className="mk-nscan" data-k="scan" />
             </div>
             <div className="mk-nlogo" data-k="logo" style={box(LOGO)}>
-              <span>{t("brand.channel")}</span>
+              <span>{t("notes.mock.logo")}</span>
             </div>
             <div data-k="all" className="mk-nall">
               <div className="mk-nregion" data-k="region" style={box(REGION)} />

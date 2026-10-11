@@ -1,5 +1,5 @@
 // Licence types shared by the activation UI (DESIGN §5.13) and the main-process client that talks
-// to the «Нейрозумер» site API. The renderer never sees tokens: main keeps the refresh token in
+// to the Gargona site API (site/). The renderer never sees tokens: main keeps the refresh token in
 // safeStorage, verifies the Ed25519 licence JWT offline and hands the UI this flattened status.
 //
 //   POST /api/device/start   → DeviceLink (user code, bot deep link, verify URL, TTL, interval)
@@ -140,8 +140,8 @@ export interface ActivationLinks {
   buy: string;
   /** member area: devices, key, payments («Открыть кабинет») */
   account: string;
-  /** support contact; label is shown as is, e.g. "@neyrozumer_help" */
+  /** support contact; label is shown as is, e.g. "gargona.example/app/help" */
   support: { label: string; url: string };
-  /** the «Нейрозумер» channel in Telegram (footer link) */
+  /** the publisher's Telegram channel (footer link «Наш Telegram-канал»; the URL is configurable, the UI never names the channel) */
   channel?: string;
 }

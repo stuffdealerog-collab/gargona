@@ -1,4 +1,4 @@
-/** English dictionary. Brand: Neyrozumer. Same keys as ru.ts (enforced by `Dict`). */
+/** English dictionary. Publisher: ARTIFICIUM. Same keys as ru.ts (enforced by `Dict`). */
 import { enMarketing } from "./marketing/en.ts";
 import type { CoreDict } from "./types.ts";
 
@@ -9,7 +9,7 @@ export const en: CoreDict = {
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — the studio where Claude edits",
   "meta.home.description":
-    "Idea, generation, editing, motion and sound in one window. Subscribe through the Neyrozumer channel.",
+    "Idea, generation, editing, motion and sound in one window. A Windows studio on a Gargona subscription.",
   "meta.pricing.title": "Pricing — Gargona",
   "meta.pricing.description":
     "A free 7-day trial, then Pro by the month or the year. Generations run on your own subscriptions; we don't sell credits.",
@@ -24,11 +24,11 @@ export const en: CoreDict = {
   "meta.legal.offer.title": "Terms of service — Gargona",
   "meta.legal.privacy.title": "Privacy policy — Gargona",
   "meta.legal.refunds.title": "Refunds — Gargona",
-  "meta.legal.description": "Legal documents for the Gargona Neyrozumer subscription.",
+  "meta.legal.description": "Legal documents for the Gargona subscription.",
   "meta.notFound.title": "Page not found — Gargona",
 
   // brand
-  "brand.channel": "Neyrozumer",
+  "brand.publisher": "ARTIFICIUM",
   "brand.line": "Many heads. One gaze.",
   "brand.tagline": "The studio where Claude edits",
 
@@ -51,13 +51,13 @@ export const en: CoreDict = {
   "lang.change": "Change language: now {name}",
 
   // footer
-  "footer.channel": "The Neyrozumer channel on Telegram",
+  "footer.channel": "Our Telegram channel",
   "footer.legal": "Legal",
   "footer.offer": "Terms",
   "footer.privacy": "Privacy policy",
   "footer.refunds": "Refunds",
   "footer.support": "Support",
-  "footer.copyright": "© {year} Gargona",
+  "footer.copyright": "© 2026 ARTIFICIUM",
 
   // common
   "common.loading": "Loading…",

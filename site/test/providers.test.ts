@@ -20,7 +20,7 @@ function tributeBody(name: string, over: Record<string, unknown> = {}) {
     created_at: "2026-10-11T12:00:00.33246Z",
     sent_at: "2026-10-11T12:00:00.542279448Z",
     payload: {
-      subscription_name: "Нейрозумер · Pro",
+      subscription_name: "Gargona Pro",
       subscription_id: 1644,
       period_id: 1547,
       period: "monthly",
@@ -33,7 +33,7 @@ function tributeBody(name: string, over: Record<string, unknown> = {}) {
       telegram_user_id: 12321321,
       telegram_username: "durov_fan",
       channel_id: 614,
-      channel_name: "neyrozumer",
+      channel_name: "gargona_app",
       expires_at: "2026-11-10T12:00:00.305733Z",
       ...over,
     },

@@ -29,6 +29,7 @@ export function headTags(opts: { origin: string; path: string; locale: Locale; e
   const canonical = localeUrl(origin, path, opts.explicitLocale ? locale : null);
   const lines = [
     `<meta name="description" content="${esc(description)}">`,
+    `<meta name="author" content="ARTIFICIUM">`,
     `<meta name="robots" content="${seo.index ? "index, follow" : "noindex, nofollow"}">`,
     `<link rel="canonical" href="${esc(canonical)}">`,
     ...LOCALES.map((l) => `<link rel="alternate" hreflang="${LOCALE_INFO[l].htmlLang}" href="${esc(localeUrl(origin, path, l))}">`),

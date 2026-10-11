@@ -3,7 +3,7 @@
 // installer embedded as an appended, SHA-256-verified payload.
 //
 //   node scripts/build-setup.mjs --core <Gargona-Core-<v>.exe> --version <v> --product "Gargona"
-//        --app-id com.neyrozumer.gargona --exe Gargona.exe --unpacked <release/win-unpacked> [--qa]
+//        --app-id com.artificium.gargona --exe Gargona.exe --unpacked <release/win-unpacked> [--qa]
 //        [--out release] [--site https://…] [--icon <ico>] [--work <dir>] [--no-sign]
 //
 // Output: <out>/Gargona-Setup-<v>.exe (QA: Gargona-QA-Setup-<v>.exe) and <out>/build-info.json (merged).
@@ -40,7 +40,7 @@ const version = opt("--version") || JSON.parse(readFileSync(join(root, "package.
 if (!/^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(version)) die("--version must be semver, got " + version);
 const qa = flag("--qa");
 let product = opt("--product", "Gargona");
-let appId = opt("--app-id", "com.neyrozumer.gargona");
+let appId = opt("--app-id", "com.artificium.gargona");
 let exe = opt("--exe", product + ".exe");
 if (qa) {
   if (!/ QA$/.test(product)) product += " QA";

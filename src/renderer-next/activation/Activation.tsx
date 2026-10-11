@@ -1,6 +1,6 @@
 // Activation (DESIGN §5.13): a full-window card on --bg-0, like onboarding. Shown when there is no
 // valid licence (trial over, new machine, too many devices) and when the Home plan chip is clicked.
-//   ⟲G  Подписка «Нейрозумер»  ·  Telegram (bot deep link, 6-char code, QR, polling)  ·  key entry
+//   ⟲G  Подписка Gargona  ·  Telegram (bot deep link, 6-char code, QR, polling)  ·  key entry
 //   success: the member card flips in, «Активировано · Pro до 12 ноября», then «В студию».
 // Expired never locks people out: «Продолжить в режиме просмотра» opens projects read-only.
 // Card data is never taken here: «Купить на сайте» opens the website in the browser.

@@ -117,7 +117,7 @@ export const onbMessages = defineMessages(
     "kind.other": "Инструменты MCP",
 
     // 7 · done, member card
-    "done.sub": "Ваша карточка участника «Нейрозумера». Пробный период уже идёт.",
+    "done.sub": "Ваша карточка участника Gargona. Пробный период уже идёт.",
     "done.subNoPlan": "Ваша карточка участника. Подписку можно подключить позже.",
     "done.share.note": "Сохраним картинку и откроем Telegram — опубликуете сами.",
     "card.label": "Карточка участника",
@@ -262,7 +262,7 @@ export const onbMessages = defineMessages(
     "kind.research": "Qidiruv va tadqiqot",
     "kind.other": "MCP vositalari",
 
-    "done.sub": "Bu — Neyrozumer aʼzolik kartangiz. Sinov muddati allaqachon boshlangan.",
+    "done.sub": "Bu — Gargona aʼzolik kartangiz. Sinov muddati allaqachon boshlangan.",
     "done.subNoPlan": "Bu — aʼzolik kartangiz. Obunani keyinroq ulash mumkin.",
     "done.share.note": "Rasmni saqlaymiz va Telegramni ochamiz — oʻzingiz joylaysiz.",
     "card.label": "Aʼzolik kartasi",
@@ -406,7 +406,7 @@ export const onbMessages = defineMessages(
     "kind.research": "Search and research",
     "kind.other": "MCP tools",
 
-    "done.sub": "Your Neyrozumer member card. The trial has already started.",
+    "done.sub": "Your Gargona member card. The trial has already started.",
     "done.subNoPlan": "Your member card. You can connect a subscription later.",
     "done.share.note": "We'll save the image and open Telegram; you post it yourself.",
     "card.label": "Member card",

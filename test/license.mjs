@@ -1,4 +1,4 @@
-// Desktop licence client (src/main/license.ts) against a scripted «Нейрозумер» site: real Ed25519
+// Desktop licence client (src/main/license.ts) against a scripted Gargona site: real Ed25519
 // signatures, refresh-token rotation, device-code linking, keys, offline grace, revocation, the
 // machine binding and a forged token. Plain Node, no Electron, no network.
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ delete process.env.GARGONA_LICENSE_URL;
 delete process.env.GARGONA_LICENSE_REQUIRED;
 const { License, verifyLicenceToken, licenseRpc } = require(path.join(root, "dist/main/main/license.js"));
 
-const ISS = "https://neyrozumer.test";
+const ISS = "https://gargona.example";
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
 const pem = publicKey.export({ type: "spki", format: "pem" });

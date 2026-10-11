@@ -95,7 +95,7 @@ if (versionOverride && !qa) fail("--version is for QA update tests only: bump pa
 if (versionOverride && !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(versionOverride)) fail(`--version is not a semver version: ${versionOverride}`);
 const version = versionOverride || pkg.version;
 const product = qa ? "Gargona QA" : "Gargona";
-const appId = qa ? "com.neyrozumer.gargona.qa" : "com.neyrozumer.gargona";
+const appId = qa ? "com.artificium.gargona.qa" : "com.artificium.gargona";
 const exeName = `${product}.exe`;
 const prefix = qa ? "Gargona-QA" : "Gargona";
 const outDir = opt("--out") ? path.resolve(root, opt("--out")) : path.join(root, "release", ...(qa ? ["qa"] : []));

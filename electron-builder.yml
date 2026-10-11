@@ -3,10 +3,10 @@
 #   npm run dist      (stable)        npm run dist:qa   (QA flavour: «Gargona QA», own app id, no desktop shortcut)
 # scripts/release.mjs writes build/product.json, builds the app, runs electron-builder with this file
 # (plus the QA overrides) and then builds the Setup. See docs/RELEASE.md.
-appId: com.neyrozumer.gargona
+appId: com.artificium.gargona
 productName: Gargona
 executableName: Gargona
-copyright: "Copyright (c) 2026 Neyrozumer"
+copyright: "Copyright (c) 2026 ARTIFICIUM"
 
 directories:
   output: release

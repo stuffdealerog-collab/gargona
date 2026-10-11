@@ -60,6 +60,17 @@ function shortcutState() {
 }
 const shortcutsBefore = shortcutState();
 
+/** Windows version resource of an exe (CompanyName, LegalCopyright, ProductName, …). */
+function versionInfo(file) {
+  const ps = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Item -LiteralPath $env:GARGONA_VI_FILE).VersionInfo | Select-Object CompanyName, LegalCopyright, ProductName, FileDescription | ConvertTo-Json -Compress"], { encoding: "utf8", env: { ...process.env, GARGONA_VI_FILE: file } });
+  try {
+    return JSON.parse((r.stdout || "").trim());
+  } catch {
+    return null;
+  }
+}
+
 // ---------------- stub Core ----------------
 section("stub Core");
 const STUB = `using System; using System.IO; using System.Threading;
@@ -106,7 +117,7 @@ section("build");
 let setup = opt("--setup") && resolve(opt("--setup"));
 const work = join(scratch, "work");
 if (!setup) {
-  const b = spawnSync(process.execPath, [join(root, "scripts/build-setup.mjs"), "--core", stubExe, "--version", "0.0.1", "--product", "Gargona", "--app-id", "com.neyrozumer.gargona", "--exe", "Gargona.exe", "--unpacked", fake, "--qa", "--out", join(scratch, "release"), "--work", work], { encoding: "utf8" });
+  const b = spawnSync(process.execPath, [join(root, "scripts/build-setup.mjs"), "--core", stubExe, "--version", "0.0.1", "--product", "Gargona", "--app-id", "com.artificium.gargona", "--exe", "Gargona.exe", "--unpacked", fake, "--qa", "--out", join(scratch, "release"), "--work", work], { encoding: "utf8" });
   let summary = null;
   try {
     summary = JSON.parse(b.stdout.trim().split("\n").pop());
@@ -115,8 +126,11 @@ if (!setup) {
   if (!summary) process.exit(1);
   setup = summary.setup;
   ok(/Gargona-QA-Setup-0\.0\.1\.exe$/.test(setup), "QA file name", setup);
-  ok(summary.product === "Gargona QA" && summary.appId === "com.neyrozumer.gargona.qa" && summary.exe === "Gargona QA.exe", "QA identity", `${summary.product} / ${summary.appId} / ${summary.exe}`);
-  ok(summary.guid === "fbe6e5dc-d964-57ba-bf73-ffbca338bb6f", "electron-builder GUID (uuid v5 of the app id)", summary.guid);
+  ok(summary.product === "Gargona QA" && summary.appId === "com.artificium.gargona.qa" && summary.exe === "Gargona QA.exe", "QA identity", `${summary.product} / ${summary.appId} / ${summary.exe}`);
+  ok(summary.guid === "4ccd4ef0-c5d7-5fc9-9626-6314a5da6431", "electron-builder GUID (uuid v5 of the app id)", summary.guid);
+  // the publisher Windows shows (file Properties → Details, SmartScreen, Apps): ARTIFICIUM
+  const vi = versionInfo(setup);
+  ok(vi?.CompanyName === "ARTIFICIUM" && vi?.LegalCopyright === "© 2026 ARTIFICIUM" && vi?.ProductName === "Gargona QA", "version info: CompanyName ARTIFICIUM, © 2026 ARTIFICIUM, product «Gargona QA»", JSON.stringify(vi));
   const sha = createHash("sha256").update(readFileSync(setup)).digest("hex");
   ok(sha === summary.sha256, "reported SHA-256 matches the file");
   const info = JSON.parse(readFileSync(join(scratch, "release", "build-info.json"), "utf8"));

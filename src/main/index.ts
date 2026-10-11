@@ -298,7 +298,7 @@ async function start() {
       }
     },
   });
-  // Subscription licence («Нейрозумер» site). Only the editor UI reaches it (license.* over IPC below),
+  // Subscription licence (Gargona site). Only the editor UI reaches it (license.* over IPC below),
   // never MCP clients. A build may pin the site's public key in assets/license-public.json.
   let embeddedKey: any = null;
   try {

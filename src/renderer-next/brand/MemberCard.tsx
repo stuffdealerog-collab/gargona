@@ -187,7 +187,7 @@ export function MemberCard({
               <Mark size={20} tone="primary" eye={false} />
               <Wordmark size={14} tone="primary" />
             </span>
-            <span className="g-mcard-channel">{t("brand.channel")}</span>
+            <span className="g-mcard-issuer">{t("brand.publisher")}</span>
           </div>
           <div className="g-mcard-who">
             {editing ? (

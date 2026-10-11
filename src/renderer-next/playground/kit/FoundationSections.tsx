@@ -68,7 +68,7 @@ export function TypeSection() {
     { token: "--t-h1", spec: "Inter Display 650 · 28/34", cls: "g-h1", text: t("common.settings") },
     { token: "--t-h2", spec: "Inter Display 600 · 20/26", cls: "g-h2", text: t("home.continue") },
     { token: "--t-h3", spec: "Inter 600 · 16/22", cls: "g-h3", text: t("np.title") },
-    { token: "--t-title", spec: "Inter 600 · 14/20", cls: "g-title", text: `${t("dossier.title")} · @neyrozumer` },
+    { token: "--t-title", spec: "Inter 600 · 14/20", cls: "g-title", text: `${t("dossier.title")} · @gargona_app` },
     { token: "--t-read", spec: "Inter 420 · 14/22 · 62ch", cls: "g-read", text: t("dossier.rule") },
     { token: "--t-body", spec: "Inter 450 · 13/18", cls: "g-body", text: `${t("inspector.empty")}. ${d.sample}` },
     { token: "--t-caption", spec: "Inter 450 · 12/16", cls: "g-caption g-text-3", text: `${fmt.formatRelative(lang, Date.now() - 2 * 3600e3)} · ${fmt.formatTimeHuman(lang, 48, false)} · 9:16` },

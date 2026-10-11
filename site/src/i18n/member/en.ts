@@ -1,4 +1,4 @@
-/** Member area, English. Brand: Neyrozumer. Same keys as member/ru.ts (enforced by `MemberDict`). */
+/** Member area, English. Same keys as member/ru.ts (enforced by `MemberDict`). */
 import type { MemberDict } from "./ru.ts";
 
 export const memberEn: MemberDict = {

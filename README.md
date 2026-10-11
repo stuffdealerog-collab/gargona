@@ -23,12 +23,12 @@ An AI creative studio — editor, motion designer and generation hub — whose b
 
 ## Install (Windows)
 
-**Customers** download **`Gargona-Setup-<version>.exe`** from the site's /download page («Нейрозумер») and run it. The animated Setup installs Gargona for the current user — no administrator rights, no Node.js, Python or FFmpeg needed — into `%LOCALAPPDATA%\Programs\Gargona`, adds Start Menu and desktop shortcuts, and opens Gargona with its boot intro.
+**Customers** download **`Gargona-Setup-<version>.exe`** from the Gargona website's /download page and run it. The animated Setup installs Gargona for the current user — no administrator rights, no Node.js, Python or FFmpeg needed — into `%LOCALAPPDATA%\Programs\Gargona`, adds Start Menu and desktop shortcuts, and opens Gargona with its boot intro.
 
 - Tools are installed when they are needed, from **Settings › Components**: FFmpeg, speech-to-text (and the Uzbek model), yt-dlp, Claude Code (`~/.gargona/components`).
 - **Connect Claude** in onboarding (or in the Brain panel): Gargona registers itself in Claude Desktop (classic and Microsoft Store builds) and Claude Code, and installs its skills into `~/.claude/skills`. The bridge runs inside `Gargona.exe` itself, so Claude starts Gargona on the first tool call.
 - **Updates** download in the background (only the changed parts) and install when you click «Обновить»; Gargona restarts by itself.
-- **Uninstall** from Windows Settings › Apps › Gargona: it removes Gargona's entries from Claude; your projects (`Documents\Gargona`) and settings (`~/.gargona`) stay.
+- **Uninstall** from Windows Settings › Apps › Gargona (publisher ARTIFICIUM): it removes Gargona's entries from Claude; your projects (`Documents\Gargona`) and settings (`~/.gargona`) stay.
 
 **Developers** (from source): double-click **`Install.cmd`** (or `powershell -ExecutionPolicy Bypass -File install.ps1`). It installs what is missing (Node.js, FFmpeg, Python via winget; Claude Code CLI), builds the app, sets up local speech-to-text, registers the `gargona` MCP server in Claude Desktop and Claude Code, installs the Gargona skills into `~/.claude/skills`, restarts Claude Desktop so it loads Gargona, and creates shortcuts.
 
@@ -44,9 +44,9 @@ Then start **Gargona** from the shortcut (or ask Claude, which starts it on the 
 
 The workspace follows the «Взгляд» design system (`docs/DESIGN.md`): islands on a dark void, four layouts (Монтаж · Создание · Ревью · Моушн, Ctrl+1…4), stage mode (F), light and dark themes, high contrast, reduced motion, RU / UZ / EN everywhere. The UI kit, tokens, i18n, brand and the Home / onboarding / activation / presence screens live in `src/renderer-next` (with a playground: `npx vite --config vite.next.config.mts`); the editor in `src/renderer` (`shell/` routes the screens, `ws/` holds each workspace area's styles and parts).
 
-## Subscription («Нейрозумер» / Neyrozumer)
+## Subscription and publisher
 
-Gargona is sold by subscription through the «Нейрозумер» Telegram channel. `site/` is the website: landing, pricing, sign-in (Telegram, bot, email), member dashboard, devices, payments (Tribute, lava.top, Telegram Stars, Crypto Pay; a mock provider for local runs), Ed25519 licences, admin, Telegram bot, in RU / UZ / EN — see `site/README.md` (run, test, deploy with Docker + Caddy).
+Gargona is published by **ARTIFICIUM** and sold by subscription — «Подписка Gargona» (UZ «Gargona obunasi», EN «Gargona subscription») — through the publisher's Telegram channel and website. The channel's address is configurable and never hard-coded; the app and the site link to it as «Наш Telegram-канал». `site/` is the website: landing, pricing, sign-in (Telegram, bot, email), member dashboard, devices, payments (Tribute, lava.top, Telegram Stars, Crypto Pay; a mock provider for local runs), Ed25519 licences, admin, Telegram bot, in RU / UZ / EN — see `site/README.md` (run, test, deploy with Docker + Caddy).
 
 The app links a computer with a 6-character code confirmed in the bot or on the site, or with a `GRG-XXXX-XXXX-XXXX` key (`src/main/license.ts`; the refresh token is encrypted with Windows DPAPI via safeStorage, the licence JWT is verified offline and bound to the machine; 7 days offline). Point the app at the site with `GARGONA_LICENSE_URL=https://<your site>`; enforce the licence with `GARGONA_LICENSE_REQUIRED=1` (off until the site is deployed; without a licence projects still open, play and export).
 
@@ -119,3 +119,7 @@ UI tests start a private instance (`GARGONA_HOME`), open the editor directly (`G
 - `tools/stt/transcribe.py` — local faster-whisper with language routing and first-use model download.
 
 See `docs/CONCEPT.md` for the market analysis and product concept, `docs/DESIGN.md` for the design system, `docs/ROADMAP.md` for the stages and `docs/FINAL-REPORT.md` for the report of the product phase (in Russian).
+
+---
+
+© 2026 ARTIFICIUM

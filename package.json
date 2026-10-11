@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Gargona — AI creative studio: video editing, motion design and generation heads, with Claude as its brain (MCP).",
   "author": {
-    "name": "Neyrozumer"
+    "name": "ARTIFICIUM"
   },
   "main": "dist/main/main/index.js",
   "private": true,

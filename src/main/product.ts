@@ -11,7 +11,7 @@ import path from "node:path";
 export type ProductChannel = "stable" | "qa";
 
 export interface Product {
-  /** Origin of the «Нейрозумер» site that issues licences, or null (dev: http://localhost:8787). */
+  /** Origin of the Gargona site that issues licences, or null (dev: http://localhost:8787). */
   licenseUrl: string | null;
   /** Editing needs an active licence. */
   licenseRequired: boolean;
@@ -102,7 +102,7 @@ export function resetProductCache(): void {
 
 /** Windows AppUserModelID / electron-builder appId of this flavour. */
 export function appId(p: Product = product()): string {
-  return p.channel === "qa" ? "com.neyrozumer.gargona.qa" : "com.neyrozumer.gargona";
+  return p.channel === "qa" ? "com.artificium.gargona.qa" : "com.artificium.gargona";
 }
 
 /**

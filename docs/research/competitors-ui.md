@@ -310,7 +310,7 @@ Gargona's edge therefore has to be:
 - **Remix** trending styles, sounds and lipsync templates, then share to a feed. Users can "pick the same setup" as a shared video.
 - Paid in tokens.
 
-**Take for Gargona:** every finished project could export its direction (format, pace, look, captions) as a shareable recipe, for example in the Neyrozumer Telegram channel. Remixing the recipe works with your own footage.
+**Take for Gargona:** every finished project could export its direction (format, pace, look, captions) as a shareable recipe, for example in the owner's Telegram channel. Remixing the recipe works with your own footage.
 
 ### ElevenLabs Studio 3.0
 
@@ -447,7 +447,7 @@ Gargona's edge therefore has to be:
 - Criticism: tab and address bar take the site's color, so URLs become "practically illegible"; extensions are buried two menus deep.
 
 **Take for Gargona:**
-- The member card at the end of onboarding, shareable to Telegram, which also markets the Neyrozumer channel.
+- The member card at the end of onboarding, shareable to Telegram, which also markets the owner's Telegram channel.
 - A 90-second sample-project demo that teaches one generalizable move: select something and press Ctrl+Enter to ask Claude.
 - Use import and transcription waits to teach.
 
@@ -640,7 +640,7 @@ Gargona's edge therefore has to be:
 **Layout:**
 - Full window with no editor chrome.
 - **Left rail 232px, dimmed** (`--fg-3` text, active item `--fg`): Home · Projects · References · Templates · Heads · Learn.
-- At the bottom of the rail, a plan chip: "Нейрозумер Pro · 1 240 кр." with a Manage link.
+- At the bottom of the rail, a plan chip: "Gargona Pro · 1 240 кр." with a Manage link.
 
 **Hero prompt bar:**
 - 680px wide, 56px tall, radius 14px. Placeholder in Charter 20px: **"Что снимаем сегодня?" / "What are we making today?"**
@@ -710,7 +710,7 @@ Gargona's edge therefore has to be:
 2. Theme and density: Folio dark/light, compact/comfortable.
 3. **Heads:** an auto-detect list where Claude CLI shows ✓, ElevenLabs, Higgsfield, GPT-image, Tripo, Blender. Each is skippable; status uses the Heads cards from 3.11.
 4. **Member card (Arc):**
-   - A 360×220 matte black card with a lilac foil snake glyph and Charter numerals "№ 00042", the user's name, "Нейрозумер · Pro", and "с октября 2026".
+   - A 360×220 matte black card with a lilac foil snake glyph and Charter numerals "№ 00042", the user's name, "Gargona · Pro", and "с октября 2026".
    - "Сохранить карточку / Save card" (PNG) and "Поделиться в Telegram" opens a share sheet only; nothing is auto-posted.
 
 **Sample project, about 90 seconds** (Arc Max, Superhuman's synthetic inbox):
@@ -888,7 +888,7 @@ Actions: **"Как направление / Use as direction"** (feeds the brief
 **Other gallery features:**
 - **Elements** (Krea, Kling): saved characters, logos and brand kits with up to 8 references, `@`-mentionable in any prompt and across projects.
 - **Board actions** (Firefly Boards): Describe as prompt, Combine selected, Auto-arrange, Present, and **"Собрать в порядке выбора / Assemble in selection order"**, which builds a timeline.
-- **Recipes** (Pika remix): every project can export its direction as a shareable recipe (format, pace, look, captions, skills used) for the Neyrozumer community.
+- **Recipes** (Pika remix): every project can export its direction as a shareable recipe (format, pace, look, captions, skills used) for the channel's community.
 
 ### 3.11 Heads, costs and jobs (`Heads.tsx`)
 
@@ -896,7 +896,7 @@ Actions: **"Как направление / Use as direction"** (feeds the brief
 - **Every generate button shows its cost** ("Сгенерировать · ~24 кр."). The Brain plan shows totals, and the user can set a per-task cap that makes Claude stop and ask.
 - **Draft → Final** toggle for generation (Runway's draft mode).
 
-### 3.12 Neyrozumer subscription site (brief, from pricing UX evidence)
+### 3.12 Gargona subscription site (brief, from pricing UX evidence)
 
 - Plan cards with honest labels ("Популярный", "Выгоднее").
 - **Per-action costs printed on the plan card.** Avoid Higgsfield's "365 UNLIMITED" ambiguity.

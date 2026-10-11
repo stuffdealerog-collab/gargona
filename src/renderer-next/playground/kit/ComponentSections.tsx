@@ -435,7 +435,7 @@ export function ChipsSection() {
         <Shortcut combo="Shift+Del" />
         <Kbd>Esc</Kbd>
         <span className="kit-row"><Count>2</Count><Count tone="agent">3</Count><Count tone="note">1</Count><Count>12</Count></span>
-        <span className="kit-row"><Avatar name={d.user} size="s" /><Avatar name={d.user} /><Avatar name={d.user} size="l" /><Avatar name="Neyrozumer" size="l" src={poster(3, { w: 80, h: 80, subject: "portrait" })} /></span>
+        <span className="kit-row"><Avatar name={d.user} size="s" /><Avatar name={d.user} /><Avatar name={d.user} size="l" /><Avatar name="Gargona" size="l" src={poster(3, { w: 80, h: 80, subject: "portrait" })} /></span>
       </div>
     </Sec>
   );

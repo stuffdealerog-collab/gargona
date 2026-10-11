@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="Neyrozumer.Gargona.Setup" type="win32" />
+  <assemblyIdentity version="1.0.0.0" name="Artificium.Gargona.Setup" type="win32" />
   <description>Gargona Setup</description>
   <!-- The CLR loads these two before Main (before Native.HardenDllSearch can run), and they are not
        KnownDLLs: without the pin a cryptbase.dll planted next to the Setup in Downloads would be loaded.

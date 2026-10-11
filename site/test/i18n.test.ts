@@ -35,9 +35,19 @@ test("Uzbek uses ʻ (U+02BB) for oʻ/gʻ and never an ASCII or curly apostrophe"
   assert.equal(LOCALE_INFO.uz.nativeName, "Oʻzbekcha");
   assert.ok(all.includes("toʻlov"));
   assert.ok(all.includes("maʼlumot"), "tutuq belgisi uses U+02BC");
-  assert.equal(DICTS.uz["brand.channel"], "Neyrozumer");
-  assert.equal(DICTS.en["brand.channel"], "Neyrozumer");
-  assert.equal(DICTS.ru["brand.channel"], "Нейрозумер");
+});
+
+test("publisher is ARTIFICIUM in every language; the Telegram channel is never named", () => {
+  const channel = { ru: "Наш Telegram-канал", uz: "Telegram kanalimiz", en: "Our Telegram channel" } as const;
+  for (const l of LOCALES) {
+    assert.equal(DICTS[l]["brand.publisher"], "ARTIFICIUM", `${l} brand.publisher`);
+    assert.equal(DICTS[l]["footer.copyright"], "© 2026 ARTIFICIUM", `${l} footer.copyright`);
+    assert.equal(DICTS[l]["footer.channel"], channel[l], `${l} footer.channel`);
+    assert.ok(!("brand.channel" in DICTS[l]), `${l}: no channel brand key`);
+    assert.match(DICTS[l]["home.hero.eyebrow"], /ARTIFICIUM/, `${l} hero eyebrow names the publisher`);
+    // «ARTIFICIUM» is written exactly so: never «Artificium» or «artificium»
+    assert.ok(!/artificium/i.test(JSON.stringify(DICTS[l]).replaceAll("ARTIFICIUM", "")), `${l}: ARTIFICIUM in capitals`);
+  }
 });
 
 test("locale picking: saved choice handled by callers; navigator/Accept-Language rules", () => {

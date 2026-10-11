@@ -154,21 +154,20 @@ export function PlanChip({ licence, onClick }: { licence: LicenceInfo; onClick: 
   const k = licence.kind;
   const tone = k === "expired" || k === "none" ? "danger" : k === "expiring" || k === "devices" || k === "offline" ? "warn" : "primary";
   let title: string;
-  let sub: string;
+  // sub: only what the title does not say (a date, the offline grace); the brand is in the rail already
+  let sub: string | null = null;
   let action = t("plan.manage");
   switch (k) {
     case "trial":
       title = tm("plan.trialLeft", { n: licence.daysLeft });
-      sub = t("brand.channel");
       break;
     case "pro":
       title = tm("plan.proLeft", { n: licence.daysLeft });
       // short date: a rail slot never cuts a number (§7.2) — «до 3 нояб» · «3-noygacha» · «until 3 Nov»
-      sub = licence.until ? tm("plan.until", { date: fmt.formatDate(lang, licence.until, "short") }) : t("brand.channel");
+      sub = licence.until ? tm("plan.until", { date: fmt.formatDate(lang, licence.until, "short") }) : null;
       break;
     case "expiring":
       title = t("plan.expiring", { n: licence.daysLeft });
-      sub = t("brand.channel");
       action = t("plan.renew");
       break;
     case "offline":
@@ -178,16 +177,13 @@ export function PlanChip({ licence, onClick }: { licence: LicenceInfo; onClick: 
       break;
     case "devices":
       title = tm("plan.devices");
-      sub = t("brand.channel");
       break;
     case "expired":
       title = tm("plan.ended");
-      sub = t("brand.channel");
       action = t("plan.renew");
       break;
     default:
       title = tm("plan.none");
-      sub = t("brand.channel");
       action = t("act.activate");
   }
   const share = k === "expired" || k === "none" ? 0 : licence.share;
@@ -197,8 +193,12 @@ export function PlanChip({ licence, onClick }: { licence: LicenceInfo; onClick: 
       <span className="gh-plan-text">
         <b>{title}</b>
         <small>
-          <span>{sub}</span>
-          <span className="gh-plan-dot" aria-hidden="true">·</span>
+          {sub && (
+            <>
+              <span>{sub}</span>
+              <span className="gh-plan-dot" aria-hidden="true">·</span>
+            </>
+          )}
           <u>{action}</u>
         </small>
       </span>

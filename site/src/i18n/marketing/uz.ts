@@ -1,12 +1,12 @@
 /**
  * Marketing pages: Uzbek (Latin script). oʻ / gʻ use ʻ (U+02BB); the tutuq belgisi uses ʼ (U+02BC).
- * Never an ASCII apostrophe (test/i18n.test.ts). Brand: «Neyrozumer».
+ * Never an ASCII apostrophe (test/i18n.test.ts). Publisher: ARTIFICIUM.
  */
 import type { MarketingDict } from "./ru.ts";
 
 export const uzMarketing: MarketingDict = {
   // hero
-  "home.hero.eyebrow": "Neyrozumer × Gargona",
+  "home.hero.eyebrow": "Gargona · ARTIFICIUM",
   "home.hero.sub": "Claude montaj qiladigan studiya: gʻoya, generatsiya, montaj, motion-dizayn va ovoz — bitta oynada.",
   "home.cta.trial": { one: "{n} kun bepul sinab koʻrish", other: "{n} kun bepul sinab koʻrish" },
   "home.hero.meta": "{days} bepul · karta kerak emas · Windows 10 va 11",
@@ -53,7 +53,7 @@ export const uzMarketing: MarketingDict = {
   "mock.composer": "Nimani oʻzgartiraylik?",
   "mock.gaze": "Nimalarni koʻrdim",
   "mock.reply": "3 ta pauzani olib tashladim, soʻzma-soʻz subtitr qoʻshdim va kadrlarni tekshirdim. Biror narsa notoʻgʻri boʻlsa, kadrda belgilang — tuzataman.",
-  "mock.cap.1": "Salom, bu Neyrozumer",
+  "mock.cap.1": "Salom! Bu mening kanalim",
   "mock.cap.2": "Bugun — uchta usul",
   "mock.cap.3": "tezroq montaj qilish uchun",
   "mock.cap.4": "Birinchisi: pauzalarni kesamiz",
@@ -156,6 +156,7 @@ export const uzMarketing: MarketingDict = {
   "home.notes.s3.title": "Claude tuzatadi va javob beradi",
   "home.notes.s3.text": "Claude kadrni koʻrib chiqadi, tuzatadi va eslatmaga javob yozadi. Sizga faqat «Hal qilindi» tugmasini bosish qoladi.",
   "notes.mock.you": "Siz",
+  "notes.mock.logo": "Kanalingiz",
   "notes.mock.note": "Logotip kichkina — kattaroq va balandroq qil",
   "notes.mock.send": "Claudega yuborish",
   "notes.mock.reply": "Logotipni 20 % kattalashtirdim va yuqoriga koʻtardim. Kadrni koʻrdim — oʻqiladi.",
@@ -204,7 +205,7 @@ export const uzMarketing: MarketingDict = {
   "pricing.cta.pro": "Pro obunasini olish",
   "pricing.claudeNote": "Claude ishlashi uchun sizning Claude obunangiz va oʻrnatilgan Claude Code kerak. Alohida kalitlar kerak emas.",
   "pricing.compare": "Imkoniyatlarni solishtirish",
-  "pricing.channel": "Gargona «Neyrozumer» Telegram kanali orqali obuna asosida sotiladi.",
+  "pricing.channel": "Yangiliklar, darslar va tahlillar — Telegram kanalimizda.",
   "pricing.channelLink": "Kanalni ochish",
   "pricing.why.title": "Biz kredit sotmaymiz",
   "pricing.why.lead": "Gargona obunasi — bu studiya. Generatsiyalar oʻzingiz ulagan servislar orqali, ularning narxlarida ishlaydi.",
@@ -298,7 +299,7 @@ export const uzMarketing: MarketingDict = {
   "download.noSub": "Hali obunangiz yoʻqmi?",
   "download.soonTitle": "Oʻrnatuvchi tez orada chiqadi",
   "download.soonText": "Oʻrnatuvchi chiqqach, u shu sahifada va kabinetda paydo boʻladi.",
-  "download.soonChannel": "Chiqishi haqida «Neyrozumer» kanalida xabar beramiz.",
+  "download.soonChannel": "Chiqishi haqida Telegram kanalimizda xabar beramiz.",
   "download.iconAlt": "Gargona ilovasi belgisi",
 
   // legal

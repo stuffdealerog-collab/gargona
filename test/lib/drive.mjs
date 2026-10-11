@@ -104,7 +104,7 @@ export async function launch(opts = {}) {
       const c2 = await rpc("timeline.addClip", { mediaId: photo.id, duration: 4 });
       await rpc("timeline.addEffect", { clipId: c2.id, type: "kenburns", params: { zoomFrom: 1, zoomTo: 1.3 } });
       await rpc("timeline.addClip", { mediaId: music.id, duration: 10 });
-      const title = await rpc("motion.fromTemplate", { template: "kinetic-title", params: { text: "НЕЙРОЗУМЕР", subtitle: "новый Kling за 3 факта" }, start: 0.5, duration: 4, preview: false });
+      const title = await rpc("motion.fromTemplate", { template: "kinetic-title", params: { text: "НОВЫЙ KLING", subtitle: "3 факта за 45 секунд" }, start: 0.5, duration: 4, preview: false });
       await rpc("motion.fromTemplate", { template: "lower-third", params: { name: "Claude", role: "монтажёр и моушн-дизайнер" }, start: 6.2, duration: 3.5, preview: false });
       await rpc("timeline.addText", { content: "Подпишись", start: 7, duration: 2 });
       await rpc("markers.add", { time: 3, label: "Хук" });

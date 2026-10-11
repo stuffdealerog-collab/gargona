@@ -8,8 +8,8 @@ export const ru = {
   // brand
   "brand.line": "Много голов. Один взгляд.",
   "brand.tagline": "Студия, где монтирует Claude",
-  "brand.channel": "Нейрозумер",
-  "brand.channel.tg": "Канал «Нейрозумер» в Telegram",
+  "brand.publisher": "ARTIFICIUM",
+  "brand.channel.tg": "Наш Telegram-канал",
   "brand.system": "Взгляд",
 
   // common actions (buttons are infinitive verbs, §7.1)
@@ -74,7 +74,7 @@ export const ru = {
   "home.getstarted": "Освоиться",
   "home.templates": "Начать с шаблона",
   "home.templates.all": "Все шаблоны",
-  "home.learn": "Учиться у «Нейрозумера»",
+  "home.learn": "Уроки и разборы",
   "home.sort.modified": "Изменён",
   "home.sort.name": "Название",
   "home.sort.duration": "Длительность",
@@ -272,8 +272,8 @@ export const ru = {
   "plan.expired": "Подписка закончилась · Продлить",
   "plan.manage": "Управлять",
   "plan.renew": "Продлить",
-  "act.title": "Подписка «Нейрозумер»",
-  "act.sub": "Gargona продаётся по подписке через канал «Нейрозумер».",
+  "act.title": "Подписка Gargona",
+  "act.sub": "Gargona работает по подписке: оформите её на сайте или войдите через Telegram.",
   "act.tg": "Войти через Telegram",
   "act.openBot": "Открыть бота",
   "act.code": "Отправьте боту код",

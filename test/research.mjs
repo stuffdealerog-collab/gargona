@@ -8,7 +8,8 @@
 // yt-dlp update, and the MCP tool layer.
 // Network (opt-in, tiny: GARGONA_NET_TESTS=1): YouTube search (3 results), two small web pages,
 // one 19 s public video watched at low resolution (also after a degraded run), the first pages of
-// t.me/s/durov (paging without gaps) and its Style DNA, and a young public channel.
+// t.me/s/durov (paging without gaps) and its Style DNA, and a young public channel when
+// GARGONA_YOUNG_CHANNEL names one (e.g. a channel created last week; skipped otherwise).
 //   node test/research.mjs                      (offline)
 //   GARGONA_NET_TESTS=1 node test/research.mjs  (with the network part)
 import { createRequire } from "node:module";
@@ -557,10 +558,15 @@ try {
     const refs = (await d("project.get")).references.filter((r) => r.role === "style-dna" && r.platform === "telegram");
     ok(refs.length === 1 && fs.existsSync(refs[0].path) && (await d("project.get")).brand.styleDna.some((x) => x.id === "telegram-durov"), "Style DNA saved as a project reference + brand.styleDna");
     report.push(["channel_style @durov (summary)", cs1.dna.summary]);
-    // A young public channel (the creator's own, created 2026-10-10): no absurd posting rate.
-    const young = await d("research.telegramChannel", { channel: "neyrozumer", limit: 20 }).catch((e) => ({ error: String(e.message) }));
-    if (young.error) ok(/NOT_PUBLIC|NETWORK|RATE_LIMIT/.test(young.error), `young channel not readable right now: ${young.error.slice(0, 80)}`);
-    else ok(young.channel.subscribers !== null && young.posts.every((p) => !/^Channel created$/.test(p.text)) && (young.stats.channelAgeDays === null || young.stats.channelAgeDays >= 7 ? true : young.stats.postsPerWeek === null), `@neyrozumer: ${young.channel.subscribers} subscriber(s), ${young.posts.length} posts, age ${young.stats.channelAgeDays} d, posts/week ${young.stats.postsPerWeek} (${young.stats.rateNote || "rate measured"})`);
+    // A young public channel (GARGONA_YOUNG_CHANNEL, a few days old): no absurd posting rate.
+    // The offline fixture «gzyoung» above covers the same rule without the network.
+    const youngHandle = (process.env.GARGONA_YOUNG_CHANNEL || "").replace(/^@/, "").trim();
+    if (!youngHandle) console.log("— young channel check skipped (set GARGONA_YOUNG_CHANNEL=<handle> to run it)");
+    else {
+      const young = await d("research.telegramChannel", { channel: youngHandle, limit: 20 }).catch((e) => ({ error: String(e.message) }));
+      if (young.error) ok(/NOT_PUBLIC|NETWORK|RATE_LIMIT/.test(young.error), `young channel not readable right now: ${young.error.slice(0, 80)}`);
+      else ok(young.channel.subscribers !== null && young.posts.every((p) => !/^Channel created$/.test(p.text)) && (young.stats.channelAgeDays === null || young.stats.channelAgeDays >= 7 ? true : young.stats.postsPerWeek === null), `@${youngHandle}: ${young.channel.subscribers} subscriber(s), ${young.posts.length} posts, age ${young.stats.channelAgeDays} d, posts/week ${young.stats.postsPerWeek} (${young.stats.rateNote || "rate measured"})`);
+    }
   } else console.log("— network tests skipped (set GARGONA_NET_TESTS=1 to run them)");
 } catch (e) {
   console.error(e);

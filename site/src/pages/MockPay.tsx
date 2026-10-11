@@ -61,7 +61,7 @@ export default function MockPay() {
           <>
             <dl className="f-kv">
               <dt>{t("pay.mock.merchant")}</dt>
-              <dd>Gargona · {t("brand.channel")}</dd>
+              <dd>{t("brand.publisher")}</dd>
               <dt>{t("pay.mock.order")}</dt>
               <dd>{t(`plan.${checkout.plan}`)}</dd>
               <dt>{t("checkout.total")}</dt>

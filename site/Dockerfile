@@ -1,4 +1,4 @@
-# Gargona × «Нейрозумер» site: one Node 24 process serves the built SPA and /api.
+# Gargona site (ARTIFICIUM): one Node 24 process serves the built SPA and /api.
 # Build:  docker compose build      Run: docker compose up -d      (see README.md → Deploy)
 
 # ── build: install everything, typecheck, test, build the SPA ────────────────

@@ -961,7 +961,7 @@ export function AboutSection({ onLeave }: { onLeave: () => void }) {
         </Row>
       </Group>
       <Group label={ts("about.licences")}>
-        <Row label={ts("about.made")} hint={ts("about.licences.text")} />
+        <Row label={ts("about.copyright")} hint={ts("about.licences.text")} />
       </Group>
     </>
   );
