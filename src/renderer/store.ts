@@ -53,6 +53,15 @@ export interface Prefs {
   model: string;
   effort: "" | "low" | "medium" | "high" | "xhigh" | "max";
   autonomy: "studio" | "full";
+  /** Time display (ws/time.ts): human 0:12,3 or pro HH:MM:SS:FF. */
+  timecode: "human" | "pro";
+  /** Workspace layout (DESIGN §5.5): Монтаж, Создание, Ревью, Моушн. */
+  layout: "edit" | "create" | "review" | "motion";
+  /** Claude's presence on the canvas (DESIGN §6, Settings › Claude). "auto" = snake, highlights under reduced motion. */
+  presence: "auto" | "snake" | "cursor" | "highlights" | "off";
+  presenceTempo: "calm" | "normal" | "fast";
+  /** Brain mode (DESIGN §5.6): plan first, or do. */
+  agentMode: "plan" | "do";
 }
 
 /** English, Russian and Uzbek fillers. Uzbek "endi" and "mana" often carry meaning: not included. */
@@ -76,6 +85,11 @@ export const DEFAULT_PREFS: Prefs = {
   model: "",
   effort: "",
   autonomy: "studio",
+  timecode: "human",
+  layout: "edit",
+  presence: "auto",
+  presenceTempo: "normal",
+  agentMode: "do",
 };
 
 function loadPrefs(): Prefs {
