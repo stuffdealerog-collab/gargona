@@ -1,0 +1,53 @@
+/* Playground stand-ins for the intro / onboarding / coach-tour demos. Tokens only. */
+
+/* ── mock workspace («Создание»: Claude island full height on the right) ── */
+.iows { position: fixed; inset: 0; display: grid; grid-template-rows: var(--toolbar-h) minmax(0, 1fr); background: var(--bg-0); color: var(--text-1); }
+.iows-bar { display: flex; align-items: center; gap: 10px; padding: 0 0 0 14px; }
+.iows-sep { width: 1px; height: 18px; background: var(--line-2); }
+.iows-name { font: var(--t-title); }
+.iows-flex { flex: 1; }
+.iows-wco { width: 12px; }
+.iows-grid { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr) var(--claude-w); grid-template-rows: minmax(0, 1fr) var(--tl-h); gap: var(--gutter); padding: 0 var(--gutter) var(--gutter); min-height: 0; }
+.iows-side { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; }
+.iows-viewer { grid-column: 2; grid-row: 1; display: grid; grid-template-rows: var(--viewer-head-h) minmax(0, 1fr) var(--transport-h); }
+.iows-brain { grid-column: 3; grid-row: 1 / span 2; display: flex; flex-direction: column; }
+.iows-tl { grid-column: 1 / span 2; grid-row: 2; display: flex; flex-direction: column; }
+.iows-head { display: flex; align-items: center; min-height: 40px; padding: 6px 8px; border-bottom: 1px solid var(--line-1); }
+.iows-viewer > .iows-head { min-height: 0; padding: 0 12px; border: 0; }
+.iows-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px; overflow: hidden; }
+.iows-stage { position: relative; display: grid; place-items: center; margin: 0 8px; border-radius: var(--r-m); background: var(--stage); overflow: hidden; min-height: 0; }
+.iows-stage > img { height: 100%; max-height: 100%; aspect-ratio: 9 / 16; object-fit: cover; }
+.iows-transport { display: flex; align-items: center; justify-content: center; gap: 14px; color: var(--text-2); }
+.iows-play { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.iows-chat { flex: 1; min-height: 0; overflow: hidden; display: grid; align-content: start; gap: 14px; padding: 16px; }
+.iows-user { justify-self: end; max-width: 85%; margin: 0; padding: 10px 12px; border-radius: 12px 12px 4px 12px; background: var(--bg-3); font: var(--t-read); }
+.iows-claude { display: grid; gap: 10px; }
+.iows-claude > .g-read { margin: 0; color: var(--text-1); }
+.iows-who { display: inline-flex; align-items: center; gap: 6px; font: var(--t-caption); font-weight: 600; color: var(--text-2); }
+.iows-who > .g-icon { color: var(--agent); }
+.iows-steps { display: grid; gap: 2px; padding: 8px 10px; border-radius: var(--r-l); background: var(--bg-2); box-shadow: var(--e-1); }
+.iows-steps > p { display: flex; align-items: center; gap: 8px; margin: 0; height: 26px; font: var(--t-body); color: var(--text-2); }
+.iows-steps > p > .g-icon { color: var(--agent); }
+.iows-steps-h { font: var(--t-caption) !important; font-weight: 600 !important; color: var(--text-3) !important; }
+.iows-check { display: flex; align-items: center; gap: 6px; margin: 0; font: var(--t-caption); color: var(--text-2); }
+.iows-check > .g-icon { color: var(--ok); }
+.iows-composer { display: flex; align-items: flex-end; gap: 8px; min-height: 72px; margin: 0 10px 10px; padding: 12px 10px 10px 14px; border-radius: var(--r-xl); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-2); font: var(--t-read); color: var(--text-3); }
+.iows-composer > :first-child { align-self: flex-start; }
+.iows-ruler { display: flex; justify-content: space-between; height: var(--ruler-h); align-items: center; padding: 0 10px 0 calc(var(--head-w) + 10px); border-bottom: 1px solid var(--line-1); font: var(--t-ruler); color: var(--text-3); }
+.iows-tracks { position: relative; flex: 1; display: grid; align-content: start; gap: 4px; padding: 8px 10px 8px var(--head-w); }
+.iows-track { position: relative; height: var(--row-video); border-radius: var(--r-s); background: var(--lane); }
+.iows-track[data-kind="text"] { height: var(--row-text); --trk: var(--trk-text); }
+.iows-track[data-kind="video"] { --trk: var(--trk-video); }
+.iows-track[data-kind="audio"] { height: var(--row-audio); --trk: var(--trk-audio); }
+.iows-clip { position: absolute; top: 0; bottom: 0; display: flex; align-items: flex-start; padding: 4px 8px; border-radius: var(--r-clip); background: var(--clip); box-shadow: var(--e-1), inset 0 2px 0 var(--trk); font: var(--t-caption); font-weight: 550; color: var(--text-1); overflow: hidden; white-space: nowrap; }
+.iows-playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--select); box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage) 60%, transparent); }
+
+/* ── mock Home shell for the intro hand-off (§5.3, only what the intro lands on) ── */
+@keyframes iohome-up { from { opacity: 0; transform: translateY(8px); } }
+
+/* ── dev controls (bottom centre, after the intro) ── */
+.io-dock { position: fixed; left: 50%; bottom: 18px; z-index: var(--z-toast); transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: var(--r-pill); background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid var(--glass-edge); box-shadow: var(--e-2); animation: g-fade-in var(--dur-slow) var(--ease-out); }
+.io-dock .g-btn { border-radius: var(--r-pill); }
+.io-result { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg-0); }
+.io-result-box { display: grid; gap: 14px; justify-items: center; max-width: 560px; text-align: center; }
+.io-result pre { margin: 0; max-width: 560px; padding: 14px 16px; border-radius: var(--r-l); background: var(--bg-1); box-shadow: var(--e-1); font: var(--t-tc); color: var(--text-2); text-align: left; white-space: pre-wrap; }

@@ -1,0 +1,9 @@
+/* Migration aliases (DESIGN §3.1): old Folio names mapped onto «Взгляд» tokens so the old
+   styles.css / studio.css keep working while screens move over. Import AFTER tokens.css only
+   while old CSS is still loaded, and delete this file at the end of S4. */
+:root{--ink-0:var(--bg-0);--ink-1:var(--bg-1);--ink-2:var(--bg-2);--ink-3:var(--bg-3);--ink-4:var(--bg-4);
+--fg:var(--text-1);--fg-2:var(--text-2);--fg-3:var(--text-3);--fg-4:var(--text-4);
+--hair:var(--line-2);--hair-strong:var(--line-3);--hair-ghost:var(--line-1);
+--claude:var(--agent);--claude-soft:var(--agent-soft);--claude-ink:var(--agent-line);--claude-dim:var(--agent-line);
+--live:var(--note);--live-soft:var(--note-soft);--paper:var(--accent);--paper-ink:var(--on-accent);
+--t-1:var(--dur-fast);--t-2:var(--dur-base);--t-3:var(--dur-slow);--t-4:var(--dur-scene);}

@@ -1,0 +1,54 @@
+/* Snake presence overlay (DESIGN §6). Tokens only. */
+.gp-overlay { position: fixed; inset: 0; pointer-events: none; z-index: var(--z-agent); contain: strict; overflow: hidden; }
+.gp-overlay[data-hidden] { display: none; }
+.gp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.gp-ghosts, .gp-tips { position: absolute; inset: 0; }
+.gp-probe { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* FLIP clones, petrified frames, carried tiles */
+.gp-ghost { position: fixed !important; left: 0 !important; top: 0 !important; right: auto !important; bottom: auto !important; margin: 0 !important;
+  transform-origin: 0 0; will-change: transform, opacity; pointer-events: none !important; z-index: auto !important; visibility: visible !important; contain: layout paint; }
+.gp-ghost[data-fallback] { background: var(--clip); border-radius: var(--r-s); box-shadow: var(--e-1); }
+
+/* speech label: glass pill 14 px from the head, max 240 px (§6.2) */
+.gp-label {
+  position: fixed; left: 0; top: 0; max-width: 240px; height: 24px; box-sizing: border-box;
+  display: inline-flex; align-items: center; gap: 7px; padding: 0 10px 0 8px;
+  border-radius: var(--r-pill); background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge); box-shadow: var(--e-2);
+  font: var(--t-caption); font-weight: 500; color: var(--text-1); white-space: nowrap;
+  opacity: 0; will-change: transform, opacity; pointer-events: none;
+}
+.gp-label-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); box-shadow: 0 0 0 3px var(--agent-soft); }
+.gp-label-text { overflow: hidden; text-overflow: ellipsis; font-feature-settings: "cv11", "ss01", var(--num); }
+.gp-label[data-click] { pointer-events: auto; cursor: pointer; }
+.gp-label[data-click]:hover { border-color: var(--agent-line); }
+
+/* strand tip: the head's glyph (12 px) */
+.gp-tip {
+  position: fixed; left: 0; top: 0; width: 22px; height: 22px; box-sizing: border-box;
+  display: grid; place-items: center; border-radius: 50%;
+  background: var(--bg-1); color: var(--agent); box-shadow: 0 0 0 1px var(--agent-line), 0 6px 16px -6px rgba(0, 0, 0, .55);
+  will-change: transform, opacity;
+}
+.gp-tip .g-icon { width: 12px; height: 12px; }
+:root[data-theme="light"] .gp-tip { box-shadow: 0 0 0 1px var(--agent-line), 0 6px 16px -8px rgba(20, 20, 40, .3); }
+
+/* cursor variant (§6.8): lilac arrow + «Claude» tag */
+.gp-cursor { position: fixed; left: 0; top: 0; display: none; will-change: transform, opacity; }
+.gp-overlay[data-mode="cursor"] .gp-cursor { display: block; }
+.gp-cursor-arrow { position: absolute; left: -2px; top: -2px; width: 16px; height: 16px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35)); }
+.gp-cursor-arrow svg { display: block; }
+.gp-cursor[data-glyph] .gp-cursor-arrow { opacity: 0; }
+.gp-cursor-glyph { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; display: none; place-items: center; border-radius: 50%;
+  background: var(--agent-core); color: var(--on-agent); box-shadow: 0 0 0 1px var(--bg-0); }
+.gp-cursor[data-glyph] .gp-cursor-glyph { display: grid; }
+.gp-cursor-glyph .g-icon { width: 12px; height: 12px; }
+.gp-cursor-tag { position: absolute; left: 12px; top: 14px; height: 18px; padding: 0 7px; border-radius: var(--r-pill); display: inline-flex; align-items: center;
+  background: var(--agent-core); color: var(--on-agent); font: var(--t-micro); letter-spacing: .01em; white-space: nowrap; box-shadow: 0 0 0 1px var(--bg-0); }
+
+/* the nest: the titlebar mark turns lilac while Claude is out (§6.2) */
+.g-mark[data-presence-active] { color: var(--agent) !important; }
+
+/* the speech label never uses glass under reduced transparency or high contrast (tokens handle it) */
+:root[data-contrast="high"] .gp-label { border-color: var(--line-3); }

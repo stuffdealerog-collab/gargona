@@ -1,0 +1,1071 @@
+// First-run onboarding (DESIGN §5.2): full window on --bg-0, a centred column, one input per step,
+// the nest snake breathing above the title and reacting to what the step teaches. Seven steps:
+//   welcome → language and theme → «Что вы снимаете?» → «Покажите ваш канал» (optional, starts a
+//   background style study) → connect Claude (with the heads strip) → «Выделите — и спросите» (the
+//   sample project: the snake edits a clip, the aha moment) → «Вы в студии» (member card).
+// Steps cross-fade with a 12 px slide (--dur-scene, --ease-out); Enter = next, ← = back (Alt+← in
+// fields), «Пропустить» (top right, not on the Claude step) jumps to the member card.
+// All side effects go through props (types.ts), so the app wires real RPCs and the playground mocks.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { blinkMark, Mark, MemberCard, SlitEye, type CrownState, type EyeState } from "../brand";
+import { HEAD_ICON, Icon, type IconName } from "../icons";
+import { fmt, LANG_LABEL, LANGS, setLang, useLang, useT, type Lang } from "../i18n";
+import { setUiPrefs, useUiPrefs, type ThemePref } from "../prefs";
+import { isReducedMotion, withThemeReveal } from "../theme";
+import { Button, Pill, Segmented, Shortcut, TextField } from "../ui";
+import { parseChannel } from "./channel";
+import { onbMessages } from "./messages";
+import { SampleStudio, type SamplePhase, type SampleStudioHandle } from "./SampleStudio";
+import { SAMPLE_RESULT_SECONDS, SAMPLE_SECONDS } from "./sample";
+import {
+  DEFAULT_COMMANDS,
+  INTERESTS,
+  STEPS,
+  type ChannelRef,
+  type ClaudeStatus,
+  type Interest,
+  type OnboardingHead,
+  type OnboardingProps,
+  type StepId,
+} from "./types";
+import "./onboarding.css";
+
+type Tm = ReturnType<typeof onbMessages.useT>;
+
+const STEP_WIDTH: Partial<Record<StepId, number>> = { welcome: 600, interests: 720, channel: 580, claude: 640 };
+
+const INTEREST_ICON: Record<Interest, IconName> = {
+  shorts: "aspect916",
+  youtube: "youtube",
+  podcasts: "mic",
+  telegram: "telegram",
+  ads: "sparkle",
+  edu: "learn",
+};
+
+const isField = (el: EventTarget | null) => el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+
+// ───────────────────────── nest (the snake at rest above the title) ─────────────────────────
+
+type NestEye = "open" | "closed" | "scan";
+
+function Nest({ eye, crown, hop, flick, hidden }: { eye: NestEye; crown?: readonly CrownState[]; hop: number; flick: boolean; hidden: boolean }) {
+  const ref = useRef<SVGSVGElement | null>(null);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const el = ref.current;
+    if (!el || isReducedMotion()) return;
+    el.animate(
+      [{ transform: "translateY(0)" }, { transform: "translateY(-7px)", offset: 0.38 }, { transform: "translateY(1px)", offset: 0.78 }, { transform: "translateY(0)" }],
+      { duration: 520, easing: "cubic-bezier(.65,0,.35,1)" },
+    );
+    void blinkMark(el);
+  }, [hop]);
+  return (
+    <div className="ob-nest" data-eye={eye} data-flick={flick || undefined} data-hidden={hidden || undefined} aria-hidden="true">
+      <span className="ob-nest-glow" />
+      <Mark ref={ref} size={48} tone="primary" eyeColor="var(--agent)" breathing tongue crown={crown} data-intro-target="mark" />
+    </div>
+  );
+}
+
+// ───────────────────────── progress dots ─────────────────────────
+
+/**
+ * Progress: 6 px dots on 24×24 hit targets (§3.6, WCAG 2.5.8). They stay clickable for the pointer but
+ * out of the Tab order; keyboard and screen-reader users get «Шаг 2 из 7» as text (and ← / Enter).
+ */
+function Dots({ index, reached, titles, onPick, label }: { index: number; reached: number; titles: string[]; onPick: (i: number) => void; label: string }) {
+  return (
+    <nav className="ob-dots" aria-label={label} style={{ "--i": index } as CSSProperties}>
+      <span className="g-sr">{label}</span>
+      <ol>
+        {titles.map((title, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              className="ob-dot"
+              tabIndex={-1}
+              data-state={i < index ? "done" : i === index ? "current" : "todo"}
+              aria-current={i === index ? "step" : undefined}
+              aria-label={`${i + 1}. ${title}`}
+              title={title}
+              disabled={i > reached || i === index}
+              onClick={() => onPick(i)}
+            />
+          </li>
+        ))}
+      </ol>
+      <span className="ob-dots-ind" aria-hidden="true" />
+    </nav>
+  );
+}
+
+// ───────────────────────── step bodies ─────────────────────────
+
+function WelcomeBody({ tm }: { tm: Tm }) {
+  const items = [
+    { icon: "strike", t: "welcome.cut.t", d: "welcome.cut.d" },
+    { icon: "ink", t: "welcome.make.t", d: "welcome.make.d" },
+    { icon: "gaze", t: "welcome.look.t", d: "welcome.look.d" },
+  ] as const satisfies readonly { icon: IconName; t: string; d: string }[];
+  return (
+    <div className="ob-welcome">
+      <ul className="ob-pillars">
+        {items.map((it) => (
+          <li key={it.t} className="ob-pillar">
+            <span className="ob-pillar-ico">
+              <Icon name={it.icon} size={20} />
+            </span>
+            <span className="ob-pillar-t">{tm(it.t)}</span>
+            <span className="ob-pillar-d">{tm(it.d)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="ob-note">
+        <Icon name="clock" size={14} />
+        {tm("welcome.time")}
+      </p>
+    </div>
+  );
+}
+
+function LanguageBody({ tm, lang, theme }: { tm: Tm; lang: Lang; theme: ThemePref }) {
+  const t = useT();
+  const preview = tm("lang.preview", { time: fmt.formatTimeHuman(lang, 72.4), date: fmt.formatDate(lang, Date.UTC(2026, 9, 12), "long") });
+  return (
+    <div className="ob-stack">
+      <div className="ob-field">
+        <span className="ob-field-label" id="ob-lang-l">
+          {t("settings.language")}
+        </span>
+        <Segmented
+          size="l"
+          label={t("settings.language")}
+          className="ob-seg"
+          value={lang}
+          options={LANGS.map((l) => ({ value: l, label: <span lang={l === "uz" ? "uz-Latn" : l}>{LANG_LABEL[l]}</span> }))}
+          onChange={(v) => setLang(v)}
+        />
+        <span className="ob-field-hint">{preview}</span>
+      </div>
+      <div className="ob-field">
+        <span className="ob-field-label">{t("settings.theme")}</span>
+        <Segmented
+          size="l"
+          label={t("settings.theme")}
+          className="ob-seg"
+          value={theme}
+          options={[
+            { value: "dark", label: t("theme.dark"), icon: "moon" },
+            { value: "light", label: t("theme.light"), icon: "sun" },
+            { value: "system", label: t("theme.system"), icon: "monitor" },
+          ]}
+          onChange={(v, at) => withThemeReveal(() => setUiPrefs({ theme: v }), at)}
+        />
+      </div>
+    </div>
+  );
+}
+
+function InterestsBody({ tm, value, onToggle }: { tm: Tm; value: readonly Interest[]; onToggle: (i: Interest) => void }) {
+  return (
+    <div className="ob-stack">
+      <div className="ob-tiles" role="group" aria-label={tm("what.sub")}>
+        {INTERESTS.map((id) => {
+          const on = value.includes(id);
+          return (
+            <button key={id} type="button" className="ob-tile" aria-pressed={on} onClick={() => onToggle(id)}>
+              <span className="ob-tile-ico">
+                <Icon name={INTEREST_ICON[id]} size={20} active={on} />
+              </span>
+              <span className="ob-tile-t">{tm(`what.${id}`)}</span>
+              <span className="ob-tile-d">{tm(`what.${id}.d`)}</span>
+              <span className="ob-tile-check" aria-hidden="true">
+                <Icon name="check" size={12} strokeWidth={2.4} />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="ob-note" aria-live="polite">
+        {value.length ? tm("what.count", { n: value.length }) : tm("what.none")}
+      </p>
+    </div>
+  );
+}
+
+function ChannelBody({
+  tm,
+  text,
+  setText,
+  parsed,
+  showError,
+  minutes,
+  onSubmit,
+}: {
+  tm: Tm;
+  text: string;
+  setText: (s: string) => void;
+  parsed: ChannelRef | "invalid" | null;
+  showError: boolean;
+  minutes: number;
+  onSubmit: () => void;
+}) {
+  const t = useT();
+  const ok = parsed && parsed !== "invalid" ? parsed : null;
+  return (
+    <div className="ob-stack">
+      <div className="ob-field">
+        <label className="g-sr" htmlFor="ob-channel">
+          {tm("channel.label")}
+        </label>
+        <TextField
+          id="ob-channel"
+          size="hero"
+          agent
+          icon="link"
+          value={text}
+          placeholder={tm("channel.ph")}
+          spellCheck={false}
+          autoComplete="off"
+          invalid={showError}
+          aria-describedby={showError ? "ob-channel-err" : undefined}
+          onChange={(e) => setText(e.target.value)}
+          onClear={() => setText("")}
+          clearLabel={t("common.clear")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              onSubmit();
+            }
+          }}
+        />
+        {showError && (
+          <span className="ob-error" id="ob-channel-err" role="alert">
+            <Icon name="error" size={14} />
+            {tm("channel.invalid")}
+          </span>
+        )}
+      </div>
+      <div className="ob-research" data-on={ok ? "" : undefined} aria-live="polite">
+        {ok ? (
+          <>
+            <span className="ob-research-ico" data-kind={ok.kind}>
+              <Icon name={ok.kind === "youtube" ? "youtube" : "telegram"} size={20} />
+            </span>
+            <span className="ob-research-main">
+              <span className="ob-research-t">{tm(ok.kind === "youtube" ? "channel.yt" : "channel.tg", { handle: ok.handle })}</span>
+              <span className="ob-research-d">{tm(ok.kind === "youtube" ? "channel.ytPlan" : "channel.tgPlan")}</span>
+            </span>
+            <Pill tone="agent" className="ob-research-cost">
+              {tm("channel.cost", { m: minutes })}
+            </Pill>
+          </>
+        ) : (
+          <span className="ob-research-empty">
+            <Icon name="dossier" size={16} />
+            {t("onb.channel.sub")}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CopyRow({ text, copy }: { text: string; copy: (s: string) => void | Promise<unknown> }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const id = window.setTimeout(() => setDone(false), 1600);
+    return () => window.clearTimeout(id);
+  }, [done]);
+  return (
+    <span className="ob-cmd">
+      <code>{text}</code>
+      <button
+        type="button"
+        className="g-iconbtn"
+        data-size="s"
+        aria-label={done ? t("common.copied") : t("common.copy")}
+        title={done ? t("common.copied") : t("common.copy")}
+        onClick={async () => {
+          await copy(text);
+          setDone(true);
+        }}
+      >
+        <Icon name={done ? "check" : "copy"} size={14} />
+      </button>
+    </span>
+  );
+}
+
+function ClaudeBody({
+  tm,
+  status,
+  checking,
+  commands,
+  desktopPhase,
+  desktopNote,
+  onConnectDesktop,
+  onConfirmDesktop,
+  onCancelDesktop,
+  onLogin,
+  copy,
+  strip,
+}: {
+  strip?: ReactNode;
+  tm: Tm;
+  status: ClaudeStatus | null;
+  checking: boolean;
+  commands: { install: string; login: string };
+  desktopPhase: "idle" | "confirm" | "busy" | "done" | "failed";
+  desktopNote: string;
+  onConnectDesktop?: () => void;
+  onConfirmDesktop: () => void;
+  onCancelDesktop: () => void;
+  onLogin?: () => void;
+  copy: (s: string) => void | Promise<unknown>;
+}) {
+  const t = useT();
+  const code = status?.code;
+  const desk = status?.desktop;
+  const codeState = checking ? "checking" : code?.state ?? "checking";
+  return (
+    <div className="ob-stack">
+      <div className="ob-conn">
+        <div className="ob-conn-row" data-state={codeState}>
+          <span className="ob-conn-ico" data-tone="agent">
+            <Icon name="coil" size={18} />
+          </span>
+          <span className="ob-conn-main">
+            <span className="ob-conn-t">{tm("claude.code")}</span>
+            <span className="ob-conn-d">
+              {codeState === "checking"
+                ? tm("claude.checking")
+                : codeState === "found"
+                  ? code?.version
+                    ? tm("claude.found", { version: `v${code.version}` })
+                    : tm("claude.ready")
+                  : codeState === "signin"
+                    ? tm("claude.signin")
+                    : tm("claude.notfound")}
+            </span>
+          </span>
+          {codeState === "found" && (
+            <Pill tone="ok" className="ob-conn-pill">
+              {tm("claude.ready")}
+            </Pill>
+          )}
+          {codeState === "signin" && onLogin && (
+            <Button size="s" variant="secondary" onClick={onLogin}>
+              {tm("claude.login")}
+            </Button>
+          )}
+          {codeState === "checking" && <span className="ob-conn-slit" aria-hidden="true" />}
+        </div>
+        {codeState === "missing" && (
+          <div className="ob-guide">
+            <p className="ob-guide-title">{tm("claude.guide.title")}</p>
+            <ol>
+              <li>
+                <span>{tm("claude.guide.1")}</span>
+                <CopyRow text={commands.install} copy={copy} />
+              </li>
+              <li>
+                <span>{tm("claude.guide.2")}</span>
+                <CopyRow text={commands.login} copy={copy} />
+              </li>
+              <li>
+                <span>{tm("claude.guide.3")}</span>
+              </li>
+            </ol>
+          </div>
+        )}
+        <div className="ob-conn-sep" />
+        <div className="ob-conn-row" data-state={desk?.state ?? "checking"}>
+          <span className="ob-conn-ico">
+            <Icon name="monitor" size={18} />
+          </span>
+          <span className="ob-conn-main">
+            <span className="ob-conn-t">{tm("claude.desktop")}</span>
+            <span className="ob-conn-d">
+              {!desk ? "…" : desk.state === "connected" ? tm("desktop.connected") : desk.state === "available" ? tm("desktop.available") : tm("desktop.missing")}
+            </span>
+          </span>
+          {desk?.state === "connected" && (
+            <Pill tone="ok" className="ob-conn-pill">
+              {tm("claude.ready")}
+            </Pill>
+          )}
+          {desk?.state === "available" && onConnectDesktop && desktopPhase === "idle" && (
+            <Button size="s" variant="secondary" onClick={onConnectDesktop}>
+              {tm("desktop.connect")}
+            </Button>
+          )}
+        </div>
+        {(desktopPhase === "confirm" || desktopPhase === "busy") && (
+          <div className="ob-confirm" role="group" aria-label={tm("claude.desktop")}>
+            <p>{tm("desktop.confirm")}</p>
+            <div className="ob-confirm-actions">
+              <Button size="s" variant="ghost" onClick={onCancelDesktop} disabled={desktopPhase === "busy"}>
+                {t("common.cancel")}
+              </Button>
+              <Button size="s" variant="primary" onClick={onConfirmDesktop} loading={desktopPhase === "busy"}>
+                {tm("desktop.confirm.ok")}
+              </Button>
+            </div>
+          </div>
+        )}
+        {(desktopPhase === "done" || desktopPhase === "failed") && (
+          <p className="ob-conn-note" data-tone={desktopPhase === "done" ? "ok" : "danger"} role="status">
+            <Icon name={desktopPhase === "done" ? "checkCircle" : "error"} size={14} />
+            {desktopNote}
+          </p>
+        )}
+      </div>
+      {/* the heads need Claude: while it is missing the install guide gets the room */}
+      {codeState !== "missing" && strip}
+      <div className="ob-notes">
+        <p className="ob-note">
+          <Icon name="lock" size={14} />
+          {tm("claude.never")}
+        </p>
+        {codeState === "missing" && <p className="ob-note">{tm("claude.editorOnly")}</p>}
+      </div>
+    </div>
+  );
+}
+
+interface HeadView {
+  head: OnboardingHead;
+  name: string;
+  desc: string;
+  eye: EyeState;
+  /** full status for screen readers */
+  state: string;
+  /** visible status chip (working: «40 %», sign-in needed) */
+  chip: string | null;
+  group: "builtin" | "connected" | "suggested";
+}
+
+function useHeadViews(heads: readonly OnboardingHead[] | null, tm: Tm): HeadView[] {
+  const t = useT();
+  const lang = useLang();
+  return useMemo(() => {
+    if (!heads) return [];
+    return heads.map((h) => {
+      const builtin = h.source === "built-in";
+      const own = builtin && (h.kind === "edit" || h.kind === "motion" || h.kind === "ears" || h.kind === "eyes") ? h.kind : null;
+      const name = own ? tm(`head.${own}`) : h.label;
+      const kindDesc = h.kind === "edit" || h.kind === "motion" || h.kind === "ears" || h.kind === "eyes" ? h.blurb ?? "" : tm(`kind.${h.kind}`);
+      const desc = own ? tm(`head.${own}.d`) : kindDesc;
+      let eye: EyeState;
+      let state: string;
+      let chip: string | null = null;
+      if (h.working) {
+        eye = "working";
+        chip = fmt.formatPercent(lang, Math.round(h.working.progress * 100));
+        state = `${tm("heads.working")} · ${chip}`;
+      } else if (h.status === "ready" || h.status === "connected" || h.status === "configured") {
+        eye = "open";
+        state = t("heads.state.connected");
+      } else if (h.status === "needs-auth" || h.status === "failed") {
+        eye = "half";
+        state = t("heads.state.signin");
+        chip = state;
+      } else {
+        eye = "closed";
+        state = t("heads.state.off");
+      }
+      const group: HeadView["group"] = builtin ? "builtin" : h.status === "missing" ? "suggested" : "connected";
+      return { head: h, name, desc, eye, state, chip, group };
+    });
+  }, [heads, tm, t, lang]);
+}
+
+/** «Много голов», compact: what Claude can call, as one strip under the connection card. */
+function HeadsStrip({ tm, views, onHow }: { tm: Tm; views: HeadView[]; onHow?: (id: string) => void }) {
+  const t = useT();
+  const shown = views.filter((v) => v.group !== "suggested");
+  const suggested = views.filter((v) => v.group === "suggested");
+  const working = views.filter((v) => v.head.working).length;
+  return (
+    <section className="ob-strip" aria-label={tm("heads.strip")}>
+      <div className="ob-strip-head">
+        <span className="ob-strip-title">{tm("heads.strip")}</span>
+        {views.length > 0 && (
+          <span className="ob-strip-sum">
+            <SlitEye state={working ? "working" : "open"} size={12} />
+            {tm("heads.summary", { connected: t("count.headsConnected", { n: shown.length }), working: t("count.headsWorking", { n: working }) })}
+          </span>
+        )}
+      </div>
+      {views.length === 0 ? (
+        <div className="ob-strip-list" aria-busy="true">
+          {Array.from({ length: 6 }, (_, i) => (
+            <span key={i} className="ob-chiphead g-skel" style={{ width: 92 + (i % 3) * 18 }} />
+          ))}
+        </div>
+      ) : (
+        <ul className="ob-strip-list">
+          {shown.map((v) => (
+            <li key={v.head.id} className="ob-chiphead" data-eye={v.eye} title={v.desc ? `${v.name} — ${v.desc}` : v.name}>
+              <Icon name={HEAD_ICON[v.head.id] ?? HEAD_ICON[v.head.kind] ?? "heads"} size={14} />
+              <span className="ob-chiphead-name">{v.name}</span>
+              {v.chip ? <span className="ob-chiphead-state">{v.chip}</span> : null}
+              <SlitEye state={v.eye} size={12} className="ob-chiphead-eye" label={v.state} />
+            </li>
+          ))}
+          {suggested.length > 0 && (
+            <li className="ob-chiphead" data-more="">
+              {onHow ? (
+                <button type="button" className="ob-chiphead-more" onClick={() => onHow(suggested[0].head.id)}>
+                  {tm("heads.more", { n: suggested.length })}
+                  <Icon name="arrowRight" size={12} />
+                </button>
+              ) : (
+                <span className="ob-chiphead-name">{tm("heads.more", { n: suggested.length })}</span>
+              )}
+            </li>
+          )}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** Step «Выделите — и спросите»: the coach card's three beats and, at the end, the result. */
+function AskBody({ tm, phase, lang }: { tm: Tm; phase: SamplePhase; lang: Lang }) {
+  const steps = [
+    { key: "ask.step.select", state: phase === "idle" ? "current" : "done" },
+    { key: "ask.step.ask", state: phase === "idle" ? "todo" : phase === "selected" ? "current" : "done" },
+    { key: "ask.step.watch", state: phase === "running" ? "current" : phase === "done" ? "done" : "todo" },
+  ] as const;
+  const from = fmt.formatTimeHuman(lang, SAMPLE_SECONDS, false);
+  const to = fmt.formatTimeHuman(lang, SAMPLE_RESULT_SECONDS, false);
+  return (
+    <div className="ob-ask">
+      <ol className="ob-ask-steps">
+        {steps.map((st, i) => (
+          <li key={st.key} data-state={st.state}>
+            <span className="ob-ask-n" aria-hidden="true">
+              {st.state === "done" ? <Icon name="check" size={12} strokeWidth={2.4} /> : i + 1}
+            </span>
+            <span className="ob-ask-t">
+              {tm(st.key)}
+              {st.key === "ask.step.ask" && (
+                <span className="ob-ask-k">
+                  <Shortcut combo="Ctrl+Enter" />
+                </span>
+              )}
+            </span>
+            {st.state === "current" && phase === "running" && <span className="ob-ask-slit" aria-hidden="true" />}
+          </li>
+        ))}
+      </ol>
+      <div className="ob-ask-result" data-on={phase === "done" || undefined} aria-live="polite">
+        {phase === "done" && (
+          <>
+            <span className="ob-ask-result-main">
+              <Icon name="checkCircle" size={18} />
+              <span className="g-tc-l">{tm("ask.result", { from, to })}</span>
+            </span>
+            <span className="ob-ask-result-note">{tm("ask.result.note")}</span>
+            <span className="g-sr">{tm("ask.done.announce", { from, to })}</span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── the shell ─────────────────────────
+
+export function Onboarding(props: OnboardingProps) {
+  const t = useT();
+  const tm = onbMessages.useT();
+  const lang = useLang();
+  const prefs = useUiPrefs();
+  const commands = props.commands ?? DEFAULT_COMMANDS;
+  const minutes = props.studyMinutes ?? 4;
+  const copy = props.copyText ?? ((s: string) => navigator.clipboard?.writeText(s));
+
+  const startIndex = Math.max(0, STEPS.indexOf(props.initialStep ?? "welcome"));
+  const [index, setIndex] = useState(startIndex);
+  const [reached, setReached] = useState(startIndex);
+  const [hop, setHop] = useState(0);
+  const [dir, setDir] = useState<1 | -1>(1);
+  const [seen, setSeen] = useState<StepId[]>([STEPS[startIndex]]);
+  const [interests, setInterests] = useState<Interest[]>(() => [...(props.initialInterests ?? [])]);
+  const [channelText, setChannelText] = useState(props.initialChannel ?? "");
+  const [channelError, setChannelError] = useState(false);
+  const [studying, setStudying] = useState<ChannelRef | null>(null);
+  const [claude, setClaude] = useState<ClaudeStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [desktopPhase, setDesktopPhase] = useState<"idle" | "confirm" | "busy" | "done" | "failed">("idle");
+  const [desktopNote, setDesktopNote] = useState("");
+  const [heads, setHeads] = useState<readonly OnboardingHead[] | null>(Array.isArray(props.heads) ? (props.heads as readonly OnboardingHead[]) : null);
+  const [name, setName] = useState(props.member.name);
+  const [skipped, setSkipped] = useState(false);
+  const [announce, setAnnounce] = useState("");
+  const [sample, setSample] = useState<SamplePhase>("idle");
+  const studio = useRef<SampleStudioHandle | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const cardFaceRef = useRef<HTMLDivElement | null>(null);
+  const busy = useRef(false);
+  const latest = useRef(props);
+  latest.current = props;
+
+  const step = STEPS[index];
+  const parsed = useMemo(() => parseChannel(channelText), [channelText]);
+  const headViews = useHeadViews(heads, tm);
+
+  const titles = useMemo<string[]>(
+    () => [tm("welcome.title"), t("onb.lang"), t("onb.what"), t("onb.channel"), t("onb.claude"), t("onb.ask"), t("onb.done")],
+    [t, tm],
+  );
+
+  // data: heads (prefetch) and the Claude check
+  useEffect(() => {
+    const h = latest.current.heads;
+    if (typeof h === "function") {
+      let live = true;
+      h().then((list) => live && setHeads(list)).catch(() => live && setHeads([]));
+      return () => {
+        live = false;
+      };
+    }
+    if (h) setHeads(h);
+  }, []);
+
+  const runCheck = useCallback(async () => {
+    setChecking(true);
+    try {
+      const s = await latest.current.checkClaude();
+      setClaude(s);
+    } catch {
+      setClaude({ code: { state: "missing" }, desktop: { state: "missing" } });
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+  useEffect(() => {
+    void runCheck();
+  }, [runCheck]);
+  useEffect(() => {
+    if (step === "claude" && claude && claude.code.state !== "found") void runCheck();
+    // re-check on entering the step only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  useEffect(() => {
+    if (step !== "ask") setSample("idle");
+  }, [step]);
+
+  // enter animation of the step content
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    if (!isReducedMotion()) {
+      const ease = "cubic-bezier(.16,1,.3,1)";
+      const from = `translateX(${12 * dir}px)`;
+      el.animate([{ transform: from }, { transform: "none" }], { duration: 560, easing: ease });
+      // text and body cross-fade in; the member card brings its own flip, the buttons stay solid
+      for (const part of el.querySelectorAll<HTMLElement>(":scope > :not(.ob-actions):not(.ob-done-body)")) {
+        part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: ease });
+      }
+      const title = el.querySelector<HTMLElement>(".ob-title-in");
+      title?.animate([{ transform: "translateY(105%)" }, { transform: "none" }], { duration: 640, easing: ease });
+    }
+    headingRef.current?.focus({ preventScroll: true });
+    setAnnounce(tm("announce", { i: index + 1, n: STEPS.length, title: titles[index] }));
+    // only when the step changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index]);
+
+  const go = useCallback(
+    async (next: number) => {
+      if (busy.current || next === index || next < 0 || next >= STEPS.length) return;
+      busy.current = true;
+      const d: 1 | -1 = next > index ? 1 : -1;
+      const el = contentRef.current;
+      if (el && !isReducedMotion()) {
+        await el
+          .animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-12 * d}px)` }], { duration: 160, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" })
+          .finished.catch(() => undefined);
+      }
+      setDir(d);
+      setIndex(next);
+      setReached((r) => Math.max(r, next));
+      setSeen((s) => (s.includes(STEPS[next]) ? s : [...s, STEPS[next]]));
+      setHop((h) => h + 1);
+      busy.current = false;
+    },
+    [index],
+  );
+
+  const finish = useCallback(
+    (wasSkipped: boolean) => {
+      latest.current.onFinish({
+        lang,
+        theme: prefs.theme,
+        interests,
+        channel: studying,
+        claude,
+        skipped: wasSkipped || skipped,
+        memberName: name,
+        seen,
+      });
+    },
+    [lang, prefs.theme, interests, studying, claude, skipped, name, seen],
+  );
+
+  const startStudy = useCallback(() => {
+    if (!parsed || parsed === "invalid") return;
+    setStudying(parsed);
+    void latest.current.onStudyChannel?.(parsed);
+  }, [parsed]);
+
+  /** The step's primary action (Enter). */
+  const primary = useCallback(() => {
+    switch (step) {
+      case "channel":
+        if (parsed === "invalid") {
+          setChannelError(true);
+          return;
+        }
+        if (parsed && (!studying || studying.url !== parsed.url)) startStudy();
+        void go(index + 1);
+        return;
+      case "claude":
+        if (checking) return;
+        if (claude?.code.state === "found") void go(index + 1);
+        else void runCheck();
+        return;
+      case "ask":
+        if (sample === "done") void go(index + 1);
+        else if (sample !== "running") studio.current?.ask();
+        return;
+      case "done":
+        finish(false);
+        return;
+      default:
+        void go(index + 1);
+    }
+  }, [step, parsed, studying, startStudy, go, index, checking, claude, runCheck, finish, sample]);
+
+  const skip = useCallback(() => {
+    setSkipped(true);
+    void go(STEPS.length - 1);
+  }, [go]);
+
+  // keyboard: Enter = primary, ← = back (Alt+← inside fields and radio groups)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (step === "ask" && e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.defaultPrevented) {
+        e.preventDefault();
+        if (sample !== "running" && sample !== "done") studio.current?.ask();
+        return;
+      }
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey) return;
+      if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+        const tgt = e.target instanceof HTMLElement ? e.target : null;
+        // buttons, radios, tabs, links and fields activate natively (the channel field submits itself)
+        if (tgt && (tgt.closest("button, a, [role='radio'], [role='tab'], select, .ob-card") || isField(tgt))) return;
+        e.preventDefault();
+        primary();
+      } else if (e.key === "ArrowLeft") {
+        const inField = isField(e.target) || (e.target instanceof HTMLElement && !!e.target.closest("[role='radiogroup'], .ob-card"));
+        if (inField && !e.altKey) return;
+        if (index > 0 && step !== "done") {
+          e.preventDefault();
+          void go(index - 1);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [primary, go, index, step, sample]);
+
+  const crown: CrownState[] | undefined = useMemo(() => {
+    if (step !== "claude" || !heads) return undefined;
+    return heads
+      .filter((h) => h.status !== "missing")
+      .slice(0, 9)
+      .map((h) => (h.working ? "working" : h.status === "needs-auth" || h.status === "failed" ? "signin" : "idle"));
+  }, [step, heads]);
+
+  const nestEye: NestEye =
+    step === "claude" ? (claude?.code.state === "found" && !checking ? "open" : "closed") : step === "channel" && parsed && parsed !== "invalid" ? "scan" : "open";
+
+  const title = titles[index];
+  const sub: ReactNode =
+    step === "welcome"
+      ? tm("welcome.sub")
+      : step === "language"
+        ? tm("lang.sub")
+        : step === "interests"
+          ? tm("what.sub")
+          : step === "channel"
+            ? tm("channel.sub")
+            : step === "claude"
+              ? t("onb.claude.sub")
+              : step === "ask"
+                ? tm("ask.sub")
+                : tm("done.sub");
+
+
+  let body: ReactNode = null;
+  if (step === "welcome") body = <WelcomeBody tm={tm} />;
+  else if (step === "language") body = <LanguageBody tm={tm} lang={lang} theme={prefs.theme} />;
+  else if (step === "interests")
+    body = <InterestsBody tm={tm} value={interests} onToggle={(i) => setInterests((v) => (v.includes(i) ? v.filter((x) => x !== i) : [...v, i]))} />;
+  else if (step === "channel")
+    body = (
+      <ChannelBody
+        tm={tm}
+        text={channelText}
+        setText={(s) => {
+          setChannelText(s);
+          setChannelError(false);
+        }}
+        parsed={parsed}
+        showError={channelError && parsed === "invalid"}
+        minutes={minutes}
+        onSubmit={primary}
+      />
+    );
+  else if (step === "claude")
+    body = (
+      <ClaudeBody
+        tm={tm}
+        status={claude}
+        checking={checking}
+        commands={commands}
+        desktopPhase={desktopPhase}
+        desktopNote={desktopNote}
+        onConnectDesktop={props.connectDesktop ? () => setDesktopPhase("confirm") : undefined}
+        onCancelDesktop={() => setDesktopPhase("idle")}
+        onConfirmDesktop={async () => {
+          const fn = latest.current.connectDesktop;
+          if (!fn) return;
+          setDesktopPhase("busy");
+          try {
+            const r = await fn();
+            if (r.ok) {
+              setDesktopPhase("done");
+              setDesktopNote(tm("desktop.done"));
+              setClaude((c) => (c ? { ...c, desktop: { state: "connected" } } : c));
+            } else {
+              setDesktopPhase("failed");
+              setDesktopNote(tm("desktop.failed", { reason: r.message ?? "—" }));
+            }
+          } catch (e) {
+            setDesktopPhase("failed");
+            setDesktopNote(tm("desktop.failed", { reason: e instanceof Error ? e.message : String(e) }));
+          }
+        }}
+        onLogin={
+          props.loginClaude
+            ? async () => {
+                await latest.current.loginClaude?.();
+                void runCheck();
+              }
+            : undefined
+        }
+        copy={copy}
+        strip={<HeadsStrip tm={tm} views={headViews} onHow={props.onHowToConnect} />}
+      />
+    );
+  else if (step === "ask") body = <AskBody tm={tm} phase={sample} lang={lang} />;
+  else if (step === "done") {
+    const plan = props.member.plan;
+    const planLabel = plan.kind === "trial" ? tm("card.trialName") : "Pro";
+    const planDetail = plan.kind === "pro" && plan.until ? tm("card.until", { date: fmt.formatDate(lang, plan.until, "long") }) : t("plan.left", { n: plan.daysLeft });
+    body = (
+      <div className="ob-done">
+        <MemberCard
+          name={name}
+          memberNo={props.member.no}
+          memberSince={props.member.since}
+          planLabel={planLabel}
+          planDetail={planDetail}
+          share={plan.share}
+          flipIn
+          faceRef={cardFaceRef}
+          onNameChange={(n) => {
+            setName(n);
+            latest.current.onRename?.(n);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // actions
+  const back = index > 0 && step !== "done" ? (
+    <Button variant="ghost" size="xl" icon="arrowLeft" onClick={() => void go(index - 1)} className="ob-back">
+      {t("nav.back")}
+    </Button>
+  ) : null;
+  let actions: ReactNode;
+  if (step === "welcome") {
+    actions = (
+      <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+        {tm("welcome.go")}
+      </Button>
+    );
+  } else if (step === "channel") {
+    const ready = parsed && parsed !== "invalid";
+    actions = (
+      <>
+        {back}
+        {channelText.trim() && (
+          <Button variant="secondary" size="xl" onClick={() => void go(index + 1)}>
+            {tm("channel.skip")}
+          </Button>
+        )}
+        <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+          {ready ? tm("channel.study") : t("nav.next")}
+        </Button>
+      </>
+    );
+  } else if (step === "claude") {
+    const found = claude?.code.state === "found";
+    actions = (
+      <>
+        {back}
+        {!found && (
+          <Button variant="secondary" size="xl" onClick={() => void go(index + 1)} disabled={checking}>
+            {t("onb.later")}
+          </Button>
+        )}
+        <Button variant="primary" size="xl" kbd="Enter" onClick={primary} loading={checking} disabled={checking}>
+          {found ? t("nav.next") : t("onb.recheck")}
+        </Button>
+      </>
+    );
+  } else if (step === "ask") {
+    actions = (
+      <>
+        {back}
+        {sample === "done" ? (
+          <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+            {t("nav.next")}
+          </Button>
+        ) : (
+          <Button variant="primary" size="xl" kbd={sample === "running" ? undefined : "Ctrl+Enter"} onClick={primary} loading={sample === "running"} aria-disabled={sample === "running" || undefined}>
+            {sample === "running" ? tm("ask.running") : tm("ask.go")}
+          </Button>
+        )}
+      </>
+    );
+  } else if (step === "done") {
+    actions = (
+      <>
+        {props.onShareCard && (
+          <Button
+            variant="secondary"
+            size="xl"
+            icon="telegram"
+            onClick={() => {
+              const face = cardFaceRef.current;
+              if (face) void latest.current.onShareCard?.({ ...props.member, name }, face);
+            }}
+          >
+            {t("share.tg")}
+          </Button>
+        )}
+        <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+          {t("nav.start")}
+        </Button>
+      </>
+    );
+  } else {
+    actions = (
+      <>
+        {back}
+        <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
+          {t("nav.next")}
+        </Button>
+      </>
+    );
+  }
+
+  return (
+    <div className="ob" role="main" aria-label={tm("region")} data-step={step}>
+      <div className="ob-ambient" aria-hidden="true" />
+      <header className="ob-bar">
+        <div className="ob-bar-start">
+          {studying && (
+            <Pill tone="agent" className="ob-study" title={studying.url}>
+              <SlitEye state="working" size={14} />
+              {tm("channel.started")}
+            </Pill>
+          )}
+        </div>
+        <Dots index={index} reached={reached} titles={titles} label={tm("progress", { i: index + 1, n: STEPS.length })} onPick={(i) => void go(i)} />
+        <div className="ob-bar-end">
+          {step !== "claude" && step !== "done" && (
+            <Button variant="ghost" size="s" onClick={skip} className="ob-skip">
+              {t("nav.skip")}
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <div className="ob-scroll">
+        <div className="ob-col" data-dock={step === "ask" || undefined} style={{ "--ob-w": `${STEP_WIDTH[step] ?? 560}px` } as CSSProperties}>
+          <Nest eye={nestEye} crown={crown} hop={hop} flick={step === "welcome"} hidden={step === "done" || step === "ask"} />
+          <div ref={contentRef} className="ob-content" key={step}>
+            <h1 ref={headingRef} className="ob-title" tabIndex={-1}>
+              <span className="ob-title-in">{title}</span>
+            </h1>
+            <p className="ob-sub">{sub}</p>
+            <div className={step === "done" ? "ob-body ob-done-body" : "ob-body"}>{body}</div>
+            <div className="ob-actions">{actions}</div>
+            {step === "done" && props.onShareCard && <p className="ob-share-note">{tm("done.share.note")}</p>}
+          </div>
+        </div>
+        {step === "ask" && (
+          <div className="ob-stagewrap">
+            <SampleStudio handle={studio} onPhase={setSample} />
+          </div>
+        )}
+      </div>
+
+      <footer className="ob-foot" aria-hidden="true">
+        <span>
+          <Shortcut combo="Enter" /> {step === "done" ? t("nav.start").toLowerCase() : tm("keys.next")}
+        </span>
+        {index > 0 && step !== "done" && (
+          <span>
+            <Shortcut combo="Left" /> {tm("keys.back")}
+          </span>
+        )}
+        {step === "interests" && (
+          <span>
+            <Shortcut combo="Space" /> {tm("keys.toggle")}
+          </span>
+        )}
+        {step === "ask" && sample !== "done" && (
+          <span>
+            <Shortcut combo="Ctrl+Enter" /> {tm("keys.ask")}
+          </span>
+        )}
+      </footer>
+      <div className="g-sr" aria-live="polite">
+        {announce}
+      </div>
+    </div>
+  );
+}
+
+export { parseChannel } from "./channel";

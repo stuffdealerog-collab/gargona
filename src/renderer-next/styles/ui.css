@@ -1,0 +1,524 @@
+/* Gargona «Взгляд» components (DESIGN §4). Tokens only: no raw colours here.
+   Class prefix g- (no collisions with the old renderer CSS). Variants and states use data-* and
+   ARIA attributes: <button class="g-btn" data-variant="primary" data-size="l">.
+   Every interactive part: hover (--dur-fast), pressed scale(.98) (--dur-instant), focus-visible ring,
+   disabled 40 % opacity + not-allowed, loading = 2 px slit along the bottom. */
+
+/* ───────────────────────── base ───────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+img, svg, video, canvas { display: block; }
+:focus { outline: none; }
+:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+::selection { background: color-mix(in srgb, var(--select) 26%, transparent); }
+[hidden] { display: none !important; }
+
+/* scrollbars (§4.13): 10 px, transparent track, overlay-looking thumb */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--bg-5); border-radius: var(--r-pill); border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--line-3); }
+
+/* theme switch reveal (theme.ts withThemeReveal) */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* ───────────────────────── type helpers (§3.5) ───────────────────────── */
+.g-display-l { font: var(--t-display-l); letter-spacing: var(--tr-display-l); }
+.g-display-m { font: var(--t-display-m); letter-spacing: var(--tr-display-m); }
+.g-display-s { font: var(--t-display-s); letter-spacing: var(--tr-display-s); }
+.g-h1 { font: var(--t-h1); letter-spacing: var(--tr-h1); }
+.g-h2 { font: var(--t-h2); letter-spacing: var(--tr-h2); }
+.g-h3 { font: var(--t-h3); letter-spacing: var(--tr-h3); }
+.g-title { font: var(--t-title); letter-spacing: var(--tr-title); }
+.g-body { font: var(--t-body); }
+.g-read { font: var(--t-read); max-width: var(--measure); }
+.g-caption { font: var(--t-caption); }
+.g-micro { font: var(--t-micro); letter-spacing: var(--tr-micro); }
+.g-tc { font: var(--t-tc); font-feature-settings: var(--num); }
+.g-tc-l { font: var(--t-tc-l); font-feature-settings: var(--num); }
+.g-num { font-feature-settings: "cv11", "ss01", var(--num); }
+.g-label { font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.g-text-1 { color: var(--text-1); } .g-text-2 { color: var(--text-2); } .g-text-3 { color: var(--text-3); }
+.g-agent-text { color: var(--agent); } .g-note-text { color: var(--note); }
+.g-link { color: var(--text-1); text-decoration: none; text-underline-offset: 3px; cursor: pointer; border-radius: var(--r-xs); }
+.g-link:hover { text-decoration: underline; text-decoration-color: var(--line-3); }
+.g-sr { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ───────────────────────── surfaces ───────────────────────── */
+.g-island { background: var(--bg-1); border-radius: var(--r-l); box-shadow: 0 0 0 1px var(--line-1); overflow: hidden; min-width: 0; min-height: 0; transition: box-shadow var(--dur-base) var(--ease-out); }
+.g-island[data-driving] { box-shadow: var(--e-agent); }
+.g-glass { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--e-2); border: 1px solid var(--glass-edge); }
+.g-sep { height: 1px; background: var(--line-1); border: 0; margin: 0; }
+.g-sep[data-vertical] { width: 1px; height: auto; align-self: stretch; }
+
+/* ───────────────────────── icons (§3.10) ───────────────────────── */
+.g-icon { flex: none; display: inline-block; vertical-align: middle; overflow: visible; }
+.g-icon .s { fill: currentColor; stroke: none; }
+.g-icon[data-active] .fa, [aria-pressed="true"] > .g-icon .fa, [aria-checked="true"] > .g-icon .fa, [aria-selected="true"] > .g-icon .fa, [aria-current="page"] > .g-icon .fa { fill: currentColor; fill-opacity: .2; }
+
+/* ───────────────────────── buttons (§4.1) ───────────────────────── */
+.g-btn {
+  --btn-h: var(--h-m); --btn-px: 10px; --btn-r: var(--r-m); --btn-ring: inset 0 0 0 1px var(--line-2);
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  height: var(--btn-h); padding: 0 var(--btn-px); border: 0; border-radius: var(--btn-r);
+  font: 550 13px/18px var(--font-ui); white-space: nowrap; text-decoration: none; user-select: none; cursor: pointer;
+  background: var(--bg-3); color: var(--text-1); box-shadow: var(--btn-ring), var(--hi);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), filter var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.g-btn:not(:disabled):not([aria-disabled="true"]):hover { background: var(--bg-4); }
+.g-btn:not(:disabled):not([aria-disabled="true"]):active { transform: scale(.98); }
+.g-btn > .g-icon { width: 16px; height: 16px; margin-inline: -1px; }
+.g-btn > .g-shortcut { margin-left: 2px; margin-right: -3px; opacity: .6; }
+.g-btn > .g-shortcut .g-kbd { height: 16px; min-width: 16px; padding: 0 4px; background: transparent; box-shadow: inset 0 0 0 1px currentColor; color: inherit; }
+.g-btn[data-size="xl"] > .g-shortcut .g-kbd { height: 18px; min-width: 18px; }
+
+.g-btn[data-variant="primary"] { --btn-ring: 0 0 0 0 transparent; background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.g-btn[data-variant="primary"]:not(:disabled):not([aria-disabled="true"]):hover { background: var(--accent-hover); }
+.g-btn[data-variant="ghost"] { --btn-ring: 0 0 0 0 transparent; background: transparent; color: var(--text-2); box-shadow: none; }
+.g-btn[data-variant="ghost"]:not(:disabled):not([aria-disabled="true"]):hover { background: var(--bg-3); color: var(--text-1); }
+.g-btn[data-variant="agent"] { --btn-ring: 0 0 0 0 transparent; background: var(--agent-core); color: var(--on-agent); box-shadow: none; }
+.g-btn[data-variant="agent"]:not(:disabled):not([aria-disabled="true"]):hover { background: var(--agent-core); filter: brightness(1.08); }
+.g-btn[data-variant="agent"]:not(:disabled):not([aria-disabled="true"]):active { filter: brightness(.94); }
+.g-btn[data-variant="danger"] { --btn-ring: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); background: transparent; color: var(--danger); box-shadow: var(--btn-ring); }
+.g-btn[data-variant="danger"]:not(:disabled):not([aria-disabled="true"]):hover { background: var(--danger-soft); }
+.g-btn[data-variant="link"] { --btn-ring: 0 0 0 0 transparent; height: auto; padding: 0; background: none; color: var(--text-1); box-shadow: none; font-weight: inherit; border-radius: var(--r-xs); text-underline-offset: 3px; }
+.g-btn[data-variant="link"]:not(:disabled):hover { background: none; text-decoration: underline; text-decoration-color: var(--line-3); }
+.g-btn[data-variant="link"]:active { transform: none; }
+/* Focus ring AFTER the variants and one step more specific: every variant clears its own box-shadow
+   (primary/ghost/agent/link set it to none), so a ring declared before them never shows (WCAG 2.4.7). */
+.g-btn:focus-visible, .g-btn[data-variant]:focus-visible { box-shadow: var(--btn-ring), var(--focus-ring); }
+
+.g-btn[data-size="s"] { --btn-h: var(--h-s); --btn-px: 8px; --btn-r: var(--r-s); font: 550 12px/16px var(--font-ui); gap: 4px; }
+.g-btn[data-size="s"] > .g-icon { width: 14px; height: 14px; }
+.g-btn[data-size="l"] { --btn-h: var(--h-l); --btn-px: 14px; }
+.g-btn[data-size="xl"] { --btn-h: var(--h-xl); --btn-px: 18px; font: 600 14px/20px var(--font-ui); gap: 8px; }
+.g-btn[data-size="xl"] > .g-icon { width: 18px; height: 18px; }
+.g-btn[data-block] { width: 100%; }
+
+.g-btn:disabled, .g-btn[aria-disabled="true"],
+.g-iconbtn:disabled, .g-iconbtn[aria-disabled="true"],
+.g-chip:disabled, .g-seg-item:disabled, .g-tab:disabled, .g-menu-item[aria-disabled="true"],
+.g-input:disabled, .g-inputbox[data-disabled], .g-select:disabled, .g-check:disabled, .g-radio:disabled, .g-switch:disabled, .g-slider:disabled {
+  opacity: .4; cursor: not-allowed;
+}
+
+/* loading: the label stays, a 2 px slit runs along the bottom */
+.g-btn[data-loading] { cursor: progress; }
+.g-btn[data-loading]::after, .g-slit-bar::after {
+  content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%;
+  background: currentColor; opacity: .8; border-radius: var(--r-pill);
+  animation: g-slit 1.2s var(--ease-in-out) infinite;
+}
+@keyframes g-slit {
+  0% { transform: translateX(-100%) scaleX(.7); }
+  50% { transform: translateX(110%) scaleX(1.15); }
+  100% { transform: translateX(300%) scaleX(.7); }
+}
+
+/* icon button */
+.g-iconbtn {
+  --ib: var(--h-m);
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  width: var(--ib); height: var(--ib); padding: 0; border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.g-iconbtn:not(:disabled):hover { background: var(--bg-3); color: var(--text-1); }
+.g-iconbtn:not(:disabled):active { transform: scale(.94); }
+.g-iconbtn[aria-pressed="true"], .g-iconbtn[aria-expanded="true"], .g-iconbtn[data-on] { background: var(--bg-4); color: var(--text-1); }
+.g-iconbtn[data-size="s"] { --ib: var(--h-s); }
+.g-iconbtn[data-size="l"] { --ib: var(--h-l); border-radius: var(--r-m); }
+.g-iconbtn[data-tone="agent"] { color: var(--agent); }
+.g-iconbtn[data-tone="note"] { color: var(--note); }
+.g-iconbtn > .g-count { position: absolute; top: -3px; right: -3px; }
+
+/* round send button (composer, Home prompt): ↑, or ■ «Пауза» while Claude runs */
+.g-send { width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0; display: inline-grid; place-items: center; flex: none; cursor: pointer;
+  background: var(--accent); color: var(--on-accent); transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out), opacity var(--dur-fast); }
+.g-send:not(:disabled):hover { background: var(--accent-hover); }
+.g-send:not(:disabled):active { transform: scale(.94); }
+.g-send:disabled { background: var(--bg-4); color: var(--text-3); cursor: not-allowed; }
+
+/* ───────────────────────── keyboard hints, counts, pills (§4.5) ───────────────────────── */
+.g-kbd {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  height: 18px; min-width: 18px; padding: 0 5px; border-radius: var(--r-xs);
+  background: var(--bg-4); color: var(--text-2);
+  font: var(--t-micro); letter-spacing: var(--tr-micro); font-feature-settings: var(--num); white-space: nowrap;
+}
+.g-kbd + .g-kbd { margin-left: 2px; }
+.g-menu .g-kbd, .g-tooltip .g-kbd, .g-chip .g-kbd, .g-card .g-kbd { background: var(--bg-5); }
+
+.g-count {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  height: 16px; min-width: 16px; padding: 0 4px; border-radius: var(--r-pill);
+  background: var(--bg-5); color: var(--text-1); font: var(--t-micro); font-feature-settings: var(--num);
+}
+.g-count[data-tone="agent"] { background: var(--agent-core); color: var(--on-agent); }
+.g-count[data-tone="note"] { background: var(--note-fill); color: var(--on-note); }
+
+.g-pill {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 18px; padding: 0 7px; border-radius: var(--r-pill);
+  font: var(--t-micro); letter-spacing: var(--tr-micro); white-space: nowrap;
+  color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.g-pill::before { content: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.g-pill[data-tone="ok"], .g-pill[data-tone="warn"], .g-pill[data-tone="danger"] { box-shadow: none; }
+.g-pill[data-tone="ok"]::before, .g-pill[data-tone="warn"]::before, .g-pill[data-tone="danger"]::before, .g-pill[data-dot]::before { content: ""; }
+.g-pill[data-tone="ok"] { color: var(--ok); background: var(--ok-soft); }
+.g-pill[data-tone="warn"] { color: var(--warn); background: var(--warn-soft); }
+.g-pill[data-tone="danger"] { color: var(--danger); background: var(--danger-soft); }
+.g-pill[data-tone="agent"] { color: var(--agent); background: var(--agent-soft); box-shadow: none; }
+.g-pill[data-tone="note"] { color: var(--note); background: var(--note-soft); box-shadow: none; }
+.g-pill[data-tone="solid"] { color: var(--text-1); background: var(--bg-4); box-shadow: none; }
+.g-pill > .g-icon { width: 12px; height: 12px; margin-inline: -1px; }
+
+/* ───────────────────────── chips (§4.5) ───────────────────────── */
+.g-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 100%;
+  height: var(--h-m); padding: 0 12px; border: 0; border-radius: var(--r-pill);
+  font: 500 13px/18px var(--font-ui); white-space: nowrap; color: var(--text-1);
+  background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.g-chip:not(:disabled):hover { background: var(--bg-3); }
+.g-chip:not(:disabled):active { transform: scale(.98); }
+.g-chip:focus-visible { box-shadow: inset 0 0 0 1px var(--line-2), var(--focus-ring); }
+.g-chip > .g-icon { width: 14px; height: 14px; color: var(--text-2); }
+.g-chip > span { overflow: hidden; text-overflow: ellipsis; }
+/* option chip: Claude's suggested default */
+.g-chip[data-suggested] { background: var(--agent-soft); color: var(--agent); box-shadow: inset 0 0 0 1px var(--agent-line); }
+.g-chip[data-suggested] > .g-icon { color: var(--agent); }
+.g-chip[data-suggested]:not(:disabled):hover { background: color-mix(in srgb, var(--agent) 18%, transparent); }
+/* filter chip */
+.g-chip[data-kind="filter"] { height: var(--h-s); padding: 0 10px; font: 500 12px/16px var(--font-ui); color: var(--text-2); }
+.g-chip[data-kind="filter"][aria-pressed="true"] { background: var(--bg-4); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--line-1); }
+/* scope chip (composer): icon + label + ✕ */
+.g-chip[data-kind="scope"] { height: 22px; padding: 0 4px 0 8px; gap: 5px; font: 500 12px/16px var(--font-ui); background: var(--bg-3); box-shadow: none; cursor: default; }
+.g-chip[data-kind="scope"] .g-chip-x { display: inline-grid; place-items: center; width: 16px; height: 16px; border: 0; padding: 0; border-radius: 50%; background: transparent; color: var(--text-3); cursor: pointer; }
+.g-chip[data-kind="scope"] .g-chip-x:hover { background: var(--bg-5); color: var(--text-1); }
+.g-chip[data-kind="scope"] .g-chip-x .g-icon { width: 12px; height: 12px; }
+/* after the chip kinds (suggested / filter-on / scope each replace box-shadow) */
+.g-chip:focus-visible, .g-chip[data-suggested]:focus-visible, .g-chip[data-kind]:focus-visible, .g-chip[data-kind][aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 1px var(--line-2), var(--focus-ring); }
+.g-chip[data-suggested]:focus-visible { box-shadow: inset 0 0 0 1px var(--agent-line), var(--focus-ring); }
+.g-chip[data-kind="scope"] .g-chip-x:focus-visible { box-shadow: var(--focus-ring); }
+
+/* ───────────────────────── inputs (§4.2) ───────────────────────── */
+.g-input, .g-inputbox, .g-select, .g-textarea {
+  width: 100%; min-width: 0; height: var(--h-m); padding: 0 10px;
+  background: var(--bg-2); color: var(--text-1); font: var(--t-body);
+  border: 1px solid var(--line-2); border-radius: var(--r-s); outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), background-color var(--dur-fast);
+}
+.g-input::placeholder, .g-textarea::placeholder, .g-inputbox input::placeholder { color: var(--text-3); opacity: 1; }
+.g-input:hover, .g-inputbox:hover, .g-select:hover, .g-textarea:hover { border-color: var(--line-3); }
+.g-input:focus, .g-textarea:focus, .g-inputbox:focus-within, .g-select:focus-visible, .g-select[aria-expanded="true"] { border-color: var(--text-2); box-shadow: var(--focus-ring); }
+.g-input[data-size="l"], .g-inputbox[data-size="l"], .g-select[data-size="l"] { height: var(--h-l); }
+.g-input[data-size="s"], .g-inputbox[data-size="s"], .g-select[data-size="s"] { height: var(--h-s); font: var(--t-caption); }
+.g-input[data-size="hero"], .g-inputbox[data-size="hero"] { height: var(--h-hero); border-radius: var(--r-xl); padding: 0 16px; font: var(--t-read); }
+/* inputs that talk to Claude: lilac focus, because what you type goes to Claude */
+.g-input[data-agent]:focus, .g-textarea[data-agent]:focus, .g-inputbox[data-agent]:focus-within { border-color: var(--agent-line); box-shadow: 0 0 0 4px var(--agent-soft); }
+.g-input[aria-invalid="true"], .g-textarea[aria-invalid="true"], .g-inputbox[data-invalid] { border-color: var(--danger); }
+.g-input[aria-invalid="true"]:focus, .g-inputbox[data-invalid]:focus-within { box-shadow: 0 0 0 2px var(--bg-0), 0 0 0 3.5px var(--danger); }
+
+/* input with icons (search, units, clear) */
+.g-inputbox { display: flex; align-items: center; gap: 6px; padding: 0 4px 0 8px; cursor: text; }
+.g-inputbox > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; outline: none; box-shadow: none; font: inherit; color: inherit; }
+.g-inputbox > .g-icon { color: var(--text-3); width: 16px; height: 16px; }
+.g-inputbox > .g-iconbtn { --ib: 20px; border-radius: 50%; color: var(--text-3); }
+.g-inputbox > .g-kbd { margin-right: 2px; }
+.g-inputbox[data-size="hero"] { gap: 10px; padding: 0 12px 0 18px; }
+
+.g-textarea { height: auto; min-height: 72px; max-height: calc(8 * 22px + 20px); padding: 9px 10px; resize: none; field-sizing: content; font: var(--t-read); line-height: 22px; display: block; }
+
+/* select trigger: looks like an input with a chevron (opens a .g-menu) */
+.g-select { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; padding: 0 6px 0 10px; }
+.g-select > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-select > .g-icon { color: var(--text-3); width: 16px; height: 16px; }
+.g-select[data-placeholder] > span { color: var(--text-3); }
+
+/* field: label + control + hint/error */
+.g-field { display: grid; gap: 6px; min-width: 0; }
+.g-field > label, .g-field-label { font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.g-field-hint { font: var(--t-caption); color: var(--text-3); }
+.g-field-error { display: flex; align-items: center; gap: 6px; font: var(--t-caption); color: var(--danger); }
+.g-field-error > .g-icon { width: 14px; height: 14px; }
+
+/* checkbox (16, --r-xs) */
+.g-check, .g-radio { appearance: none; -webkit-appearance: none; margin: 0; flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; cursor: pointer;
+  background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-3); transition: background-color var(--dur-instant) var(--ease-out), box-shadow var(--dur-instant) var(--ease-out); }
+.g-check { border-radius: var(--r-xs); }
+.g-check::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--on-accent); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg) scale(0); transition: transform var(--dur-instant) var(--ease-out); }
+.g-check:checked { background: var(--accent); box-shadow: none; }
+.g-check:checked::after { transform: rotate(45deg) scale(1); }
+.g-check:indeterminate { background: var(--accent); box-shadow: none; }
+.g-check:indeterminate::after { width: 8px; height: 0; margin: 0; border-width: 0 0 1.75px 0; transform: none; }
+.g-check:not(:disabled):hover, .g-radio:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+.g-check:checked:hover { box-shadow: none; }
+.g-check:focus-visible, .g-radio:focus-visible { box-shadow: inset 0 0 0 1px var(--line-3), var(--focus-ring); }
+.g-radio { border-radius: 50%; }
+.g-radio:checked { background: radial-gradient(circle, var(--accent) 0 3px, transparent 3.6px), var(--bg-2); box-shadow: inset 0 0 0 1px var(--accent); }
+.g-choice { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font: var(--t-body); color: var(--text-1); user-select: none; }
+.g-choice:has(:disabled) { cursor: not-allowed; color: var(--text-3); }
+
+/* switch: 28×16 pill, monochrome on purpose */
+.g-switch { appearance: none; -webkit-appearance: none; margin: 0; flex: none; position: relative; width: 28px; height: 16px; border-radius: var(--r-pill); cursor: pointer;
+  background: var(--bg-5); transition: background-color var(--dur-fast) var(--ease-out); }
+.g-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-2);
+  transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+.g-switch:checked { background: var(--accent); }
+.g-switch:checked::before { transform: translateX(12px); background: var(--on-accent); }
+.g-switch:not(:disabled):hover::before { background: var(--text-1); }
+.g-switch:checked:not(:disabled):hover::before { background: var(--on-accent); }
+
+/* slider: 4 px track, --text-2 fill, 12 px --text-1 thumb (set --val: 0–100%) */
+.g-slider { --val: 50%; appearance: none; -webkit-appearance: none; margin: 0; width: 100%; height: 16px; background: transparent; cursor: pointer; }
+.g-slider::-webkit-slider-runnable-track { height: 4px; border-radius: var(--r-pill); background: linear-gradient(90deg, var(--text-2) 0 var(--val), var(--bg-5) var(--val) 100%); }
+.g-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--text-1); box-shadow: var(--e-1), 0 1px 3px var(--scrim); transition: transform var(--dur-instant) var(--ease-out); }
+.g-slider:active::-webkit-slider-thumb { transform: scale(1.15); }
+.g-slider:focus-visible { box-shadow: none; }
+.g-slider:focus-visible::-webkit-slider-thumb { box-shadow: var(--focus-ring); }
+.g-slider[data-tone="agent"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--agent) 0 var(--val), var(--bg-5) var(--val) 100%); }
+.g-slider-wrap { position: relative; display: flex; align-items: center; gap: 10px; }
+.g-slider-wrap > .g-tooltip { position: absolute; bottom: calc(100% + 4px); transform: translateX(-50%); pointer-events: none; }
+
+/* NumberScrub (§4.2, §4.9): label is the scrub handle; value field with a unit suffix */
+.g-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: var(--h-m); }
+.g-row-label { position: relative; display: flex; align-items: center; gap: 6px; font: var(--t-caption); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.g-row-label[data-scrub] { cursor: ew-resize; }
+.g-row-label[data-scrub]:hover { color: var(--text-2); }
+.g-row-label[data-changed]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); flex: none; animation: g-fade-out 1s var(--ease-in) 29s forwards; }
+.g-row-reset { opacity: 0; }
+.g-row:hover .g-row-reset, .g-row-reset:focus-visible { opacity: 1; }
+.g-scrub { display: flex; align-items: center; height: var(--h-m); padding: 0 8px 0 10px; gap: 4px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r-s);
+  font: var(--t-body); font-feature-settings: "cv11", "ss01", var(--num); transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast); }
+.g-scrub:hover { border-color: var(--line-3); }
+.g-scrub:focus-within { border-color: var(--text-2); box-shadow: var(--focus-ring); }
+.g-scrub > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; font: inherit; color: var(--text-1); text-align: right; box-shadow: none; }
+.g-scrub > .g-scrub-unit { color: var(--text-3); white-space: nowrap; }
+.g-scrub[data-scrubbing] { border-color: var(--text-2); }
+body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; user-select: none; }
+
+/* ───────────────────────── tabs and segmented (§4.3) ───────────────────────── */
+.g-tabs, .g-seg { position: relative; display: inline-flex; align-items: center; isolation: isolate; }
+.g-tabs { gap: 2px; }
+/* sliding indicator: one element, moved with clip-path (never width/left) */
+.g-indicator { position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: var(--r-pill);
+  clip-path: inset(var(--it, 0px) var(--ir, 100%) var(--ib, 0px) var(--il, 0px) round var(--r-pill));
+  transition: clip-path var(--dur-base) var(--ease-out); }
+.g-indicator[data-instant] { transition: none; }
+.g-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; height: var(--h-m); padding: 0 10px; border: 0; border-radius: var(--r-pill);
+  background: transparent; color: var(--text-3); font: 550 13px/18px var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out); }
+.g-tab:not(:disabled):hover { color: var(--text-2); }
+.g-tab[aria-selected="true"] { color: var(--text-1); }
+.g-tabs > .g-indicator { background: var(--bg-3); }
+.g-tabs:not([data-js]) > .g-tab[aria-selected="true"] { background: var(--bg-3); }
+.g-tab[data-dot]::after { content: ""; position: absolute; top: 5px; right: 3px; width: 6px; height: 6px; border-radius: 50%; }
+.g-tab[data-dot="agent"]::after { background: var(--agent); }
+.g-tab[data-dot="note"]::after { background: var(--note-fill); }
+.g-tab > .g-count { margin-right: -4px; }
+
+.g-seg { --seg-h: var(--h-s); padding: 2px; gap: 0; background: var(--bg-2); border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--line-1); }
+.g-seg[data-size="m"] { --seg-h: 32px; }
+.g-seg[data-size="l"] { --seg-h: 40px; }
+.g-seg > .g-indicator { background: var(--bg-4); box-shadow: var(--e-1); }
+.g-seg-item { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--seg-h); padding: 0 12px; min-width: var(--seg-h);
+  border: 0; border-radius: var(--r-pill); background: transparent; color: var(--text-2); font: 550 12px/16px var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out); }
+.g-seg[data-size="m"] > .g-seg-item, .g-seg[data-size="l"] > .g-seg-item { font: 550 13px/18px var(--font-ui); padding: 0 14px; }
+.g-seg[data-size="l"] > .g-seg-item { padding: 0 18px; }
+.g-seg-item:not(:disabled):hover { color: var(--text-1); }
+.g-seg-item[aria-checked="true"] { color: var(--text-1); }
+.g-seg:not([data-js]) > .g-seg-item[aria-checked="true"] { background: var(--bg-4); box-shadow: var(--e-1); }
+.g-seg-item > .g-icon { width: 16px; height: 16px; }
+.g-seg-item[data-icon-only] { padding: 0; width: calc(var(--seg-h) + 8px); }
+.g-seg-item .g-seg-note { color: var(--text-3); font-weight: 450; }
+
+/* ───────────────────────── cards and tiles (§4.4) ───────────────────────── */
+.g-card { position: relative; background: var(--bg-2); border-radius: var(--r-l); box-shadow: var(--e-1); padding: 16px; min-width: 0;
+  transition: box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out); }
+.g-card[data-dense] { padding: 12px; }
+.g-card[data-flush] { padding: 0; overflow: hidden; }
+.g-card[data-interactive] { cursor: pointer; }
+.g-card[data-interactive]:hover { box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
+.g-card[data-interactive]:active { transform: scale(.995); }
+.g-card[aria-selected="true"], .g-card[data-selected] { box-shadow: var(--hi), 0 0 0 1.5px var(--select); }
+.g-card[data-agent] { box-shadow: var(--hi), 0 0 0 1px var(--agent-line); }
+.g-card[data-agent]::after, .g-hatchbar::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: var(--r-pill);
+  background: var(--hatch-agent); background-size: 9.9px 2px; animation: g-hatch 1s linear infinite; }
+@keyframes g-hatch { from { background-position: 0 0; } to { background-position: 12px 0; } }
+.g-card:focus-visible { box-shadow: var(--hi), 0 0 0 1px var(--line-3), var(--focus-ring); }
+.g-card-title { font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); }
+.g-card-meta { font: var(--t-caption); color: var(--text-3); }
+
+/* media tile: 16:9 thumb, glass duration badge, type glyph, Claude coil dot, slit progress */
+.g-tile { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: var(--r-m); overflow: hidden; background: var(--bg-3); box-shadow: var(--e-1); cursor: pointer;
+  transition: box-shadow var(--dur-fast) var(--ease-out); }
+.g-tile:hover { box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
+.g-tile[aria-selected="true"] { box-shadow: 0 0 0 1.5px var(--select); }
+.g-tile > img, .g-tile > video, .g-tile > .g-tile-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: var(--thumb-alpha); }
+.g-tile-badge { position: absolute; right: 6px; bottom: 6px; height: 18px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: var(--r-xs);
+  background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); color: var(--text-1);
+  font: 500 11px/14px var(--font-mono); font-feature-settings: var(--num); }
+.g-tile-type { position: absolute; left: 6px; top: 6px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-xs); background: var(--glass); color: var(--text-1); }
+.g-tile-type > .g-icon { width: 14px; height: 14px; }
+.g-tile-coil { position: absolute; right: 6px; top: 6px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--glass); color: var(--agent); }
+.g-tile-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--line-2); overflow: hidden; }
+.g-tile-progress > i { display: block; height: 100%; background: var(--agent); transform-origin: left; transform: scaleX(var(--pv, .3)); }
+/* the tile badge and glyphs sit on footage: they take the dark-room set from tokens.css (.on-footage) */
+.g-tile-badge, .g-tile-type { color: var(--text-1); }
+.g-tile-coil { color: var(--agent); }
+
+/* ───────────────────────── menus, popovers (§4.6) ───────────────────────── */
+.g-menu, .g-popover { z-index: var(--z-popover); background: var(--bg-3); border-radius: var(--r-m); box-shadow: var(--e-2); color: var(--text-1); }
+.g-menu { min-width: 200px; max-width: 340px; padding: 4px; max-height: min(480px, calc(100vh - 32px)); overflow-y: auto; outline: none; }
+.g-popover { padding: 12px; border-radius: var(--r-l); }
+.g-menu[data-state="open"], .g-popover[data-state="open"] { animation: g-pop-in var(--dur-base) var(--ease-out); }
+.g-menu[data-side="top"][data-state="open"], .g-popover[data-side="top"][data-state="open"] { animation-name: g-pop-in-up; }
+.g-menu[data-state="closed"], .g-popover[data-state="closed"] { animation: g-pop-out calc(var(--dur-base) * .7) var(--ease-in) forwards; pointer-events: none; }
+@keyframes g-pop-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes g-pop-in-up { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes g-pop-out { to { opacity: 0; } }
+.g-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: var(--h-m); padding: 0 10px; border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--text-1); font: var(--t-body); text-align: left; white-space: nowrap; cursor: pointer; outline: none; }
+.g-menu-item > .g-icon { width: 16px; height: 16px; color: var(--text-2); }
+.g-menu-item > .g-menu-label-text { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.g-menu-item > .g-menu-hint { color: var(--text-3); font: var(--t-caption); font-feature-settings: var(--num); }
+.g-menu-item > .g-menu-sub { color: var(--text-3); width: 14px; height: 14px; margin-right: -4px; }
+.g-menu-item:hover, .g-menu-item[data-active] { background: var(--bg-4); }
+.g-menu-item:focus-visible { box-shadow: none; background: var(--bg-4); }
+.g-menu-item[aria-checked="true"] > .g-menu-check { opacity: 1; }
+.g-menu-item > .g-menu-check { width: 14px; height: 14px; opacity: 0; color: var(--text-1); }
+.g-menu-item[data-danger] { color: var(--danger); }
+.g-menu-item[data-danger] > .g-icon { color: var(--danger); }
+.g-menu-item[data-agent] > .g-icon { color: var(--agent); }
+.g-menu-item[aria-disabled="true"]:hover { background: transparent; }
+.g-menu-sep { height: 1px; margin: 4px 6px; background: var(--line-1); border: 0; }
+.g-menu-group { padding: 8px 10px 4px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+
+/* ───────────────────────── dialogs and sheets (§4.7) ───────────────────────── */
+.g-scrim { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 24px; background: var(--scrim); animation: g-fade-in var(--dur-base) var(--ease-out); }
+.g-scrim[data-state="closed"] { animation: g-fade-out calc(var(--dur-slow) * .7) var(--ease-in) forwards; }
+.g-dialog { --dialog-w: 480px; position: relative; display: flex; flex-direction: column; width: min(var(--dialog-w), 100%); max-height: calc(100vh - 48px);
+  background: var(--bg-1); color: var(--text-1); border-radius: var(--r-xl); box-shadow: var(--e-3); outline: none;
+  animation: g-dialog-in var(--dur-slow) var(--spring-soft); }
+.g-scrim[data-state="closed"] .g-dialog { animation: g-dialog-out calc(var(--dur-slow) * .7) var(--ease-in) forwards; }
+.g-dialog[data-size="np"] { --dialog-w: 560px; }
+.g-dialog[data-size="export"] { --dialog-w: 640px; }
+.g-dialog[data-size="xl"] { --dialog-w: 880px; height: min(640px, calc(100vh - 48px)); }
+@keyframes g-fade-in { from { opacity: 0; } }
+@keyframes g-fade-out { to { opacity: 0; } }
+@keyframes g-dialog-in { from { opacity: 0; transform: scale(.98); } }
+@keyframes g-dialog-out { to { opacity: 0; transform: scale(.985); } }
+.g-dialog-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 24px 12px; }
+.g-dialog-head > div { flex: 1; min-width: 0; }
+.g-dialog-title { margin: 0; font: var(--t-h3); letter-spacing: var(--tr-h3); }
+.g-dialog-sub { margin: 4px 0 0; font: var(--t-caption); color: var(--text-3); }
+.g-dialog-head > .g-iconbtn { margin: -4px -8px 0 0; }
+.g-dialog-body { padding: 0 24px 20px; overflow: auto; min-height: 0; font: var(--t-body); color: var(--text-2); }
+.g-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line-1); }
+.g-dialog-foot > .g-spacer { flex: 1; }
+
+/* ───────────────────────── toasts, tooltips (§4.8) ───────────────────────── */
+.g-toasts { position: fixed; top: calc(var(--toolbar-h) + 8px); right: 12px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
+.g-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; border-radius: var(--r-l);
+  background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--e-2); border: 1px solid var(--glass-edge);
+  color: var(--text-1); font: var(--t-body); animation: g-toast-in var(--dur-base) var(--ease-out); }
+.g-toast[data-state="closed"] { animation: g-fade-out var(--dur-fast) var(--ease-in) forwards; }
+@keyframes g-toast-in { from { opacity: 0; transform: translateY(-6px); } }
+.g-toast > .g-icon { width: 16px; height: 16px; margin-top: 1px; color: var(--text-2); }
+.g-toast[data-tone="ok"] > .g-icon { color: var(--ok); }
+.g-toast[data-tone="warn"] > .g-icon { color: var(--warn); }
+.g-toast[data-tone="error"] > .g-icon { color: var(--danger); }
+.g-toast[data-tone="agent"] > .g-icon { color: var(--agent); }
+.g-toast-text { flex: 1; min-width: 0; padding-top: 0; }
+.g-toast-actions { display: flex; align-items: center; gap: 2px; margin: -3px 0; }
+
+.g-tooltip { z-index: var(--z-popover); display: inline-flex; align-items: center; gap: 8px; max-width: 280px; padding: 5px 8px; border-radius: var(--r-s);
+  background: var(--bg-4); color: var(--text-1); font: var(--t-caption); box-shadow: var(--e-2); pointer-events: none; white-space: normal;
+  animation: g-fade-in var(--dur-fast) var(--ease-out); }
+.g-tooltip .g-kbd { margin-right: -3px; }
+
+/* ───────────────────────── progress, skeleton, avatar, empty (§4.13) ───────────────────────── */
+.g-progress { position: relative; height: 2px; border-radius: var(--r-pill); background: var(--line-2); overflow: hidden; }
+.g-progress > i { position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(var(--pv, 0)); transition: transform var(--dur-base) var(--ease-out); border-radius: inherit; }
+.g-progress[data-tone="agent"] > i { background: var(--agent); }
+.g-progress[data-indeterminate] > i { width: 34%; transform: none; animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.g-slit-bar { position: relative; height: 2px; overflow: hidden; color: var(--agent); }
+
+.g-skel { display: block; border-radius: var(--r-s); background: var(--bg-3); animation: g-skel 1.2s ease-in-out infinite alternate; }
+@keyframes g-skel { from { opacity: .55; } to { opacity: .8; } }
+
+.g-avatar { --av: 28px; display: inline-grid; place-items: center; flex: none; width: var(--av); height: var(--av); border-radius: 50%; overflow: hidden;
+  background: var(--bg-4); color: var(--text-1); font: 600 max(11px, calc(var(--av) * .38))/1 var(--font-ui); letter-spacing: .01em; user-select: none; box-shadow: inset 0 0 0 1px var(--line-1); }
+.g-avatar[data-size="s"] { --av: 20px; }
+.g-avatar[data-size="l"] { --av: 40px; }
+.g-avatar[data-size="xl"] { --av: 56px; }
+.g-avatar > img { width: 100%; height: 100%; object-fit: cover; }
+
+.g-empty { display: grid; justify-items: center; gap: 8px; padding: 32px 24px; text-align: center; }
+.g-empty > .g-icon { width: 32px; height: 32px; color: var(--text-3); margin-bottom: 4px; }
+.g-empty-title { margin: 0; font: var(--t-h3); letter-spacing: var(--tr-h3); color: var(--text-1); }
+.g-empty-text { margin: 0; font: var(--t-body); color: var(--text-2); max-width: 44ch; }
+.g-empty-actions { display: flex; gap: 8px; margin-top: 8px; }
+
+/* splitter (§4.13): invisible 8 px hit zone in the gutter, 2×32 pill on hover */
+.g-splitter { position: relative; flex: none; width: 8px; margin: 0 -1px; cursor: col-resize; touch-action: none; }
+.g-splitter::after { content: ""; position: absolute; left: 3px; top: 50%; width: 2px; height: 32px; margin-top: -16px; border-radius: var(--r-pill); background: var(--line-3); opacity: 0; transition: opacity var(--dur-fast); }
+.g-splitter:hover::after, .g-splitter[data-dragging]::after { opacity: 1; }
+.g-splitter[data-axis="y"] { width: auto; height: 8px; margin: -1px 0; cursor: row-resize; }
+.g-splitter[data-axis="y"]::after { left: 50%; top: 3px; width: 32px; height: 2px; margin: 0 0 0 -16px; }
+
+/* ───────────────────────── brand (§3.10) ───────────────────────── */
+.g-mark { flex: none; display: inline-block; vertical-align: middle; overflow: visible; }
+.g-mark[data-tone="muted"] { color: var(--text-2); }
+.g-mark[data-tone="primary"] { color: var(--text-1); }
+.g-mark[data-tone="agent"] { color: var(--agent); }
+.g-mark { transition: color var(--dur-base) var(--ease-out); }
+.g-mark[data-breathing] .g-mark-coil { transform-box: view-box; transform-origin: 12px 12px; animation: g-breathe 4s ease-in-out infinite; }
+@keyframes g-breathe { 50% { transform: scale(1.03); } }
+.g-crown-tick { stroke: var(--text-4); transition: stroke var(--dur-base) var(--ease-out); }
+.g-crown-tick[data-state="working"] { stroke: var(--agent); animation: g-crown-pulse 1.6s ease-in-out infinite; }
+.g-crown-tick[data-state="signin"] { stroke: var(--warn); }
+@keyframes g-crown-pulse { 50% { opacity: .5; } }
+.g-wordmark { display: inline-block; font-family: var(--font-display); font-weight: 500; letter-spacing: var(--tr-wordmark); line-height: 1; white-space: nowrap; font-feature-settings: normal; }
+.g-wordmark[data-tone="muted"] { color: var(--text-2); }
+.g-wordmark[data-tone="primary"] { color: var(--text-1); }
+.g-wordmark[data-tone="agent"] { color: var(--agent); }
+.g-lockup { display: inline-flex; align-items: baseline; gap: var(--lockup-gap, 12px); line-height: 1; }
+.g-ouroboros { flex: none; color: var(--text-1); }
+.g-ouroboros[data-tone="warn"] { color: var(--warn); }
+.g-ouroboros[data-tone="danger"] { color: var(--danger); }
+.g-ouroboros[data-tone="agent"] { color: var(--agent); }
+.g-ouroboros[data-tone="muted"] { color: var(--text-2); }
+.g-slit-eye { flex: none; }
+.g-slit-eye[data-state="open"] { color: var(--text-1); }
+.g-slit-eye[data-state="half"] { color: var(--warn); }
+.g-slit-eye[data-state="closed"] { color: var(--text-4); }
+.g-slit-eye[data-state="working"] { color: var(--agent); }
+.g-slit-eye[data-state="working"] .g-slit-eye-pupil { animation: g-scan .9s var(--ease-in-out) infinite alternate; }
+@keyframes g-scan { from { transform: translateX(-2.25px); } to { transform: translateX(2.25px); } }
+.g-appicon { flex: none; }
+
+/* ───────────────────────── reduced motion (§3.9 rule 6) ───────────────────────── */
+:root[data-motion="reduce"] .g-skel { animation: none; opacity: .65; }
+:root[data-motion="reduce"] .g-mark[data-breathing] .g-mark-coil,
+:root[data-motion="reduce"] .g-crown-tick,
+:root[data-motion="reduce"] .g-slit-eye-pupil,
+:root[data-motion="reduce"] .g-card[data-agent]::after,
+:root[data-motion="reduce"] .g-hatchbar::after { animation: none; }
+:root[data-motion="reduce"] .g-btn[data-loading]::after,
+:root[data-motion="reduce"] .g-slit-bar::after,
+:root[data-motion="reduce"] .g-progress[data-indeterminate] > i { animation: g-skel 1.2s ease-in-out infinite alternate; transform: none; left: 33%; }
+:root[data-motion="reduce"] .g-menu[data-state],
+:root[data-motion="reduce"] .g-popover[data-state],
+:root[data-motion="reduce"] .g-dialog,
+:root[data-motion="reduce"] .g-toast { animation-name: g-fade-in; animation-duration: 120ms; animation-timing-function: linear; }
+:root[data-motion="reduce"] .g-scrim[data-state="closed"] .g-dialog,
+:root[data-motion="reduce"] .g-menu[data-state="closed"],
+:root[data-motion="reduce"] .g-toast[data-state="closed"] { animation-name: g-fade-out; animation-duration: 100ms; }
+:root[data-motion="reduce"] .g-btn:active, :root[data-motion="reduce"] .g-chip:active, :root[data-motion="reduce"] .g-iconbtn:active { transform: none; }

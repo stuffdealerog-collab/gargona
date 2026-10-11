@@ -1,0 +1,261 @@
+/* Gargona «Взгляд» v1 · design tokens (docs/DESIGN.md §3).
+   §3.2 colour tokens are verbatim. Components use tokens only: no raw hex outside this file.
+   Themes live on <html>: data-theme="dark|light" data-contrast="normal|high|focus"
+   data-motion="full|reduce" data-transparency="full|reduce" data-density="s|m|l" (see ../theme.ts). */
+
+/* ───────────────────────── §3.2 colour ───────────────────────── */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* surfaces: depth by lightness only (base hue 270°, chroma ≈ 0.006) */
+  --bg-0: #08080A;   /* void: window floor, 6px gutters between islands */
+  --bg-1: #0F0F12;   /* islands (panels), sheets, dialogs */
+  --bg-2: #16161A;   /* raised: inputs, cards, composer, project cards */
+  --bg-3: #1D1D22;   /* hover, menus, popovers, user chat bubble */
+  --bg-4: #26262C;   /* pressed, selected row, active segment, tooltip */
+  --bg-5: #303037;   /* slider track, scrollbar thumb, kbd on --bg-3 */
+  --stage: #000000;  /* viewer letterbox: dark in BOTH themes */
+  --scrim: rgba(0, 0, 0, .62);
+
+  /* glass: floating layers only (§3.8) */
+  --glass: rgba(22, 22, 27, .84);
+  --glass-edge: rgba(255, 255, 255, .10);
+  --glass-blur: blur(20px) saturate(1.4);
+
+  /* hairlines */
+  --line-1: rgba(255, 255, 255, .06);  /* separators inside islands */
+  --line-2: rgba(255, 255, 255, .10);  /* inputs, cards, island edge */
+  --line-3: rgba(255, 255, 255, .18);  /* hover borders, clip borders, splitter pill */
+  --hi: inset 0 1px 0 rgba(255, 255, 255, .045); /* top light edge of raised surfaces */
+
+  /* text */
+  --text-1: #EDEDF0;  /* primary */
+  --text-2: #A6A6B0;  /* secondary, default icons */
+  --text-3: #8F8F9A;  /* meta, placeholders, section labels (AA on bg-0..bg-4) */
+  --text-4: #50505A;  /* disabled and decorative ONLY, never readable content */
+
+  /* YOU: paper */
+  --accent: #EDEDF0;        /* primary button fill */
+  --accent-hover: #FFFFFF;
+  --on-accent: #0B0B0C;     /* 16.8:1 */
+  --select: #EDEDF0;        /* selection ring, playhead, snap guide */
+  --focus: #EDEDF0;
+  --focus-ring: 0 0 0 2px var(--bg-0), 0 0 0 3.5px var(--focus);
+
+  /* CLAUDE: lilac */
+  --agent: #B6A8FF;         /* text, glyphs, strokes on dark (8.0–9.6:1) */
+  --agent-core: #8E74FF;    /* snake core, filled agent buttons */
+  --agent-deep: #4B3BB0;    /* pressed agent button, gradient start */
+  --on-agent: #0B0B0C;      /* text on --agent-core: 5.7:1 */
+  --agent-soft: rgba(182, 168, 255, .12);  /* running chips, driving tint, default option chip */
+  --agent-line: rgba(182, 168, 255, .55);  /* afterglow ring, Claude signature underline */
+  --agent-glow: rgba(142, 116, 255, .42);  /* additive glow (dark only) */
+  --agent-blend: lighter;                  /* canvas composite for the snake glow */
+
+  /* CREATOR NOTES: vermilion */
+  --note: #FF5F45;          /* text and strokes on chrome (5.0–6.7:1) */
+  --note-fill: #FF5F45;     /* pin and tag fills; they sit on the dark stage in both themes */
+  --on-note: #0B0B0C;       /* text on a note tag: 6.5:1. Never white (3.0:1) */
+  --note-soft: rgba(255, 95, 69, .14);
+
+  /* states: always icon + text */
+  --ok: #3DD68C;     --ok-soft: rgba(61, 214, 140, .12);
+  --warn: #FFA24A;   --warn-soft: rgba(255, 162, 74, .12);
+  --danger: #FF4D6A; --danger-soft: rgba(255, 77, 106, .12);
+
+  /* tracks: stripe, header stripe, icons, waveforms */
+  --trk-video: #6F9CFF;
+  --trk-image: #A3BDFF;
+  --trk-audio: #3FCF9E;
+  --trk-text: #F2C14E;
+  --trk-motion: #E9E4D4;    /* bone: no hue collides with lilac, vermilion or crimson */
+  --lane: #0C0C0F;
+  --lane-alt: #0E0E11;
+  --clip: #1A1A1F;
+  --clip-hover: #202026;
+  --wave-alpha: .7;
+  --thumb-alpha: .85;
+  --clip-label-scrim: linear-gradient(180deg, rgba(0,0,0,.62) 0, rgba(0,0,0,0) 22px); /* only over thumbnails */
+
+  /* patterns: each has ONE meaning */
+  --hatch-remove: repeating-linear-gradient(135deg, transparent 0 3px, rgba(255,255,255,.12) 3px 4px); /* "will be removed" */
+  --hatch-agent: repeating-linear-gradient(135deg, transparent 0 5px, rgba(182,168,255,.22) 5px 7px);  /* "Claude is generating here" (animated) */
+
+  /* brand moments only: intro, member card, activation, website */
+  --gaze-gradient: linear-gradient(115deg, #4B3BB0 0%, #8E74FF 38%, #B6A8FF 68%, #EDEDF0 100%);
+
+  /* elevation (§3.8) */
+  --e-1: var(--hi), 0 0 0 1px var(--line-1);
+  --e-2: 0 12px 32px -8px rgba(0,0,0,.60), 0 0 0 1px var(--line-2), inset 0 1px 0 rgba(255,255,255,.06);
+  --e-3: 0 40px 120px -24px rgba(0,0,0,.80), 0 0 0 1px var(--line-2);
+  --e-agent: 0 0 0 1px var(--agent-core), 0 0 28px -6px var(--agent-glow);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-0: #E8E7E3; --bg-1: #F6F5F2; --bg-2: #FFFFFF; --bg-3: #EEEDE9; --bg-4: #E3E2DD; --bg-5: #D3D2CC;
+  --stage: #0B0B0C;                      /* still dark: colour judgement */
+  --scrim: rgba(20, 20, 24, .40);
+  --glass: rgba(250, 250, 248, .86); --glass-edge: rgba(20, 20, 30, .10);
+  --line-1: rgba(20, 20, 30, .07); --line-2: rgba(20, 20, 30, .12); --line-3: rgba(20, 20, 30, .22);
+  --hi: inset 0 1px 0 rgba(255, 255, 255, .7);
+  --text-1: #141416; --text-2: #4A4A52; --text-3: #5F5F6B; --text-4: #A2A2AA;
+  --accent: #141416; --accent-hover: #000000; --on-accent: #F6F5F2;
+  --select: #141416; --focus: #141416;
+  --agent: #5A40E0; --agent-core: #6E55F2; --agent-deep: #3A2A9E; --on-agent: #FFFFFF;
+  --agent-soft: rgba(90, 64, 224, .10); --agent-line: rgba(90, 64, 224, .50); --agent-glow: rgba(110, 85, 242, .28);
+  --agent-blend: source-over;
+  --note: #B3311A; --note-fill: #FF5F45; --on-note: #0B0B0C; --note-soft: rgba(179, 49, 26, .10);
+  --ok: #0E6B41; --ok-soft: rgba(14, 107, 65, .10);
+  --warn: #8F5108; --warn-soft: rgba(143, 81, 8, .10);
+  --danger: #B51C3A; --danger-soft: rgba(181, 28, 58, .10);
+  --trk-video: #2A5BCC; --trk-image: #4F6FB8; --trk-audio: #0F7656; --trk-text: #836100; --trk-motion: #3A3A40;
+  --lane: #EFEEEA; --lane-alt: #EBEAE6; --clip: #E4E3DE; --clip-hover: #DCDBD5;
+  --wave-alpha: .85; --thumb-alpha: 1;
+  --hatch-remove: repeating-linear-gradient(135deg, transparent 0 3px, rgba(20,20,30,.14) 3px 4px);
+  --hatch-agent: repeating-linear-gradient(135deg, transparent 0 5px, rgba(90,64,224,.18) 5px 7px);
+  --e-1: var(--hi), 0 0 0 1px var(--line-2);
+  --e-2: 0 12px 32px -8px rgba(20,20,40,.16), 0 0 0 1px var(--line-2);
+  --e-3: 0 40px 120px -24px rgba(20,20,40,.22), 0 0 0 1px var(--line-2);
+  --e-agent: 0 0 0 1px var(--agent-core), 0 0 20px -6px var(--agent-glow);
+}
+
+/* Anything drawn ON the stage (transport HUD, note tags, viewer brackets) is always "dark room" */
+.on-stage {
+  --glass: rgba(22, 22, 27, .84); --glass-edge: rgba(255, 255, 255, .10);
+  --text-1: #EDEDF0; --text-2: #A6A6B0; --text-3: #8F8F9A;
+  --line-2: rgba(255, 255, 255, .10); --line-3: rgba(255, 255, 255, .18);
+  --agent: #B6A8FF; --accent: #EDEDF0; --on-accent: #0B0B0C; --select: #EDEDF0;
+}
+
+/* Extension of .on-stage: the controls inside stage HUDs (pressed icon buttons, kbd, focus ring)
+   use the dark-room surfaces too, so nothing turns light on footage in the light theme. */
+.on-stage {
+  --bg-0: #08080A; --bg-3: #1D1D22; --bg-4: #26262C; --bg-5: #303037;
+  --line-1: rgba(255, 255, 255, .06); --text-4: #50505A;
+  --accent-hover: #FFFFFF; --focus: #EDEDF0; --on-agent: #0B0B0C;
+  --focus-ring: 0 0 0 2px #08080A, 0 0 0 3.5px #EDEDF0;
+  color-scheme: dark;
+}
+
+/* Extension of .on-stage: small overlays drawn on footage thumbnails (media tile badges,
+   type glyphs, the Claude coil dot) are dark-room in both themes too. */
+.on-footage, .g-tile-badge, .g-tile-type, .g-tile-coil {
+  --glass: rgba(22, 22, 27, .72); --glass-edge: rgba(255, 255, 255, .10);
+  --text-1: #EDEDF0; --text-2: #A6A6B0; --agent: #B6A8FF;
+}
+
+/* …and in High contrast / Reduce transparency they turn solid dark-room (no glass, §3.8). */
+:root[data-contrast="high"] :is(.on-stage, .on-footage, .g-tile-badge, .g-tile-type, .g-tile-coil),
+:root[data-transparency="reduce"] :is(.on-stage, .on-footage, .g-tile-badge, .g-tile-type, .g-tile-coil) {
+  --glass: #1D1D22; --glass-blur: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root:not([data-transparency="full"]) :is(.on-stage, .on-footage, .g-tile-badge, .g-tile-type, .g-tile-coil) { --glass: #1D1D22; --glass-blur: none; }
+}
+
+/* Contrast: High */
+:root[data-contrast="high"] {
+  --line-1: rgba(255,255,255,.22); --line-2: rgba(255,255,255,.32); --line-3: rgba(255,255,255,.45);
+  --text-3: var(--text-2); --glass: var(--bg-3); --glass-blur: none;
+  --focus-ring: 0 0 0 2px var(--bg-0), 0 0 0 4px var(--focus);
+}
+:root[data-theme="light"][data-contrast="high"] {
+  --line-1: rgba(20,20,30,.22); --line-2: rgba(20,20,30,.32); --line-3: rgba(20,20,30,.50);
+}
+/* Contrast: Focus (low-contrast chrome for long review/grading sessions) */
+:root[data-contrast="focus"] { --bg-1: #0B0B0D; --bg-2: #121215; --text-2: #8F8F9A; --line-2: rgba(255,255,255,.07); }
+:root[data-theme="light"][data-contrast="focus"] { --bg-1: #F0EFEC; --text-2: #5F5F6B; --line-2: rgba(20,20,30,.08); }
+
+/* Reduce transparency (setting or OS) */
+:root[data-transparency="reduce"] { --glass: var(--bg-3); --glass-blur: none; }
+@media (prefers-reduced-transparency: reduce) { :root:not([data-transparency="full"]) { --glass: var(--bg-3); --glass-blur: none; } }
+
+/* ───────────────────────── §3.5 typography ───────────────────────── */
+:root {
+  --font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Unbounded Variable", "Inter Variable", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "Cascadia Mono", Consolas, monospace;
+  --w-body: 450;
+  --t-micro: 550 11px/14px var(--font-ui);      --t-caption: 450 12px/16px var(--font-ui);
+  --t-body: var(--w-body) 13px/18px var(--font-ui); --t-read: 420 14px/22px var(--font-ui);
+  --t-title: 600 14px/20px var(--font-ui);      --t-h3: 600 16px/22px var(--font-ui);
+  --t-h2: 600 20px/26px var(--font-ui);         --t-h1: 650 28px/34px var(--font-ui);
+  --t-display-s: 400 28px/34px var(--font-display); --t-display-m: 300 44px/50px var(--font-display);
+  --t-display-l: 300 64px/64px var(--font-display);
+  --t-tc: 500 12px/16px var(--font-mono); --t-tc-l: 500 16px/20px var(--font-mono); --t-ruler: 500 11px/14px var(--font-mono);
+  --num: "tnum" 1, "zero" 0;
+  /* tracking that belongs to each step (use with the matching --t-*) */
+  --tr-micro: .01em; --tr-title: -.005em; --tr-h3: -.01em; --tr-h2: -.015em; --tr-h1: -.02em;
+  --tr-display-s: -.02em; --tr-display-m: -.03em; --tr-display-l: -.035em; --tr-wordmark: -.01em;
+}
+:root[data-theme="light"] { --w-body: 420; }
+
+/* ───────────────────────── §3.6 spacing, sizes, layout ───────────────────────── */
+:root {
+  --sp-0: 2px; --sp-1: 4px; --sp-2: 6px; --sp-3: 8px; --sp-4: 12px; --sp-5: 16px; --sp-6: 20px;
+  --sp-7: 24px; --sp-8: 32px; --sp-9: 40px; --sp-10: 56px; --sp-11: 80px;
+
+  --h-xs: 20px; --h-s: 24px; --h-m: 28px; --h-l: 36px; --h-xl: 44px; --h-hero: 56px;
+
+  --toolbar-h: 44px; --gutter: 6px; --rail-w: 48px;
+  --claude-w: clamp(320px, 24vw, 440px);
+  --side-w: clamp(280px, 20vw, 380px);
+  --tl-h: clamp(220px, 38vh, 52vh);
+  --head-w: 160px;            /* track header */
+  --ruler-h: 28px; --tl-bar-h: 36px; --viewer-head-h: 28px; --transport-h: 44px;
+  --row-video: 56px; --row-audio: 44px; --row-text: 28px; --row-motion: 40px;
+  --measure: 62ch;
+}
+:root[data-density="s"] { --row-video: 44px; --row-audio: 36px; --row-text: 24px; --row-motion: 32px; }
+:root[data-density="l"] { --row-video: 72px; --row-audio: 56px; --row-text: 36px; --row-motion: 52px; }
+
+/* ───────────────────────── §3.7 radii ───────────────────────── */
+:root {
+  --r-xs: 4px; --r-s: 6px; --r-m: 8px; --r-l: 12px; --r-xl: 16px; --r-2xl: 20px; --r-pill: 999px;
+  --r-clip: var(--r-s);   /* clips: 6, or 4 at density S */
+}
+:root[data-density="s"] { --r-clip: var(--r-xs); }
+
+/* ───────────────────────── §3.8 z-scale ───────────────────────── */
+:root {
+  --z-stage: 5;       /* note regions, ink, viewfinder brackets */
+  --z-island-ui: 10;  /* sticky headers inside islands */
+  --z-hud: 20;        /* transport HUD, agent bar */
+  --z-agent: 30;      /* snake canvas and speech label */
+  --z-popover: 40;    /* menus, popovers, tooltips */
+  --z-palette: 45;    /* Ctrl+K */
+  --z-modal: 50;      /* dialogs, sheets */
+  --z-toast: 60;      /* toasts */
+  --z-intro: 100;     /* intro and onboarding */
+}
+
+/* ───────────────────────── §3.9 motion ───────────────────────── */
+:root {
+  --dur-instant: 80ms;    /* press, checkbox, toggle */
+  --dur-fast: 140ms;      /* hover, tooltip in, chip, list insert, play/pause morph */
+  --dur-base: 200ms;      /* popover, palette, tab indicator, segmented, ripple slide */
+  --dur-slow: 320ms;      /* sheet/dialog, island collapse, Home→project poster zoom */
+  --dur-scene: 560ms;     /* lights-down, intro beats, onboarding step */
+  --dur-afterglow: 1600ms;/* lilac ring fade on Claude-touched elements */
+  --dur-intro: 2600ms;    /* first-run intro; later launches 500ms */
+  --ease-out: cubic-bezier(.16,1,.3,1);        /* all enters (expo-out) */
+  --ease-in: cubic-bezier(.4,0,1,1);           /* exits only, at 70% of the enter duration */
+  --ease-in-out: cubic-bezier(.65,0,.35,1);    /* moves between two resting states, snake travel */
+  --ease-coil: cubic-bezier(.7,0,.2,1);        /* the strike: slow gather, decisive arrival */
+  --spring-soft: linear(0,.06 2.4%,.24 5.2%,.55 9.6%,.84 15.2%,1.01 21.6%,1.04 26%,1.035 31%,1.01 40%,.998 52%,1); /* palette, clip drop, brackets */
+  --spring-pop: linear(0,.151,.468,.799,1.048,1.182,1.213,1.175,1.106,1.036,.986,.959,.955,.964,.98,.994,1.004,1.009,1.01,1.007,1); /* SCALE ONLY on small things: snake head, pin drop, approve tick */
+}
+:root[data-motion="reduce"] { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; --dur-scene: 0ms; --dur-afterglow: 600ms; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; --dur-scene: 0ms; --dur-afterglow: 600ms; } }
+
+/* ───────────────────────── base (§3.1, §3.5) ───────────────────────── */
+html, body { background: var(--bg-0); color: var(--text-1); }
+html {
+  font: var(--t-body);
+  font-optical-sizing: auto;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}

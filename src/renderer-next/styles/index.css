@@ -1,0 +1,4 @@
+/* Entry stylesheet for the «Взгляд» renderer: fonts, tokens, then components. */
+@import "./fonts.css";
+@import "./tokens.css";
+@import "./ui.css";

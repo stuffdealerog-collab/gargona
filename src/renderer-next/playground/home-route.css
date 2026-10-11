@@ -1,0 +1,9 @@
+/* Playground host for #home / #new-project: full window and fake Windows caption buttons where the
+   real app's titleBarOverlay draws them (138 × 44 px, top-right). Tokens only. */
+.pg-home, .pg-home-wait { position: fixed; inset: 0; background: var(--bg-0); }
+.pg-wc { position: fixed; top: 0; right: 0; z-index: var(--z-popover); display: flex; height: var(--toolbar-h); color: var(--text-2); pointer-events: none; }
+.pg-wc > span { display: grid; place-items: center; width: 46px; height: 100%; }
+.pg-wc svg { overflow: visible; }
+.pg-dossier { display: grid; padding: 6px; }
+.pg-dossier-island { overflow: auto; container-type: inline-size; }
+.pg-dossier-col { max-width: 800px; margin: 0 auto; padding: 48px 32px; }
