@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell } fro
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
+import os from "node:os";
 import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
 import { ControlServer } from "./control-server";
@@ -101,13 +102,34 @@ function showWindow() {
   win.focus();
 }
 
+/** Window colours per theme (DESIGN §3.1; the same values as WINDOW_CHROME in renderer-next/theme.ts). */
+const WINDOW_CHROME = {
+  dark: { backgroundColor: "#08080A", overlay: { color: "#08080A", symbolColor: "#A6A6B0", height: 44 } },
+  light: { backgroundColor: "#E8E7E3", overlay: { color: "#E8E7E3", symbolColor: "#4A4A52", height: 44 } },
+} as const;
+type ChromeTheme = keyof typeof WINDOW_CHROME;
+const uiFile = () => path.join(gargonaHome(), "ui.json");
+/** The theme the renderer resolved last time: the window opens in its colour, so there is no flash. */
+function savedTheme(): ChromeTheme {
+  try {
+    return JSON.parse(fs.readFileSync(uiFile(), "utf8")).theme === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+/** Frameless window with native controls drawn over the 44 px top bar (the new shell owns the title bar). */
+// TEMP until the new shell (Root.tsx) lands: framed by default.
+const CHROMELESS = process.env.GARGONA_CHROMELESS === "1";
+
 async function createWindow() {
+  const theme = savedTheme();
   win = new BrowserWindow({
     width: 1500,
     height: 920,
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: "#0b0b0c",
+    backgroundColor: WINDOW_CHROME[theme].backgroundColor,
+    ...(CHROMELESS ? { titleBarStyle: "hidden" as const, titleBarOverlay: { ...WINDOW_CHROME[theme].overlay } } : {}),
     title: "Gargona",
     autoHideMenuBar: true,
     icon: path.join(appRoot, "assets", "icon.ico"),
@@ -306,6 +328,33 @@ async function start() {
   ipcMain.handle("dialog.saveExport", async (_e, defaultName: string) => {
     const r = await dialog.showSaveDialog(win!, { defaultPath: path.join(app.getPath("videos"), defaultName || "export.mp4"), filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
     return r.canceled ? null : r.filePath;
+  });
+  ipcMain.handle("dialog.openFolder", async (_e, defaultPath?: string) => {
+    const r = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"], defaultPath: typeof defaultPath === "string" && defaultPath ? defaultPath : undefined });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  // The renderer reports its resolved theme: recolour the native window controls and remember it for the next boot.
+  ipcMain.handle("window.chrome", (_e, o: { theme?: string }) => {
+    const theme: ChromeTheme = o?.theme === "light" ? "light" : "dark";
+    if (win && !win.isDestroyed()) {
+      win.setBackgroundColor(WINDOW_CHROME[theme].backgroundColor);
+      if (CHROMELESS) {
+        try {
+          win.setTitleBarOverlay({ ...WINDOW_CHROME[theme].overlay });
+        } catch {}
+      }
+    }
+    try {
+      fs.writeFileSync(uiFile(), JSON.stringify({ theme }));
+    } catch {}
+    return { ok: true, chromeless: CHROMELESS };
+  });
+  ipcMain.handle("system.user", () => {
+    let name = "";
+    try {
+      name = os.userInfo().username;
+    } catch {}
+    return { name, platform: process.platform, version: app.getVersion() };
   });
   ipcMain.handle("shell.showItem", (_e, p: string) => shell.showItemInFolder(p));
   ipcMain.handle("install.claudeDesktop", () => installClaudeDesktop(appRoot));

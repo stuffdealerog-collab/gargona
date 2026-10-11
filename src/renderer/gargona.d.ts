@@ -13,7 +13,10 @@ declare global {
       openProject(): Promise<string | null>;
       saveProject(): Promise<string | null>;
       saveExport(name: string): Promise<string | null>;
+      openFolder?(defaultPath?: string): Promise<string | null>;
     };
+    windowChrome?(o: { theme: "dark" | "light" }): Promise<{ ok: boolean; chromeless: boolean }>;
+    systemUser?(): Promise<{ name: string; platform: string; version: string }>;
     showItem(p: string): Promise<void>;
     installClaudeDesktop(): Promise<{ ok: boolean; desktopConfig: string; written: string[]; errors: string[]; backup?: string; claudeCode?: string; message: string; claudeRunning: boolean }>;
     restartClaudeDesktop(): Promise<{ ok: boolean; message: string }>;
