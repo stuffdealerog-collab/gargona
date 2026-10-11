@@ -197,15 +197,41 @@ export function filterPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "'\\''");
 }
 
-export function findFont(): string | null {
-  const candidates =
-    process.platform === "win32"
-      ? ["C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/segoeui.ttf"]
-      : process.platform === "darwin"
-        ? ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc"]
-        : ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"];
+/**
+ * Font file for burned-in text. The viewer draws titles in Arial (bold or regular from the clip's
+ * style), so exports use the same family and weight.
+ */
+export function findFont(bold = true): string | null {
+  const win = { bold: ["C:/Windows/Fonts/arialbd.ttf"], regular: ["C:/Windows/Fonts/arial.ttf"], any: ["C:/Windows/Fonts/segoeui.ttf"] };
+  const mac = { bold: ["/System/Library/Fonts/Supplemental/Arial Bold.ttf"], regular: ["/System/Library/Fonts/Supplemental/Arial.ttf"], any: ["/System/Library/Fonts/Helvetica.ttc"] };
+  const lin = {
+    bold: ["/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+    regular: ["/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+    any: [] as string[],
+  };
+  const set = process.platform === "win32" ? win : process.platform === "darwin" ? mac : lin;
+  const candidates = bold ? [...set.bold, ...set.regular, ...set.any] : [...set.regular, ...set.bold, ...set.any];
   for (const c of candidates) if (fs.existsSync(c)) return c;
   return null;
+}
+
+let drawtextOpts: Set<string> | null = null;
+/** Options the installed FFmpeg's drawtext filter understands (text_align needs FFmpeg 7+). */
+export function drawtextOptions(): Set<string> {
+  if (drawtextOpts) return drawtextOpts;
+  const set = new Set<string>();
+  try {
+    const { ffmpeg } = findBinaries();
+    const r = spawnSync(ffmpeg, ["-hide_banner", "-h", "filter=drawtext"], { encoding: "utf8", windowsHide: true, timeout: 15000 });
+    for (const line of `${r.stdout || ""}${r.stderr || ""}`.split(/\r?\n/)) {
+      const m = line.match(/^\s{2,}([a-z_]+)\s+</);
+      if (m) set.add(m[1]);
+    }
+  } catch {
+    /* no ffmpeg: renders fail later with a clear message */
+  }
+  drawtextOpts = set;
+  return set;
 }
 
 export interface RunningProcess {

@@ -1,6 +1,6 @@
 // Inspector section for motion compositions: edit the composition's params (texts, colors, fonts,
 // numbers) directly — Claude wrote the code, the creator tweaks the content without asking.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { MediaItem } from "../../shared/types";
 import { Ic } from "./Icons";
 import { draftToBrain, rpc } from "../store";
@@ -26,6 +26,57 @@ function inferType(v: any): string {
   return "json";
 }
 
+/** Alpha of an rgba()/#rrggbbaa colour (1 when opaque). */
+function alphaOf(c: string): number {
+  const m = String(c).match(/rgba\([^)]*,\s*([\d.]+)\s*\)/i);
+  if (m) return Math.max(0, Math.min(1, Number(m[1])));
+  if (/^#[0-9a-f]{8}$/i.test(c)) return parseInt(c.slice(7, 9), 16) / 255;
+  return 1;
+}
+
+/** The picked #rrggbb, keeping the translucency the param had (panels like rgba(12,12,16,0.72)). */
+function withAlpha(hex: string, original: string): string {
+  const a = alphaOf(original);
+  if (a >= 1) return hex;
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Number(a.toFixed(3))})`;
+}
+
+/**
+ * Colour param. The native picker fires `input` continuously while dragging; only the end of the
+ * gesture (`change`, when the picker commits or closes) becomes one motion.update: one version,
+ * one undo step, one filmstrip render.
+ */
+function ColorField({ label, value, onChange }: { label: ReactNode; value: string; onChange: (v: string) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [live, setLive] = useState(toHex(String(value || "#ffffff")));
+  const [text, setText] = useState(String(value ?? ""));
+  const latest = useRef({ value, onChange });
+  latest.current = { value, onChange };
+  useEffect(() => {
+    setLive(toHex(String(value || "#ffffff")));
+    setText(String(value ?? ""));
+  }, [value]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const commit = () => {
+      const { value: cur, onChange: send } = latest.current;
+      if (el.value.toLowerCase() === toHex(String(cur || "#ffffff")).toLowerCase()) return;
+      send(withAlpha(el.value, String(cur || "")));
+    };
+    el.addEventListener("change", commit);
+    return () => el.removeEventListener("change", commit);
+  }, []);
+  return (
+    <div className="row">
+      {label}
+      <input ref={ref} type="color" value={live} onChange={(e) => setLive(e.target.value)} />
+      <input className="mono" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => text !== value && onChange(text)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLElement).blur()} />
+    </div>
+  );
+}
+
 function toHex(c: string): string {
   if (/^#[0-9a-f]{6}/i.test(c)) return c.slice(0, 7);
   if (/^#[0-9a-f]{3}$/i.test(c)) return `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`;
@@ -38,8 +89,10 @@ function toHex(c: string): string {
 }
 
 function Field({ name, def, value, onChange }: { name: string; def: ParamDef; value: any; onChange: (v: any) => void }) {
-  const [v, setV] = useState<string>(typeof value === "string" ? value : JSON.stringify(value));
-  useEffect(() => setV(typeof value === "string" ? value : JSON.stringify(value)), [value]);
+  const shown = typeof value === "string" ? value : JSON.stringify(value);
+  const [v, setV] = useState<string>(shown);
+  // Keyed on the text, not the object: a project update with equal params must not wipe what is being typed.
+  useEffect(() => setV(shown), [shown]);
   const label = (
     <span className="lbl" title={def.description || name}>
       {name}
@@ -61,13 +114,7 @@ function Field({ name, def, value, onChange }: { name: string; def: ParamDef; va
         </label>
       );
     case "color":
-      return (
-        <div className="row">
-          {label}
-          <input type="color" value={toHex(String(value || "#ffffff"))} onChange={(e) => onChange(e.target.value)} />
-          <input className="mono" value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onChange(v)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLElement).blur()} />
-        </div>
-      );
+      return <ColorField label={label} value={value} onChange={onChange} />;
     case "font":
       return (
         <label className="row">

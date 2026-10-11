@@ -7,7 +7,7 @@ import Inspector from "./components/Inspector";
 import ExportDialog from "./components/ExportDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import BrainPanel from "./components/BrainPanel";
-import Transcript from "./components/Transcript";
+import Transcript, { timelineFillerCount } from "./components/Transcript";
 import Board from "./components/Board";
 import Heads from "./components/Heads";
 import InkLayer from "./components/InkLayer";
@@ -15,17 +15,69 @@ import CommandStrip from "./components/CommandStrip";
 import ActivityPopover from "./components/ActivityPopover";
 import { Ic } from "./components/Icons";
 import { brainInit, brainStop, getBrain } from "./brain";
-import { findClip, getState, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, toast, useStore } from "./store";
+import { findClip, fmtTime, getState, lastFrameTime, rpc, seek, select, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "./store";
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   const tag = el.tagName;
   if (tag === "INPUT") {
     const t = (el as HTMLInputElement).type;
-    return !["range", "checkbox", "radio", "color", "button", "submit", "file"].includes(t);
+    return !["range", "checkbox", "radio", "color", "button", "submit", "file", "reset", "image"].includes(t);
   }
   return tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
 }
+
+const SLIDER_KEYS = new Set(["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown", "delete", "backspace"]);
+
+/** The focused control uses this key itself (text fields: all keys; sliders: arrows, Home/End...). */
+function ownsKey(el: EventTarget | null, k: string): boolean {
+  if (isEditable(el)) return true;
+  if (!(el instanceof HTMLInputElement)) return false;
+  if (el.type === "range") return SLIDER_KEYS.has(k);
+  if (el.type === "radio") return k.startsWith("arrow");
+  return false;
+}
+
+/**
+ * Popovers, menus and dialogs that close themselves on Esc and on a press outside: while one is open it
+ * owns the keyboard (single-key shortcuts must not fire, Esc is theirs). Timeline menus use useDismiss.
+ */
+const SELF_CLOSING = '.create-pop, .activity-pop, .modal-backdrop, .strip-backdrop, .menu-wrap > .menu, [role="dialog"], [aria-modal="true"]';
+/** Any other open menu (a context menu that only closes on a click in its own panel). */
+const STRAY_MENUS = '.menu, [role="menu"], [role="listbox"]';
+
+function visible(sel: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(sel)].filter((el) => el.getClientRects().length > 0);
+}
+
+function overlayOpen(): boolean {
+  return visible(SELF_CLOSING).length > 0;
+}
+
+function strayMenus(): HTMLElement[] {
+  return visible(STRAY_MENUS).filter((el) => !el.closest(SELF_CLOSING));
+}
+
+/**
+ * Close menus that have no Esc / outside-press handling of their own (the media bin's context menu
+ * closes on a click in its panel): they must neither linger nor swallow the keyboard.
+ */
+function closeStrayMenus(except?: EventTarget | null): boolean {
+  let closed = false;
+  for (const el of strayMenus()) {
+    if (except instanceof Node && el.contains(except)) continue;
+    el.parentElement?.click();
+    closed = true;
+  }
+  return closed;
+}
+
+/** Window just got focus: the keystroke that raised it must not edit the timeline. */
+let focusedAt = 0;
+if (typeof window !== "undefined") window.addEventListener("focus", () => (focusedAt = performance.now()));
+
+/** Esc while Claude works: first press arms, the second within 1.5 s stops the turn. */
+let escArmedAt = 0;
 
 /** Clips under the playhead on unlocked tracks. */
 function clipsUnderPlayhead(): string[] {
@@ -42,8 +94,11 @@ export async function splitAtPlayhead() {
   const fromSelection = s.selection.filter((id) => under.includes(id));
   const targets = fromSelection.length ? fromSelection : under;
   if (!targets.length) return toast("Nothing to split at the playhead");
-  if (targets.length === under.length) await rpc("timeline.splitAll", { time: s.playhead });
-  else for (const id of targets) await rpc("timeline.splitClip", { clipId: id, time: s.playhead }, { silent: true });
+  if (targets.length === under.length) {
+    const r = await rpc("timeline.splitAll", { time: s.playhead });
+    // a multi-clip edit gets a visible receipt with Undo
+    if (r !== undefined && targets.length > 1) toast(`Split ${targets.length} clips at ${fmtTime(s.playhead, s.project.fps)}`, "info", { undo: true });
+  } else for (const id of targets) await rpc("timeline.splitClip", { clipId: id, time: s.playhead }, { silent: true });
 }
 
 /** Selected clips that still exist and are on unlocked tracks. */
@@ -171,26 +226,45 @@ export default function App() {
         return;
       }
       if (k === "escape") {
-        if (getBrain().running) {
-          brainStop();
-          return;
-        }
-        if (s.noteMode) {
-          setState({ noteMode: false });
-          return;
-        }
+        // Esc closes the innermost thing first; stopping Claude is the explicit last resort.
+        if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
         if (s.showExport || s.showSettings || s.showActivity || strip) {
           setState({ showExport: false, showSettings: false, showActivity: false });
           setStrip(false);
           return;
         }
-        if (!isEditable(e.target)) select([]);
+        if (overlayOpen()) return; // the open menu / popover closes itself
+        if (closeStrayMenus()) return;
+        const target = e.target instanceof HTMLElement ? e.target : null;
+        if (target?.closest(".note-form")) return;
+        if (s.noteMode) {
+          setState({ noteMode: false });
+          return;
+        }
+        const inComposer = !!target?.closest(".composer");
+        if (isEditable(target) && !inComposer) return; // a field: Esc belongs to it
+        if (getBrain().running) {
+          const now = performance.now();
+          if (inComposer || now - escArmedAt < 1500) {
+            escArmedAt = 0;
+            brainStop();
+          } else {
+            escArmedAt = now;
+            toast("Press Esc again to stop Claude", "claude");
+          }
+          return;
+        }
+        if (s.selection.length) select([]);
         return;
       }
       if (s.showExport || s.showSettings || strip) return;
-      if (isEditable(e.target)) return;
-      const fps = s.project?.fps || 30;
+      if (ownsKey(e.target, k)) return;
       const plain = !ctrl && !e.altKey;
+      // a context menu without its own key handling closes when the keyboard is used for anything else
+      if (!["shift", "control", "alt", "meta"].includes(k)) closeStrayMenus();
+      // Single-key shortcuts (S, T, M, N, Delete, Space, +/-) never fire while a popover/menu is
+      // open or right after the window got focus.
+      if (plain && (overlayOpen() || performance.now() - focusedAt < 300) && /^(s|t|m|n|=|\+|-| |delete|backspace)$/.test(k)) return;
       if (k === " ") {
         e.preventDefault();
         if (!e.repeat) setPlaying(!s.playing);
@@ -210,15 +284,16 @@ export default function App() {
         e.preventDefault();
         rpc("history.redo");
       } else if (k === "home") {
+        e.preventDefault();
         seek(0);
       } else if (k === "end") {
-        seek(projectDuration(s.project));
-      } else if (k === "arrowleft") {
         e.preventDefault();
-        seek(s.playhead - (e.shiftKey ? 1 : 1 / fps));
-      } else if (k === "arrowright") {
+        seek(lastFrameTime(s.project));
+      } else if (k === "arrowleft" || k === "arrowright") {
+        // integer frame steps: one frame, or one second (fps frames) with Shift
         e.preventDefault();
-        seek(s.playhead + (e.shiftKey ? 1 : 1 / fps));
+        const fps = Math.round(s.project?.fps || 30);
+        stepFrames((k === "arrowleft" ? -1 : 1) * (e.shiftKey ? fps : 1));
       } else if (plain && k === "m" && !e.repeat) {
         rpc("markers.add", { time: s.playhead, label: `Marker ${(s.project?.markers.length || 0) + 1}` });
       } else if (plain && k === "n" && !e.repeat) {
@@ -240,8 +315,16 @@ export default function App() {
         select(s.project?.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id)) || []);
       }
     };
+    // ...and when the pointer is pressed anywhere outside it
+    const onDown = (e: PointerEvent) => {
+      closeStrayMenus(e.target);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
   }, [strip]);
 
   if (!ready)
@@ -251,9 +334,10 @@ export default function App() {
       </div>
     );
 
+  // Collapsed columns take the rail width (an inline px value would override the rail rule).
   const style = {
-    "--voices-w": `${prefs.voicesW}px`,
-    "--side-w": `${prefs.sideW}px`,
+    "--voices-w": prefs.voicesCollapsed ? "var(--rail-w)" : `${prefs.voicesW}px`,
+    "--side-w": prefs.sideCollapsed ? "var(--side-rail-w)" : `${prefs.sideW}px`,
     "--tl-h": `${prefs.tlH}px`,
     "--media-h": `${prefs.mediaH}%`,
   } as React.CSSProperties;
@@ -317,13 +401,8 @@ function VoicesColumn() {
   const analysis = useStore((s) => s.analysis);
   const project = useStore((s) => s.project);
   const external = clients.filter((c) => c.name !== "Gargona Brain");
-  const fillerCount = (() => {
-    if (!project) return 0;
-    const fillers = new Set(prefs.fillers.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean));
-    let n = 0;
-    for (const m of project.media) for (const s of analysis[m.id]?.transcript?.segments || []) for (const w of s.words) if (fillers.has(w.word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))) n++;
-    return n;
-  })();
+  // Only words of clips on the timeline, within their trimmed ranges (audit UI-25); prefs re-render this.
+  const fillerCount = timelineFillerCount(project, analysis as any);
   const hasTranscript = !!project && project.media.some((m) => analysis[m.id]?.transcript);
   const tab = prefs.voicesTab;
   const openNotes = (project?.notes || []).filter((n) => n.status === "open").length;

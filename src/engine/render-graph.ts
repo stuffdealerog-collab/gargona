@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import type { Clip, Effect, MediaItem, Project, Track } from "../shared/types";
-import { filterPath, findFont } from "./ffmpeg";
+import { evenSize, type Clip, type Effect, type MediaItem, type Project, type Track } from "../shared/types";
+import { drawtextOptions, filterPath, findFont } from "./ffmpeg";
 
 const f = (n: number) => (Math.round(n * 1000) / 1000).toString();
 const SEEK_MARGIN = 1; // seconds decoded before the in-point so input seeking stays frame-accurate
@@ -127,21 +127,44 @@ export class TempFiles {
   }
 }
 
+/**
+ * Fade-in/out of a title as a drawtext alpha expression (t = output time; the clip spans [s, s + d]).
+ * Null when the clip has no fades.
+ */
+export function textAlphaExpr(clip: Clip, timeOffset: number): string | null {
+  const d = clip.duration;
+  const fi = Math.min(Math.max(0, Number(clip.fadeIn) || 0), d);
+  const fo = Math.min(Math.max(0, Number(clip.fadeOut) || 0), d);
+  if (fi <= 0.0005 && fo <= 0.0005) return null;
+  const s = clip.start - timeOffset;
+  const e = s + d;
+  const up = fi > 0.0005 ? `(t-${f(s)})/${f(fi)}` : "1";
+  const down = fo > 0.0005 ? `(${f(e)}-t)/${f(fo)}` : "1";
+  return `max(0,min(1,min(${up},${down})))`;
+}
+
 function drawTextFilter(clip: Clip, timeOffset: number, tmp: TempFiles, withEnable = true): string | null {
   if (!clip.text) return null;
   const st = clip.text.style || ({} as any);
-  const font = findFont();
-  const tf = tmp.write("text", clip.text.content ?? "");
+  // Same family and weight as the viewer (Arial, bold from the style).
+  const font = findFont(st.bold !== false);
+  const content = clip.text.content ?? "";
+  const tf = tmp.write("text", content);
   const fontSize = Math.max(4, Math.round(Number(st.fontSize) || 72));
+  const alpha = textAlphaExpr(clip, timeOffset);
+  const opts = drawtextOptions();
   const parts = [
     `textfile='${filterPath(tf)}'`,
     "expansion=none",
     font ? `fontfile='${filterPath(font)}'` : null,
     `fontsize=${fontSize}`,
     `fontcolor=${ffColor(st.color, "white")}`,
+    // The viewer centres every line of a multi-line title.
+    /\n/.test(content) && opts.has("text_align") ? "text_align=C" : null,
     `x=(w-text_w)*${f(Math.min(1, Math.max(0, Number(st.x ?? 0.5))))}`,
     `y=(h-text_h)*${f(Math.min(1, Math.max(0, Number(st.y ?? 0.85))))}`,
     st.box ? `box=1:boxcolor=${ffColor(st.boxColor, "black@0.5")}:boxborderw=${Math.round(fontSize * 0.25)}` : null,
+    alpha && opts.has("alpha") ? `alpha='${alpha}'` : null,
     withEnable ? `enable='between(t,${f(clip.start - timeOffset)},${f(clip.start + clip.duration - timeOffset)})'` : null,
   ].filter(Boolean);
   return `drawtext=${parts.join(":")}`;
@@ -230,8 +253,9 @@ function seekInput(srcStart: number, srcDur: number, mediaDur: number, still = f
 
 /** Build the full render graph for the project (or a range of it). */
 export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGraph {
-  const W = Math.max(2, Math.round(opts.width ?? p.width));
-  const H = Math.max(2, Math.round(opts.height ?? p.height));
+  // Even sizes: yuv420p / libx264 reject odd ones (a stale project file may still carry them).
+  const W = evenSize(Number(opts.width ?? p.width), 1920);
+  const H = evenSize(Number(opts.height ?? p.height), 1080);
   const FPS = p.fps > 0 ? p.fps : 30;
   const total = projectDuration(p);
   const rangeStart = Math.max(0, opts.range?.start ?? 0);

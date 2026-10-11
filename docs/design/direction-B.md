@@ -347,7 +347,7 @@ Layout: a centered glass card (`--r-6`, 560px wide) over a slowly drifting, blur
 **The member card in step 7:**
 - A `--r-6` card with an aurora edge and a holographic sheen that follows the pointer (tilt up to 6°).
 - It shows the coiled snake, the name/handle, «Участник №0042», the plan «Пробный · 7 дней», and the date.
-- Sharing exports a PNG and opens Telegram's share link; it never posts automatically. This is marketing for Neyrazumer.
+- Sharing exports a PNG and opens Telegram's share link; it never posts automatically. This is marketing for Neyrozumer.
 
 **After onboarding:**
 - A **«Первые шаги 0/5»** checklist card stays at the top of the Brain empty state. Each task unlocks the next: Импорт → Спросить Claude → Заметка (N) → Создать → Экспорт.
@@ -384,7 +384,7 @@ Layout: a centered glass card (`--r-6`, 560px wide) over a slowly drifting, blur
 │ ╭──────────────╮ │  ● 2 заметки Claude                    ◐ генерация 1                               │
 │ │ ◯ Pro        │ │                                                                                   │
 │ │   ещё 23 дня │ │  Шаблоны   [looping 16:9 / 9:16 cards with badges НОВОЕ / ТОП]       Все шаблоны  │
-│ │   Управлять  │ │  Обучение  [tutorial cards from «Нейразумер»: poster, 4 мин, progress bar]        │
+│ │   Управлять  │ │  Обучение  [tutorial cards from «Нейрозумер»: poster, 4 мин, progress bar]        │
 │ ╰──────────────╯ │  Что нового в 1.0   [one changelog card]                                          │
 │  ⚙  Настройки    │                                                                                   │
 └──────────────────┴───────────────────────────────────────────────────────────────────────────────────┘
@@ -792,11 +792,11 @@ Full window when unlicensed, or a modal from Settings.
 ```
 ╭──────────────────────────────────────────────────────────────╮
 │                         (G coil)                             │
-│        Подключите Gargona к подписке «Нейразумер»            │  Unbounded 22
+│        Подключите Gargona к подписке «Нейрозумер»            │  Unbounded 22
 │                                                              │
 │  ( Через Telegram )   ( У меня есть ключ )   ( Купить )      │  segmented
 │ ┌──────────┐                                                 │
-│ │  QR      │   1. Откройте @neyrazumer_bot                   │
+│ │  QR      │   1. Откройте @neyrozumer_bot                   │
 │ │  160px   │   2. Отправьте код:                             │
 │ └──────────┘        GRG-7K2M        [Скопировать]            │  Unbounded 28, tabular
 │                 ◯ Жду подтверждения…  (ouroboros)            │
@@ -1101,7 +1101,7 @@ The intro becomes a static mark, View Transitions become crossfades, and spring 
 
 ---
 
-## 6. Website for «Нейразумер» (the Gargona subscription site)
+## 6. Website for «Нейрозумер» (the Gargona subscription site)
 
 ### 6.1 Direction
 
@@ -1146,7 +1146,7 @@ Alternative H1 options for A/B testing: «Одна студия вместо ш�
 ### 6.3 Sections (in order)
 
 1. **Hero** (night).
-2. **«Сделано в Gargona»** (night): a strip of six muted, autoplaying 9:16 reels from Neyrazumer and creators, each with its @handle.
+2. **«Сделано в Gargona»** (night): a strip of six muted, autoplaying 9:16 reels from Neyrozumer and creators, each with its @handle.
 3. **«Скажите — смонтировано»** (night): three before/after demos on tabs.
    - «Говорящая голова → без пауз и с титрами»
    - «Идея → раскадровка → ролик»
@@ -1165,7 +1165,7 @@ Alternative H1 options for A/B testing: «Одна студия вместо ш�
    - Оплата из Узбекистана
    - Где хранятся файлы (у вас)
    - Сколько стоят генерации (по тарифам провайдеров)
-10. **Final CTA and footer** (night): the snake coils into the G. Links: оферта, политика ПДн, канал «Нейразумер», поддержка в Telegram.
+10. **Final CTA and footer** (night): the snake coils into the G. Links: оферта, политика ПДн, канал «Нейрозумер», поддержка в Telegram.
 
 ### 6.4 Pricing
 

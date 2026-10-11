@@ -8,10 +8,12 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { EFFECT_CATALOG, EXPORT_PRESETS } from "../shared/types";
 import { bridgeFilePath } from "../shared/paths";
 import { registerStudioTools } from "./studio-tools";
+import { registerResearchTools } from "./research-tools";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
 const clientId = crypto.randomBytes(6).toString("hex");
@@ -169,18 +171,125 @@ const server = new McpServer(
       "Motion design has no limits: motion_create writes any HTML/CSS/SVG/canvas/WebGL animation; motion_look shows frames; motion_update edits code or params. Use motion_templates for fast standard graphics.",
       "The creator gives feedback as review notes pinned to frames: notes_list(open) -> notes_look -> fix -> notes_resolve with a reply.",
       "Always verify visually with timeline_look / motion_look before saying something is done. Everything is undoable (history_undo). When the editor has no command for something, tools_ffmpeg runs FFmpeg directly. Save generated files under project_workspace.",
+      "Long work (transcription, renders, big downloads) keeps running in Gargona: a call that takes longer than about 45 s answers with a job id instead of its result; then call job_result with that id (repeat while it says still running). Never repeat the original call: it would do the work twice.",
     ].join("\n"),
   },
 );
 
+// ---------- long calls ----------
+// Clients built on the MCP SDK give up on a request after 60 s by default (Claude Desktop does), while
+// transcription, renders and downloads can take minutes. Two safety nets:
+//  1. progress: when the client sends a progressToken, a notifications/progress goes out every few
+//     seconds while the call runs (clients that reset their timeout on progress then wait);
+//  2. detach: a call still running after DETACH seconds answers with a job id; the work continues in
+//     the editor and job_result returns its result later. Clients known to wait for long tool calls
+//     (Claude Code, the in-app Brain) get 10 minutes before detaching.
+const envSeconds = (name: string, d: number): number => {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return d;
+  const v = Number(raw);
+  return isFinite(v) && v >= 0 ? v : d;
+};
+const PROGRESS_MS = envSeconds("GARGONA_MCP_PROGRESS_SEC", 10) * 1000;
+const JOB_WAIT_MAX_SEC = 40;
+const JOB_KEEP_MS = 30 * 60 * 1000;
+const DETACHED = Symbol("detached");
+
+function detachMs(): number {
+  const env = process.env.GARGONA_MCP_DETACH_SEC;
+  if (env !== undefined && env.trim() !== "") return envSeconds("GARGONA_MCP_DETACH_SEC", 45) * 1000;
+  let peer = "";
+  try {
+    peer = server.server.getClientVersion()?.name || "";
+  } catch {
+    /* not initialized */
+  }
+  if (/claude-code/i.test(peer) || /^(claude code|gargona brain)$/i.test(clientName)) return 10 * 60 * 1000;
+  return 45_000;
+}
+
+interface PendingJob {
+  id: string;
+  tool: string;
+  startedAt: number;
+  done: boolean;
+  finishedAt?: number;
+  result?: any;
+  promise: Promise<any>;
+}
+const pendingJobs = new Map<string, PendingJob>();
+
+function detachJob(tool: string, work: Promise<any>, startedAt: number): PendingJob {
+  for (const [k, j] of pendingJobs) if (j.done && Date.now() - (j.finishedAt || 0) > JOB_KEEP_MS) pendingJobs.delete(k);
+  const job: PendingJob = { id: `job-${crypto.randomBytes(4).toString("hex")}`, tool, startedAt, done: false, promise: work };
+  work.then((r) => {
+    job.done = true;
+    job.result = r;
+    job.finishedAt = Date.now();
+  });
+  pendingJobs.set(job.id, job);
+  return job;
+}
+
+const wait = (ms: number) =>
+  new Promise<typeof DETACHED>((resolve) => {
+    const t = setTimeout(() => resolve(DETACHED), ms);
+    t.unref?.();
+  });
+const secs = (from: number) => Math.round((Date.now() - from) / 1000);
+
+/** Send notifications/progress while a call runs, when the client asked for progress. */
+function progressTicker(extra: any, label: string, startedAt: number): () => void {
+  const token = extra?._meta?.progressToken;
+  if (token === undefined || token === null || !PROGRESS_MS || typeof extra?.sendNotification !== "function") return () => {};
+  let n = 0;
+  const timer = setInterval(() => {
+    n++;
+    extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: n, message: `${label}: working in Gargona (${secs(startedAt)} s)` } }).catch(() => {});
+  }, PROGRESS_MS);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 const T = (name: string, description: string, shape: Record<string, z.ZodTypeAny>, handler: (a: any) => Promise<any>) =>
-  server.registerTool(name, { description, inputSchema: shape }, async (args: any) => {
+  server.registerTool(name, { description, inputSchema: shape }, async (args: any, extra: any) => {
+    const startedAt = Date.now();
+    // Errors become isError results; the promise itself never rejects (it may outlive this request).
+    const work = (async () => {
+      try {
+        return await handler(args);
+      } catch (e) {
+        return fail(e);
+      }
+    })();
+    const stop = progressTicker(extra, name, startedAt);
     try {
-      return await handler(args);
-    } catch (e) {
-      return fail(e);
+      const limit = name === "job_result" ? 0 : detachMs();
+      if (!limit) return await work;
+      const r = await Promise.race([work, wait(limit)]);
+      if (r !== DETACHED) return r;
+      const job = detachJob(name, work, startedAt);
+      return text(`${name} is still running in Gargona after ${secs(startedAt)} s (it keeps going, nothing is lost). Job id: ${job.id}. Call job_result with {"jobId": "${job.id}"} to wait for its result. Do not call ${name} again for the same work: it would run twice.`);
+    } finally {
+      stop();
     }
   });
+
+T(
+  "job_result",
+  `Result of a long Gargona call that answered with a job id (calls running longer than about 45 s detach so the client does not time out). Waits up to waitSec (default and max ${JOB_WAIT_MAX_SEC}) for the job; call again while it says still running.`,
+  { jobId: z.string(), waitSec: z.number().min(0).max(JOB_WAIT_MAX_SEC).optional() },
+  async (a) => {
+    const job = pendingJobs.get(String(a.jobId));
+    if (!job) throw new Error(`Unknown job ${a.jobId}. Jobs live only while this connection to Gargona is open; check editor_status or editor_recent_activity to see whether the work finished.`);
+    if (!job.done) await Promise.race([job.promise, wait(Math.min(JOB_WAIT_MAX_SEC, Math.max(0, Number(a.waitSec ?? JOB_WAIT_MAX_SEC))) * 1000)]);
+    if (!job.done) return text(`${job.tool} is still running (${secs(job.startedAt)} s so far). Call job_result again with {"jobId": "${job.id}"}.`);
+    return job.result;
+  },
+);
+
+// How composite cuts (auto-cut silence, remove words) ripple the program; see Engine.applyCuts.
+const RIPPLE_MODEL = "Cuts remove the time from the whole program so everything stays in sync: the speech and every unlocked picture track are cut and rippled (B-roll, overlays, titles, captions follow the speech); other audio (music, voice-over, sound effects) is never chopped mid-sound, it moves with the cut and ends earlier; markers and review notes move along; locked tracks are left alone. The result lists rippled tracks, beds (audio kept whole) and untouched tracks. rippleTracks='speech' cuts only the speech tracks.";
 
 // ---------- status / project ----------
 T("editor_status", "Compact summary of the open Gargona project: media (ids, durations), tracks, clips (ids, times, effects), playhead, selection, export jobs. Call this first and after large edits.", {}, async () => text(await rpc("project.summary")));
@@ -192,7 +301,7 @@ T("editor_focus", "Bring the Gargona window to the front.", {}, async () => text
 T("editor_recent_activity", "Recent actions performed in the editor by the user or by Claude (for coordination).", { limit: z.number().int().min(1).max(200).optional() }, async (a) => text(await rpc("editor.activity", a)));
 T("project_get", "Full project document as JSON (verbose; prefer editor_status).", {}, async () => text(await rpc("project.get")));
 T("project_new", "Create a new empty project.", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional() }, async (a) => text(await rpc("project.new", a)));
-T("project_settings", "Change project name, resolution or fps, and the spoken language of the footage used for transcription (speechLanguage: 'uz', 'ru', 'en', or '' for auto-detect).", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), speechLanguage: z.string().optional() }, async (a) => text(await rpc("project.settings", a)));
+T("project_settings", "Change project name, resolution or fps, and the spoken language of the footage used for transcription (speechLanguage: 'uz', 'ru', 'en', or '' for auto-detect). Width and height are rounded to even numbers (H.264 needs them); the result says so when it adjusts them.", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), speechLanguage: z.string().optional() }, async (a) => text(await rpc("project.settings", a)));
 T("project_open", "Open a .gargona project file.", { path: z.string() }, async (a) => text(await rpc("project.open", a)));
 T("project_save", "Save the project (to its current path, or to `path`).", { path: z.string().optional() }, async (a) => text(await rpc("project.save", a)));
 
@@ -216,7 +325,7 @@ T(
 );
 T("media_find_text", "Find where a word or phrase is said in a media file (source-time seconds). Requires media_transcribe.", { mediaId: z.string(), query: z.string() }, async (a) => text(await rpc("media.findText", a)));
 T("timeline_transcript", "What is said WHEN on the timeline: transcript segments mapped to timeline times with clip ids. Use it to cut by content. words=true adds per-word timeline times.", { trackId: z.string().optional(), words: z.boolean().optional() }, async (a) => text(await rpc("timeline.transcript", a)));
-T("timeline_remove_words", "Cut filler words (um, uh, like; Russian 'эм', 'ну'; Uzbek 'ee', 'haligi', 'xullas', 'ya'ni', 'anuv') or any listed words out of the timeline with ripple. Apostrophes and case are ignored when matching. Requires media_transcribe.", { words: z.array(z.string()).min(1), mediaId: z.string().optional(), padding: z.number().optional() }, async (a) => text(await rpc("timeline.removeWords", a)));
+T("timeline_remove_words", `Cut filler words (um, uh, like; Russian 'эм', 'ну'; Uzbek 'ee', 'haligi', 'xullas', 'ya'ni', 'anuv') or any listed words out of the timeline with ripple. Apostrophes and case are ignored when matching. Requires media_transcribe. ${RIPPLE_MODEL}`, { words: z.array(z.string()).min(1), mediaId: z.string().optional(), padding: z.number().optional(), rippleTracks: z.enum(["all", "speech"]).optional() }, async (a) => text(await rpc("timeline.removeWords", a)));
 
 // ---------- timeline ----------
 T("timeline_look", "SEE the timeline: render the composed frame at a timeline time (what the viewer shows), including effects and text. Use to verify edits.", { time: z.number().optional().describe("Timeline seconds; default = playhead"), maxWidth: z.number().int().optional() }, async (a) => {
@@ -225,7 +334,7 @@ T("timeline_look", "SEE the timeline: render the composed frame at a timeline ti
 });
 T("timeline_add_track", "Add a track.", { kind: z.enum(["video", "audio", "text"]), name: z.string().optional() }, async (a) => text(await rpc("timeline.addTrack", a)));
 T("timeline_set_track", "Mute/unmute, lock or rename a track; duck=true makes an audio track (music, ambience) automatically dip under everything else (voice) on export.", { trackId: z.string(), muted: z.boolean().optional(), locked: z.boolean().optional(), name: z.string().optional(), duck: z.boolean().optional() }, async (a) => text(await rpc("timeline.setTrack", a)));
-T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at the end of the track; omit `trackId` for the first suitable track. `inPoint`/`duration` select a portion of the source (seconds).", {
+T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at the end of the track; omit `trackId` for the first suitable track (transparent motion overlays go on the first overlay track that is free at that time, or a new one, so they never overwrite other graphics). `inPoint`/`duration` select a portion of the source (seconds). Placing over existing clips on a given track trims them: the result lists them under `displaced`.", {
   mediaId: z.string(),
   trackId: z.string().optional(),
   start: z.number().optional(),
@@ -244,10 +353,10 @@ T("timeline_add_text", "Add a text/title overlay. Style: fontSize(px at project 
 T("timeline_split_clip", "Split one clip at a timeline time into two clips.", { clipId: z.string(), time: z.number().optional().describe("default = playhead") }, async (a) => text(await rpc("timeline.splitClip", a)));
 T("timeline_split_all", "Split every clip on every track at a timeline time.", { time: z.number().optional() }, async (a) => text(await rpc("timeline.splitAll", a)));
 T("timeline_remove_clip", "Delete clips. ripple=true closes the gap by shifting later clips left.", { clipIds: z.array(z.string()).min(1), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeClip", a)));
-T("timeline_remove_range", "Cut a time range out of the timeline (all unlocked tracks, or one track). ripple defaults to true (later content shifts left).", { start: z.number(), end: z.number(), trackId: z.string().optional(), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeRange", a)));
+T("timeline_remove_range", "Cut a time range out of the timeline (all unlocked tracks including music, or one track). ripple defaults to true (later content shifts left; without trackId markers and review notes move with it).", { start: z.number(), end: z.number(), trackId: z.string().optional(), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeRange", a)));
 T("timeline_move_clip", "Move a clip to a new start time and/or another track.", { clipId: z.string(), start: z.number(), trackId: z.string().optional() }, async (a) => text(await rpc("timeline.moveClip", a)));
 T("timeline_trim_clip", "Trim clip edges: set a new `start` (keeps the source aligned, like dragging the left edge) and/or a new `end` or `duration`.", { clipId: z.string(), start: z.number().optional(), end: z.number().optional(), duration: z.number().optional() }, async (a) => text(await rpc("timeline.trimClip", a)));
-T("timeline_set_clip", "Change clip properties: speed (0.1..20; changes duration), volume (0..4), fadeIn/fadeOut seconds, name, and for text clips `text`/`style`.", {
+T("timeline_set_clip", "Change clip properties: speed (0.1..20; changes duration; a slower clip pushes the clips after it on its track instead of overwriting them), volume (0..4), fadeIn/fadeOut seconds (titles fade in the export too), name, and for text clips `text`/`style`.", {
   clipId: z.string(),
   speed: z.number().optional(),
   volume: z.number().optional(),
@@ -261,7 +370,7 @@ T("timeline_add_effect", `Add a visual effect to a clip. Types and params: ${Obj
 T("timeline_set_effect", "Change parameters of an existing effect.", { clipId: z.string(), effectId: z.string(), params: z.record(z.string(), z.number()) }, async (a) => text(await rpc("timeline.setEffect", a)));
 T("timeline_remove_effect", "Remove an effect from a clip.", { clipId: z.string(), effectId: z.string() }, async (a) => text(await rpc("timeline.removeEffect", a)));
 T("timeline_close_gaps", "Remove empty gaps between clips (all tracks or one).", { trackId: z.string().optional() }, async (a) => text(await rpc("timeline.closeGaps", a)));
-T("timeline_auto_cut_silence", "Automatically cut silent parts out of video clips (jump-cut style). Works on one clip, on all clips of a media, or on every clip.", { clipId: z.string().optional(), mediaId: z.string().optional(), noiseDb: z.number().optional(), minDuration: z.number().optional(), padding: z.number().optional().describe("seconds kept around speech, default 0.15") }, async (a) => text(await rpc("timeline.autoCutSilence", a)));
+T("timeline_auto_cut_silence", `Automatically cut silent parts out of video clips (jump-cut style). Works on one clip, on all clips of a media, or on every clip. ${RIPPLE_MODEL}`, { clipId: z.string().optional(), mediaId: z.string().optional(), noiseDb: z.number().optional(), minDuration: z.number().optional(), padding: z.number().optional().describe("seconds kept around speech, default 0.15"), rippleTracks: z.enum(["all", "speech"]).optional().describe("all (default) or speech") }, async (a) => text(await rpc("timeline.autoCutSilence", a)));
 
 // ---------- markers / selection / playback ----------
 T("markers_add", "Add a timeline marker.", { time: z.number(), label: z.string(), color: z.string().optional() }, async (a) => text(await rpc("markers.add", a)));
@@ -272,13 +381,50 @@ T("playback_play", "Start playback in the editor (optionally from a time).", { t
 T("playback_pause", "Pause playback.", {}, async () => text(await rpc("playback.pause")));
 
 // ---------- export / history ----------
-T("export_start", `Render the timeline to an MP4 file. Presets: ${EXPORT_PRESETS.map((p) => `${p.id} (${p.label})`).join(", ")}. Returns a job id; poll export_status.`, { outputPath: z.string(), preset: z.enum(EXPORT_PRESETS.map((p) => p.id) as [string, ...string[]]).optional(), range: z.object({ start: z.number(), end: z.number() }).optional(), loudness: z.number().optional().describe("Normalize the mix to this integrated loudness in LUFS: -14 YouTube/Spotify, -16 podcasts, -23 broadcast") }, async (a) => text(await rpc("export.start", a)));
+T("export_start", `Render the timeline to an MP4 file. Presets: ${EXPORT_PRESETS.map((p) => `${p.id} (${p.label})`).join(", ")}. Returns a job id at once (phase "preparing" while motion graphics render, then "rendering"); poll export_status. A second export to a file that is still being written is refused.`, { outputPath: z.string(), preset: z.enum(EXPORT_PRESETS.map((p) => p.id) as [string, ...string[]]).optional(), range: z.object({ start: z.number(), end: z.number() }).optional(), loudness: z.number().optional().describe("Normalize the mix to this integrated loudness in LUFS: -14 YouTube/Spotify, -16 podcasts, -23 broadcast") }, async (a) => text(await rpc("export.start", a)));
 T("export_status", "Progress of export jobs.", { jobId: z.string().optional() }, async (a) => text(await rpc("export.status", a)));
 T("export_cancel", "Cancel an export job.", { jobId: z.string() }, async (a) => text(await rpc("export.cancel", a)));
 T("history_undo", "Undo the last edit.", {}, async () => text(await rpc("history.undo")));
 T("history_redo", "Redo.", {}, async () => text(await rpc("history.redo")));
 
-registerStudioTools(T, rpc, server);
+// Where a placed motion graphic landed and what it overwrote. The engine reports the track and any
+// displaced clips with motion.create / motion.fromTemplate; the studio tools print motion results
+// compactly, so the report is added here when their text does not already carry it.
+const placement = new AsyncLocalStorage<{ result?: any }>();
+const PLACING_TOOLS = new Set(["motion_create", "motion_from_template"]);
+const PLACING_METHODS = new Set(["motion.create", "motion.fromTemplate"]);
+const studioRpc = async (method: string, params?: any) => {
+  const r = await rpc(method, params);
+  const slot = placement.getStore();
+  if (slot && PLACING_METHODS.has(method)) slot.result = r;
+  return r;
+};
+function withPlacementReport(out: any, r: any): any {
+  if (!r || !out || !Array.isArray(out.content)) return out;
+  const first = out.content.find((c: any) => c && c.type === "text" && typeof c.text === "string");
+  if (!first) return out;
+  const extra: string[] = [];
+  const track = r.track?.name;
+  if (r.clip && track && !first.text.includes(`track ${track}`)) extra.push(`on track ${track}${r.track.id ? ` (${r.track.id})` : ""}`);
+  if (r.warning && !first.text.includes(r.warning)) extra.push(`⚠ ${r.warning}`);
+  if (extra.length) first.text = [first.text, ...extra].join("\n");
+  return out;
+}
+const studioT: typeof T = (name, description, shape, handler) =>
+  T(
+    name,
+    description,
+    shape,
+    PLACING_TOOLS.has(name)
+      ? async (a) => {
+          const slot: { result?: any } = {};
+          const out = await placement.run(slot, () => handler(a));
+          return withPlacementReport(out, slot.result);
+        }
+      : handler,
+  );
+registerStudioTools(studioT, studioRpc, server);
+registerResearchTools(T, rpc, server);
 
 async function main() {
   const transport = new StdioServerTransport();

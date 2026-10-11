@@ -127,6 +127,12 @@ export interface Clip {
   fadeOut: number;
   effects: Effect[];
   text?: { content: string; style: TextStyle };
+  /**
+   * Who generated the clip: "storyboard" (storyboard.assemble) or "captions" (captions.generate).
+   * Pieces of a split clip keep it, so re-assembling or regenerating replaces every piece and never
+   * touches clips the creator placed by hand.
+   */
+  origin?: "storyboard" | "captions";
 }
 
 export type TrackKind = "video" | "audio" | "text";
@@ -140,6 +146,11 @@ export interface Track {
   clips: Clip[];
   /** Music/ambience track: automatically ducked under every other audible track on export. */
   duck?: boolean;
+  /**
+   * "captions": the track captions.generate made for subtitles. Overlays placed without a track never
+   * land on it, so regenerating captions cannot remove titles or lower thirds.
+   */
+  role?: "captions";
 }
 
 export interface Marker {
@@ -190,6 +201,11 @@ export interface Storyboard {
   format?: string; // e.g. "16:9 YouTube", "9:16 Reels"
   shots: Shot[];
   updatedAt: number;
+  /**
+   * Clips the last storyboard.assemble put on the timeline, plus clips of shots that were replaced
+   * or removed since. The next assemble removes all of them, so no orphan placements stay behind.
+   */
+  placedClipIds?: ID[];
 }
 
 export interface Reference {
@@ -198,10 +214,21 @@ export interface Reference {
   path?: string;
   url?: string;
   text?: string;
-  role?: string; // style, character, brand, music, layout, motion, script...
+  role?: string; // style, character, brand, music, layout, motion, script, style-dna, research, idea...
   note?: string;
   addedBy: "user" | "claude";
   addedAt: number;
+  // Written by the research head (S6 "eyes"); all optional.
+  title?: string;
+  key?: string;
+  platform?: "youtube" | "telegram" | "web" | "research" | "idea";
+  externalId?: string;
+  analysisPath?: string;
+  styleDnaId?: string;
+  sheets?: string[];
+  research?: { kind?: string; topic?: string; findings?: { claim: string; evidence?: string; url?: string; confidence?: number | string }[]; facts?: Record<string, unknown>; summary?: string };
+  idea?: Record<string, unknown>;
+  updatedAt?: number;
 }
 
 export interface ReviewNote {
@@ -222,6 +249,8 @@ export interface Brand {
   logoPath?: string;
   voice?: string;
   notes?: string;
+  /** Style DNA profiles studied by the research head (channel / video style the project follows). */
+  styleDna?: { id: string; source: string; path: string; summary?: string; updatedAt: number }[];
 }
 
 export interface ExportPreset {
@@ -235,6 +264,8 @@ export interface ExportJob {
   outputPath: string;
   preset: string;
   status: "running" | "done" | "error" | "cancelled";
+  /** While running: "preparing" (motion clips are being rendered) or "rendering" (FFmpeg encodes). */
+  phase?: "preparing" | "rendering";
   progress: number; // 0..1
   fps?: number;
   speed?: string;
@@ -308,3 +339,9 @@ export const DEFAULT_TEXT_STYLE: TextStyle = {
   boxColor: "#00000088",
   bold: true,
 };
+
+/** Even pixel size for H.264/yuv420p output (odd sizes make libx264 fail), within sane bounds. */
+export function evenSize(v: number, fallback: number): number {
+  const n = typeof v === "number" && isFinite(v) && v > 0 ? v : fallback;
+  return Math.min(8192, Math.max(16, Math.round(n / 2) * 2));
+}

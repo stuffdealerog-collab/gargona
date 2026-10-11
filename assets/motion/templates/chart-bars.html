@@ -66,7 +66,8 @@
       tl.from(c, { opacity: 0, y: 30 * u, duration: 0.6, ease: "expo.out" }, 0)
         .from(title, { opacity: 0, x: -20 * u, duration: 0.6, ease: "expo.out" }, 0.1)
         .from("#axis", { scaleX: 0, duration: 0.8, ease: "expo.inOut" }, 0.15)
-        .from(bars, { scaleY: 0, duration: 1.0, ease: "expo.out", stagger: 0.12 }, 0.45)
+        // Height (not scaleY) so each value label rides on top of its growing bar.
+        .from(bars, { height: 0, duration: 1.0, ease: "expo.out", stagger: 0.12 }, 0.45)
         .from(labs.children, { opacity: 0, y: 10 * u, duration: 0.5, stagger: 0.12 }, 0.45);
       states.forEach((s, i) => tl.to(s, { v: values[i], duration: 1.0, ease: "expo.out", onUpdate: () => (vals[i].textContent = fmt.format(s.v) + (P.unit || "")) }, 0.45 + i * 0.12));
       if (hi >= 0) tl.fromTo(bars[hi], { boxShadow: `0 0 0px ${P.accent}00` }, { boxShadow: `0 0 ${40 * u}px ${P.accent}88`, duration: 0.6, yoyo: true, repeat: 1 }, 0.45 + items.length * 0.12 + 0.4);

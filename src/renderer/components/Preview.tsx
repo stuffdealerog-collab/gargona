@@ -1,21 +1,136 @@
-import { useEffect, useRef, useState } from "react";
-import type { Clip, MediaItem, Project, ReviewNote } from "../../shared/types";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Clip, MediaItem, Project, ReviewNote, Track } from "../../shared/types";
 import { importMedia } from "../App";
 import { Ic } from "./Icons";
-import { draftToBrain, fmtTime, fmtTimeParts, getState, projectDuration, rpc, seek, setPlaying, setPrefs, setState, toast, useStore } from "../store";
+import { dismissToast, draftToBrain, fmtTime, fmtTimeParts, getState, lastFrameTime, projectDuration, rpc, seek, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "../store";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
-type MediaEl = HTMLVideoElement | HTMLAudioElement;
-/** One video track = a video element, a still image and a motion composition frame; one is visible. */
-interface VideoLayer {
-  video: HTMLVideoElement;
-  img: HTMLImageElement;
-  frame: HTMLIFrameElement;
-  /** Last composition time posted to the frame. */
-  posted?: number;
-  frameSrc?: string;
+/*
+ * Viewer engine.
+ *
+ * Every video track owns a small pool of surfaces: 3 <video>, 2 <img> and 2 motion <iframe>s.
+ * Exactly one surface of a track is "shown" (opacity = clip opacity); the others stay rendered
+ * at opacity 0 so they keep decoding and painting off screen (a visibility:hidden cross-origin
+ * iframe is throttled and never becomes ready, and a hidden layer costs a blank frame when it
+ * appears). A new clip is loaded and seeked in a staged surface, and the shown surface only
+ * changes once the staged one has presented the wanted frame (requestVideoFrameCallback) or
+ * decoded its still / composition. The next clip of each track is pre-warmed the same way, so
+ * clip boundaries never show black and never wait for a load. Video frames reach the compositor
+ * without waiting for a style commit, so a surface hidden a moment ago is never sought to another
+ * frame (it would flash), and a playing clip is paused just before its out point (it holds its last
+ * frame until the cut is on screen instead of presenting the frame past it).
+ *
+ * Time: paused positions are whole frames and media seeks go to the frame centre. While playing
+ * the clock follows the media on screen (topmost video, else audio): it waits while that media
+ * starts or switches, and other media is pulled in sync by nudging playbackRate. A pause keeps the
+ * frame on screen (also one the element presents right after the pause) and the playhead names it.
+ * Overlays (text layers, motion seeks) follow `displayT`, the time all video layers have caught up to.
+ */
+
+const VIDEO_SLOTS = 3;
+const STILL_SLOTS = 2;
+const MOTION_SLOTS = 2;
+const AUDIO_SLOTS = 2;
+/** Show a staged surface anyway when it is not ready after this long (broken or very slow media), if it has a frame. */
+const SWAP_TIMEOUT_MS = 1500;
+/**
+ * A surface hidden less than this long ago is not seeked to another frame: its opacity 0 may not have
+ * reached the compositor yet, while a decoded video frame goes there directly (it would flash).
+ */
+const HIDE_GUARD_MS = 60;
+/** After a pause the element may still present a frame it had queued: the playhead follows it this long. */
+const PAUSE_SETTLE_MS = 120;
+/** A track waiting this long for its next picture shows a small loading hint over the held one. */
+const LOADING_HINT_MS = 400;
+const MOTION_TIMEOUT_MS = 4000;
+/** How long the clock may wait for the master media to start or switch before it runs free. */
+const HOLD_MAX_MS = 300;
+/** Overlays wait at most this long for the video layers to catch up after a seek. */
+const DISPLAY_LAG_MAX_MS = 700;
+const PREWARM_AHEAD_S = 3;
+const DRIFT_HARD_S = 0.2;
+const DRIFT_SOFT_S = 0.03;
+/** A seek counts as landed after this long even when the presented timestamp is off-grid (VFR media). */
+const VFR_GRACE_MS = 150;
+
+type SurfKind = "video" | "image" | "motion" | "audio";
+
+interface Surf {
+  id: string;
+  el: HTMLElement;
+  kind: SurfKind;
+  /** What is loaded: media URL, or the motion spec key ("" = empty). */
+  key: string;
+  used: number;
+  loadAt: number;
+  failed: boolean;
+  // media (video / audio)
+  want: number; // last seek target (NaN = none)
+  wantSeq: number; // presSeq when that seek was issued
+  seekAt: number;
+  seekedFor: number; // target of the last real seek (want can also be adopted from the frame on screen)
+  hiddenAt: number; // when this surface last stopped being the shown one
+  endHold: string; // id of the clip whose last frame this element holds (paused just before the out point)
+  pendingSeek: boolean; // seek waits for metadata
+  presSeq: number; // presented frames (rVFC) / completed seeks (audio)
+  presMT: number; // media time of the last presented frame
+  syncNonce: number; // aligned to the clock after the last seek / play start
+  gain: GainNode | null;
+  gainTarget: number;
+  rvfc: number;
+  // still
+  decoded: string;
+  // motion
+  readyKey: string;
+  posted: number;
+  /** The clip/time mapping this surface was last shown with (motion seeks follow it). */
+  shownWant: Want | null;
 }
+
+interface Want {
+  kind: SurfKind;
+  key: string;
+  clip: Clip;
+  media: MediaItem;
+  local: number; // seconds into the clip (timeline)
+  src: number; // media / composition time
+  k: number; // media frame index
+  target: number; // frame-centre seek target
+  mf: number; // media frame rate
+  /** Media time span of the timeline frame (media faster than the timeline has several frames in it). */
+  winS: number;
+  winE: number;
+}
+
+interface Master {
+  s: Surf;
+  clip: Clip;
+  mf: number;
+}
+
+interface Sync {
+  settled: boolean;
+  master: Master | null;
+}
+
+interface TrackRt {
+  surfs: Surf[];
+  shown: Surf | null;
+  pend: Surf | null;
+  pendKey: string;
+  pendSince: number;
+}
+
+const SETTLED: Sync = { settled: true, master: null };
+const STAGED = { opacity: 0 } as const;
+/**
+ * Staged stills stay at an invisible but non-zero opacity: a fully transparent layer is not rasterized,
+ * so showing it would cost a raster pass (the outgoing clip runs on for a frame at the cut).
+ */
+const STILL_STAGED_OPACITY = "0.002";
+const STAGED_STILL = { opacity: STILL_STAGED_OPACITY } as const;
+const isMediaSurf = (s: Surf) => s.kind === "video" || s.kind === "audio";
 
 /** Approximate the FFmpeg effect chain with CSS so the viewer matches the export. */
 function cssForEffects(effects: Clip["effects"], scale: number, local = 0, duration = 1): { filter: string; transform: string; origin?: string; cover?: boolean } {
@@ -71,124 +186,1022 @@ function cssForEffects(effects: Clip["effects"], scale: number, local = 0, durat
   return { filter: f.join(" "), transform: t.join(" "), origin, cover };
 }
 
+/** Clip fade envelope (video opacity and audio gain, like the export's fade/afade). */
 function fadeOpacity(clip: Clip, local: number): number {
   let op = 1;
-  if (clip.fadeIn > 0 && local < clip.fadeIn) op = Math.min(op, local / clip.fadeIn);
+  if (clip.fadeIn > 0 && local < clip.fadeIn) op = Math.min(op, Math.max(0, local / clip.fadeIn));
   if (clip.fadeOut > 0 && clip.duration - local < clip.fadeOut) op = Math.min(op, Math.max(0, (clip.duration - local) / clip.fadeOut));
   return op;
 }
 
-function setStyle(el: HTMLElement, key: "filter" | "transform" | "transformOrigin" | "opacity" | "objectFit" | "visibility", v: string) {
+type StyleKey = "filter" | "transform" | "transformOrigin" | "opacity" | "objectFit" | "width" | "height";
+function setStyle(el: HTMLElement, key: StyleKey, v: string) {
   if (el.style[key] !== v) el.style[key] = v;
 }
 
+function motionKey(m: MediaItem): string {
+  const mo = m.motion;
+  return `${m.path}|${mo?.version ?? 0}|${JSON.stringify(mo?.params || {})}|${mo?.transparent !== false}|${mo?.background || ""}|${m.width}x${m.height}|${m.duration}|${m.fps}`;
+}
+
 function motionCfg(m: MediaItem, t: number) {
-  return { duration: m.duration, fps: m.fps, width: m.width, height: m.height, params: m.motion?.params || {}, transparent: m.motion?.transparent !== false, background: m.motion?.background, mode: "preview", initialTime: t };
+  // rev only makes every spec version a distinct URL; the runtime ignores it.
+  return { duration: m.duration, fps: m.fps, width: m.width, height: m.height, params: m.motion?.params || {}, transparent: m.motion?.transparent !== false, background: m.motion?.background, mode: "preview", initialTime: t, rev: m.motion?.version ?? 0 };
 }
 
-function syncVideoLayer(layer: VideoLayer, project: Project, clip: Clip | undefined, media: MediaItem | undefined, t: number, playing: boolean, scale: number, box: { w: number; h: number }) {
-  const kind = !clip || !media ? "none" : media.kind === "image" ? "image" : media.kind === "motion" ? "motion" : "video";
-  const { video, img, frame } = layer;
-  setStyle(video, "visibility", kind === "video" ? "visible" : "hidden");
-  setStyle(img, "visibility", kind === "image" ? "visible" : "hidden");
-  setStyle(frame, "visibility", kind === "motion" ? "visible" : "hidden");
-  if (kind !== "video") {
-    if (!video.paused) video.pause();
-    video.dataset.clipId = "";
-  }
-  if (!clip || !media) return false;
-  const local = t - clip.start;
-  const op = fadeOpacity(clip, local).toFixed(3);
-  if (kind === "image") {
-    const url = window.gargona.mediaUrl(media.path);
-    if (img.dataset.src !== url) {
-      img.dataset.src = url;
-      img.src = url;
-    }
-    const css = cssForEffects(clip.effects, scale, local, clip.duration);
-    setStyle(img, "objectFit", css.cover ? "cover" : "contain");
-    setStyle(img, "filter", css.filter);
-    setStyle(img, "transform", css.transform);
-    setStyle(img, "transformOrigin", css.origin || "50% 50%");
-    setStyle(img, "opacity", op);
-    return true;
-  }
-  if (kind === "motion") {
-    const compT = clamp(clip.inPoint + local * clip.speed, 0, media.duration);
-    const key = `${media.path}|${JSON.stringify(media.motion?.params || {})}|${media.width}x${media.height}|${media.duration}`;
-    if (layer.frameSrc !== key) {
-      layer.frameSrc = key;
-      layer.posted = compT;
-      frame.src = window.gargona.motionUrl(media.path, motionCfg(media, compT));
-    } else if (layer.posted === undefined || Math.abs(layer.posted - compT) > 1e-4) {
-      layer.posted = compT;
-      frame.contentWindow?.postMessage({ type: "gargona-seek", t: compT }, "*");
-    }
-    // Fit the composition into the viewer box like the export does (contain, centered).
-    const s = Math.min(box.w / media.width, box.h / media.height);
-    const tf = `translate(${(box.w - media.width * s) / 2}px, ${(box.h - media.height * s) / 2}px) scale(${s})`;
-    frame.style.width = `${media.width}px`;
-    frame.style.height = `${media.height}px`;
-    setStyle(frame, "transformOrigin", "0 0");
-    setStyle(frame, "transform", tf);
-    setStyle(frame, "opacity", op);
-    return true;
-  }
-  void project;
-  return false;
+const EPS = 1e-6;
+function activeClip(track: Track, t: number): Clip | undefined {
+  if (track.muted) return undefined;
+  return track.clips.find((c) => c.mediaId && t >= c.start - EPS && t < c.start + c.duration - EPS);
+}
+function nextClip(track: Track, t: number): Clip | undefined {
+  let best: Clip | undefined;
+  for (const c of track.clips) if (c.mediaId && c.start > t + EPS && (!best || c.start < best.start)) best = c;
+  return best;
+}
+function prevClip(track: Track, t: number, cur: Clip | undefined): Clip | undefined {
+  const before = cur ? cur.start : t;
+  let best: Clip | undefined;
+  for (const c of track.clips) if (c.mediaId && c !== cur && c.start + c.duration <= before + EPS && (!best || c.start > best.start)) best = c;
+  return best;
+}
+/** b continues a's media without a jump (a split clip). */
+function contiguous(a: Clip, b: Clip): boolean {
+  return a.mediaId === b.mediaId && a.speed === b.speed && Math.abs(a.inPoint + a.duration * a.speed - b.inPoint) < 0.05;
+}
+/** The presented frame (timestamp `pt`) is the one that contains `target`. */
+function frameMatch(pt: number, target: number, mf: number): boolean {
+  return isFinite(pt) && pt <= target + 1e-6 && target - pt < 1 / mf + 1e-4;
+}
+/**
+ * The presented frame is a right picture for w: the frame that contains the target, or (media faster
+ * than the timeline) another source frame inside the same timeline frame. Never a frame past the clip.
+ */
+function accepts(pt: number, w: Want): boolean {
+  return frameMatch(pt, w.target, w.mf) || (isFinite(pt) && pt > w.winS + 1e-4 && pt < w.winE - 1e-3);
 }
 
-function syncElements(project: Project | null, els: Map<string, MediaEl>, layers: Map<string, VideoLayer>, t: number, playing: boolean, scale: number, masterVolume: number, box: { w: number; h: number }) {
-  if (!project) return;
-  for (const track of project.tracks) {
-    if (track.kind === "text") continue;
-    const clip = track.muted ? undefined : track.clips.find((c) => c.mediaId && t >= c.start && t < c.start + c.duration);
-    const media = clip ? project.media.find((m) => m.id === clip.mediaId) : undefined;
-    const layer = layers.get(track.id);
-    if (layer && syncVideoLayer(layer, project, clip, media, t, playing, scale, box)) continue;
-    const el = (layer ? layer.video : els.get(track.id)) as MediaEl | undefined;
-    if (!el) continue;
-    if (!clip || !media || (track.kind === "video" && !media.hasVideo) || media.kind === "image" || media.kind === "motion") {
-      if (el.dataset.clipId) {
-        el.dataset.clipId = "";
-        if (!el.paused) el.pause();
-        el.style.visibility = "hidden";
+class Viewer {
+  private tracks = new Map<string, TrackRt>();
+  private refs = new Map<string, (el: HTMLElement | null) => void>();
+  private t = 0;
+  private displayT = 0;
+  private lagSince = 0;
+  private nonce = -1;
+  private syncNonce = 0;
+  private wasPlaying = false;
+  private holdSince = 0;
+  private master: Master | null = null;
+  private lastMt = NaN;
+  private mtSince = 0;
+  /** While playing: how far ahead of the media clock the next composited frame is (≈ one frame interval). */
+  private lead = 0;
+  private dtAvg = 1 / 60;
+  /** Measured frame-to-screen latency (rVFC expectedDisplayTime - callback time). */
+  private latency = 1 / 60;
+  /** Measured: a playing video presents the frame at currentTime + presAhead (timeline seconds). */
+  private presAhead = 0.02;
+  /** Last time the layers were synced to while playing (never goes back: no flip-flop at cuts). */
+  private lastSync = 0;
+  private raf = 0;
+  private lastNow = 0;
+  private lastStore = 0;
+  private lastReport = 0;
+  private ctx: AudioContext | null = null;
+  private corsBroken = false;
+  private dispListeners = new Set<() => void>();
+  private dispFrame = -1;
+  private dispValue = 0;
+  /** When playback was paused by the user (the playhead follows a frame the element still presents). */
+  private pausedAt = 0;
+  /** This tick continues playback (no seek, no start). */
+  private continuing = false;
+  private boxEl: HTMLElement | null = null;
+  /** Inspection hook: set to [] to record every seek / load (tests, flash measurements). */
+  trace: { at: number; op: "seek" | "load"; id: string; key: string; target: number; hiddenAgo: number }[] | null = null;
+  /** Inspection hook: the swap timeout (tests shorten it to exercise the slow-media path). */
+  swapTimeout = SWAP_TIMEOUT_MS;
+  loop = false;
+  volume = 1;
+  scale = 1;
+  box = { w: 640, h: 360 };
+
+  start() {
+    window.addEventListener("message", this.onMessage);
+    window.addEventListener("pointerdown", this.onGesture, true);
+    window.addEventListener("keydown", this.onGesture, true);
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  stop() {
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener("message", this.onMessage);
+    window.removeEventListener("pointerdown", this.onGesture, true);
+    window.removeEventListener("keydown", this.onGesture, true);
+  }
+
+  /** Overlays (text layers) subscribe to the displayed time. */
+  subscribeDisplay = (l: () => void) => {
+    this.dispListeners.add(l);
+    return () => {
+      this.dispListeners.delete(l);
+    };
+  };
+  getDisplay = () => this.dispValue;
+  /** The viewer box (carries the loading hint). */
+  setBox = (el: HTMLElement | null) => {
+    this.boxEl = el;
+  };
+
+  /** Stable ref callback per surface slot. */
+  ref(trackId: string, kind: SurfKind, n: number) {
+    const k = `${trackId}|${kind}|${n}`;
+    let f = this.refs.get(k);
+    if (!f) {
+      f = (el: HTMLElement | null) => {
+        this.register(trackId, kind, n, el);
+      };
+      this.refs.set(k, f);
+    }
+    return f;
+  }
+
+  /** Inspection hook for tests: what each track shows and why. */
+  debug() {
+    const now = performance.now();
+    const out: any = { t: this.t, displayT: this.displayT, master: this.master?.s.id, tracks: {} };
+    for (const [id, rt] of this.tracks) {
+      out.tracks[id] = {
+        shown: rt.shown?.id || null,
+        pend: rt.pend?.id || null,
+        surfs: rt.surfs.map((s) => {
+          const m = isMediaSurf(s) ? (s.el as HTMLMediaElement) : null;
+          return { id: s.id, key: s.key.slice(-40), op: s.el.style.opacity, want: s.want, seekedFor: s.seekedFor, presMT: s.presMT, presSeq: s.presSeq, hiddenAgo: now - s.hiddenAt, ct: m?.currentTime, paused: m?.paused, rs: m?.readyState, seeking: m?.seeking, failed: s.failed, gain: s.gain ? s.gainTarget : null, vol: m?.volume, muted: m?.muted, decoded: !!s.decoded, ready: s.readyKey === s.key && !!s.key };
+        }),
+      };
+    }
+    return out;
+  }
+
+  private register(trackId: string, kind: SurfKind, n: number, el: HTMLElement | null) {
+    const id = `${kind}${n}`;
+    let rt = this.tracks.get(trackId);
+    if (!el) {
+      if (!rt) return;
+      const i = rt.surfs.findIndex((s) => s.id === id);
+      if (i >= 0) {
+        const s = rt.surfs[i];
+        rt.surfs.splice(i, 1);
+        if (rt.shown === s) rt.shown = null;
+        if (rt.pend === s) rt.pend = null;
+        if (isMediaSurf(s)) (s.el as HTMLMediaElement).pause();
+        try {
+          s.gain?.disconnect();
+        } catch {
+          /* ignore */
+        }
       }
-      continue;
+      if (!rt.surfs.length) this.tracks.delete(trackId);
+      return;
     }
-    const expected = clip.inPoint + (t - clip.start) * clip.speed;
-    const rate = clamp(clip.speed, 0.0625, 16);
-    if (el.dataset.clipId !== clip.id) {
-      el.dataset.clipId = clip.id;
-      const url = window.gargona.mediaUrl(media.path);
-      if (el.dataset.src !== url) {
-        el.dataset.src = url;
-        el.src = url;
+    if (!rt) {
+      rt = { surfs: [], shown: null, pend: null, pendKey: "", pendSince: 0 };
+      this.tracks.set(trackId, rt);
+    }
+    const old = rt.surfs.find((s) => s.id === id);
+    if (old && old.el === el) return;
+    if (old) rt.surfs.splice(rt.surfs.indexOf(old), 1);
+    const s: Surf = { id, el, kind, key: "", used: 0, loadAt: 0, failed: false, want: NaN, wantSeq: 0, seekAt: 0, seekedFor: NaN, hiddenAt: -1e9, endHold: "", pendingSeek: false, presSeq: 0, presMT: NaN, syncNonce: -1, gain: null, gainTarget: NaN, rvfc: 0, decoded: "", readyKey: "", posted: NaN, shownWant: null };
+    this.wire(s);
+    rt.surfs.push(s);
+  }
+
+  private wire(s: Surf) {
+    if (!isMediaSurf(s)) return;
+    const m = s.el as HTMLMediaElement;
+    m.addEventListener("loadedmetadata", () => {
+      if (s.pendingSeek) {
+        s.pendingSeek = false;
+        s.wantSeq = s.presSeq;
+        s.seekAt = performance.now();
+        s.seekedFor = s.want;
+        m.currentTime = s.want;
       }
-      el.currentTime = expected;
-      el.style.visibility = "visible";
-    }
-    if (el.playbackRate !== rate) el.playbackRate = rate;
-    if (el instanceof HTMLVideoElement) {
-      const css = cssForEffects(clip.effects, scale, t - clip.start, clip.duration);
-      setStyle(el, "filter", css.filter);
-      setStyle(el, "transform", css.transform);
-      setStyle(el, "transformOrigin", css.origin || "50% 50%");
-      setStyle(el, "objectFit", css.cover ? "cover" : "contain");
-      setStyle(el, "opacity", fadeOpacity(clip, t - clip.start).toFixed(3));
-    }
-    const vol = clamp(clip.volume * masterVolume, 0, 1);
-    if (Math.abs(el.volume - vol) > 0.005) el.volume = vol;
-    const muted = clip.volume <= 0 || masterVolume <= 0;
-    if (el.muted !== muted) el.muted = muted;
-    if (playing) {
-      if (el.paused) el.play().catch(() => {});
-      if (!el.seeking && Math.abs(el.currentTime - expected) > 0.25) el.currentTime = expected;
+    });
+    m.addEventListener("error", () => this.onMediaError(s));
+    const v = m as HTMLVideoElement;
+    if (s.kind === "video" && typeof v.requestVideoFrameCallback === "function") {
+      const loop = (now: number, md: VideoFrameCallbackMetadata) => {
+        s.presSeq++;
+        s.presMT = md.mediaTime;
+        // how long a frame prepared now takes to reach the screen (drives the cut lead while playing)
+        const lat = (md.expectedDisplayTime - now) / 1000;
+        if (lat >= 0 && lat < 0.1) this.latency += (lat - this.latency) * 0.1;
+        // how far the presented frame runs ahead of currentTime while playing (decides when a clip's last frame is due)
+        if (!v.paused && !v.seeking && v.playbackRate > 0) {
+          const ahead = (md.mediaTime - v.currentTime) / v.playbackRate;
+          if (ahead > -0.05 && ahead < 0.15) this.presAhead += (ahead - this.presAhead) * 0.15;
+        }
+        s.rvfc = v.requestVideoFrameCallback(loop);
+      };
+      s.rvfc = v.requestVideoFrameCallback(loop);
+      v.addEventListener("loadeddata", () => {
+        v.cancelVideoFrameCallback(s.rvfc);
+        s.rvfc = v.requestVideoFrameCallback(loop);
+      });
     } else {
-      if (!el.paused) el.pause();
-      if (!el.seeking && Math.abs(el.currentTime - expected) > 0.02) el.currentTime = expected;
+      m.addEventListener("seeked", () => {
+        s.presSeq++;
+        s.presMT = m.currentTime;
+      });
     }
   }
+
+  private onMediaError(s: Surf) {
+    const m = s.el as HTMLMediaElement;
+    const url = s.key;
+    if (!url) return;
+    if (m.crossOrigin === null || this.corsBroken) {
+      s.failed = true;
+      return;
+    }
+    // Media is loaded in CORS mode so it can be routed through WebAudio (gain above 100 %).
+    // If that is what failed, fall back to plain loading (and element volume) for good.
+    fetch(url, { mode: "cors" }).then(
+      (r) => {
+        r.body?.cancel().catch(() => {});
+        if (s.key === url) s.failed = true;
+      },
+      () => {
+        this.corsBroken = true;
+        if (s.key !== url) return;
+        m.removeAttribute("crossorigin");
+        s.want = NaN;
+        m.src = url;
+      },
+    );
+  }
+
+  private onGesture = () => {
+    if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+  };
+
+  private onMessage = (e: MessageEvent) => {
+    if (!e.data || e.data.type !== "gargona-ready") return;
+    const now = performance.now();
+    for (const rt of this.tracks.values())
+      for (const s of rt.surfs)
+        if (s.kind === "motion" && s.key && (s.el as HTMLIFrameElement).contentWindow === e.source && now - s.loadAt > 10) {
+          s.readyKey = s.key;
+          s.posted = NaN; // seeks posted while the document loaded were lost
+        }
+  };
+
+  private tick = (now: number) => {
+    this.raf = requestAnimationFrame(this.tick);
+    try {
+      this.step(now);
+    } catch (err) {
+      console.error("[viewer]", err);
+    }
+  };
+
+  private step(now: number) {
+    const s = getState();
+    const project = s.project;
+    const fps = project?.fps || 30;
+    const dt = this.lastNow ? Math.min(0.1, (now - this.lastNow) / 1000) : 0;
+    this.lastNow = now;
+    if (dt > 0) this.dtAvg += (Math.min(dt, 0.05) - this.dtAvg) * 0.1;
+    let seeked = false;
+    if (s.seekNonce !== this.nonce) {
+      this.nonce = s.seekNonce;
+      this.t = s.playhead;
+      this.syncNonce++;
+      this.holdSince = 0;
+      seeked = true;
+    }
+    const dur = projectDuration(project);
+    let playing = s.playing && !!project;
+    if (playing) {
+      if (!this.wasPlaying) {
+        this.syncNonce++;
+        this.holdSince = 0;
+      }
+      let t = this.t;
+      if (!seeked && this.wasPlaying) {
+        const m = this.master;
+        const mt = m ? this.clockOf(m) : NaN;
+        if (m && m.s.endHold) t += dt; // the master holds its last frame for the cut: the clock runs on
+        else if (m && this.healthy(m, mt, now) && Math.abs(mt - t) < 0.5) {
+          t = Math.max(t, mt); // follow the media on screen, never backwards
+          this.holdSince = 0;
+        } else if (m && !m.s.failed && (!this.holdSince || now - this.holdSince < HOLD_MAX_MS)) {
+          if (!this.holdSince) this.holdSince = now; // wait for it to start / switch
+        } else t += dt;
+      }
+      // stop when the next frame on screen would already be past the end; a stop keeps one display frame of
+      // margin, because a paused element still presents the frame it had queued (a frame past the out point)
+      const ahead = !seeked && this.wasPlaying ? this.leadTime() : 0;
+      const margin = !this.loop && ahead > 0 ? this.dtAvg : 0;
+      if (dur > 0 && t + ahead + margin >= dur - EPS) {
+        if (this.loop) {
+          t = 0;
+          this.syncNonce++;
+          this.holdSince = 0;
+          seeked = true;
+        } else {
+          t = lastFrameTime(project); // hold the last frame instead of the empty end
+          playing = false;
+          setPlaying(false);
+          setState({ playhead: t });
+          this.wasPlaying = false;
+        }
+      }
+      this.t = t;
+    } else if (this.wasPlaying && !seeked) {
+      // Paused: stay on the frame that is on screen instead of jumping to the clock.
+      this.t = this.adoptDisplayed(project, fps);
+      this.pausedAt = now;
+      setState({ playhead: this.t });
+    } else if (!seeked && this.pausedAt && now - this.pausedAt < PAUSE_SETTLE_MS) {
+      // The paused element can still present a frame it had queued: the pause keeps that picture, and the
+      // playhead / timecode name it (otherwise the next step would land on the frame already shown).
+      const t = this.adoptDisplayed(project, fps);
+      if (t !== this.t) {
+        this.t = t;
+        setState({ playhead: t });
+      }
+    }
+    if (seeked || playing) this.pausedAt = 0;
+
+    // Cuts and overlays are decided for the moment the next frame reaches the screen, not for "now":
+    // otherwise the outgoing clip shows a frame past its out point for one vsync at every cut.
+    const continuing = playing && !seeked && this.wasPlaying;
+    this.continuing = continuing;
+    this.lead = continuing ? this.leadTime() : 0;
+    let t = this.t + this.lead;
+    if (continuing) t = Math.max(t, this.lastSync);
+    if (dur > 0) t = Math.min(t, dur - 0.5 / fps); // stay inside the last frame (the end itself shows nothing)
+    this.lastSync = t;
+    let settled = true;
+    let vMaster: Master | null = null;
+    let aMaster: Master | null = null;
+    if (project) {
+      const masters: (Master | null)[] = [];
+      const later: { rt: TrackRt; track: Track; clip?: Clip; w: Want | null; i: number }[] = [];
+      project.tracks.forEach((track, i) => {
+        if (track.kind === "text") return;
+        const rt = this.tracks.get(track.id);
+        if (!rt) return;
+        const { clip, w } = this.resolve(track, project, t);
+        if (!w || w.kind !== "video") return void later.push({ rt, track, clip, w, i });
+        const r = this.syncTrack(rt, track, project, t, clip, w, playing, now, false);
+        if (!r.settled) settled = false;
+        masters[i] = r.master;
+      });
+      // The other layers change together with the video layers: after a jump, while a video layer still
+      // waits for its frame, titles, stills and gaps keep matching the picture that is on screen.
+      let hold = false;
+      if (!playing && !settled) {
+        if (!this.lagSince) this.lagSince = now;
+        hold = now - this.lagSince <= DISPLAY_LAG_MAX_MS;
+      }
+      for (const x of later) {
+        const r = this.syncTrack(x.rt, x.track, project, t, x.clip, x.w, playing, now, hold && x.track.kind === "video");
+        if (!r.settled) settled = false;
+        masters[x.i] = r.master;
+      }
+      project.tracks.forEach((track, i) => {
+        const m = masters[i];
+        if (!m) return;
+        if (track.kind === "video") vMaster = m; // topmost video wins
+        else if (!aMaster) aMaster = m;
+      });
+    } else for (const rt of this.tracks.values()) this.hideAll(rt, now);
+    this.master = vMaster || aMaster;
+
+    if (playing || settled) {
+      this.displayT = t;
+      this.lagSince = 0;
+    } else if (this.displayT !== t) {
+      if (!this.lagSince) this.lagSince = now;
+      else if (now - this.lagSince > DISPLAY_LAG_MAX_MS) this.displayT = t;
+    }
+    this.postMotion();
+    this.publishDisplay(fps);
+    this.loadingHint(now);
+
+    if (playing && now - this.lastStore > 33) {
+      this.lastStore = now;
+      setState({ playhead: this.t });
+    }
+    if (now - this.lastReport > 250) {
+      this.lastReport = now;
+      window.gargona.rpc("playback.report", { time: this.t, playing });
+    }
+    this.wasPlaying = playing;
+  }
+
+  /** A track keeps its previous picture while the next one loads: say so when that takes a while. */
+  private loadingHint(now: number) {
+    const el = this.boxEl;
+    if (!el) return;
+    let waiting = false;
+    for (const rt of this.tracks.values()) if (rt.pend && now - rt.pendSince > LOADING_HINT_MS) waiting = true;
+    if (el.hasAttribute("data-loading") !== waiting) el.toggleAttribute("data-loading", waiting);
+  }
+
+  /** Media time between "now" and the moment the frame being prepared is on screen. */
+  private leadTime(): number {
+    // Measured: the full rVFC latency cuts one frame early, a bare rAF interval lets the outgoing clip run
+    // a vsync past its out point; half the latency lands the cut on the frame boundary.
+    return clamp(this.latency * 0.5 + this.dtAvg * 0.25, 0.004, 0.03);
+  }
+
+  private clockOf(m: Master): number {
+    const el = m.s.el as HTMLMediaElement;
+    return m.clip.start + (el.currentTime - m.clip.inPoint) / m.clip.speed;
+  }
+
+  /** Master media is running and its clock advances. */
+  private healthy(m: Master, mt: number, now: number): boolean {
+    const el = m.s.el as HTMLMediaElement;
+    if (m.s.failed || el.paused || el.seeking || el.ended || el.readyState < 3 || m.s.syncNonce !== this.syncNonce) return false;
+    if (mt !== this.lastMt) {
+      this.lastMt = mt;
+      this.mtSince = now;
+      return true;
+    }
+    return now - this.mtSince < 500; // a stuck decoder must not freeze the clock forever
+  }
+
+  private adoptDisplayed(project: Project | null, fps: number): number {
+    let t = this.t;
+    const m = this.master;
+    if (m) {
+      let tc = NaN;
+      if (m.s.kind === "video" && isFinite(m.s.presMT)) {
+        const dk = Math.round(m.s.presMT * m.mf);
+        tc = m.clip.start + ((dk + 0.5) / m.mf - m.clip.inPoint) / m.clip.speed;
+      } else tc = this.clockOf(m);
+      if (isFinite(tc) && Math.abs(tc - t) < 0.5) t = clamp(tc, m.clip.start, m.clip.start + m.clip.duration - 1 / fps);
+    }
+    const last = Math.round(lastFrameTime(project) * fps);
+    return clamp(Math.floor(t * fps + 1e-6), 0, Math.max(0, last)) / fps;
+  }
+
+  private wantFor(track: Track, project: Project, clip: Clip, media: MediaItem, t: number): Want | null {
+    const fps = project.fps || 30;
+    const local = t - clip.start;
+    const mf = media.fps > 0 ? media.fps : fps;
+    const src = clip.inPoint + local * clip.speed;
+    const base = { clip, media, local, mf, winS: 0, winE: 0 };
+    if (track.kind === "audio") {
+      if (!media.hasAudio || media.kind === "image" || media.kind === "motion") return null;
+    } else {
+      if (media.kind === "image") return { ...base, kind: "image", key: window.gargona.mediaUrl(media.path), src: 0, k: 0, target: 0 };
+      if (media.kind === "motion") return { ...base, kind: "motion", key: motionKey(media), src: clamp(src, 0, media.duration), k: 0, target: 0 };
+      if (!media.hasVideo) return null;
+    }
+    const lastK = media.duration > 0 ? Math.max(0, Math.ceil(media.duration * mf - 1e-6) - 1) : Number.MAX_SAFE_INTEGER;
+    const k = clamp(Math.floor(src * mf + 1e-4), 0, lastK);
+    const tf = Math.floor(t * fps + 1e-6) / fps;
+    const winS = Math.max(clip.inPoint, clip.inPoint + (tf - clip.start) * clip.speed);
+    const winE = Math.min(clip.inPoint + clip.duration * clip.speed, clip.inPoint + (tf + 1 / fps - clip.start) * clip.speed);
+    return { ...base, kind: track.kind === "audio" ? "audio" : "video", key: window.gargona.mediaUrl(media.path), src, k, target: (k + 0.5) / mf, winS, winE };
+  }
+
+  /** What the track must show at t. */
+  private resolve(track: Track, project: Project, t: number): { clip?: Clip; w: Want | null } {
+    const clip = activeClip(track, t);
+    const media = clip ? project.media.find((m) => m.id === clip.mediaId) : undefined;
+    return { clip, w: clip && media ? this.wantFor(track, project, clip, media, t) : null };
+  }
+
+  /** `hold`: only prepare what is coming and keep the current picture (layers change together). */
+  private syncTrack(rt: TrackRt, track: Track, project: Project, t: number, clip: Clip | undefined, w: Want | null, playing: boolean, now: number, hold: boolean): Sync {
+    let r = SETTLED;
+    if (hold) {
+      if (w && (w.kind === "image" || w.kind === "motion")) this.stage(rt, w, now);
+    } else if (!w) this.hideAll(rt, now);
+    else if (w.kind === "video" || w.kind === "audio") {
+      // a split clip goes on in the same element; any other cut ends this element's picture
+      const nx = clip && nextClip(track, clip.start + clip.duration - 1e-3);
+      const seamless = !!clip && !!nx && Math.abs(nx.start - (clip.start + clip.duration)) < 1e-3 && contiguous(clip, nx);
+      r = this.syncMedia(rt, w, playing, now, seamless);
+    }
+    else if (w.kind === "image") r = this.syncStill(rt, w, now);
+    else r = this.syncMotion(rt, w, now);
+    this.prewarm(rt, track, project, t, clip, playing, now);
+    return r;
+  }
+
+  /** Load a still / composition into a staged surface without showing it yet. */
+  private stage(rt: TrackRt, w: Want, now: number) {
+    const list = rt.surfs.filter((x) => x.kind === w.kind);
+    if (list.some((x) => x.key === w.key)) return;
+    const s = this.lru(list, [rt.shown, rt.pend], now);
+    if (!s) return;
+    s.used = now;
+    if (w.kind === "image") this.load(s, w.key, now);
+    else this.loadMotion(s, w, now);
+  }
+
+  private hideAll(rt: TrackRt, now: number) {
+    this.show(rt, null, now);
+    rt.pend = null;
+    rt.pendKey = "";
+  }
+
+  /** Make `s` the visible surface of the track (all others go to opacity 0 and stop). */
+  private show(rt: TrackRt, s: Surf | null, now: number) {
+    if (rt.shown === s) return;
+    if (rt.shown) rt.shown.hiddenAt = now;
+    rt.shown = s;
+    for (const x of rt.surfs) {
+      if (x === s) continue;
+      setStyle(x.el, "opacity", x.kind === "image" ? STILL_STAGED_OPACITY : "0");
+      if (isMediaSurf(x)) this.quiet(x);
+    }
+  }
+
+  private quiet(s: Surf) {
+    const m = s.el as HTMLMediaElement;
+    s.endHold = "";
+    if (!m.paused) m.pause();
+    if (!m.muted) m.muted = true;
+  }
+
+  private pending(rt: TrackRt, s: Surf, key: string, now: number) {
+    if (rt.pend !== s || rt.pendKey !== key) {
+      rt.pend = s;
+      rt.pendKey = key;
+      rt.pendSince = now;
+    }
+  }
+
+  /** Hidden a moment ago: its opacity 0 may not be on screen yet (see HIDE_GUARD_MS). */
+  private justHidden(s: Surf, now: number): boolean {
+    return now - s.hiddenAt < HIDE_GUARD_MS;
+  }
+
+  /** A free surface: an empty one, else the least recently used; a just-hidden one only if nothing else (never if `strict`). */
+  private lru(list: Surf[], exclude: (Surf | null)[], now: number, strict = false): Surf | null {
+    let best: Surf | null = null;
+    let fallback: Surf | null = null;
+    for (const x of list) {
+      if (exclude.includes(x)) continue;
+      if (this.justHidden(x, now)) {
+        if (!fallback || x.used < fallback.used) fallback = x;
+        continue;
+      }
+      if (!x.key) return x;
+      if (!best || x.used < best.used) best = x;
+    }
+    return best || (strict ? null : fallback);
+  }
+
+  private load(s: Surf, key: string, now: number) {
+    this.trace?.push({ at: now, op: "load", id: s.id, key: key.slice(-24), target: NaN, hiddenAgo: now - s.hiddenAt });
+    s.key = key;
+    s.loadAt = now;
+    s.failed = false;
+    s.want = NaN;
+    s.wantSeq = s.presSeq;
+    s.seekedFor = NaN;
+    s.endHold = "";
+    s.pendingSeek = false;
+    s.presMT = NaN;
+    s.syncNonce = -1;
+    s.decoded = "";
+    s.readyKey = "";
+    s.posted = NaN;
+    s.shownWant = null;
+    if (isMediaSurf(s)) {
+      const m = s.el as HTMLMediaElement;
+      if (this.corsBroken && !s.gain && m.crossOrigin !== null) m.removeAttribute("crossorigin");
+      m.muted = true;
+      m.src = key;
+    } else if (s.kind === "image") {
+      const img = s.el as HTMLImageElement;
+      img.src = key;
+      img.decode().then(
+        () => {
+          if (s.key === key) s.decoded = key;
+        },
+        () => {
+          if (s.key === key) {
+            s.decoded = key;
+            s.failed = true;
+          }
+        },
+      );
+    }
+  }
+
+  private loadMotion(s: Surf, w: Want, now: number) {
+    this.load(s, w.key, now);
+    s.posted = w.src;
+    (s.el as HTMLIFrameElement).src = window.gargona.motionUrl(w.media.path, motionCfg(w.media, w.src));
+  }
+
+  private seekTo(s: Surf, target: number, now: number) {
+    const m = s.el as HTMLMediaElement;
+    this.trace?.push({ at: now, op: "seek", id: s.id, key: s.key.slice(-24), target, hiddenAgo: now - s.hiddenAt });
+    s.want = target;
+    s.seekedFor = target;
+    s.endHold = "";
+    if (m.readyState < 1) {
+      s.pendingSeek = true; // applied on loadedmetadata
+      return;
+    }
+    s.pendingSeek = false;
+    s.wantSeq = s.presSeq;
+    s.seekAt = now;
+    m.currentTime = target;
+  }
+
+  /**
+   * Parked on w without a seek (the frame was already on screen), but the element has since presented
+   * another frame: one it still had queued when it was paused. It has to be sought back.
+   */
+  private drifted(s: Surf, w: Want): boolean {
+    const m = s.el as HTMLMediaElement;
+    return s.kind === "video" && s.want === w.target && s.seekedFor !== w.target && !s.pendingSeek && !m.seeking && m.readyState >= 2 && s.presSeq > s.wantSeq && !accepts(s.presMT, w);
+  }
+
+  /** Staged/paused media shows the wanted frame (or, while playing, a frame close to where it must start). */
+  private mediaReady(s: Surf, w: Want, playing: boolean, now: number): boolean {
+    const m = s.el as HTMLMediaElement;
+    if (!s.key || s.failed || s.pendingSeek || m.seeking || m.readyState < 2) return false;
+    if (s.kind === "audio") return true;
+    if (playing) return !m.paused || (isFinite(s.presMT) && Math.abs(s.presMT - w.src) < 0.25 + 1 / w.mf);
+    // an off-grid presented frame is accepted only after a real seek to it (VFR media), never after an adopted park
+    return s.want === w.target && s.presSeq > s.wantSeq && (accepts(s.presMT, w) || (s.seekedFor === w.target && now - s.seekAt > VFR_GRACE_MS));
+  }
+
+  /** The shown element already is (or is heading) where it must be. */
+  private onTarget(s: Surf, w: Want, playing: boolean): boolean {
+    const m = s.el as HTMLMediaElement;
+    if (playing && !m.paused) return Math.abs(m.currentTime - w.src) < 0.3;
+    if (playing && s.endHold === w.clip.id) return true; // holding the last frame for the cut
+    if (s.want === w.target) {
+      if (s.kind === "audio" || s.pendingSeek || m.seeking || s.presSeq <= s.wantSeq) return true; // on its way
+      if (playing || !this.drifted(s, w)) return true;
+    }
+    return m.readyState >= 2 && !m.seeking && accepts(s.presMT, w);
+  }
+
+  /** Seek / drift control for one media element. */
+  private position(s: Surf, w: Want, playing: boolean, isMaster: boolean, now: number) {
+    const m = s.el as HTMLMediaElement;
+    if (!s.key || s.failed) return;
+    const rate = clamp(w.clip.speed, 0.0625, 16);
+    if (playing && !m.paused) {
+      if (!m.seeking) s.want = NaN; // running: no longer parked on a seek target
+      const diff = w.src - this.lead * w.clip.speed - m.currentTime; // against the media clock, not the display lead
+      let r = rate;
+      if (s.syncNonce !== this.syncNonce) {
+        // first tick after a seek / play start / loop: one hard alignment
+        if (!m.seeking && Math.abs(diff) > 1 / w.mf) this.seekTo(s, w.src, now);
+        s.syncNonce = this.syncNonce;
+      } else if (!m.seeking) {
+        if (isMaster) {
+          if (Math.abs(diff) > 0.5) this.seekTo(s, w.src, now);
+        } else if (Math.abs(diff) > DRIFT_HARD_S) this.seekTo(s, w.src, now);
+        else if (Math.abs(diff) > DRIFT_SOFT_S) r = rate * (1 + clamp(diff * 0.5, -0.05, 0.05)); // pull in gently
+      }
+      if (Math.abs(m.playbackRate - r) > 1e-3) m.playbackRate = r;
+      return;
+    }
+    if (Math.abs(m.playbackRate - rate) > 1e-3) m.playbackRate = rate;
+    if (s.pendingSeek) {
+      s.want = w.target;
+      return;
+    }
+    // Let a running seek finish first: scrubbing then shows intermediate frames instead of none.
+    if (m.seeking) return;
+    if (s.want === w.target) {
+      // parked exactly on the frame: aligned (unless a queued frame replaced it after the park: seek back once)
+      if (!playing && this.drifted(s, w)) this.seekTo(s, w.target, now);
+      s.syncNonce = this.syncNonce;
+      return;
+    }
+    if (s.kind === "audio") {
+      if (Math.abs(m.currentTime - w.src) > (playing ? 0.1 : 0.25)) this.seekTo(s, w.src, now);
+      else s.want = w.target;
+      s.syncNonce = this.syncNonce;
+      return;
+    }
+    // About to start playing: a staged element parked close to the start frame just starts there
+    // (the clock waits for it); a seek here would cost a long-GOP decode at every cut.
+    const near = m.readyState >= 2 && (accepts(s.presMT, w) || (playing && isFinite(s.presMT) && Math.abs(s.presMT - w.src) < 0.25));
+    if (near) {
+      // already showing that frame (e.g. right after a pause): no seek
+      s.want = w.target;
+      s.wantSeq = s.presSeq - 1;
+    } else this.seekTo(s, w.target, now);
+    s.syncNonce = this.syncNonce;
+  }
+
+  private ensureCtx(): AudioContext | null {
+    if (this.corsBroken) return null;
+    try {
+      if (!this.ctx) this.ctx = new AudioContext({ latencyHint: "interactive" });
+      if (this.ctx.state !== "running") {
+        this.ctx.resume().catch(() => {});
+        return null;
+      }
+      return this.ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Clip volume x fade x master volume. Gains above 1 go through a WebAudio GainNode. */
+  private applyGain(s: Surf, w: Want) {
+    const m = s.el as HTMLMediaElement;
+    const gain = Math.max(0, w.clip.volume * fadeOpacity(w.clip, w.local) * this.volume);
+    if (!s.gain && m.crossOrigin !== null && m.readyState >= 1 && !s.failed) {
+      const ctx = this.ensureCtx();
+      if (ctx) {
+        try {
+          const src = ctx.createMediaElementSource(m);
+          const g = ctx.createGain();
+          src.connect(g);
+          g.connect(ctx.destination);
+          s.gain = g;
+          s.gainTarget = NaN;
+        } catch {
+          /* stay on element volume */
+        }
+      }
+    }
+    const muted = gain <= 0;
+    if (m.muted !== muted) m.muted = muted;
+    if (s.gain && this.ctx) {
+      if (m.volume !== 1) m.volume = 1;
+      if (Math.abs(s.gainTarget - gain) > 1e-4 || !isFinite(s.gainTarget)) {
+        if (!isFinite(s.gainTarget)) s.gain.gain.value = gain;
+        else s.gain.gain.setTargetAtTime(gain, this.ctx.currentTime, 0.008);
+        s.gainTarget = gain;
+      }
+    } else {
+      const v = clamp(gain, 0, 1);
+      if (Math.abs(m.volume - v) > 0.002) m.volume = v;
+    }
+  }
+
+  private applyVisual(s: Surf, w: Want) {
+    const el = s.el;
+    const op = fadeOpacity(w.clip, w.local).toFixed(3);
+    if (s.kind === "motion") {
+      // Fit the composition into the viewer box like the export does (contain, centered).
+      const box = this.box;
+      const sc = Math.min(box.w / w.media.width, box.h / w.media.height);
+      setStyle(el, "width", `${w.media.width}px`);
+      setStyle(el, "height", `${w.media.height}px`);
+      setStyle(el, "transformOrigin", "0 0");
+      setStyle(el, "transform", `translate(${(box.w - w.media.width * sc) / 2}px, ${(box.h - w.media.height * sc) / 2}px) scale(${sc})`);
+      setStyle(el, "opacity", op);
+      return;
+    }
+    if (s.kind === "audio") return;
+    const css = cssForEffects(w.clip.effects, this.scale, w.local, w.clip.duration);
+    setStyle(el, "objectFit", css.cover ? "cover" : "contain");
+    setStyle(el, "filter", css.filter);
+    setStyle(el, "transform", css.transform);
+    setStyle(el, "transformOrigin", css.origin || "50% 50%");
+    setStyle(el, "opacity", op);
+  }
+
+  private syncMedia(rt: TrackRt, w: Want, playing: boolean, now: number, seamless: boolean): Sync {
+    const shown = rt.shown;
+    // an element holding its clip's last frame (see below) stays put until the cut; a seek / pause ends that
+    if (shown && shown.endHold && (!this.continuing || shown.endHold !== w.clip.id)) shown.endHold = "";
+    const list = rt.surfs.filter((x) => x.kind === w.kind);
+    const onScreen = shown && shown.kind === w.kind && shown.key === w.key && !shown.failed ? shown : null;
+    let cand: Surf | null = onScreen && this.onTarget(onScreen, w, playing) ? onScreen : null;
+    // a staged element already holding that frame (pre-warmed next clip) beats seeking in place
+    if (!cand) cand = list.find((x) => x !== shown && x.key === w.key && !x.failed && this.mediaReady(x, w, playing, now)) || null;
+    if (!cand) {
+      const same = list.filter((x) => x !== shown && x.key === w.key && !x.failed);
+      cand = onScreen || same.find((x) => x.want === w.target) || same.find((x) => !this.justHidden(x, now)) || same[0] || this.lru(list, [shown], now);
+    }
+    if (!cand) return SETTLED;
+    if (cand.key !== w.key) this.load(cand, w.key, now);
+    cand.used = now;
+    // nothing but the chosen element may run (an old picture freezes on its last frame)
+    for (const x of rt.surfs) if (x !== cand && isMediaSurf(x)) this.quiet(x);
+    const m = cand.el as HTMLMediaElement;
+    if (!playing && !m.paused) m.pause();
+    const held = !!cand.endHold && cand.endHold === w.clip.id;
+    if (!held) this.position(cand, w, playing, this.master?.s === cand, now);
+    // A cut while playing (not a split): when the element is about to present the frame past the out point it
+    // is paused, so it holds the clip's last frame until the next picture is on screen. Left running it would
+    // present that frame first (video frames reach the compositor without waiting for the cut's commit).
+    if (playing && !held && !seamless && w.kind === "video" && cand === shown && !m.paused && !m.seeking) {
+      const due = w.clip.start + (m.currentTime - w.clip.inPoint) / w.clip.speed + this.presAhead; // frame presented next
+      if (w.clip.start + w.clip.duration - due <= Math.max(this.dtAvg, 0.008) + 0.002) {
+        m.pause();
+        cand.endHold = w.clip.id;
+      }
+    }
+    const master: Master = { s: cand, clip: w.clip, mf: w.mf };
+    if (cand !== shown) {
+      this.pending(rt, cand, w.key, now);
+      // after the timeout a slow element is shown at whatever frame it has, never before it has one (black)
+      const hasFrame = isFinite(cand.presMT) && m.readyState >= 2;
+      const ok = w.kind === "audio" || this.mediaReady(cand, w, playing, now) || cand.failed || (now - rt.pendSince > this.swapTimeout && hasFrame);
+      if (!ok) return { settled: false, master };
+      this.show(rt, cand, now);
+    }
+    rt.pend = null;
+    rt.pendKey = "";
+    this.applyVisual(cand, w);
+    this.applyGain(cand, w);
+    if (playing && m.paused && !cand.failed && !cand.endHold) m.play().catch(() => {});
+    return { settled: cand.failed || this.mediaReady(cand, w, playing, now) || w.kind === "audio", master };
+  }
+
+  private syncStill(rt: TrackRt, w: Want, now: number): Sync {
+    const shown = rt.shown;
+    const list = rt.surfs.filter((x) => x.kind === "image");
+    const cand = (shown && shown.kind === "image" && shown.key === w.key ? shown : list.find((x) => x.key === w.key)) || this.lru(list, [shown], now);
+    if (!cand) return SETTLED;
+    if (cand.key !== w.key) this.load(cand, w.key, now);
+    cand.used = now;
+    for (const x of rt.surfs) if (isMediaSurf(x)) this.quiet(x);
+    if (cand !== shown) {
+      this.pending(rt, cand, w.key, now);
+      // decode() always settles (a broken file counts as decoded): until then the previous picture stays
+      if (cand.decoded !== w.key) return { settled: false, master: null };
+      this.show(rt, cand, now);
+    }
+    rt.pend = null;
+    rt.pendKey = "";
+    this.applyVisual(cand, w);
+    return SETTLED;
+  }
+
+  private syncMotion(rt: TrackRt, w: Want, now: number): Sync {
+    const shown = rt.shown;
+    const list = rt.surfs.filter((x) => x.kind === "motion");
+    const cand = (shown && shown.kind === "motion" && shown.key === w.key ? shown : list.find((x) => x.key === w.key)) || this.lru(list, [shown], now);
+    if (!cand) return SETTLED;
+    if (cand.key !== w.key) this.loadMotion(cand, w, now);
+    cand.used = now;
+    for (const x of rt.surfs) if (isMediaSurf(x)) this.quiet(x);
+    if (cand !== shown) {
+      // keep the previous picture (or the previous version of this composition) until the new document is ready
+      this.pending(rt, cand, w.key, now);
+      if (cand.readyKey !== w.key && now - rt.pendSince <= MOTION_TIMEOUT_MS) return SETTLED;
+      this.show(rt, cand, now);
+    }
+    rt.pend = null;
+    rt.pendKey = "";
+    this.applyVisual(cand, w);
+    cand.shownWant = w;
+    return SETTLED;
+  }
+
+  /**
+   * Motion compositions seek to the displayed time (in step with the video layers). A composition that
+   * is still on screen while its next version loads keeps following too.
+   */
+  private postMotion() {
+    for (const rt of this.tracks.values()) {
+      const s = rt.shown;
+      const w = s && s.kind === "motion" ? s.shownWant : null;
+      if (!s || !w) continue;
+      const c = w.clip;
+      const compT = clamp(c.inPoint + (this.displayT - c.start) * c.speed, 0, w.media.duration);
+      if (Math.abs(s.posted - compT) <= 1e-4) continue;
+      s.posted = compT;
+      (s.el as HTMLIFrameElement).contentWindow?.postMessage({ type: "gargona-seek", t: compT }, "*");
+    }
+  }
+
+  private prewarm(rt: TrackRt, track: Track, project: Project, t: number, cur: Clip | undefined, playing: boolean, now: number) {
+    const reserved: (Surf | null)[] = [rt.shown, rt.pend];
+    const fps = project.fps || 30;
+    const next = nextClip(track, t);
+    const dur = projectDuration(project);
+    if (next && (!playing || next.start - t <= PREWARM_AHEAD_S)) {
+      // paused, the playhead can only reach the first whole frame of the clip
+      const at = playing ? next.start : Math.min(next.start + next.duration - 1e-4, Math.max(next.start, Math.ceil(next.start * fps - 1e-6) / fps));
+      this.prime(rt, track, project, next, at, cur && contiguous(cur, next), reserved, now);
+    } else if (playing && this.loop && dur - t <= PREWARM_AHEAD_S) {
+      const first = activeClip(track, 0);
+      if (first && first !== cur) this.prime(rt, track, project, first, 0, false, reserved, now);
+    } else if (playing && !this.loop && track.kind === "video" && dur - t <= PREWARM_AHEAD_S) {
+      // the frame playback stops on: held ready, so the stop never waits for a seek back (long GOP)
+      const lf = lastFrameTime(project);
+      const end = activeClip(track, lf);
+      if (end) this.prime(rt, track, project, end, lf, false, reserved, now);
+    }
+    if (!playing && track.kind === "video") {
+      const prev = prevClip(track, t, cur);
+      if (prev) {
+        const lastF = Math.max(prev.start, (Math.ceil((prev.start + prev.duration) * fps - 1e-6) - 1) / fps);
+        this.prime(rt, track, project, prev, lastF, !!cur && contiguous(prev, cur), reserved, now);
+      }
+    }
+  }
+
+  /** Load a clip into a free staged surface and park it on the frame at `at`. */
+  private prime(rt: TrackRt, track: Track, project: Project, clip: Clip, at: number, continues: boolean | undefined, reserved: (Surf | null)[], now: number) {
+    const media = project.media.find((m) => m.id === clip.mediaId);
+    if (!media) return;
+    const w = this.wantFor(track, project, clip, media, at);
+    if (!w) return;
+    const list = rt.surfs.filter((x) => x.kind === w.kind);
+    if (w.kind === "video" || w.kind === "audio") {
+      // a split clip simply continues in the shown element
+      if (continues && rt.shown && rt.shown.key === w.key) return;
+      // A surface hidden a moment ago is left alone unless it already holds this frame: seeking it to
+      // another frame now would flash that frame (e.g. the next clip's first frame at a jump).
+      // (A just-hidden one with this media is waited for rather than loading the media into another element.)
+      const free = list.filter((x) => !reserved.includes(x) && !x.failed);
+      const same = free.filter((x) => x.key === w.key);
+      const s = same.length ? same.find((x) => x.want === w.target) || same.find((x) => !this.justHidden(x, now)) : this.lru(free, [], now, true);
+      if (!s) return;
+      reserved.push(s);
+      if (s.key !== w.key) this.load(s, w.key, now);
+      s.used = Math.max(s.used, now - 1);
+      this.quiet(s);
+      const m = s.el as HTMLMediaElement;
+      if (s.pendingSeek) s.want = w.target;
+      else if (!m.seeking && s.want !== w.target) {
+        if (m.readyState >= 2 && accepts(s.presMT, w)) {
+          s.want = w.target;
+          s.wantSeq = s.presSeq - 1;
+        } else if (s.kind === "video" || Math.abs(m.currentTime - w.src) > 0.1) this.seekTo(s, w.target, now);
+        else s.want = w.target;
+      } else if (this.drifted(s, w) && !this.justHidden(s, now)) this.seekTo(s, w.target, now);
+      return;
+    }
+    const have = list.find((x) => x.key === w.key);
+    if (have) {
+      if (!reserved.includes(have)) reserved.push(have);
+      have.used = Math.max(have.used, now - 1);
+      return;
+    }
+    const s = this.lru(list, reserved, now);
+    if (!s) return;
+    reserved.push(s);
+    s.used = now - 1;
+    if (w.kind === "image") this.load(s, w.key, now);
+    else this.loadMotion(s, w, now);
+  }
+
+  private publishDisplay(fps: number) {
+    const f = Math.floor(this.displayT * fps + 1e-4);
+    if (f === this.dispFrame) return;
+    this.dispFrame = f;
+    this.dispValue = this.displayT;
+    for (const l of this.dispListeners) l();
+  }
+}
+
+/** Title / text clips at the displayed time. */
+function TextLayers({ vw, scale }: { vw: Viewer; scale: number }) {
+  const project = useStore((s) => s.project);
+  const selection = useStore((s) => s.selection);
+  const t = useSyncExternalStore(vw.subscribeDisplay, vw.getDisplay);
+  const textTracks = project?.tracks.filter((tr) => tr.kind === "text" && !tr.muted) || [];
+  return (
+    <>
+      {textTracks.map((tr) =>
+        tr.clips
+          .filter((c) => c.text && t >= c.start - EPS && t < c.start + c.duration - EPS)
+          .map((c) => {
+            const st = c.text!.style;
+            return (
+              <div
+                key={c.id}
+                className={`text-layer ${selection.includes(c.id) ? "selected" : ""}`}
+                style={{
+                  left: `${st.x * 100}%`,
+                  top: `${st.y * 100}%`,
+                  transform: `translate(${-st.x * 100}%, ${-st.y * 100}%)`,
+                  fontSize: st.fontSize * scale,
+                  color: st.color,
+                  fontWeight: st.bold ? 700 : 400,
+                  background: st.box ? st.boxColor : "transparent",
+                  padding: st.box ? st.fontSize * 0.25 * scale : 0,
+                  opacity: fadeOpacity(c, t - c.start),
+                  zIndex: 100,
+                }}
+              >
+                {c.text!.content}
+              </div>
+            );
+          }),
+      )}
+    </>
+  );
 }
 
 /** Creator's review notes: red boxes near the playhead, and drawing a new one in note mode. */
@@ -249,14 +1262,34 @@ function NotesLayer({ boxW, boxH }: { boxW: number; boxH: number }) {
           {draft && (
             <form
               className="note-form"
-              style={{ left: clamp((draft.region ? draft.region.x : 0.3) * boxW, 8, boxW - 280), top: clamp((draft.region ? draft.region.y + draft.region.h : 0.4) * boxH + 8, 8, boxH - 90) }}
+              style={{ left: clamp((draft.region ? draft.region.x : 0.3) * boxW, 8, Math.max(8, boxW - 348)), top: clamp((draft.region ? draft.region.y + draft.region.h : 0.4) * boxH + 8, 8, Math.max(8, boxH - 150)) }}
               onPointerDown={(e) => e.stopPropagation()}
               onSubmit={(e) => {
                 e.preventDefault();
                 submit();
               }}
             >
-              <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={`Note at ${fmtTime(draft.time)} — e.g. "make this bigger"`} onKeyDown={(e) => e.key === "Escape" && (setDraft(null), setText(""))} />
+              <textarea
+                autoFocus
+                rows={3}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={`Note at ${fmtTime(draft.time, getState().project?.fps)} — e.g. "make this bigger"`}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submit();
+                    return;
+                  }
+                  if (e.key !== "Escape") return;
+                  // Esc here only cancels the draft (not note mode, not Claude)
+                  e.stopPropagation();
+                  setDraft(null);
+                  setText("");
+                }}
+              />
+              <div className="note-keys">Enter — pin · Shift+Enter — new line · Esc — cancel</div>
               <div className="row">
                 <button type="button" className="btn-text s20" onClick={() => (setDraft(null), setText(""))}>
                   Cancel
@@ -273,31 +1306,43 @@ function NotesLayer({ boxW, boxH }: { boxW: number; boxH: number }) {
   );
 }
 
+/** Transport timecode: whole frames of the playhead (re-renders on its own). */
+function Timecode({ fps, duration }: { fps: number; duration: number }) {
+  const playhead = useStore((s) => s.playhead);
+  const [tcMain, tcFrames] = fmtTimeParts(playhead, fps);
+  return (
+    <div className="left">
+      <span className="tc">
+        {tcMain}
+        <span className="ff">{tcFrames}</span>
+      </span>
+      <span className="dur">/ {fmtTime(duration, fps)}</span>
+    </div>
+  );
+}
+
 export default function Preview() {
   const project = useStore((s) => s.project);
   const playing = useStore((s) => s.playing);
-  const seekNonce = useStore((s) => s.seekNonce);
-  const playhead = useStore((s) => s.playhead);
-  const selection = useStore((s) => s.selection);
   const toasts = useStore((s) => s.toasts);
   const noteMode = useStore((s) => s.noteMode);
   const motionProgress = useStore((s) => s.motionProgress);
-  const els = useRef(new Map<string, MediaEl>());
-  const layers = useRef(new Map<string, Partial<VideoLayer>>());
-  const timeRef = useRef(0);
-  const scaleRef = useRef(1);
-  const boxRef = useRef({ w: 640, h: 360 });
-  const volumeRef = useRef(1);
+  const vwRef = useRef<Viewer | null>(null);
+  if (!vwRef.current) vwRef.current = new Viewer();
+  const vw = vwRef.current;
   const [volume, setVolume] = useState(1);
   const [loop, setLoop] = useState(false);
   const [safe, setSafe] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState({ w: 640, h: 360 });
-  volumeRef.current = volume;
+  vw.volume = volume;
+  vw.loop = loop;
 
   useEffect(() => {
-    timeRef.current = getState().playhead;
-  }, [seekNonce]);
+    vw.start();
+    (window as any).__viewer = vw; // inspection hook for the viewer tests
+    return () => vw.stop();
+  }, [vw]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -309,63 +1354,17 @@ export default function Preview() {
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
-    let raf = 0;
-    let last = performance.now();
-    let lastStore = 0;
-    let lastReport = 0;
-    const tick = (now: number) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      const s = getState();
-      if (s.playing) {
-        let t = timeRef.current + dt;
-        const dur = projectDuration(s.project);
-        if (t >= dur) {
-          if (loop && dur > 0) t = 0;
-          else {
-            t = dur;
-            setPlaying(false);
-          }
-        }
-        timeRef.current = t;
-        if (now - lastStore > 33) {
-          lastStore = now;
-          setState({ playhead: t });
-        }
-      }
-      const full = new Map<string, VideoLayer>();
-      for (const [k, v] of layers.current) if (v.video && v.img && v.frame) full.set(k, v as VideoLayer);
-      syncElements(s.project, els.current, full, timeRef.current, s.playing, scaleRef.current, volumeRef.current, boxRef.current);
-      if (now - lastReport > 250) {
-        lastReport = now;
-        window.gargona.rpc("playback.report", { time: timeRef.current, playing: s.playing });
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [loop]);
-
   const W = project?.width || 1920;
   const H = project?.height || 1080;
   const boxW = Math.floor(Math.min(stage.w, (stage.h * W) / H));
   const boxH = Math.floor((boxW * H) / W);
   const scale = boxW / W;
-  scaleRef.current = scale;
-  boxRef.current = { w: boxW, h: boxH };
+  vw.scale = scale;
+  vw.box = { w: boxW, h: boxH };
   const duration = projectDuration(project);
   const fps = project?.fps || 30;
   const mediaTracks = project?.tracks.filter((t) => t.kind !== "text") || [];
-  const textTracks = project?.tracks.filter((t) => t.kind === "text" && !t.muted) || [];
-  const [tcMain, tcFrames] = fmtTimeParts(playhead, fps);
   const openNotes = (project?.notes || []).filter((n) => n.status === "open").length;
-  const layerRef = (id: string, key: keyof VideoLayer) => (el: any) => {
-    const l = layers.current.get(id) || {};
-    if (el) (l as any)[key] = el;
-    else delete (l as any)[key];
-    layers.current.set(id, l);
-  };
 
   return (
     <div className="preview">
@@ -395,51 +1394,29 @@ export default function Preview() {
         </span>
       </div>
       <div className="preview-stage" ref={stageRef}>
-        <div className={`preview-box ${noteMode ? "noting" : ""}`} style={{ width: boxW, height: boxH }}>
+        <div ref={vw.setBox} className={`preview-box ${noteMode ? "noting" : ""}`} style={{ width: boxW, height: boxH }}>
           {mediaTracks.map((t, i) =>
             t.kind === "video" ? (
               <div key={t.id} className="layer-set" style={{ zIndex: i + 1 }}>
-                <video ref={layerRef(t.id, "video")} className="layer" style={{ visibility: "hidden" }} preload="auto" playsInline />
-                <img ref={layerRef(t.id, "img")} className="layer still" style={{ visibility: "hidden" }} alt="" draggable={false} />
-                <iframe ref={layerRef(t.id, "frame")} className="layer motion" style={{ visibility: "hidden" }} title="motion" tabIndex={-1} />
+                {Array.from({ length: VIDEO_SLOTS }, (_, n) => (
+                  <video key={`v${n}`} ref={vw.ref(t.id, "video", n)} className="layer" style={STAGED} preload="auto" playsInline crossOrigin="anonymous" />
+                ))}
+                {Array.from({ length: STILL_SLOTS }, (_, n) => (
+                  <img key={`i${n}`} ref={vw.ref(t.id, "image", n)} className="layer still" style={STAGED_STILL} alt="" draggable={false} />
+                ))}
+                {Array.from({ length: MOTION_SLOTS }, (_, n) => (
+                  <iframe key={`f${n}`} ref={vw.ref(t.id, "motion", n)} className="layer motion" style={STAGED} title="motion" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
+                ))}
               </div>
             ) : (
-              <audio
-                key={t.id}
-                ref={(el) => {
-                  if (el) els.current.set(t.id, el);
-                  else els.current.delete(t.id);
-                }}
-                preload="auto"
-              />
+              <div key={t.id} className="audio-set">
+                {Array.from({ length: AUDIO_SLOTS }, (_, n) => (
+                  <audio key={`a${n}`} ref={vw.ref(t.id, "audio", n)} preload="auto" crossOrigin="anonymous" />
+                ))}
+              </div>
             ),
           )}
-          {textTracks.map((t) =>
-            t.clips
-              .filter((c) => c.text && playhead >= c.start && playhead < c.start + c.duration)
-              .map((c) => {
-                const st = c.text!.style;
-                return (
-                  <div
-                    key={c.id}
-                    className={`text-layer ${selection.includes(c.id) ? "selected" : ""}`}
-                    style={{
-                      left: `${st.x * 100}%`,
-                      top: `${st.y * 100}%`,
-                      transform: `translate(${-st.x * 100}%, ${-st.y * 100}%)`,
-                      fontSize: st.fontSize * scale,
-                      color: st.color,
-                      fontWeight: st.bold ? 700 : 400,
-                      background: st.box ? st.boxColor : "transparent",
-                      padding: st.box ? st.fontSize * 0.25 * scale : 0,
-                      zIndex: 100,
-                    }}
-                  >
-                    {c.text!.content}
-                  </div>
-                );
-              }),
-          )}
+          <TextLayers vw={vw} scale={scale} />
           {safe && (
             <>
               <div style={{ position: "absolute", inset: "5%", border: "1px dashed var(--hair-ghost)", pointerEvents: "none", zIndex: 200 }} />
@@ -477,32 +1454,37 @@ export default function Preview() {
             <div key={t.id} className={`toast ${t.kind}`}>
               <span className={`dot ${t.kind === "error" ? "live" : t.kind === "claude" ? "claude" : ""}`} />
               <span>{t.text}</span>
+              {t.undo && (
+                <button
+                  className="btn-text s20 toast-undo"
+                  onClick={() => {
+                    rpc("history.undo");
+                    dismissToast(t.id);
+                  }}
+                >
+                  Undo
+                </button>
+              )}
             </div>
           ))}
         </div>
       </div>
       <div className="transport">
-        <div className="left">
-          <span className="tc">
-            {tcMain}
-            <span className="ff">{tcFrames}</span>
-          </span>
-          <span className="dur">/ {fmtTime(duration, fps)}</span>
-        </div>
+        <Timecode fps={fps} duration={duration} />
         <div className="center">
           <button className="btn-icon s32" onClick={() => seek(0)} title="Go to start  Home">
             <Ic.skipStart />
           </button>
-          <button className="btn-icon s32" onClick={() => seek(getState().playhead - 1 / fps)} title="Previous frame  ←">
+          <button className="btn-icon s32" onClick={() => stepFrames(-1)} title="Previous frame  ←">
             <Ic.stepBack />
           </button>
           <button className="btn-icon s32 play" onClick={() => setPlaying(!playing)} title="Play / Pause  Space">
             {playing ? <Ic.pause size={20} /> : <Ic.play size={20} />}
           </button>
-          <button className="btn-icon s32" onClick={() => seek(getState().playhead + 1 / fps)} title="Next frame  →">
+          <button className="btn-icon s32" onClick={() => stepFrames(1)} title="Next frame  →">
             <Ic.stepFwd />
           </button>
-          <button className="btn-icon s32" onClick={() => seek(duration)} title="Go to end  End">
+          <button className="btn-icon s32" onClick={() => seek(lastFrameTime(getState().project))} title="Go to end  End">
             <Ic.skipEnd />
           </button>
         </div>

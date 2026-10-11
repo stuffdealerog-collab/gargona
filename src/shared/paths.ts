@@ -32,6 +32,17 @@ export function gargonaHome(): string {
   return dir;
 }
 
+/**
+ * True when GARGONA_HOME points somewhere other than the default ~/.gargona: a test run or a private
+ * instance. Such instances must never change user-level state outside their own home (for example
+ * Claude Desktop's config).
+ */
+export function isPrivateHome(): boolean {
+  const override = process.env.GARGONA_HOME;
+  if (!override || !override.trim()) return false;
+  return path.resolve(override).toLowerCase() !== path.resolve(os.homedir(), ".gargona").toLowerCase();
+}
+
 export function bridgeFilePath(): string {
   return path.join(gargonaHome(), "bridge.json");
 }

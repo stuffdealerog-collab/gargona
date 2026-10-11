@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research"];
+// Per-launch key for gargona://file (see main/index.ts); only the editor's main frame gets it.
+const mediaKey = (process.argv.find((a) => a.startsWith("--gargona-media-key=")) || "").slice("--gargona-media-key=".length);
 
 contextBridge.exposeInMainWorld("gargona", {
   rpc: (method: string, params?: any) => ipcRenderer.invoke("rpc", { method, params }),
@@ -11,7 +13,7 @@ contextBridge.exposeInMainWorld("gargona", {
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.off(channel, listener);
   },
-  mediaUrl: (p: string) => `gargona://file/${encodeURIComponent(p)}`,
+  mediaUrl: (p: string) => `gargona://file/${encodeURIComponent(p)}?k=${mediaKey}`,
   // Same URL shape as MotionHost.url in the main process: the page gets its config in ?c=.
   motionUrl: (file: string, cfg: Record<string, any>) => {
     const p = file.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:");
@@ -35,6 +37,7 @@ contextBridge.exposeInMainWorld("gargona", {
   restartClaudeDesktop: () => ipcRenderer.invoke("install.restartClaude"),
   brain: {
     send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
+    warm: (opts?: { model?: string; effort?: string; autonomy?: string }) => ipcRenderer.invoke("brain.warm", opts || {}),
     stop: () => ipcRenderer.invoke("brain.stop"),
     status: () => ipcRenderer.invoke("brain.status"),
     login: () => ipcRenderer.invoke("brain.login"),

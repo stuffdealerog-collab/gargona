@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
@@ -18,6 +19,9 @@ const appRoot = path.resolve(__dirname, "..", "..", "..");
 app.setPath("userData", dataDir());
 
 protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
+
+/** Per-launch key the editor UI appends to gargona://file URLs (composition iframes never see it). */
+const MEDIA_KEY = crypto.randomBytes(16).toString("hex");
 
 let win: BrowserWindow | null = null;
 let engine: Engine | undefined;
@@ -63,7 +67,8 @@ function serveFile(filePath: string, req: Request): Response {
   }
   const size = st.size;
   const range = req.headers.get("range");
-  const headers: Record<string, string> = { "Content-Type": mimeFor(filePath), "Accept-Ranges": "bytes", "Cache-Control": "no-cache" };
+  // CORS headers let the viewer load media with crossOrigin=anonymous (WebAudio gain and fades).
+  const headers: Record<string, string> = { "Content-Type": mimeFor(filePath), "Accept-Ranges": "bytes", "Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin" };
   const stream = (start?: number, end?: number) => {
     const s = fs.createReadStream(filePath, start === undefined ? undefined : { start, end });
     s.on("error", () => {});
@@ -104,10 +109,17 @@ async function createWindow() {
     title: "Gargona",
     autoHideMenuBar: true,
     icon: path.join(appRoot, "assets", "icon.ico"),
-    webPreferences: { preload: path.join(__dirname, "..", "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    webPreferences: { preload: path.join(__dirname, "..", "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false, additionalArguments: [`--gargona-media-key=${MEDIA_KEY}`] },
   });
   win.on("closed", () => (win = null));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  // Composition iframes may only navigate inside Gargona's own schemes.
+  win.webContents.on("will-frame-navigate", (e: any) => {
+    if (!e.isMainFrame && !/^(gargona|about|data|blob):/i.test(e.url)) e.preventDefault();
+  });
+  // Compositions strip RTCPeerConnection, but WebRTC ignores CSP: never let it reach the network directly.
+  win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+  // Motion iframes are sandboxed without allow-popups, so only the editor UI itself can open links.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: "deny" };
@@ -122,14 +134,39 @@ async function start() {
   // Motion head: HTML/GSAP/three.js compositions rendered by offscreen Chromium.
   const motion = new MotionHost(appRoot);
   motion.onProgress = (p) => send("motion-progress", p);
+  // Compositions may read only the open project's media and asset folder (CB-2).
+  motion.projectAccess = () => {
+    const p = eng.project;
+    const assets = p.path ? path.join(path.dirname(p.path), `${path.basename(p.path, path.extname(p.path))}.assets`) : path.join(gargonaHome(), "workspace", p.id);
+    const files = [...p.media.map((m) => m.path), ...(p.references || []).map((r) => r.path || "").filter(Boolean), p.brand?.logoPath || ""].filter(Boolean);
+    return { key: p.id, files, dirs: [assets] };
+  };
   eng.motionHost = motion;
   eng.templatesDir = path.join(appRoot, "assets", "motion", "templates");
   eng.skillsDir = path.join(appRoot, "skills");
   // Heads: built-in + every MCP server the user connected to Claude Code / claude.ai / Claude Desktop.
+  // Optional: a broken Claude Desktop/Code config or a missing CLI must never keep the editor from opening.
   const heads = new HeadsRegistry();
   heads.sttReady = () => fs.existsSync(sttPython);
-  if (!heads.fresh()) setTimeout(() => heads.refresh().then(() => send("heads", heads.list().map(({ config, ...h }) => (void config, h)))), 4000);
-  eng.registerCommand("heads.list", { mutates: false, handler: () => heads.describe() });
+  const headsList = () => {
+    try {
+      return heads.list().map(({ config, ...h }) => (void config, h));
+    } catch (e: any) {
+      eng.emit("warn", `Heads: ${e?.message || e}`);
+      return [];
+    }
+  };
+  if (!heads.fresh()) setTimeout(() => heads.refresh().then(() => send("heads", headsList())).catch(() => {}), 4000);
+  eng.registerCommand("heads.list", {
+    mutates: false,
+    handler: () => {
+      try {
+        return heads.describe();
+      } catch (e: any) {
+        return `Gargona heads: built-in edit, motion, ears (transcription) and eyes (frames) are ready. Connected MCP servers could not be listed (${e?.message || e}); check the Claude Desktop / Claude Code config.`;
+      }
+    },
+  });
   // Projects: folders under ~/Documents/Gargona, recent list, autosave and crash recovery.
   projects = new ProjectStore(eng, { home: gargonaHome() });
   registerProjects(eng, projects);
@@ -137,8 +174,8 @@ async function start() {
   eng.registerCommand("heads.get", {
     mutates: false,
     handler: async (q: any) => {
-      if (q?.refresh) await heads.refresh();
-      return heads.list().map(({ config, ...h }) => (void config, h));
+      if (q?.refresh) await heads.refresh().catch(() => {});
+      return headsList();
     },
   });
   const launch = { cmd: process.execPath, args: app.isPackaged ? ([] as string[]) : [appRoot], appRoot: app.isPackaged ? "" : appRoot };
@@ -195,12 +232,15 @@ async function start() {
   eng.on("selection", (s) => send("selection", s));
   eng.on("warn", (w) => send("warn", w));
   eng.on("saved", (s) => send("saved", s));
+  eng.on("research", (e) => send("research", e));
   eng.on("stt-progress", (p) => send("stt", p));
 
   protocol.handle("gargona", (req) => {
     const url = new URL(req.url);
     if (url.hostname === "file") {
       const p = decodeURIComponent(url.pathname.replace(/^\//, ""));
+      // The editor UI carries a per-launch key; anything else (motion compositions) is limited to the project.
+      if (url.searchParams.get("k") !== MEDIA_KEY && !motion.fileAllowed(p)) return new Response("forbidden", { status: 403 });
       return serveFile(p, req);
     }
     const r = motion.handle(url, req);
@@ -253,27 +293,51 @@ async function start() {
   ipcMain.handle("install.status", () => installStatus(appRoot));
   ipcMain.handle("install.restartClaude", () => restartClaudeDesktop(appRoot));
 
-  // The in-app Brain (Claude Code CLI on the user's subscription)
-  const br = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads);
-  brain = br;
-  br.on("event", (e) => send("brain", e));
-  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy }) => br.send(String(prompt || ""), { model, effort, autonomy }));
-  ipcMain.handle("brain.stop", () => {
-    br.stop();
-    return { ok: true };
-  });
-  ipcMain.handle("brain.status", () => br.status());
-  ipcMain.handle("brain.login", () => br.login());
-  ipcMain.handle("brain.reset", () => {
-    br.reset();
-    return { ok: true };
-  });
-  ipcMain.handle("brain.history", () => br.history);
+  // The in-app Brain (Claude Code CLI on the user's subscription). Optional: when it cannot start, the
+  // editor still opens and the Brain panel reports why.
+  let brainError = "";
+  try {
+    brain = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads);
+    brain.on("event", (e) => send("brain", e));
+  } catch (e: any) {
+    brainError = e?.message || String(e);
+    console.error(`[gargona] Brain unavailable: ${brainError}`);
+  }
+  const noBrain = () => ({ ok: false as const, message: `The in-app Brain could not start: ${brainError || "unknown error"}` });
+  const brainCall = <T>(fn: (b: Brain) => T): T | { ok: false; message: string } => {
+    if (!brain) return noBrain();
+    try {
+      return fn(brain);
+    } catch (e: any) {
+      return { ok: false, message: e?.message || String(e) };
+    }
+  };
+  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy }) => brainCall((b) => b.send(String(prompt || ""), { model, effort, autonomy })));
+  ipcMain.handle("brain.warm", (_e, o) => brainCall((b) => b.warm(o || {})));
+  ipcMain.handle("brain.stop", () =>
+    brainCall((b) => {
+      b.stop();
+      return { ok: true };
+    }),
+  );
+  ipcMain.handle("brain.status", () => (brain ? brainCall((b) => b.status()) : { cliPath: null, cliVersion: null, running: false, sessionId: null, turns: 0, authError: null, error: brainError }));
+  ipcMain.handle("brain.login", () => brainCall((b) => b.login()));
+  ipcMain.handle("brain.reset", () =>
+    brainCall((b) => {
+      b.reset();
+      return { ok: true };
+    }),
+  );
+  ipcMain.handle("brain.history", () => (brain ? brain.history : []));
 
   // Keep Gargona registered in Claude Desktop's config while the editor runs (see install.ts).
-  stopKeeper = keepClaudeDesktopRegistration(appRoot, (file) => {
-    eng.emit("activity", { id: `k${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Restored the Gargona entry in Claude Desktop's config (${path.basename(path.dirname(path.dirname(path.dirname(file))))})`, ok: true });
-  });
+  try {
+    stopKeeper = keepClaudeDesktopRegistration(appRoot, (file) => {
+      eng.emit("activity", { id: `k${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Restored the Gargona entry in Claude Desktop's config (${path.basename(path.dirname(path.dirname(path.dirname(file))))})`, ok: true });
+    });
+  } catch (e: any) {
+    console.error(`[gargona] Claude Desktop registration keeper failed: ${e?.message || e}`);
+  }
 
   await createWindow();
   app.on("activate", () => {
@@ -285,7 +349,7 @@ function shutdown() {
   projects?.flush();
   stopKeeper?.();
   control?.stop();
-  brain?.stop();
+  brain?.dispose();
   engine?.shutdown();
 }
 
@@ -295,7 +359,18 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => showWindow());
-  app.whenReady().then(start);
+  // Never leave a windowless process behind: a second launch could only focus a window that does not exist.
+  app
+    .whenReady()
+    .then(start)
+    .catch((e: any) => {
+      console.error(`[gargona] start failed: ${e?.stack || e}`);
+      dialog.showErrorBox("Gargona could not start", String(e?.message || e));
+      if (!win || win.isDestroyed()) {
+        shutdown();
+        app.quit();
+      }
+    });
   app.on("window-all-closed", () => {
     shutdown();
     app.quit();

@@ -1,6 +1,6 @@
 # GAZE («Взгляд»): design direction for Gargona v1
 
-*A cinematic, AI-native direction for the desktop app and the «Нейразумер» website. This is a design spec for direct implementation in React and CSS. Nothing in the project was modified.*
+*A cinematic, AI-native direction for the desktop app and the «Нейрозумер» website. This is a design spec for direct implementation in React and CSS. Nothing in the project was modified.*
 
 I checked a few facts against the codebase before writing:
 - **Bundled fonts.** `@fontsource-variable/*` is a dependency, but today only `motion-host.ts` imports it; the renderer does not.
@@ -737,7 +737,7 @@ The toggle appears in the header and again in the composer footer.
 ```
 ┌ Доска ─────────────────────────────── [Собрать на таймлайне] ⋯ ┐
 │ Бриф                                                    Изменить │
-│ 30-секундное интро про нейросети для канала «Нейразумер».       │ 14/22
+│ 30-секундное интро про нейросети для канала «Нейрозумер».       │ 14/22
 │ Тон: дерзко, быстро. Финал — подписка.                          │
 │ ─────────────────────────────────────────────────────────────── │
 │ Кадры · 6 · 0:30                 [ ▦ сетка | ▭▭▭ лента ]          │
@@ -871,7 +871,7 @@ App Preferences open with Ctrl+, or the gear in the Home rail and the project me
 ┌──────────────────────────────────────────────────────────────────┐
 │                         ʃ                                         │
 │              Активируйте Gargona            Unbounded 28          │
-│   Подписка оформляется в Telegram-канале «Нейразумер».            │
+│   Подписка оформляется в Telegram-канале «Нейрозумер».            │
 │                                                                    │
 │   ┌ Через Telegram ─────────────────┐  ┌ Код устройства ─────────┐ │
 │   │ [ Открыть бота ]                │  │   GRG-7K4P-Q9           │ │ ← mono 28
@@ -1109,7 +1109,7 @@ Triggered by `prefers-reduced-motion` or «Меньше движения»:
 
 ---
 
-## 6. Website for «Нейразумер» (sells the Gargona subscription)
+## 6. Website for «Нейрозумер» (sells the Gargona subscription)
 
 ### 6.1 Direction
 
@@ -1122,7 +1122,7 @@ The site is **the same screening room**. It shares `tokens.css`, the islands on 
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ ʃ gargona × Нейразумер        Возможности  Головы  Цены  FAQ   [Войти] [7 дней бесплатно] │
+│ ʃ gargona × Нейрозумер        Возможности  Головы  Цены  FAQ   [Войти] [7 дней бесплатно] │
 │                                                                              │
 │  Claude монтирует.              ┌ app window (video, r14, e3) ─────────────┐ │
 │  Вы — режиссёр.                 │  ~~~ʃ strand bites a clip, snips, inks   │ │
@@ -1160,8 +1160,8 @@ The whole moment is 1.4 s. Reduced motion shows a static poster.
    - Built-in heads: Монтаж, Моушн, Слух, Зрение.
    - Connected heads: Higgsfield, ElevenLabs, GPT Image, Tripo, Blender. These are named in text, with logos only per each brand's guidelines.
    - Hovering a head plays a 3 s clip of its output.
-4. **«Учится у референсов, а не копирует»**: an animated Style Dossier card (§3.4) built from a real channel, by permission, ideally Нейразумер's own.
-5. **«Сделано в Gargona»**: a vertical carousel of Нейразумер Shorts, each badged «Сделано в Gargona» with render time.
+4. **«Учится у референсов, а не копирует»**: an animated Style Dossier card (§3.4) built from a real channel, by permission, ideally Нейрозумер's own.
+5. **«Сделано в Gargona»**: a vertical carousel of Нейрозумер Shorts, each badged «Сделано в Gargona» with render time.
 6. **«Честно о конкурентах»**: a comparison table with CapCut, Descript, Higgsfield, Runway and Premiere, using words, not checkmarks («Есть», «Частично», «Нет»), sourced from `docs/CONCEPT.md`.
 7. **Цены** (*Pricing*), §6.4.
 8. **FAQ:**
@@ -1171,7 +1171,7 @@ The whole moment is 1.4 s. Reduced motion shows a static poster.
    - Возвраты.
    - Оплата из Узбекистана.
    - Что будет с проектами, если подписка закончится? Answer: they stay yours, and export keeps working.
-9. **Footer:** «Подписаться на Нейразумер» (Telegram), оферта, политика ПДн, контакты.
+9. **Footer:** «Подписаться на Нейрозумер» (Telegram), оферта, политика ПДн, контакты.
 
 ### 6.4 Pricing
 

@@ -30,7 +30,7 @@ export default function Toolbar() {
     }
   };
 
-  const status = authError ? "auth" : running || external.some((c) => Date.now() - c.lastSeen < 3000 && c.calls > 0) ? "working" : external.length ? "connected" : "idle";
+  const status = authError ? "auth" : running || external.some((c) => (c.busy || 0) > 0) ? "working" : external.length ? "connected" : "idle";
   const label = status === "auth" ? "Sign in" : status === "working" ? "Working…" : "Claude";
   const title = status === "auth" ? "Claude Code needs you to sign in" : external.length ? `${external.map((c) => c.name).join(", ")} connected` : "Open the Brain";
 
@@ -76,7 +76,7 @@ export default function Toolbar() {
         {label}
         {exporting && <span className="bar" style={{ width: `${exporting.progress * 100}%` }} />}
       </button>
-      <button className="btn-primary" onClick={() => setState({ showExport: true })} title="Export  Ctrl E">
+      <button className="btn-primary" onClick={() => setState({ showExport: true })} title={exporting ? "Exporting — open to see progress or cancel  Ctrl E" : "Export  Ctrl E"}>
         {exporting ? `Exporting ${Math.round(exporting.progress * 100)}%` : "Export"}
         {exporting && <span className="bar" style={{ width: `${exporting.progress * 100}%` }} />}
       </button>

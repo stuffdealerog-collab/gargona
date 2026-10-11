@@ -11,6 +11,7 @@ import {
   DEFAULT_TEXT_STYLE,
   EFFECT_CATALOG,
   EXPORT_PRESETS,
+  evenSize,
   type ActivityEntry,
   type Clip,
   type Effect,
@@ -27,6 +28,7 @@ import {
 } from "../shared/types";
 import { spawn, type ChildProcess } from "node:child_process";
 import { registerStudio } from "./studio";
+import { registerResearch } from "./research";
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE, isUzbekModel, sttCacheKey, sttModelFor } from "../shared/stt";
 
 export interface MotionFrameSpec {
@@ -69,8 +71,17 @@ interface CommandDef {
   noUndo?: boolean;
   /** Slow read-only work (analysis) done before the command enters the edit queue. */
   prepare?: (params: any) => Promise<void>;
+  /**
+   * Slow read-only work done after the edit is committed, outside the edit queue (e.g. rendering motion
+   * preview frames), so it never blocks other edits. Returns the result the caller receives. Not run
+   * for nested invoke() calls.
+   */
+  after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any;
   summary?: (params: any, result: any) => string;
 }
+
+/** Shortest clip the timeline accepts (one frame at 25 fps). */
+export const MIN_CLIP = 0.04;
 
 const cloneEffects = (fx: Effect[] | undefined): Effect[] => (fx || []).map((e) => ({ ...e, id: uid(), params: { ...(e.params || {}) } }));
 const cloneText = (t: Clip["text"]) => (t ? { content: t.content, style: { ...t.style } } : undefined);
@@ -78,14 +89,41 @@ const cloneText = (t: Clip["text"]) => (t ? { content: t.content, style: { ...t.
 const uid = () => crypto.randomBytes(6).toString("hex");
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const num = (v: any, d: number) => (typeof v === "number" && isFinite(v) ? v : d);
+const isNum = (v: any): v is number => typeof v === "number" && isFinite(v);
+
+/**
+ * Validate a playback speed. Absent -> `d`. Anything else must be a positive number (0.1..20 after
+ * clamping): an empty or zero value is a mistake (e.g. a cleared input field), never "slowest".
+ */
+export function speedValue(v: any, d: number): number {
+  if (v === undefined || v === null) return d;
+  const n = typeof v === "string" && v.trim() ? Number(v) : v;
+  if (typeof n !== "number" || !isFinite(n) || n <= 0) throw new Error(`speed must be a positive number between 0.1 and 20 (got ${JSON.stringify(v)})`);
+  return clamp(n, 0.1, 20);
+}
+
+/** Time of the last frame of a timeline of `dur` seconds (seeking past it would show nothing). */
+export function lastFrameTime(dur: number, fps: number): number {
+  const f = fps > 0 ? fps : 30;
+  if (!(dur > 0)) return 0;
+  return Math.max(0, Math.ceil(dur * f - 1e-6) - 1) / f;
+}
+
+export interface Displaced {
+  clipId: string;
+  name: string;
+  /** trimmed: shortened; split: cut in two around the new clip; removed: fully covered and deleted. */
+  action: "trimmed" | "split" | "removed";
+}
 
 export function newProject(opts: Partial<Pick<Project, "name" | "width" | "height" | "fps">> = {}): Project {
   return {
     id: uid(),
     name: opts.name || "Untitled",
-    width: opts.width || 1920,
-    height: opts.height || 1080,
-    fps: opts.fps || 30,
+    // H.264 / yuv420p need even sizes.
+    width: evenSize(Number(opts.width), 1920),
+    height: evenSize(Number(opts.height), 1080),
+    fps: num(opts.fps, 0) > 0 ? Math.min(240, opts.fps!) : 30,
     media: [],
     tracks: [
       { id: uid(), kind: "video", name: "V1", muted: false, locked: false, clips: [] },
@@ -109,6 +147,10 @@ export class Engine extends EventEmitter {
   private redoStack: string[] = [];
   private commands = new Map<string, CommandDef>();
   private queue: Promise<unknown> = Promise.resolve();
+  /** Extra facts about a command result for the caller (e.g. clips an edit overwrote), see report(). */
+  private reports = new WeakMap<object, { seq: number; data: Record<string, any> }>();
+  /** Bumped by every top-level edit (edits are serialized), so reports never outlive their command. */
+  private editSeq = 0;
   private children = new Set<ChildProcess>();
   readonly cacheDir: string;
   readonly sttPython: string | null;
@@ -127,6 +169,7 @@ export class Engine extends EventEmitter {
     fs.mkdirSync(this.cacheDir, { recursive: true });
     this.registerAll();
     registerStudio(this);
+    registerResearch(this);
   }
 
   // ---------- plumbing ----------
@@ -139,7 +182,7 @@ export class Engine extends EventEmitter {
     const def = this.commands.get(method);
     if (!def) throw new Error(`Unknown command: ${method}`);
     const q = params && typeof params === "object" ? params : {};
-    if (!def.mutates) return this.run(def, method, q, ctx);
+    if (!def.mutates) return this.finish(def, method, q, await this.run(def, method, q, ctx), ctx, -1);
     if (def.prepare) {
       try {
         await def.prepare(q);
@@ -149,9 +192,50 @@ export class Engine extends EventEmitter {
       }
     }
     // Edits run one at a time, so every undo snapshot belongs to exactly one command.
-    const p = this.queue.then(() => this.run(def, method, q, ctx));
+    let seq = -1;
+    const p = this.queue.then(() => {
+      seq = ++this.editSeq;
+      return this.run(def, method, q, ctx);
+    });
     this.queue = p.catch(() => {});
-    return p;
+    const result = await p;
+    // Follow-up work (previews) happens after the queue is released.
+    return this.finish(def, method, q, result, ctx, seq);
+  }
+
+  /**
+   * Attach facts for the caller to a command result (e.g. clips an edit overwrote). dispatch() returns
+   * them as extra fields of the edit that made them; they never leak into a later command's result.
+   */
+  report(result: object, extra: Record<string, any>) {
+    if (!result || typeof result !== "object") return;
+    const prev = this.reports.get(result);
+    const data = prev && prev.seq === this.editSeq ? prev.data : {};
+    this.reports.set(result, { seq: this.editSeq, data: { ...data, ...extra } });
+  }
+
+  /** Take (and forget) what the running edit report()ed on an object, e.g. after a nested invoke(). */
+  takeReport(result: any, seq = this.editSeq): Record<string, any> | undefined {
+    if (!result || typeof result !== "object") return undefined;
+    const r = this.reports.get(result);
+    if (!r) return undefined;
+    this.reports.delete(result);
+    return r.seq === seq ? r.data : undefined;
+  }
+
+  private async finish(def: CommandDef, method: string, q: any, result: any, ctx: CommandContext, seq: number): Promise<any> {
+    let out = result;
+    if (def.after) {
+      try {
+        out = await def.after(q, result, ctx);
+      } catch (e: any) {
+        // The edit itself is committed; a failed follow-up (preview) must not turn it into an error.
+        this.emit("warn", `${method}: ${e?.message || e}`);
+      }
+    }
+    if (seq < 0) return out;
+    const extra = this.takeReport(out, seq);
+    return extra && !Array.isArray(out) ? { ...out, ...extra } : out;
   }
 
   private async run(def: CommandDef, method: string, params: any, ctx: CommandContext): Promise<any> {
@@ -256,8 +340,23 @@ export class Engine extends EventEmitter {
     return { clips: out, media };
   }
 
-  /** Ripple-cut the same merged timeline ranges from every given track, then shift markers once. */
-  private async applyCuts(trackIds: Iterable<string>, ranges: { start: number; end: number }[]): Promise<{ cuts: number; removedSeconds: number }> {
+  /**
+   * Cut merged timeline ranges out of the program: the one ripple model behind every composite cut
+   * (timeline.autoCutSilence, timeline.removeWords).
+   *
+   * mode "all" (default) removes the time from the whole program so everything stays in sync:
+   *  - the analysed speech tracks and every unlocked picture track (B-roll, overlays, motion graphics,
+   *    titles, captions) are cut and rippled. A clip that straddles a cut is split around it, one inside
+   *    a cut is removed;
+   *  - audio that was not analysed (music beds, voice-over, sound effects) is never chopped mid-sound:
+   *    clips after a cut move left with it, and a clip playing across a cut loses the cut length at its
+   *    tail, so music plays on continuously and still ends with the program (reported as `beds`);
+   *  - markers and review notes move with the program (see shiftProgram);
+   *  - locked tracks are left alone (listed in `untouched`).
+   * mode "speech" cuts only the tracks whose clips were analysed (and moves markers and notes); every
+   * other track keeps its times (listed in `untouched`).
+   */
+  private async applyCuts(trackIds: Iterable<string>, ranges: { start: number; end: number }[], mode: "all" | "speech" = "all"): Promise<{ cuts: number; removedSeconds: number; rippled: string[]; beds: string[]; untouched: string[] }> {
     const sorted = ranges.filter((r) => r.end - r.start > 0.01).sort((a, b) => a.start - b.start);
     const merged: { start: number; end: number }[] = [];
     for (const r of sorted) {
@@ -265,17 +364,65 @@ export class Engine extends EventEmitter {
       if (last && r.start <= last.end + 0.01) last.end = Math.max(last.end, r.end);
       else merged.push({ ...r });
     }
-    const ids = [...trackIds];
-    let removed = 0;
-    for (const c of merged.reverse()) {
-      for (const tid of ids) await this.dispatchInner("timeline.removeRange", { trackId: tid, start: c.start, end: c.end, ripple: true, shiftMarkers: false });
-      for (const m of this.project.markers) {
-        if (m.time >= c.end) m.time -= c.end - c.start;
-        else if (m.time > c.start) m.time = c.start;
+    const speech = new Set(trackIds);
+    const cutTracks: Track[] = [];
+    const beds: Track[] = [];
+    const untouched: string[] = [];
+    for (const t of this.project.tracks) {
+      if (t.locked || (mode === "speech" && !speech.has(t.id))) {
+        if (t.clips.length) untouched.push(t.name);
+        continue;
       }
+      if (!speech.has(t.id) && isBedTrack(t)) beds.push(t);
+      else cutTracks.push(t);
+    }
+    let removed = 0;
+    // From the end backwards: earlier ranges keep their coordinates while later ones are cut.
+    for (const c of [...merged].reverse()) {
+      for (const t of cutTracks) await this.dispatchInner("timeline.removeRange", { trackId: t.id, start: c.start, end: c.end, ripple: true, shiftMarkers: false });
+      for (const t of beds) this.cutBed(t, c.start, c.end);
+      this.shiftProgram(c.start, c.end);
       removed += c.end - c.start;
     }
-    return { cuts: merged.length, removedSeconds: removed };
+    return { cuts: merged.length, removedSeconds: removed, rippled: cutTracks.filter((t) => t.clips.length).map((t) => t.name), beds: beds.filter((t) => t.clips.length).map((t) => t.name), untouched };
+  }
+
+  /**
+   * Things pinned to program time follow a ripple cut of [cs, ce]: markers and review notes after the
+   * cut move left by its length, those inside it land on the cut point (the frame that now plays there).
+   */
+  private shiftProgram(cs: number, ce: number) {
+    const len = ce - cs;
+    const move = (x: { time: number }) => {
+      if (x.time >= ce) x.time = Math.max(0, x.time - len);
+      else if (x.time > cs) x.time = cs;
+    };
+    for (const m of this.project.markers) move(m);
+    for (const n of this.project.notes || []) move(n);
+  }
+
+  /** A program cut on a music bed: shift what follows, shorten what plays across it at the tail. */
+  private cutBed(t: Track, cs: number, ce: number) {
+    const next: Clip[] = [];
+    for (const c of t.clips) {
+      const s = c.start;
+      const e = c.start + c.duration;
+      const shift = Math.max(0, Math.min(s, ce) - cs); // removed time before the clip starts
+      const inside = Math.max(0, Math.min(e, ce) - Math.max(s, cs)); // removed time while it plays
+      if (shift <= 0 && inside <= 0) {
+        next.push(c);
+        continue;
+      }
+      const dur = c.duration - inside;
+      if (dur < MIN_CLIP) continue; // the whole clip sat inside removed time
+      c.start = s - shift;
+      c.duration = dur;
+      c.fadeIn = Math.min(c.fadeIn, dur);
+      c.fadeOut = Math.min(c.fadeOut, dur);
+      next.push(c);
+    }
+    t.clips = next;
+    this.sortTrack(t);
   }
 
   private log(ctx: CommandContext, method: string, summary: string, ok: boolean, params?: any) {
@@ -311,7 +458,7 @@ export class Engine extends EventEmitter {
   }
 
   /** Extension point used by studio modules (storyboard, references, motion...). */
-  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; prepare?: (params: any) => Promise<void>; summary?: (params: any, result: any) => string }) {
+  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; prepare?: (params: any) => Promise<void>; after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any; summary?: (params: any, result: any) => string }) {
     this.commands.set(name, def);
   }
 
@@ -329,8 +476,11 @@ export class Engine extends EventEmitter {
   /**
    * Replace motion clips by pre-rendered ProRes files so the FFmpeg graph can composite them.
    * Only the composition time actually needed for [range] is rendered (cached by content).
+   * `cancelled` is checked between clips: a cancelled export stops starting new renders. A render
+   * already running is shared with whoever asks for the same piece (a new export right after a
+   * cancel waits for it instead of rendering it a second time in parallel).
    */
-  async prepareMotion(project: Project, range: { start: number; end: number }): Promise<Project> {
+  async prepareMotion(project: Project, range: { start: number; end: number }, cancelled?: () => boolean): Promise<Project> {
     const motionIds = new Set(project.media.filter((m) => m.kind === "motion").map((m) => m.id));
     if (!motionIds.size) return project;
     const p: Project = JSON.parse(JSON.stringify(project));
@@ -339,6 +489,7 @@ export class Engine extends EventEmitter {
       for (const c of t.clips) {
         if (!c.mediaId || !motionIds.has(c.mediaId)) continue;
         if (!(c.start < range.end && c.start + c.duration > range.start)) continue;
+        if (cancelled?.()) throw new Error("cancelled");
         if (!this.motionHost) throw new Error("Motion compositions are rendered by the Gargona app: open the editor and retry.");
         const m = p.media.find((x) => x.id === c.mediaId)!;
         const spec = this.motionSpec(m);
@@ -349,12 +500,26 @@ export class Engine extends EventEmitter {
         const a = clamp(c.inPoint + needFrom * c.speed, 0, spec.duration);
         const b = clamp(c.inPoint + segEnd * c.speed + frame * c.speed * 2, a + frame, spec.duration);
         const renderFps = project.fps / Math.min(1, c.speed);
-        const file = await this.motionHost.render({ ...spec, from: a, to: b, renderFps });
+        const file = await this.renderMotionShared({ ...spec, from: a, to: b, renderFps });
+        if (cancelled?.()) throw new Error("cancelled");
         const vid = `motion-render:${c.id}`;
         p.media.push({ ...m, id: vid, path: file, kind: "av", duration: b - a, fps: renderFps, hasAudio: false, hasVideo: true });
         c.mediaId = vid;
         c.inPoint = c.inPoint - a;
       }
+    }
+    return p;
+  }
+
+  private motionRenders = new Map<string, Promise<string>>();
+  /** motionHost.render, with identical renders that are already running shared instead of repeated. */
+  private renderMotionShared(spec: MotionRenderSpec): Promise<string> {
+    const host = this.motionHost!;
+    const key = JSON.stringify(spec);
+    let p = this.motionRenders.get(key);
+    if (!p) {
+      p = host.render(spec).finally(() => this.motionRenders.delete(key));
+      this.motionRenders.set(key, p);
     }
     return p;
   }
@@ -382,11 +547,45 @@ export class Engine extends EventEmitter {
   }
 
   defaultTrack(kind: TrackKind): Track {
-    let t = this.project.tracks.find((t) => t.kind === kind && !t.locked);
+    // The captions track belongs to captions.generate (regenerating replaces what is on it).
+    let t = this.project.tracks.find((t) => t.kind === kind && !t.locked && !isCaptionsTrack(t));
     if (!t) {
-      t = { id: uid(), kind, name: `${kind[0].toUpperCase()}${this.project.tracks.filter((x) => x.kind === kind).length + 1}`, muted: false, locked: false, clips: [] };
+      t = { id: uid(), kind, name: this.nextTrackName(kind), muted: false, locked: false, clips: [] };
       this.project.tracks.push(t);
     }
+    return t;
+  }
+
+  /** V3, A2, T2...: the first free name of the form <letter><n>. */
+  nextTrackName(kind: TrackKind): string {
+    const letter = kind[0].toUpperCase();
+    const names = new Set(this.project.tracks.map((t) => t.name));
+    let n = this.project.tracks.filter((x) => x.kind === kind).length + 1;
+    while (names.has(`${letter}${n}`)) n++;
+    return `${letter}${n}`;
+  }
+
+  /**
+   * Where a transparent overlay (motion title, lower third, captions...) goes when no track is given:
+   * the first unlocked video track above the base track that is free for [start, start + duration],
+   * or a new video track on top. Overlays never overwrite each other or the footage this way.
+   * Without a start time it is appended to the topmost overlay track. The captions track is never
+   * used: captions.generate owns it.
+   */
+  overlayTrack(start: number | undefined, duration: number): Track {
+    const video = this.project.tracks.filter((t) => t.kind === "video");
+    const overlays = video.slice(1).filter((t) => !t.locked && !isCaptionsTrack(t));
+    if (!isNum(start)) {
+      const top = overlays[overlays.length - 1];
+      if (top) return top;
+    } else {
+      const s = Math.max(0, start);
+      const e = s + duration;
+      const free = overlays.find((t) => t.clips.every((c) => c.start + c.duration <= s + 1e-6 || c.start >= e - 1e-6));
+      if (free) return free;
+    }
+    const t: Track = { id: uid(), kind: "video", name: this.nextTrackName("video"), muted: false, locked: false, clips: [] };
+    this.project.tracks.push(t);
     return t;
   }
 
@@ -398,11 +597,15 @@ export class Engine extends EventEmitter {
     t.clips.sort((a, b) => a.start - b.start);
   }
 
-  /** Remove overlap: clips on a track that overlap `clip` are trimmed/split around it. */
-  resolveOverlaps(t: Track, clip: Clip) {
+  /**
+   * Remove overlap: clips on a track that overlap `clip` are trimmed/split around it (or deleted when
+   * fully covered). Returns what happened to them, so commands can tell the caller.
+   */
+  resolveOverlaps(t: Track, clip: Clip): Displaced[] {
     const s = clip.start;
     const e = clip.start + clip.duration;
     const next: Clip[] = [];
+    const hit: Displaced[] = [];
     for (const c of t.clips) {
       if (c.id === clip.id) {
         next.push(c);
@@ -410,7 +613,7 @@ export class Engine extends EventEmitter {
       }
       const cs = c.start;
       const ce = c.start + c.duration;
-      if (ce <= s || cs >= e) {
+      if (ce <= s + 1e-6 || cs >= e - 1e-6) {
         next.push(c);
         continue;
       }
@@ -424,9 +627,18 @@ export class Engine extends EventEmitter {
         const right: Clip = { ...c, id: split ? uid() : c.id, start: e, duration: ce - e, inPoint: c.inPoint + skipped * c.speed, fadeIn: 0, effects: split ? cloneEffects(c.effects) : c.effects, text: split ? cloneText(c.text) : c.text };
         next.push(right);
       }
+      hit.push({ clipId: c.id, name: c.name, action: cs < s && ce > e ? "split" : cs >= s && ce <= e ? "removed" : "trimmed" });
     }
     t.clips = next;
     this.sortTrack(t);
+    return hit;
+  }
+
+  /** resolveOverlaps + tell the caller (through dispatch) which clips were overwritten. */
+  private placeOn(t: Track, clip: Clip) {
+    const hit = this.resolveOverlaps(t, clip);
+    if (hit.length) this.report(clip, { displaced: hit, warning: `Overwrote ${hit.length} clip(s) on ${t.name}: ${hit.map((h) => `"${h.name}" ${h.action}`).join(", ")}` });
+    return hit;
   }
 
   // ---------- media cache ----------
@@ -591,7 +803,7 @@ export class Engine extends EventEmitter {
     const ducked = p.tracks.filter((t) => t.duck).map((t) => t.name);
     if (ducked.length) L.push(`Ducked under voice on export: ${ducked.join(", ")}`);
     const jobs = [...this.jobs.values()];
-    if (jobs.length) L.push(`Export jobs: ${jobs.map((j) => `${j.id}:${j.status} ${(j.progress * 100).toFixed(0)}%`).join(", ")}`);
+    if (jobs.length) L.push(`Export jobs: ${jobs.map((j) => `${j.id}:${j.status}${j.status === "running" && j.phase ? ` (${j.phase})` : ""} ${(j.progress * 100).toFixed(0)}% -> ${path.basename(j.outputPath)}`).join(", ")}`);
     return L.join("\n");
   }
 
@@ -608,6 +820,8 @@ export class Engine extends EventEmitter {
       noUndo: true,
       handler: (q) => {
         this.project = newProject({ name: q.name, width: q.width, height: q.height, fps: q.fps });
+        const adj = sizeNote(q, this.project);
+        if (adj) this.report(this.project, { note: adj });
         this.undoStack = [];
         this.redoStack = [];
         this.setSelection([]);
@@ -619,9 +833,16 @@ export class Engine extends EventEmitter {
       mutates: true,
       handler: (q) => {
         if (q.name) this.project.name = String(q.name);
-        if (q.width) this.project.width = Math.round(q.width);
-        if (q.height) this.project.height = Math.round(q.height);
-        if (q.fps) this.project.fps = q.fps;
+        // H.264 / yuv420p need even sizes: an odd size would make every export fail.
+        if (q.width) this.project.width = evenSize(Number(q.width), this.project.width);
+        if (q.height) this.project.height = evenSize(Number(q.height), this.project.height);
+        if (q.fps !== undefined && q.fps !== null && q.fps !== "") {
+          const fps = Number(q.fps);
+          if (!isFinite(fps) || fps <= 0 || fps > 240) throw new Error(`fps must be between 1 and 240 (got ${JSON.stringify(q.fps)})`);
+          this.project.fps = fps;
+        }
+        const adj = sizeNote(q, this.project);
+        if (adj) this.report(this.project, { note: adj });
         if (typeof q.speechLanguage === "string") {
           const lang = q.speechLanguage.trim().toLowerCase();
           if (lang) this.project.speechLanguage = lang;
@@ -822,8 +1043,11 @@ export class Engine extends EventEmitter {
     R("timeline.removeTrack", {
       mutates: true,
       handler: (q) => {
-        this.project.tracks = this.project.tracks.filter((t) => t.id !== q.trackId);
-        return { ok: true };
+        const t = this.track(q.trackId);
+        this.editable(t); // a locked track keeps its clips
+        if (t.clips.length && !this.project.tracks.some((x) => x !== t && x.kind === t.kind)) throw new Error(`${t.name} is the only ${t.kind} track and holds ${t.clips.length} clip(s): remove the clips first`);
+        this.project.tracks = this.project.tracks.filter((x) => x !== t);
+        return { ok: true, removedClips: t.clips.length };
       },
       summary: (q) => `Removed track ${q.trackId}`,
     });
@@ -845,19 +1069,24 @@ export class Engine extends EventEmitter {
       handler: (q) => {
         const m = this.media(q.mediaId);
         const kind = m.hasVideo ? "video" : "audio";
-        const videoTracks = this.project.tracks.filter((t) => t.kind === "video" && !t.locked);
-        const track = q.trackId ? this.track(q.trackId) : m.kind === "motion" && m.motion?.transparent !== false && videoTracks.length > 1 ? videoTracks[videoTracks.length - 1] : this.defaultTrack(kind);
+        // The source range: never past the end of the media (no zero-length clips).
+        const inPoint = m.kind === "image" ? 0 : clamp(num(q.inPoint, 0), 0, Math.max(0, m.duration - MIN_CLIP));
+        const speed = m.kind === "image" ? 1 : speedValue(q.speed, 1);
+        const maxDur = (m.duration - inPoint) / speed;
+        if (!(maxDur >= MIN_CLIP - 1e-9)) throw new Error(`${m.name} is too short to place (${fmt(m.duration)})`);
+        const duration = clamp(num(q.duration, m.kind === "image" ? 4 : maxDur), MIN_CLIP, maxDur);
+        // Transparent motion (titles, lower thirds, captions) without a track goes on a free overlay
+        // track instead of overwriting whatever sits on the top video track.
+        const overlay = !q.trackId && m.kind === "motion" && m.motion?.transparent !== false;
+        const track = q.trackId ? this.track(q.trackId) : overlay ? this.overlayTrack(q.start, duration) : this.defaultTrack(kind);
         this.editable(track);
         if (track.kind === "text") throw new Error("Cannot add media to a text track");
         if (track.kind === "video" && !m.hasVideo) throw new Error("Audio-only media must go on an audio track");
-        const inPoint = m.kind === "image" ? 0 : clamp(num(q.inPoint, 0), 0, m.duration);
-        const speed = m.kind === "image" ? 1 : clamp(num(q.speed, 1), 0.1, 20);
-        const maxDur = (m.duration - inPoint) / speed;
-        const duration = clamp(num(q.duration, m.kind === "image" ? 4 : maxDur), 0.04, maxDur);
         const start = Math.max(0, num(q.start, this.trackEnd(track)));
         const clip: Clip = { id: uid(), kind: track.kind === "audio" ? "audio" : "video", name: q.name || m.name, mediaId: m.id, start, duration, inPoint, speed, volume: 1, fadeIn: 0, fadeOut: 0, effects: [] };
         track.clips.push(clip);
-        this.resolveOverlaps(track, clip);
+        this.placeOn(track, clip);
+        this.report(clip, { trackId: track.id, trackName: track.name });
         return clip;
       },
       summary: (_q, r) => `Added clip "${r.name}" at ${fmt(r.start)} (${fmt(r.duration)})`,
@@ -873,7 +1102,7 @@ export class Engine extends EventEmitter {
         const style = { ...DEFAULT_TEXT_STYLE, ...(q.style || {}) };
         const clip: Clip = { id: uid(), kind: "text", name: String(q.content || "Text").slice(0, 30), start, duration, inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [], text: { content: String(q.content ?? ""), style } };
         track.clips.push(clip);
-        this.resolveOverlaps(track, clip);
+        this.placeOn(track, clip);
         return clip;
       },
       summary: (q, r) => `Added text "${String(q.content).slice(0, 30)}" at ${fmt(r.start)}`,
@@ -958,11 +1187,7 @@ export class Engine extends EventEmitter {
           t.clips = next;
           this.sortTrack(t);
         }
-        if (ripple && shiftMarkers)
-          for (const m of this.project.markers) {
-            if (m.time >= end) m.time -= end - start;
-            else if (m.time > start) m.time = start;
-          }
+        if (ripple && shiftMarkers) this.shiftProgram(start, end);
         return { ok: true };
       },
       summary: (q) => `Removed range ${fmt(q.start)}–${fmt(q.end)}${q.ripple === false ? "" : " (ripple)"}`,
@@ -981,7 +1206,7 @@ export class Engine extends EventEmitter {
           target.clips.push(clip);
         }
         clip.start = Math.max(0, num(q.start, clip.start));
-        this.resolveOverlaps(target, clip);
+        this.placeOn(target, clip);
         return clip;
       },
       summary: (q) => `Moved clip ${q.clipId} to ${fmt(q.start)}`,
@@ -992,23 +1217,28 @@ export class Engine extends EventEmitter {
         const { clip, track } = this.findClip(q.clipId);
         this.editable(track);
         const m = clip.mediaId ? this.media(clip.mediaId) : null;
+        // Stills (and text) have no source range: they extend freely; footage stops at its first frame.
+        const sourced = !!m && m.kind !== "image";
         const oldEnd = clip.start + clip.duration;
-        if (typeof q.start === "number") {
-          const ns = clamp(q.start, m ? clip.start - clip.inPoint / clip.speed : 0, oldEnd - 0.04);
+        if (isNum(q.start)) {
+          const lo = sourced ? Math.max(0, clip.start - clip.inPoint / clip.speed) : 0;
+          const ns = clamp(q.start, lo, oldEnd - MIN_CLIP);
           const delta = ns - clip.start;
-          clip.inPoint += delta * clip.speed;
+          if (sourced) clip.inPoint = Math.max(0, clip.inPoint + delta * clip.speed);
           clip.start = ns;
           clip.duration = oldEnd - ns;
         }
-        if (typeof q.end === "number") {
+        if (isNum(q.end)) {
           const maxEnd = m ? clip.start + (m.duration - clip.inPoint) / clip.speed : Infinity;
-          clip.duration = clamp(q.end, clip.start + 0.04, maxEnd) - clip.start;
+          clip.duration = clamp(q.end, clip.start + MIN_CLIP, Math.max(clip.start + MIN_CLIP, maxEnd)) - clip.start;
         }
-        if (typeof q.duration === "number") {
+        if (isNum(q.duration)) {
           const maxEnd = m ? clip.start + (m.duration - clip.inPoint) / clip.speed : Infinity;
-          clip.duration = clamp(clip.start + q.duration, clip.start + 0.04, maxEnd) - clip.start;
+          clip.duration = clamp(clip.start + q.duration, clip.start + MIN_CLIP, Math.max(clip.start + MIN_CLIP, maxEnd)) - clip.start;
         }
-        this.resolveOverlaps(track, clip);
+        clip.fadeIn = Math.min(clip.fadeIn, clip.duration);
+        clip.fadeOut = Math.min(clip.fadeOut, clip.duration);
+        this.placeOn(track, clip);
         return clip;
       },
       summary: (q, r) => `Trimmed clip ${q.clipId} → ${fmt(r.start)}–${fmt(r.start + r.duration)}`,
@@ -1020,18 +1250,31 @@ export class Engine extends EventEmitter {
         this.editable(track);
         const patch = q.patch || q;
         if (typeof patch.name === "string") clip.name = patch.name;
-        if (typeof patch.volume === "number") clip.volume = clamp(patch.volume, 0, 4);
-        if (typeof patch.fadeIn === "number") clip.fadeIn = clamp(patch.fadeIn, 0, clip.duration);
-        if (typeof patch.fadeOut === "number") clip.fadeOut = clamp(patch.fadeOut, 0, clip.duration);
-        if (typeof patch.speed === "number" && clip.kind !== "text") {
-          const ns = clamp(patch.speed, 0.1, 20);
+        if (isNum(patch.volume)) clip.volume = clamp(patch.volume, 0, 4);
+        if (isNum(patch.fadeIn)) clip.fadeIn = clamp(patch.fadeIn, 0, clip.duration);
+        if (isNum(patch.fadeOut)) clip.fadeOut = clamp(patch.fadeOut, 0, clip.duration);
+        if (patch.speed !== undefined && patch.speed !== null && clip.kind !== "text") {
+          // Throws on '' / 0 / NaN: a cleared input field must never become 0.1x.
+          const ns = speedValue(patch.speed, clip.speed);
+          const oldEnd = clip.start + clip.duration;
           const srcDur = clip.duration * clip.speed;
           clip.speed = ns;
           clip.duration = srcDur / ns;
           clip.fadeIn = Math.min(clip.fadeIn, clip.duration);
           clip.fadeOut = Math.min(clip.fadeOut, clip.duration);
-          // A longer clip must not overlap its neighbours.
-          this.resolveOverlaps(track, clip);
+          // A clip that got longer pushes the clips after it on its track (just as far as needed)
+          // instead of overwriting them.
+          const newEnd = clip.start + clip.duration;
+          if (newEnd > oldEnd + 1e-6) {
+            const later = track.clips.filter((c) => c !== clip && c.start >= oldEnd - 1e-3);
+            const next = later.reduce((m, c) => Math.min(m, c.start), Infinity);
+            const push = isFinite(next) ? Math.max(0, newEnd - next) : 0;
+            if (push > 1e-6) {
+              for (const c of later) c.start += push;
+              this.report(clip, { rippled: { clips: later.length, seconds: Math.round(push * 1000) / 1000 } });
+            }
+          }
+          this.placeOn(track, clip);
         }
         if (clip.text) {
           const before = clip.text.content;
@@ -1128,7 +1371,7 @@ export class Engine extends EventEmitter {
             if (tr && tr.end - tr.start >= 0.1) cuts.push(tr);
           }
         }
-        return this.applyCuts(trackIds, cuts);
+        return this.applyCuts(trackIds, cuts, q.rippleTracks === "speech" ? "speech" : "all");
       },
       summary: (_q, r) => `Auto-cut silence: ${r.cuts} cuts, removed ${fmt(r.removedSeconds)}`,
     });
@@ -1260,8 +1503,8 @@ export class Engine extends EventEmitter {
           }
         }
         if (!transcribed) throw new Error("No transcribed clips on unlocked tracks: call media.transcribe first");
-        const r = await this.applyCuts(trackIds, cuts);
-        return { occurrences: found, removedSeconds: r.removedSeconds };
+        const r = await this.applyCuts(trackIds, cuts, q.rippleTracks === "speech" ? "speech" : "all");
+        return { occurrences: found, removedSeconds: r.removedSeconds, cuts: r.cuts, rippled: r.rippled, beds: r.beds, untouched: r.untouched };
       },
       summary: (_q, r) => `Removed ${r.occurrences} filler word(s), ${fmt(r.removedSeconds)} cut`,
     });
@@ -1304,8 +1547,10 @@ export class Engine extends EventEmitter {
     R("playback.seek", {
       mutates: false,
       handler: (q) => {
-        this.playback.time = Math.max(0, num(q.time, 0));
-        this.emit("playback", { ...this.playback, seek: true });
+        this.playback.time = this.clampTime(num(q.time, 0));
+        // A seek never carries the play state: the renderer owns play/pause, and an echo of the last
+        // 250 ms report could flip it (GL-7).
+        this.emit("playback", { time: this.playback.time, seek: true });
         return this.playback;
       },
       summary: (q) => `Seek to ${fmt(num(q.time, 0))}`,
@@ -1313,9 +1558,9 @@ export class Engine extends EventEmitter {
     R("playback.play", {
       mutates: false,
       handler: (q) => {
-        if (typeof q.time === "number") this.playback.time = Math.max(0, q.time);
+        if (isNum(q.time)) this.playback.time = this.clampTime(q.time);
         this.playback.playing = true;
-        this.emit("playback", { ...this.playback, seek: typeof q.time === "number" });
+        this.emit("playback", { ...this.playback, seek: typeof q.time === "number", play: true });
         return this.playback;
       },
       summary: () => "Play",
@@ -1324,7 +1569,7 @@ export class Engine extends EventEmitter {
       mutates: false,
       handler: () => {
         this.playback.playing = false;
-        this.emit("playback", { ...this.playback });
+        this.emit("playback", { ...this.playback, play: true });
         return this.playback;
       },
       summary: () => "Pause",
@@ -1457,20 +1702,76 @@ export class Engine extends EventEmitter {
     return def.handler(params, { source: "system" });
   }
 
+  /** Clamp a timeline time to [0, last frame] (an empty timeline only clamps at 0). */
+  clampTime(t: number): number {
+    const dur = projectDuration(this.project);
+    if (!(dur > 0)) return Math.max(0, t);
+    return clamp(t, 0, lastFrameTime(dur, this.project.fps));
+  }
+
+  /**
+   * Start an export job. Returns at once: the job exists (status "running", phase "preparing") while
+   * motion clips are pre-rendered, so the UI and Claude see it immediately and a second export to the
+   * same file is refused instead of racing the first one.
+   */
   private async startExport(q: any): Promise<ExportJob> {
     if (!q.outputPath || typeof q.outputPath !== "string") throw new Error("outputPath required");
     let outputPath = path.resolve(String(q.outputPath));
     if (!path.extname(outputPath)) outputPath += ".mp4";
     const preset = String(q.preset || "youtube");
     if (!EXPORT_PRESETS.find((p) => p.id === preset)) throw new Error(`Unknown preset ${preset}. Options: ${EXPORT_PRESETS.map((p) => p.id).join(", ")}`);
+    const busy = [...this.jobs.values()].find((j) => j.status === "running" && path.resolve(j.outputPath).toLowerCase() === outputPath.toLowerCase());
+    if (busy) throw new Error(`An export to ${outputPath} is already running (job ${busy.id}, ${Math.round(busy.progress * 100)}%). Wait for it, cancel it with export.cancel, or choose another file.`);
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    const range = q.range && typeof q.range.start === "number" && typeof q.range.end === "number" ? q.range : undefined;
+    const range = q.range && isNum(q.range.start) && isNum(q.range.end) && q.range.end > q.range.start ? { start: Math.max(0, q.range.start), end: q.range.end } : undefined;
     const size = preset === "social" ? { width: 1080, height: 1920 } : {};
-    const total = projectDuration(this.project);
-    const prepared = await this.prepareMotion(this.project, range || { start: 0, end: total });
+    // Export what the timeline is now; edits made while motion clips render do not leak in half-way.
+    const project: Project = JSON.parse(JSON.stringify(this.project));
+    const total = projectDuration(project);
     const loudness = typeof q.loudness === "number" && isFinite(q.loudness) ? clamp(q.loudness, -30, -5) : undefined;
+    const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", phase: "preparing", progress: 0, startedAt: Date.now(), durationSeconds: range ? range.end - range.start : total };
+    this.jobs.set(job.id, job);
+    // Cancelling while motion clips pre-render finishes the job at once: the UI and Claude see it
+    // cancelled now, not when the (possibly minutes long) pre-render returns.
+    job.abort = () => {
+      if (job.status !== "running") return;
+      job.status = "cancelled";
+      job.finishedAt = Date.now();
+      delete job.phase;
+      this.emit("export", strip(job));
+      this.log({ source: "system" }, "export.finished", "Export cancelled", false);
+    };
+    const fail = (e: any) => {
+      if (job.status !== "running") return; // already finished and reported (cancelled while preparing)
+      job.status = "error";
+      job.error = e?.message || String(e);
+      job.finishedAt = Date.now();
+      delete job.phase;
+      this.emit("export", strip(job));
+      this.log({ source: "system" }, "export.finished", `Export error: ${job.error}`, false);
+    };
+    this.emit("export", strip(job));
+    this.renderExport(job, project, { preset, range, size, loudness, total }).catch(fail);
+    return strip(job);
+  }
+
+  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number }) {
+    const { preset, range, size, loudness } = o;
+    const outputPath = job.outputPath;
+    const prepared = await this.prepareMotion(project, range || { start: 0, end: o.total }, () => job.status !== "running");
+    if (job.status !== "running") throw new Error("cancelled");
     const graph = buildRenderGraph(prepared, { ...size, range, loudness });
-    const encoders = await ff.availableEncoders();
+    let encoders: Set<string>;
+    try {
+      encoders = await ff.availableEncoders();
+    } catch (e) {
+      graph.temp.cleanup();
+      throw e;
+    }
+    if (job.status !== "running") {
+      graph.temp.cleanup();
+      throw new Error("cancelled");
+    }
     let codec: string[];
     switch (preset) {
       case "fast":
@@ -1488,15 +1789,17 @@ export class Engine extends EventEmitter {
       default:
         codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"];
     }
-    // Render to a side file and rename on success, so a cancelled or failed export never leaves a
-    // truncated video under the requested name.
+    // Render to a side file (unique per job) and rename on success, so a cancelled or failed export
+    // never leaves a truncated video under the requested name, and two jobs never share a side file.
     const ext = path.extname(outputPath) || ".mp4";
-    const partial = path.join(path.dirname(outputPath), `${path.basename(outputPath, ext)}.gargona-partial${ext}`);
+    const partial = path.join(path.dirname(outputPath), `${path.basename(outputPath, ext)}.gargona-partial-${job.id}${ext}`);
     const args = [...graph.args, ...codec, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", partial];
-    const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", progress: 0, startedAt: Date.now(), durationSeconds: graph.duration };
+    job.durationSeconds = graph.duration;
+    job.phase = "rendering";
     let proc: ReturnType<typeof ff.spawnProgress>;
     try {
       proc = ff.spawnProgress(args, (p) => {
+        if (job.status !== "running") return;
         job.progress = clamp(p.outTimeSec / graph.duration, 0, 0.999);
         job.fps = p.fps;
         job.speed = p.speed;
@@ -1506,11 +1809,11 @@ export class Engine extends EventEmitter {
       graph.temp.cleanup();
       throw new Error(`could not start ffmpeg: ${e?.message || e}`);
     }
-    this.jobs.set(job.id, job);
     job.abort = () => {
       job.status = "cancelled";
       proc.child.kill("SIGKILL");
     };
+    this.emit("export", strip(job));
     proc.done.then(({ code, stderr }) => {
       graph.temp.cleanup();
       job.finishedAt = Date.now();
@@ -1530,12 +1833,37 @@ export class Engine extends EventEmitter {
         job.status = "error";
         job.error = stderr.trim().split(/\r?\n/).slice(-6).join("\n") || `ffmpeg exited with ${code}`;
       }
+      delete job.phase;
       this.emit("export", strip(job));
-      this.log({ source: "system" }, "export.finished", job.status === "done" ? `Export finished: ${outputPath}` : `Export ${job.status}: ${job.error || ""}`, job.status === "done");
+      this.log({ source: "system" }, "export.finished", job.status === "done" ? `Export finished: ${outputPath}` : job.status === "cancelled" ? "Export cancelled" : `Export ${job.status}: ${job.error || ""}`, job.status === "done");
     });
-    this.emit("export", strip(job));
-    return strip(job);
   }
+}
+
+/**
+ * The subtitle track captions.generate made (role "captions"; projects from before the role existed:
+ * the track named "Captions"). Overlays and default placements skip it.
+ */
+export function isCaptionsTrack(t: Track): boolean {
+  return t.role === "captions" || t.name === "Captions";
+}
+
+/**
+ * Tracks that keep playing across program cuts instead of being chopped (see Engine.applyCuts): audio
+ * tracks that were not analysed for the cut (music, voice-over, sound effects).
+ */
+export function isBedTrack(t: Track): boolean {
+  return t.kind === "audio";
+}
+
+/** "width 641 -> 642" when a requested size was adjusted to an even one. */
+function sizeNote(q: any, p: Project): string | undefined {
+  const parts: string[] = [];
+  for (const k of ["width", "height"] as const) {
+    if (q[k] === undefined || q[k] === null || q[k] === "" || q[k] === 0) continue;
+    if (Number(q[k]) !== p[k]) parts.push(`${k} ${q[k]} -> ${p[k]}`);
+  }
+  return parts.length ? `Video sizes must be even for H.264: ${parts.join(", ")}` : undefined;
 }
 
 function normWord(w: string): string {
@@ -1572,8 +1900,8 @@ export function normalizeProject(raw: any): Project {
   const p: Project = {
     id: typeof raw.id === "string" ? raw.id : uid(),
     name: typeof raw.name === "string" && raw.name ? raw.name : "Untitled",
-    width: Math.max(16, Math.round(n(raw.width, 1920))),
-    height: Math.max(16, Math.round(n(raw.height, 1080))),
+    width: evenSize(n(raw.width, 1920), 1920),
+    height: evenSize(n(raw.height, 1080), 1080),
     fps: n(raw.fps, 30) > 0 ? n(raw.fps, 30) : 30,
     media: raw.media
       .filter((m: any) => m && typeof m.id === "string" && typeof m.path === "string")
@@ -1587,6 +1915,7 @@ export function normalizeProject(raw: any): Project {
         muted: !!t.muted,
         locked: !!t.locked,
         ...(t.duck ? { duck: true } : {}),
+        ...(t.role === "captions" ? { role: "captions" as const } : {}),
         clips: (Array.isArray(t.clips) ? t.clips : [])
           .filter((c: any) => c && typeof c.id === "string")
           .map((c: any) => ({
@@ -1614,6 +1943,7 @@ export function normalizeProject(raw: any): Project {
       shots: raw.storyboard.shots.filter((s: any) => s && typeof s.id === "string").map((s: any) => ({ ...s, title: String(s.title ?? ""), description: String(s.description ?? ""), duration: Math.max(0.1, n(s.duration, 3)), kind: s.kind || "footage", status: s.status || "planned" })),
       updatedAt: n(raw.storyboard.updatedAt, Date.now()),
     };
+    if (Array.isArray(raw.storyboard.placedClipIds)) p.storyboard.placedClipIds = raw.storyboard.placedClipIds.filter((x: any) => typeof x === "string");
   }
   if (Array.isArray(raw.references)) p.references = raw.references.filter((r: any) => r && typeof r.id === "string");
   if (Array.isArray(raw.notes)) p.notes = raw.notes.filter((x: any) => x && typeof x.id === "string" && typeof x.text === "string").map((x: any) => ({ ...x, time: Math.max(0, n(x.time, 0)), status: x.status === "resolved" ? "resolved" : "open" }));

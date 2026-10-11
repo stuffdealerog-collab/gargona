@@ -21,7 +21,8 @@ declare global {
     brain: {
       send(prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }): Promise<{ ok: boolean; message?: string; turnId?: string }>;
       stop(): Promise<{ ok: boolean }>;
-      status(): Promise<{ cliPath: string | null; cliVersion: string | null; running: boolean; sessionId: string | null; turns: number; authError: string | null }>;
+      status(): Promise<{ cliPath: string | null; cliVersion: string | null; running: boolean; sessionId: string | null; turns: number; authError: string | null; [k: string]: any }>;
+      warm(opts?: { model?: string; effort?: string; autonomy?: string }): Promise<any>;
       login(): Promise<{ ok: boolean; message: string }>;
       reset(): Promise<{ ok: boolean }>;
       history(): Promise<{ role: "user" | "assistant"; text: string; at: number; items?: any[]; ok?: boolean }[]>;

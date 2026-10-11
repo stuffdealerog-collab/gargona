@@ -7,9 +7,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import * as ff from "./ffmpeg";
-import { fmt, type CommandContext, type Engine } from "./engine";
+import { fmt, isCaptionsTrack, type CommandContext, type Engine } from "./engine";
 import { projectDuration } from "./render-graph";
-import { DEFAULT_TEXT_STYLE, type BeatAnalysis, type Brand, type Clip, type MediaItem, type Reference, type ReviewNote, type Shot, type ShotKind, type Storyboard, type Track } from "../shared/types";
+import { DEFAULT_TEXT_STYLE, evenSize, type BeatAnalysis, type Brand, type Clip, type MediaItem, type Reference, type ReviewNote, type Shot, type ShotKind, type Storyboard, type Track } from "../shared/types";
 
 const uid = () => crypto.randomBytes(6).toString("hex");
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -449,11 +449,23 @@ export function registerStudio(engine: Engine) {
 
   // ---------------- storyboard ----------------
   R("storyboard.get", { mutates: false, handler: () => engine.project.storyboard || { brief: "", shots: [], updatedAt: 0 } });
+  /** Clips placed for shots that leave the board stay owned by it: the next assemble removes them. */
+  const disown = (gone: Shot[]) => {
+    const board = sb();
+    const ids = new Set(board.placedClipIds || []);
+    for (const s of gone) if (s.clipId) ids.add(s.clipId);
+    if (ids.size) board.placedClipIds = [...ids];
+  };
   R("storyboard.set", {
     mutates: true,
     handler: (q) => {
-      const shots = Array.isArray(q.shots) ? q.shots.map((s: any) => cleanShot(s)) : sb().shots;
-      engine.project.storyboard = { brief: String(q.brief ?? sb().brief ?? ""), format: q.format ?? sb().format, shots, updatedAt: Date.now() };
+      const prev = sb();
+      const replacing = Array.isArray(q.shots);
+      if (replacing) disown(prev.shots);
+      const shots = replacing ? q.shots.map((s: any) => cleanShot(s)) : prev.shots;
+      const next: Storyboard = { brief: String(q.brief ?? prev.brief ?? ""), format: q.format === "" || q.format === null ? undefined : q.format ?? prev.format, shots, updatedAt: Date.now() };
+      if (prev.placedClipIds?.length) next.placedClipIds = prev.placedClipIds;
+      engine.project.storyboard = next;
       return engine.project.storyboard;
     },
     summary: (_q, r) => `Storyboard: ${r.shots.length} shots`,
@@ -485,6 +497,7 @@ export function registerStudio(engine: Engine) {
     mutates: true,
     handler: (q) => {
       const ids: string[] = Array.isArray(q.shotIds) ? q.shotIds : [q.shotId];
+      disown(sb().shots.filter((s) => ids.includes(s.id)));
       sb().shots = sb().shots.filter((s) => !ids.includes(s.id));
       touch();
       return { ok: true };
@@ -518,10 +531,20 @@ export function registerStudio(engine: Engine) {
         }
         return t;
       };
-      const video = q.trackId ? engine.track(q.trackId) : p.tracks.find((t) => t.kind === "video" && !t.locked) || findTrack("video", "V1");
-      // Re-assembling replaces what earlier assembles placed.
-      const owned = new Set(board.shots.map((s) => s.clipId).filter(Boolean) as string[]);
-      for (const t of p.tracks) t.clips = t.clips.filter((c) => !owned.has(c.id));
+      const video = q.trackId ? engine.track(q.trackId) : p.tracks.find((t) => t.kind === "video" && !t.locked && !isCaptionsTrack(t)) || findTrack("video", "V1");
+      // Re-assembling replaces what earlier assembles placed, including clips of shots that were
+      // replaced (storyboard.set) or removed since, and every piece of them: clips split by a cut
+      // (split, remove range, auto-cut silence, overwrite) keep origin "storyboard" under new ids.
+      const owned = new Set([...(board.shots.map((s) => s.clipId).filter(Boolean) as string[]), ...(board.placedClipIds || [])]);
+      const ours = (c: Clip) => owned.has(c.id) || c.origin === "storyboard";
+      let replaced = 0;
+      for (const t of p.tracks) {
+        const before = t.clips.length;
+        t.clips = t.clips.filter((c) => !ours(c));
+        replaced += before - t.clips.length;
+      }
+      const own = (c: Clip): Clip => ((c.origin = "storyboard"), c);
+      for (const s of board.shots) if (s.clipId && owned.has(s.clipId)) s.clipId = undefined;
       let t0 = Math.max(0, num(q.start, 0));
       const placed: string[] = [];
       const music: { shot: Shot; start: number }[] = [];
@@ -535,15 +558,15 @@ export function registerStudio(engine: Engine) {
             continue;
           }
           const track = findTrack("audio", s.kind === "voice" ? "Voice" : "SFX");
-          const c: Clip = await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: track.id, start: t0 });
+          const c: Clip = own(await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: track.id, start: t0 }));
           s.clipId = c.id;
           s.status = s.status === "approved" ? "approved" : "placed";
           placed.push(`${s.title} (${s.kind}) at ${fmt(t0)}`);
           continue;
         }
         if (s.kind === "text" && !m) {
-          const textTrack = p.tracks.find((x) => x.kind === "text" && !x.locked) || findTrack("text", "T1");
-          const c: Clip = await engine.invoke("timeline.addText", { trackId: textTrack.id, content: s.prompt || s.title, start: t0, duration: s.duration, style: { y: 0.5, fontSize: Math.round(p.height * 0.07), box: false } });
+          const textTrack = p.tracks.find((x) => x.kind === "text" && !x.locked && !isCaptionsTrack(x)) || findTrack("text", "T1");
+          const c: Clip = own(await engine.invoke("timeline.addText", { trackId: textTrack.id, content: s.prompt || s.title, start: t0, duration: s.duration, style: { y: 0.5, fontSize: Math.round(p.height * 0.07), box: false } }));
           s.clipId = c.id;
           s.status = s.status === "approved" ? "approved" : "placed";
           placed.push(`${s.title} (title) at ${fmt(t0)}`);
@@ -555,7 +578,7 @@ export function registerStudio(engine: Engine) {
           continue;
         }
         const dur = m.kind === "image" ? s.duration : Math.min(s.duration, m.duration);
-        const c: Clip = await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: video.id, start: t0, duration: dur });
+        const c: Clip = own(await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: video.id, start: t0, duration: dur }));
         if (m.kind === "image" && q.kenBurns !== false) {
           const odd = placed.length % 2 === 1;
           await engine.invoke("timeline.addEffect", { clipId: c.id, type: "kenburns", params: { zoomFrom: odd ? 1.2 : 1, zoomTo: odd ? 1 : 1.2, x: odd ? 0.4 : 0.6, y: 0.5 } });
@@ -569,12 +592,13 @@ export function registerStudio(engine: Engine) {
       for (const { shot: s, start } of music) {
         const m = engine.media(s.mediaId!);
         const track = findTrack("audio", "Music", true);
-        const c: Clip = await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: track.id, start, duration: Math.max(0.5, Math.min(m.duration, storyEnd - start)) });
+        const c: Clip = own(await engine.invoke("timeline.addClip", { mediaId: m.id, trackId: track.id, start, duration: Math.max(0.5, Math.min(m.duration, storyEnd - start)) }));
         if (c.duration > 3) Object.assign(c, { fadeIn: Math.min(1, c.duration / 4), fadeOut: Math.min(2, c.duration / 4) });
         s.clipId = c.id;
         s.status = s.status === "approved" ? "approved" : "placed";
         placed.push(`${s.title} (music) ${fmt(start)}-${fmt(storyEnd)}`);
       }
+      board.placedClipIds = board.shots.map((s) => s.clipId).filter(Boolean) as string[];
       touch();
       const missing = board.shots.filter((s) => !s.mediaId && s.kind !== "text" && s.status !== "rejected").map((s) => s.title);
       const warnings: string[] = [];
@@ -583,7 +607,7 @@ export function registerStudio(engine: Engine) {
         const f = p.tracks.flatMap((t) => t.clips).find((c) => c.id === s.clipId);
         if (f && f.start + f.duration > storyEnd + 0.05) warnings.push(`${s.kind} "${s.title}" runs ${fmt(f.start + f.duration - storyEnd)} past the last visual: extend the visuals or trim the audio`);
       }
-      return { placed, duration: storyEnd, missing, warnings };
+      return { placed, duration: storyEnd, missing, warnings, ...(replaced ? { replaced } : {}) };
     },
     summary: (_q, r) => `Assembled storyboard: ${r.placed.length} placed${r.missing.length ? `, ${r.missing.length} still missing` : ""}`,
   });
@@ -614,6 +638,7 @@ export function registerStudio(engine: Engine) {
       const r = (engine.project.references || []).find((x) => x.id === q.refId);
       if (!r) throw new Error(`Reference not found: ${q.refId}`);
       for (const k of ["role", "note", "text", "kind"] as const) if (q[k] !== undefined) (r as any)[k] = q[k];
+      if (r.role === "" || (r.role as any) === null) delete r.role;
       return r;
     },
     summary: () => "Reference updated",
@@ -712,6 +737,11 @@ export function registerStudio(engine: Engine) {
     engine.pruneFrames(400);
     return { frames: out, error: err };
   };
+  /**
+   * Write the composition and place it (fast: runs inside the edit queue). Preview frames and the
+   * filmstrip are rendered afterwards by motionAfter(), outside the queue, so a slow or broken
+   * composition never blocks the creator's edits.
+   */
   const createMotion = async (q: any, html: string, template?: string) => {
     const p = engine.project;
     const id = uid();
@@ -723,9 +753,9 @@ export function registerStudio(engine: Engine) {
       path: file,
       name,
       duration: clamp(num(q.duration, 5), 0.1, 3600),
-      width: Math.round(num(q.width, p.width)),
-      height: Math.round(num(q.height, p.height)),
-      fps: num(q.fps, p.fps),
+      width: evenSize(num(q.width, p.width), p.width),
+      height: evenSize(num(q.height, p.height), p.height),
+      fps: num(q.fps, 0) > 0 ? Math.min(240, q.fps) : p.fps,
       hasVideo: true,
       hasAudio: false,
       kind: "motion",
@@ -733,10 +763,19 @@ export function registerStudio(engine: Engine) {
     };
     p.media.push(m);
     let clip: Clip | undefined;
-    if (typeof q.start === "number" || q.place === true || q.trackId) clip = await engine.invoke("timeline.addClip", { mediaId: m.id, start: num(q.start, engine.playback.time), trackId: q.trackId, duration: q.clipDuration });
+    let placement: Record<string, any> | undefined;
+    if (typeof q.start === "number" || q.place === true || q.trackId) {
+      clip = await engine.invoke("timeline.addClip", { mediaId: m.id, start: num(q.start, engine.playback.time), trackId: q.trackId, duration: q.clipDuration });
+      placement = engine.takeReport(clip);
+    }
+    return { media: m, clip, ...(placement?.trackName ? { track: { id: placement.trackId, name: placement.trackName } } : {}), ...(placement?.displaced ? { displaced: placement.displaced, warning: placement.warning } : {}) };
+  };
+  /** After a motion command: preview frames first (the caller waits for them), then the filmstrip. */
+  const motionAfter = async (q: any, r: any) => {
+    const m: MediaItem = r.media;
+    const pv = q.preview === false ? undefined : await preview(m, q.previewTimes, 960).catch((e) => ({ frames: [] as { time: number; path: string }[], error: String(e?.message || e) }));
     engine.analyzeMedia(m).catch(() => {});
-    const pv = q.preview === false ? undefined : await preview(m, q.previewTimes, 960).catch((e) => ({ frames: [], error: String(e?.message || e) }));
-    return { media: m, clip, preview: pv };
+    return pv ? { ...r, preview: pv } : r;
   };
   R("motion.templates", {
     mutates: false,
@@ -748,6 +787,7 @@ export function registerStudio(engine: Engine) {
       if (typeof q.html !== "string" || !q.html.trim()) throw new Error("html required: a full HTML document or a fragment (body content + <style>/<script>)");
       return createMotion(q, q.html);
     },
+    after: motionAfter,
     summary: (_q, r) => `Motion "${r.media.name}" created (${fmt(r.media.duration)})${r.clip ? ` at ${fmt(r.clip.start)}` : ""}`,
   });
   R("motion.fromTemplate", {
@@ -760,6 +800,7 @@ export function registerStudio(engine: Engine) {
       Object.assign(params, q.params || {});
       return createMotion({ transparent: t.transparent, duration: t.duration, ...q, params, name: q.name || t.name }, fs.readFileSync(t.file, "utf8"), t.id);
     },
+    after: motionAfter,
     summary: (q, r) => `Motion template ${q.template} → "${r.media.name}"${r.clip ? ` at ${fmt(r.clip.start)}` : ""}`,
   });
   R("motion.get", {
@@ -807,12 +848,11 @@ export function registerStudio(engine: Engine) {
             c.duration = Math.max(0.04, Math.min(c.duration, (m.duration - c.inPoint) / c.speed));
           }
       }
-      if (typeof q.width === "number") m.width = Math.round(q.width);
-      if (typeof q.height === "number") m.height = Math.round(q.height);
-      engine.analyzeMedia(m).catch(() => {});
-      const pv = q.preview === false ? undefined : await preview(m, q.previewTimes, 960).catch((e) => ({ frames: [], error: String(e?.message || e) }));
-      return { media: m, preview: pv };
+      if (typeof q.width === "number") m.width = evenSize(q.width, m.width);
+      if (typeof q.height === "number") m.height = evenSize(q.height, m.height);
+      return { media: m };
     },
+    after: motionAfter,
     summary: (_q, r) => `Motion "${r.media.name}" updated (v${r.media.motion.version})`,
   });
   R("motion.look", {
@@ -863,6 +903,15 @@ export function registerStudio(engine: Engine) {
     prepare: async (q) => {
       const urls: string[] = (Array.isArray(q.urls) ? q.urls : [q.url]).filter((u: any) => typeof u === "string" && u.trim());
       if (!urls.length) throw new Error("url required");
+      for (const u of urls) {
+        let host = "";
+        try {
+          host = new URL(u.trim()).hostname.replace(/^www\.|^m\./, "").toLowerCase();
+        } catch {}
+        if (/^(youtube\.com|youtu\.be|music\.youtube\.com)$/.test(host))
+          throw new Error(`${u} is a YouTube page, not a media file. To study it use youtube_watch (glance|study|deep) or channel_style; Gargona does not download videos from YouTube into projects.`);
+        if (/^(t\.me|telegram\.me)$/.test(host)) throw new Error(`${u} is a Telegram page. Use telegram_channel to read the channel or post (text, media links, style).`);
+      }
       const dir = assetDir(engine, "downloads");
       const files: string[] = [];
       for (const [i, u] of urls.entries()) files.push(await download(u.trim(), dir, urls.length > 1 && q.name ? `${q.name}-${i + 1}` : q.name));
@@ -873,10 +922,15 @@ export function registerStudio(engine: Engine) {
       delete q.__files;
       if (!files.length) throw new Error("nothing downloaded");
       const r = await engine.invoke("media.import", { paths: files, report: true });
+      const placed: Record<string, any>[] = [];
       if (typeof q.start === "number" || q.place === true) {
-        for (const m of r.added as MediaItem[]) await engine.invoke("timeline.addClip", { mediaId: m.id, start: num(q.start, engine.playback.time), trackId: q.trackId });
+        for (const m of r.added as MediaItem[]) {
+          const c: Clip = await engine.invoke("timeline.addClip", { mediaId: m.id, start: num(q.start, engine.playback.time), trackId: q.trackId });
+          const rep = engine.takeReport(c);
+          placed.push({ clipId: c.id, mediaId: m.id, start: c.start, duration: c.duration, track: rep?.trackName, ...(rep?.displaced ? { displaced: rep.displaced, warning: rep.warning } : {}) });
+        }
       }
-      return { ...r, files };
+      return { ...r, files, ...(placed.length ? { placed } : {}) };
     },
     summary: (_q, r) => `Downloaded and imported ${r.added.map((m: MediaItem) => m.name).join(", ")}`,
   });
@@ -962,6 +1016,32 @@ export function registerStudio(engine: Engine) {
   });
 
   // ---------------- captions ----------------
+  /**
+   * The captions track for generated captions of `kind` covering [s, e]: the first captions track
+   * (role "captions", or the legacy track named "Captions") whose other clips stay clear of [s, e],
+   * else a new captions track on top. Clips the creator put on a captions track are never removed:
+   * when they sit in the way, the captions go on a new track instead.
+   */
+  const captionsTrack = (kind: "video" | "text", s: number, e: number, generated: (c: Clip) => boolean): { track: Track; created: boolean; skipped: string[] } => {
+    const p = engine.project;
+    const skipped: string[] = [];
+    for (const t of p.tracks) {
+      if (t.kind !== kind || !isCaptionsTrack(t)) continue;
+      const inWay = t.clips.some((c) => !generated(c) && c.start + c.duration > s + 1e-6 && c.start < e - 1e-6);
+      if (!inWay) {
+        t.role = "captions";
+        return { track: t, created: false, skipped };
+      }
+      skipped.push(t.name);
+    }
+    const names = new Set(p.tracks.filter((t) => t.kind === kind).map((t) => t.name));
+    let name = "Captions";
+    for (let n = 2; names.has(name); n++) name = `Captions ${n}`;
+    const track: Track = { id: uid(), kind, name, role: "captions", muted: false, locked: false, clips: [] };
+    p.tracks.push(track);
+    return { track, created: true, skipped };
+  };
+  const placementNote = (r: { track: Track; skipped: string[] }) => (r.skipped.length ? { note: `${r.skipped.join(", ")} holds other clips at that time (kept): captions went on ${r.track.name}` } : {});
   R("captions.generate", {
     mutates: true,
     handler: async (q) => {
@@ -975,6 +1055,7 @@ export function registerStudio(engine: Engine) {
         const t = readTemplates(engine.templatesDir).find((x) => x.id === "captions");
         if (!t) throw new Error("captions template missing");
         const first = Math.max(0, groups[0].start - 0.1);
+        const duration = groups[groups.length - 1].end - first + 0.3;
         const params: Record<string, any> = {};
         for (const [k, d] of Object.entries(t.params)) params[k] = d.default;
         Object.assign(params, q.params || {}, {
@@ -984,24 +1065,55 @@ export function registerStudio(engine: Engine) {
         for (const m of p.media.filter((x) => x.kind === "motion" && x.motion?.template === "captions")) {
           for (const tr of p.tracks) tr.clips = tr.clips.filter((c) => c.mediaId !== m.id);
         }
-        const r = await createMotion({ name: "Captions", duration: groups[groups.length - 1].end - first + 0.3, transparent: true, params, start: first, preview: false }, fs.readFileSync(t.file, "utf8"), "captions");
-        return { style, phrases: groups.length, mediaId: r.media.id, clipId: r.clip?.id };
+        // Captions get their own video track on top: they cover the whole speech and would otherwise
+        // overwrite titles and lower thirds on the shared overlay track (overlays never go there).
+        const pick = q.targetTrackId ? { track: engine.track(q.targetTrackId), created: false, skipped: [] as string[] } : captionsTrack("video", first, first + duration, () => false);
+        const ct = pick.track;
+        if (ct.kind !== "video") throw new Error(`Animated captions need a video track; ${ct.name} is a ${ct.kind} track`);
+        engine.editable(ct);
+        const r: any = await createMotion({ name: "Captions", duration, transparent: true, params, start: first, trackId: ct.id, preview: false }, fs.readFileSync(t.file, "utf8"), "captions");
+        if (r.clip) r.clip.origin = "captions";
+        engine.analyzeMedia(r.media).catch(() => {});
+        return { style, phrases: groups.length, mediaId: r.media.id, clipId: r.clip?.id, trackId: ct.id, trackName: ct.name, ...placementNote(pick), ...(r.displaced ? { displaced: r.displaced, warning: r.warning } : {}) };
       }
-      let track = q.targetTrackId ? engine.track(q.targetTrackId) : p.tracks.find((t) => t.kind === "text" && t.name === "Captions");
-      if (!track) {
-        track = { id: uid(), kind: "text", name: "Captions", muted: false, locked: false, clips: [] };
-        p.tracks.push(track);
+      // Caption clips from before clips carried an origin: everything on the legacy "Captions" text track.
+      for (const tr of p.tracks) {
+        if (tr.kind !== "text" || !isCaptionsTrack(tr) || tr.role) continue;
+        tr.role = "captions";
+        for (const c of tr.clips) c.origin = c.origin || "captions";
       }
-      engine.editable(track);
-      track.clips = [];
+      const generated = (c: Clip) => c.origin === "captions";
       const y = q.position === "top" ? 0.12 : q.position === "center" ? 0.5 : 0.84;
       const s = { ...DEFAULT_TEXT_STYLE, fontSize: Math.round(num(q.fontSize, p.height * 0.055)), y, color: q.color || "#ffffff", box: q.box !== false, boxColor: q.boxColor || "#000000a0", bold: true };
-      for (const g of groups) {
-        track.clips.push({ id: uid(), kind: "text", name: g.text.slice(0, 30), start: r3(g.start), duration: Math.max(0.2, r3(g.end - g.start)), inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [], text: { content: upper ? g.text.toUpperCase() : g.text, style: { ...s } } });
+      const clips: Clip[] = groups.map((g) => ({ id: uid(), kind: "text", name: g.text.slice(0, 30), start: r3(g.start), duration: Math.max(0.2, r3(g.end - g.start)), inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [], text: { content: upper ? g.text.toUpperCase() : g.text, style: { ...s } }, origin: "captions" }));
+      const cs = clips[0].start;
+      const ce = Math.max(...clips.map((c) => c.start + c.duration));
+      let pick: { track: Track; created: boolean; skipped: string[] };
+      if (q.targetTrackId) {
+        pick = { track: engine.track(q.targetTrackId), created: false, skipped: [] };
+        if (pick.track.kind !== "text") throw new Error(`Caption clips need a text track; ${pick.track.name} is a ${pick.track.kind} track`);
+        engine.editable(pick.track);
+        pick.track.clips = pick.track.clips.filter((c) => !generated(c));
+      } else {
+        // Regenerating replaces the generated captions on the captions tracks, never the creator's clips.
+        for (const tr of p.tracks) if (tr.kind === "text" && isCaptionsTrack(tr) && !tr.locked) tr.clips = tr.clips.filter((c) => !generated(c));
+        pick = captionsTrack("text", cs, ce, generated);
+        engine.editable(pick.track);
       }
-      return { style, phrases: groups.length, trackId: track.id };
+      const track = pick.track;
+      const overlapping = track.clips.filter((c) => clips.some((n) => c.start + c.duration > n.start + 1e-6 && c.start < n.start + n.duration - 1e-6));
+      track.clips.push(...clips);
+      track.clips.sort((a, b) => a.start - b.start);
+      return {
+        style,
+        phrases: groups.length,
+        trackId: track.id,
+        trackName: track.name,
+        ...placementNote(pick),
+        ...(overlapping.length ? { warning: `${overlapping.length} clip(s) already on ${track.name} overlap the captions (kept): ${overlapping.map((c) => `"${c.name}"`).join(", ")}` } : {}),
+      };
     },
-    summary: (_q, r) => `Captions generated (${r.style}, ${r.phrases} phrases)`,
+    summary: (_q, r) => `Captions generated (${r.style}, ${r.phrases} phrases${r.trackName ? ` on ${r.trackName}` : ""})`,
   });
 
   // ---------------- raw tools: never box Claude in ----------------

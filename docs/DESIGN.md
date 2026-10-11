@@ -1,6 +1,6 @@
 # Gargona design system v1: «Взгляд» (GAZE)
 
-Status: approved direction for S3–S7. This file is the single source of truth for the visual language, tokens, components, screens, agent presence, copy and the «Нейразумер» website. When code and this file disagree, this file wins, unless a measured accessibility or performance problem says otherwise. In that case, fix this file in the same commit.
+Status: approved direction for S3–S7. This file is the single source of truth for the visual language, tokens, components, screens, agent presence, copy and the «Нейрозумер» website. When code and this file disagree, this file wins, unless a measured accessibility or performance problem says otherwise. In that case, fix this file in the same commit.
 
 ## Кратко (для владельца)
 
@@ -9,7 +9,7 @@ Status: approved direction for S3–S7. This file is the single source of truth 
 - Из **B «Террариум»** взяли тёплый онбординг для блогеров («Что вы снимаете?», «Покажите ваш канал»), карточку участника, кольцо-уробороса для дней подписки и понятный лист нового проекта.
 - Присутствие Claude — **змея**: светящаяся лиловая линия с головой и вертикальным зрачком. Она ползёт к клипу, кусает и переносит его, «жалит» в месте разреза, рисует новые клипы, смотрит на кадр. Пока Claude свободен, она свёрнута в логотип. Параллельные задачи голов видны как ответвления. В настройках змею можно заменить курсором, оставить только подсветку или выключить.
 - Шрифты: Inter для интерфейса, Unbounded для «голоса бренда», JetBrains Mono только для таймкода. Все три уже лежат в проекте и поддерживают кириллицу и узбекскую латиницу.
-- Сайт «Нейразумер» использует ту же систему: тёмная сцена, живое видео продукта в первом экране, тарифы, вход через Telegram, кабинет с картой участника. Оплата идёт через страницу провайдера.
+- Сайт «Нейрозумер» использует ту же систему: тёмная сцена, живое видео продукта в первом экране, тарифы, вход через Telegram, кабинет с картой участника. Оплата идёт через страницу провайдера.
 
 ---
 
@@ -24,7 +24,7 @@ Each criterion is scored from 1 to 10. Scores were given after reading all three
 | Distinctiveness vs Higgsfield, CapCut, Descript, Runway, Adobe | 7 | 6 | **9** |
 | Usability for multi-hour editing sessions | **9** | 6 | 8 |
 | Beauty and premium feel | 8 | 7 | **9** |
-| Brand fit (gorgon with many heads; Russian/Uzbek creators; «Нейразумер») | 8 | 7 | **9** |
+| Brand fit (gorgon with many heads; Russian/Uzbek creators; «Нейрозумер») | 8 | 7 | **9** |
 | Feasibility (Electron + React + plain CSS, no heavy libraries) | **9** | 7 | 7 |
 | Accessibility (AA contrast, keyboard, reduced motion) | **9** | 7 | **9** |
 | **Total (of 60)** | **50** | **40** | **51** |
@@ -966,7 +966,7 @@ Full window on `--bg-0`. A centred column 560px wide with the step title in `--t
 │ ещё 23 дня    │                                                                           │
 │ Управлять     │   Освоиться ●●○○○  Следующее: попросите Claude (Ctrl+Enter)          ✕    │
 │ ⚙  ?          │   Начать с шаблона   [loop][loop][loop][loop]               Все шаблоны → │
-│               │   Учиться у «Нейразумера»  [4-мин карточки с прогрессом]   Что нового 1.0 │
+│               │   Учиться у «Нейрозумера»  [4-мин карточки с прогрессом]   Что нового 1.0 │
 └───────────────┴───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1001,7 +1001,7 @@ Full window on `--bg-0`. A centred column 560px wide with the step title in `--t
   - Size slider S/M/L = 200/260/340px. Sort: Изменён / Название / Длительность / Формат.
 - **Opening a project:** the poster is the shared element. It zooms into the viewer rect over `--dur-slow` `--ease-in-out`, the islands fade in at 150ms, and the workspace is interactive immediately.
 - **Empty Home (no projects):** the grid area shows a ghost 16:9 frame with a slow breathing hairline and «Первый проект — за минуту. Начните с идеи, с видео или с примера.», plus «Открыть пример» and «Импортировать видео».
-- **Templates and Learn:** looping 2s WebM previews pre-rendered by MotionHost. They play only on hover; at rest they show a poster. Badges «Новое» and «Популярное» are `--t-micro` outline pills. Learn cards come from «Нейразумер» and show duration and a progress bar.
+- **Templates and Learn:** looping 2s WebM previews pre-rendered by MotionHost. They play only on hover; at rest they show a poster. Badges «Новое» and «Популярное» are `--t-micro` outline pills. Learn cards come from «Нейрозумер» and show duration and a progress bar.
 
 ### 5.4 New project flow, reference study, Style Dossier
 
@@ -1259,7 +1259,7 @@ Narrow (in the Монтаж island): a vertical list. In Создание (≥ 5
 ```
 ┌ Доска ─────────────────────────────── [Сетка | Лента]  [▶ Аниматик] ┐
 │ Бриф                                                       Изменить │
-│ 30-секундный шортс для «Нейразумера»: новый Kling за 3 факта,      │  --t-read, click to edit
+│ 30-секундный шортс для «Нейрозумера»: новый Kling за 3 факта,      │  --t-read, click to edit
 │ для тех, кто ещё не пробовал. Тон — уверенный, без хайпа.          │
 │ ──────────────────────────────────────────────────────────────────  │
 │ Кадры · 6 · 0:29                               [Собрать на таймлайн] │
@@ -1397,8 +1397,8 @@ Shown when there is no valid licence (after the trial ends or on a new machine),
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │                         ⟲G                                           │
-│                  Подписка «Нейразумер»          ← --t-display-s       │
-│        Gargona продаётся по подписке через канал «Нейразумер».       │
+│                  Подписка «Нейрозумер»          ← --t-display-s       │
+│        Gargona продаётся по подписке через канал «Нейрозумер».       │
 │                                                                      │
 │   ┌ Войти через Telegram ──────────────┐  ┌ Ввести ключ ───────────┐  │
 │   │ 1. Откройте бота   [Открыть бота]  │  │ [ GRG-XXXX-XXXX-XXXX ] │  │
@@ -1703,7 +1703,7 @@ Files:
 | plan.pro | Pro · до {date} | Pro · until {date} |
 | plan.expiring | Истекает через {n} дня | Expires in {n} days |
 | plan.expired | Подписка закончилась · Продлить | Subscription ended · Renew |
-| act.title | Подписка «Нейразумер» | «Нейразумер» subscription |
+| act.title | Подписка «Нейрозумер» | «Нейрозумер» subscription |
 | act.tg | Войти через Telegram | Sign in with Telegram |
 | act.code | Отправьте боту код | Send this code to the bot |
 | act.key | Ввести ключ | Enter a key |
@@ -1718,9 +1718,11 @@ Files:
 
 ---
 
-## 8. Website direction: «Нейразумер × Gargona»
+## 8. Website direction: «Нейрозумер × Gargona»
 
-**Purpose:** sell the Gargona subscription through the owner's Telegram channel «Нейразумер». The site has 3 jobs:
+> **Владелец, 2026-10-11:** канал называется **«Нейрозумер»** (RU) / **Neyrozumer** (UZ, EN). Сайт — на трёх языках: русский (по умолчанию), oʻzbekcha (латиница, апостроф U+02BB ʻ в oʻ/gʻ), English. Переключатель языка в шапке, выбор сохраняется, по умолчанию — язык браузера (`uz*` → узбекский, `ru*` → русский, иначе английский), `<html lang>` и hreflang на каждую локаль. Приложение тоже получает три языка интерфейса (S4).
+
+**Purpose:** sell the Gargona subscription through the owner's Telegram channel «Нейрозумер». The site has 3 jobs:
 1. Make the product feel inevitable in 10 seconds.
 2. Take payment through a provider's hosted page.
 3. Give the member a calm account area: subscription, licence, devices, downloads.
@@ -1741,7 +1743,7 @@ The site is in `site/` (S7). It reuses `tokens.css` and is built with Vite and R
 
 | Route | Content |
 |---|---|
-| `/` | **Hero:** h1 «Много голов. Один взгляд.»; sub «Студия, где монтирует Claude: идея, генерация, монтаж, моушн и звук — в одном окне.»; CTA «Попробовать 7 дней» (paper) and «Как это работает» (ghost, scrolls to the demo). **Sections:** (1) «Claude работает у вас на глазах»: three looping clips (strike, carry, gaze) with one-line captions. (2) «Головы»: the heads strip with monochrome glyphs and what each makes; «подключайте свои подписки — без наших кредитов». (3) «Изучает ваш канал»: an animated Style Dossier card. (4) «Правки по кадру»: the notes flow. (5) «Вместо пяти вкладок»: a plain text list of what Gargona replaces (no competitor logos, no unverifiable claims). (6) Тарифы. (7) FAQ. (8) Footer: «Канал “Нейразумер” в Telegram», legal links. |
+| `/` | **Hero:** h1 «Много голов. Один взгляд.»; sub «Студия, где монтирует Claude: идея, генерация, монтаж, моушн и звук — в одном окне.»; CTA «Попробовать 7 дней» (paper) and «Как это работает» (ghost, scrolls to the demo). **Sections:** (1) «Claude работает у вас на глазах»: three looping clips (strike, carry, gaze) with one-line captions. (2) «Головы»: the heads strip with monochrome glyphs and what each makes; «подключайте свои подписки — без наших кредитов». (3) «Изучает ваш канал»: an animated Style Dossier card. (4) «Правки по кадру»: the notes flow. (5) «Вместо пяти вкладок»: a plain text list of what Gargona replaces (no competitor logos, no unverifiable claims). (6) Тарифы. (7) FAQ. (8) Footer: «Канал “Нейрозумер” в Telegram», legal links. |
 | `/pricing` | The same pricing block, full. A Monthly / Yearly toggle (yearly −20%, owner decides). Cards: «Пробный · 7 дней · бесплатно», «Pro · месяц», «Pro · год». **Prices are placeholders the owner sets.** Below, a plain-text feature matrix (Raycast-style) and «Генерации идут через ваши подписки — мы не продаём кредиты» as the differentiator. |
 | `/login` | «Войти через Telegram» (Telegram Login Widget or the bot deep link). No passwords. Email is optional, only for receipts. |
 | `/app` (кабинет) | The member dashboard (§8.3). |
@@ -1763,7 +1765,7 @@ The site is in `site/` (S7). It reuses `tokens.css` and is built with Vite and R
 │              │  │ Gargona 1.0 для Windows · 312 МБ│  │ DESKTOP-7Q · 2 ч назад  ✕ │ │
 │ ──────────── │  │ [Скачать]  Что нового →         │  │ [Привязать устройство]    │ │
 │ Канал        │  └─────────────────────────────────┘  └───────────────────────────┘ │
-│ «Нейразумер» │  ┌ Ключ лицензии ─────────────────────────────────────────────────┐ │
+│ «Нейрозумер» │  ┌ Ключ лицензии ─────────────────────────────────────────────────┐ │
 │ в Telegram ↗ │  │ GRG-••••-••••-7K2Q   [Показать] [Копировать]                     │ │
 │              │  └─────────────────────────────────────────────────────────────────┘ │
 │              │  Платежи   12.10.2026 · Pro год · 9 990 ₽ · Оплачено · Чек ↗          │

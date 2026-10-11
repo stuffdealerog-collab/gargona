@@ -1,6 +1,6 @@
 ---
 name: gargona-motion-design
-description: Design and code motion graphics in Gargona's motion head — kinetic typography, titles, lower thirds, infographics, animated captions, logo stings, transitions, UI/product animations, 3D (three.js) scenes — as HTML/CSS/SVG/canvas/GSAP compositions rendered frame-exactly with alpha. Use for any request to animate text or graphics, make an intro/outro, motion design, "моушн", "анимируй", "сделай графику", or to fix how a motion graphic looks or moves.
+description: Design and code motion graphics in Gargona's motion head — kinetic typography, titles, lower thirds, infographics, animated captions, logo stings, transitions, UI/product animations, 3D (three.js) scenes — as HTML/CSS/SVG/canvas/GSAP (or anime.js) compositions rendered frame-exactly with alpha. Use for any request to animate text or graphics, make an intro/outro, motion design, "моушн", "анимируй", "сделай графику", or to fix how a motion graphic looks or moves.
 ---
 
 # Motion design in Gargona
@@ -12,9 +12,11 @@ for small changes, `params` for content changes). Templates (`motion_templates`)
 ## Runtime contract
 - Preloaded globals: `gsap` + every plugin registered (SplitText, DrawSVGPlugin, MorphSVGPlugin, MotionPathPlugin,
   CustomEase, ScrambleTextPlugin, TextPlugin, Flip, Physics2DPlugin, CustomBounce, CustomWiggle), `lottie`.
+  GSAP is the main library: use it unless there is a reason not to.
 - three.js: `<script type="module"> import * as THREE from "three"; import {...} from "three/addons/...";`
 - Fonts (Latin + Cyrillic): Inter Variable, Montserrat Variable, Manrope Variable, Unbounded Variable,
   Playfair Display Variable, Oswald Variable, JetBrains Mono Variable, Rubik Variable, Russo One, Bebas Neue.
+  Real italics: Inter, Montserrat, Playfair Display, JetBrains Mono, Rubik (others are slanted by the browser).
 - `gargona`: `time, duration, fps, width, height, params, progress`, `onFrame(fn(t))`, `ready(promise)`,
   `ease.*`, `lerp, clamp, mapRange, smooth, stagger`, `random(seed)`, `asset(absolutePath)`.
 - Time is virtual and deterministic. Canonical pattern:
@@ -27,15 +29,47 @@ for small changes, `params` for content changes). Templates (`motion_templates`)
   gargona.onFrame((t) => { tl.totalTime(t); }); // block body: never return the timeline
   gargona.ready(document.fonts.load(`800 ${100*u}px "Unbounded Variable"`).then(build));
   function build() {
-    const s = new SplitText("#t", { type: "chars", mask: "lines" });
+    // Mask only what you split: "lines,chars" + mask "lines". With type "chars" alone mask:"lines" is
+    // ignored and the letters sit visible (and tilted) on frame 0. linesClass "ln" names the masks
+    // "ln-mask": give them room for descenders, e.g. .ln-mask{padding-bottom:.2em;margin-bottom:-.2em}
+    const s = new SplitText("#t", { type: "lines,chars", mask: "lines", linesClass: "ln" });
     tl.from(s.chars, { yPercent: 110, duration: 0.8, ease: "expo.out", stagger: 0.03 }, 0);
     tl.to(s.chars, { yPercent: -110, duration: 0.45, ease: "expo.in", stagger: 0.015 }, D - 0.6);
   }
 </script>
 ```
-- Rules: no network requests (everything is local), seeded `gargona.random` instead of `Math.random`,
-  local files through `gargona.asset(path)`, wait for fonts/images/models with `gargona.ready`.
-  Draw canvas/WebGL inside `onFrame`. Keep `preserveDrawingBuffer: true` for WebGL.
+- Rules: compositions are sandboxed. `fetch`/XHR/WebSocket reach local files only. Libraries, styles and
+  fonts may load from Google Fonts and public CDNs (cdn.jsdelivr.net, unpkg.com, cdnjs) as `<script src>`,
+  `<link>` or `import`, never through `fetch`. A blocked request is reported back as a page error.
+  Local files: the composition's folder, its project folder (workspace or `<name>.assets`) and files whose
+  absolute paths you pass in `params`: pass media, logos and models as params and load them with
+  `gargona.asset(gargona.params.logo)` (anything else is 403). Download remote images first
+  (`media_import_url`, `project_workspace`).
+  Wait for fonts/images/models with `gargona.ready`. Draw canvas/WebGL inside `onFrame`.
+  Keep `preserveDrawingBuffer: true` for WebGL. Size from `gargona.width/height`, not `innerWidth/innerHeight`.
+- Determinism: the same time always renders the same frame (any window, any order). `Math.random` is
+  seeded (per frame inside `onFrame`), so build random layouts at load time, or use `gargona.random(seed)`
+  for explicit control. `Date.now()` is virtual too.
+- Fit text on real glyphs after fonts load (measure with a Range or `getBoundingClientRect`), not on a
+  character count: wide display fonts (Unbounded) overflow a 9:16 frame otherwise.
+
+### anime.js (optional alternative)
+anime.js 4 (MIT) is available when a composition opts in. Its autoplaying `animate()`, `createTimeline()` and
+`createTimer()` follow composition time exactly like GSAP (scrubbing, any start frame).
+```html
+<meta name="gargona-libs" content="anime">
+<div class="dot"></div>
+<script>
+  const { animate, createTimeline, stagger } = anime;           // global from the opt-in
+  animate(".dot", { x: 600, rotate: 180, duration: 1200, ease: "outExpo", delay: 200 });
+  const tl = createTimeline({ defaults: { ease: "outQuad" } });
+  tl.add(".dot", { scale: [0, 1], duration: 500 }, 0);
+</script>
+```
+Or in a module: `import { animate, stagger } from "animejs";` (no meta needed). Times are milliseconds unless
+`const { engine } = anime; engine.timeUnit = "s"` (set it first; durations, delays and positions are then in
+seconds). Driving it yourself also works: `createTimeline({ autoplay: false })` and
+`gargona.onFrame((t) => tl.seek(t * 1000))` (`tl.seek(t)` in seconds mode). Do not mix GSAP and anime.js on the same property.
 
 ## Craft
 - **Timing**: entrances 0.4–0.9 s with `expo.out` / `power3.out`; exits 0.3–0.5 s with `expo.in`; hold readable

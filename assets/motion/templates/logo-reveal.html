@@ -13,7 +13,7 @@
     "color": { "type": "color", "default": "#ffffff" },
     "accent": { "type": "color", "default": "#7c5cff" },
     "accent2": { "type": "color", "default": "#c6ff3d" },
-    "background": { "type": "color", "default": "#07070a", "description": "'transparent' for an overlay" }
+    "background": { "type": "color", "default": "#07070a", "description": "'transparent' for an overlay over footage (also make the composition transparent: motion_update transparent=true)" }
   }
 }
 </script>
@@ -70,8 +70,16 @@
     gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
     gargona.ready((P.logo ? new Promise((r) => { el.onload = r; el.onerror = r; }) : document.fonts.load(`800 100px "${P.font}"`)).then(build, build));
     function build() {
+      // The wordmark fits 80% of the width on the real glyphs (wide display fonts, 9:16 frames).
+      if (!P.logo) {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        const w = r.getBoundingClientRect().width;
+        if (w > W * 0.8) el.style.fontSize = parseFloat(el.style.fontSize) * ((W * 0.8) / w) + "px";
+      }
       tl.from(rays, { drawSVG: "0%", duration: 0.9, ease: "expo.out", stagger: { each: 0.012, from: "random" } }, 0)
-        .to(rays, { drawSVG: "100% 100%", duration: 0.8, ease: "expo.in", stagger: { each: 0.01, from: "random" } }, 0.75)
+        // Fade as they retract: a zero-length round-capped stroke would leave a dot behind.
+        .to(rays, { drawSVG: "100% 100%", opacity: 0, duration: 0.8, ease: "expo.in", stagger: { each: 0.01, from: "random" } }, 0.75)
         .from(el, { scale: 0.6, opacity: 0, filter: "blur(24px)", duration: 1.1, ease: "expo.out" }, 0.35)
         .fromTo(shine, { xPercent: -160 }, { xPercent: 420, duration: 1.0, ease: "power2.inOut" }, 1.0);
       if (P.tagline) {

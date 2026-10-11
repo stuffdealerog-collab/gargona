@@ -13,7 +13,14 @@ export interface ClientSession {
   connectedAt: number;
   lastSeen: number;
   calls: number;
+  /** Calls of this client that are running right now (the editor is "working" for it). */
+  busy: number;
+  /** Method of the most recent call. */
+  lastMethod?: string;
 }
+
+/** Client snapshots go to the UI at most this often while calls stream in. */
+const PUSH_INTERVAL_MS = 400;
 
 const MAX_BODY = 50_000_000;
 
@@ -23,6 +30,8 @@ export class ControlServer {
   clients = new Map<string, ClientSession>();
   private server: http.Server | null = null;
   onClientsChanged: (clients: ClientSession[]) => void = () => {};
+  private pushTimer: NodeJS.Timeout | null = null;
+  private lastPush = 0;
   /** Extra host-level methods (window screenshot etc.) that live outside the engine. */
   extra: Record<string, (params: any) => Promise<any>> = {};
 
@@ -72,16 +81,36 @@ export class ControlServer {
     setInterval(() => {
       let changed = false;
       for (const [id, c] of this.clients)
-        if (Date.now() - c.lastSeen > 120_000) {
+        if (c.busy <= 0 && Date.now() - c.lastSeen > 120_000) {
           this.clients.delete(id);
           changed = true;
         }
-      if (changed) this.onClientsChanged([...this.clients.values()]);
+      if (changed) this.pushClients(true);
     }, 30_000).unref();
     return this.port;
   }
 
+  /**
+   * Send fresh client snapshots to the UI (activity counters, "Working…"). Throttled: a burst of calls
+   * produces one push every PUSH_INTERVAL_MS, and the last change always arrives (trailing push).
+   */
+  private pushClients(immediate = false) {
+    const fire = () => {
+      if (this.pushTimer) clearTimeout(this.pushTimer);
+      this.pushTimer = null;
+      this.lastPush = Date.now();
+      this.onClientsChanged([...this.clients.values()].map((c) => ({ ...c })));
+    };
+    if (immediate) return fire();
+    if (this.pushTimer) return;
+    const wait = Math.max(0, PUSH_INTERVAL_MS - (Date.now() - this.lastPush));
+    this.pushTimer = setTimeout(fire, wait);
+    this.pushTimer.unref?.();
+  }
+
   stop() {
+    if (this.pushTimer) clearTimeout(this.pushTimer);
+    this.pushTimer = null;
     this.server?.close();
     this.server = null;
     try {
@@ -152,24 +181,29 @@ export class ControlServer {
     const clientName = String(msg.client || "External").slice(0, 64);
     let c = this.clients.get(clientId);
     if (!c) {
-      c = { id: clientId, name: clientName, connectedAt: Date.now(), lastSeen: Date.now(), calls: 0 };
+      c = { id: clientId, name: clientName, connectedAt: Date.now(), lastSeen: Date.now(), calls: 0, busy: 0 };
       this.clients.set(clientId, c);
-      this.onClientsChanged([...this.clients.values()]);
+      this.pushClients(true);
     }
     c.lastSeen = Date.now();
-    c.calls++;
     const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+    if (msg.method === "session.hello") {
+      c.name = clientName;
+      this.pushClients(true);
+      return this.send(res, 200, { result: { ok: true, pid: process.pid, commands: this.engine.listCommands() } });
+    }
+    if (msg.method === "session.bye") {
+      this.clients.delete(clientId);
+      this.pushClients(true);
+      return this.send(res, 200, { result: { ok: true } });
+    }
+    // A real call: count it and let the UI show that this client is working right now.
+    const session = c;
+    session.calls++;
+    session.busy++;
+    session.lastMethod = msg.method;
+    this.pushClients();
     try {
-      if (msg.method === "session.hello") {
-        c.name = clientName;
-        this.onClientsChanged([...this.clients.values()]);
-        return this.send(res, 200, { result: { ok: true, pid: process.pid, commands: this.engine.listCommands() } });
-      }
-      if (msg.method === "session.bye") {
-        this.clients.delete(clientId);
-        this.onClientsChanged([...this.clients.values()]);
-        return this.send(res, 200, { result: { ok: true } });
-      }
       if (this.extra[msg.method]) {
         const result = await this.extra[msg.method](params);
         return this.send(res, 200, { result: result === undefined ? null : result });
@@ -181,6 +215,10 @@ export class ControlServer {
       this.send(res, 200, { result: result === undefined ? null : result });
     } catch (e: any) {
       this.send(res, 200, { error: e?.message || String(e) });
+    } finally {
+      session.busy = Math.max(0, session.busy - 1);
+      session.lastSeen = Date.now();
+      this.pushClients();
     }
   }
 }

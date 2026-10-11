@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState 
 import type { Clip, MediaAnalysis, MediaItem, Project, Track } from "../../shared/types";
 import { deleteSelection, splitAtPlayhead } from "../App";
 import { Ic } from "./Icons";
-import { fillerSet, fmtTime, getState, projectDuration, rpc, seek, select, setPrefs, setState, toast, useStore } from "../store";
+import { fillerSet, fmtTime, getState, projectDuration, quantizeTime, rpc, seek, select, setPrefs, setState, toast, useStore } from "../store";
 
 const HEAD_W = 160;
 const RULER_H = 28;
@@ -58,6 +58,50 @@ function setBusy(on: boolean) {
   else app.removeAttribute("data-busy");
 }
 
+/**
+ * Media being dragged from the bin. Drag data cannot be read during dragover (protected mode), so
+ * it is captured when the drag starts (after the bin has set it) for the drop ghost's width.
+ */
+let draggedMediaId = "";
+if (typeof document !== "undefined") {
+  document.addEventListener("dragstart", (e) => {
+    try {
+      draggedMediaId = e.dataTransfer?.getData("application/x-gargona-media") || "";
+    } catch {
+      draggedMediaId = "";
+    }
+  });
+  document.addEventListener("dragend", () => (draggedMediaId = ""));
+  document.addEventListener("drop", () => setTimeout(() => (draggedMediaId = ""), 0));
+}
+
+/** Timeline length a media item gets when dropped (stills default to 4 s, like timeline.addClip). */
+function dropLength(m: MediaItem): number {
+  return m.kind === "image" ? Math.min(4, m.duration || 4) : m.duration;
+}
+
+/** Close a small menu on Esc or on a pointer press outside it. */
+function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.stopPropagation();
+      close();
+    };
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
+      close();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [open, close, ref]);
+}
+
 export default function Timeline() {
   const project = useStore((s) => s.project);
   const pps = useStore((s) => s.pps);
@@ -70,6 +114,9 @@ export default function Timeline() {
   const [snap, setSnap] = useState(true);
   const [dropHint, setDropHint] = useState<{ trackId: string; time: number; width: number } | null>(null);
   const [trackMenu, setTrackMenu] = useState(false);
+  const trackMenuRef = useRef<HTMLDivElement>(null);
+  const closeTrackMenu = useCallback(() => setTrackMenu(false), []);
+  useDismiss(trackMenu, closeTrackMenu, trackMenuRef);
   const [ghost, setGhost] = useState<number | null>(null);
 
   const duration = projectDuration(project);
@@ -172,9 +219,8 @@ export default function Timeline() {
     e.dataTransfer.dropEffect = "copy";
     const time = laneTime(e, e.currentTarget as HTMLElement);
     const snapped = snap ? snapTo(time, snapPoints(project!, "", playhead), pps) : time;
-    const mediaId = e.dataTransfer.getData("application/x-gargona-media");
-    const m = mediaId ? project!.media.find((x) => x.id === mediaId) : undefined;
-    setDropHint({ trackId: t.id, time: snapped, width: m ? m.duration * pps : 120 });
+    const m = draggedMediaId ? project!.media.find((x) => x.id === draggedMediaId) : undefined;
+    setDropHint({ trackId: t.id, time: snapped, width: m ? Math.max(2, dropLength(m) * pps) : 120 });
   };
 
   const onLaneDrop = async (e: React.DragEvent, t: Track) => {
@@ -248,7 +294,7 @@ export default function Timeline() {
           <Ic.magnet />
         </button>
         <span className="spacer" />
-        <div className="menu-wrap">
+        <div className="menu-wrap" ref={trackMenuRef}>
           <button className="btn-text" onClick={() => setTrackMenu(!trackMenu)}>
             + Track <Ic.chevronDown size={12} />
           </button>
@@ -289,7 +335,7 @@ export default function Timeline() {
         <div className="tl-content" style={{ width: contentW, height: totalH, "--pps": pps, "--grid-s": major } as React.CSSProperties}>
           <div className="tl-ruler">
             <div className="ruler-head">{fmtTime(duration, project.fps)}</div>
-            <div className="ruler-lane" onPointerDown={onRulerPointer} onMouseMove={(e) => setGhost(toTime(e.clientX))} onMouseLeave={() => setGhost(null)}>
+            <div className="ruler-lane" onPointerDown={onRulerPointer} onPointerMove={(e) => setGhost(quantizeTime(toTime(e.clientX), project))} onPointerLeave={() => setGhost(null)}>
               {ticks.map((tk) => (
                 <div key={tk.t} className={`tick ${tk.major ? "major" : ""}`} style={{ left: tk.t * pps }}>
                   {tk.major && <span>{fmtTime(tk.t, project.fps).replace(/:\d\d$/, "")}</span>}
@@ -348,6 +394,9 @@ interface RowProps {
 
 const TrackRow = memo(function TrackRow({ track, project, pps, view, snap, height, dropHint, ghostClip, onDragOver, onDragLeave, onDrop }: RowProps) {
   const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeMenu = useCallback(() => setMenu(false), []);
+  useDismiss(menu, closeMenu, menuRef);
   const canDelete = project.tracks.filter((t) => t.kind === track.kind).length > 1 || track.clips.length === 0;
   const glyph = track.locked ? <Ic.lock size={14} /> : track.kind === "video" ? <Ic.film size={14} /> : track.kind === "audio" ? <Ic.waveform size={14} /> : <Ic.type size={14} />;
   return (
@@ -364,7 +413,7 @@ const TrackRow = memo(function TrackRow({ track, project, pps, view, snap, heigh
         <button className={`letter ${track.locked ? "on" : ""}`} title={track.locked ? "Unlock" : "Lock"} onClick={() => rpc("timeline.setTrack", { trackId: track.id, patch: { locked: !track.locked } })}>
           L
         </button>
-        <div className="menu-wrap">
+        <div className="menu-wrap" ref={menuRef}>
           <button className="btn-icon s20 more" onClick={() => setMenu(!menu)} title="Track options">
             <Ic.more size={14} />
           </button>

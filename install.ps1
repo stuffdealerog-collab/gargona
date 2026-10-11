@@ -132,6 +132,9 @@ if (-not $SkipSTT -and $py) {
       & $vpy -c "from huggingface_hub import snapshot_download; print(snapshot_download('yuldashev222/uzbek_stt_v1-ct2'))"; Native-Ok "Uzbek model download"
       Ok "Uzbek speech model ready"
     }
+    # GAZE (Claude's eyes on YouTube / Telegram references) reads pages with yt-dlp from this venv.
+    & $vpy -m pip install --quiet --disable-pip-version-check -U "yt-dlp[default]"
+    if ($LASTEXITCODE -ne 0) { Warn "yt-dlp failed to install: YouTube references will be unavailable" } else { Ok "yt-dlp ready (reference research)" }
     Ok "speech-to-text ready"
   } catch {
     Warn "speech-to-text setup failed: $($_.Exception.Message). Gargona works without it; re-run the installer to retry."

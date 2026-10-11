@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ActivityEntry } from "../../shared/types";
-import { brainLogin, brainReset, brainSend, brainStop, toolLabel, useBrain, type BrainMessage, type ToolItem } from "../brain";
+import { brainLogin, brainReset, brainRetry, brainSend, brainStop, brainUndoReset, brainUnqueue, toolLabel, useBrain, type BrainMessage, type ModelInfo, type ToolItem } from "../brain";
 import { Ic } from "./Icons";
 import { affectedRange, hideInk, showInk } from "./InkLayer";
-import { fmtTime, getState, projectDuration, setPrefs, setState, toast, useStore } from "../store";
+import Markdown from "./Markdown";
+import { humanActivity } from "./ActivityPopover";
+import { fmtTime, getState, seek, setPrefs, setState, toast, useStore } from "../store";
 
 const TOOL_ICON: Record<string, (p: any) => React.ReactElement> = {
   editor_status: Ic.list,
@@ -68,6 +70,16 @@ const TOOL_ICON: Record<string, (p: any) => React.ReactElement> = {
   montage_beat_sync: Ic.music,
   captions_generate: Ic.type,
   tools_ffmpeg: Ic.wand,
+  ToolSearch: Ic.search,
+  WebSearch: Ic.search,
+  WebFetch: Ic.link,
+  Read: Ic.file,
+  Glob: Ic.search,
+  Grep: Ic.search,
+  Write: Ic.file,
+  Edit: Ic.file,
+  Bash: Ic.wand,
+  PowerShell: Ic.wand,
 };
 
 /** Icon for calls to other heads. */
@@ -76,71 +88,206 @@ function foreignIcon(name: string) {
   if (/elevenlabs/i.test(name)) return Ic.mic;
   if (/tripo|blender/i.test(name)) return Ic.cube;
   if (/higgsfield|video/i.test(name)) return Ic.film;
+  if (/fl[-_]?studio|music/i.test(name)) return Ic.music;
   return Ic.heads;
 }
+
+const secs = (ms: number) => (ms < 10000 ? `${(ms / 1000).toFixed(1)} s` : ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
 
 function argsOf(t: ToolItem): string {
   const i = t.input || {};
   const n = t.name.replace(/^mcp__gargona__/, "");
   const fps = getState().project?.fps || 30;
+  if (t.status === "denied") return "not allowed";
   if (n === "media_detect_silence") return `${i.noiseDb ?? -30} dB · ≥${i.minDuration ?? 0.5} s`;
   if (n === "timeline_remove_words") return (i.words || []).join(", ");
   if (n === "media_frames") return `${i.count || (i.times || []).length || 6} frames`;
   if (n === "timeline_add_text") return `${fmtTime(i.start ?? 0, fps)}–${fmtTime((i.start ?? 0) + (i.duration ?? 3), fps)}`;
   if (n === "timeline_auto_cut_silence") return `≥${i.minDuration ?? 0.6} s`;
   if (n === "export_start") return i.preset || "youtube";
-  if (n === "timeline_set_clip") return Object.entries(i).filter(([k]) => k !== "clipId").map(([k, v]) => `${k}=${v}`).join(" ");
   if (n === "timeline_add_effect") return i.type || "";
-  if (n === "media_import") return (i.paths || []).map((p: string) => p.split(/[\\/]/).pop()).join(", ");
+  if (n === "ToolSearch") return String(i.query || "").replace(/^select:/, "").split(",").length > 1 ? `${String(i.query).replace(/^select:/, "").split(",").length} tools` : "";
   return "";
 }
 
-function Chip({ t, startedAt }: { t: ToolItem; startedAt: number }) {
-  const [open, setOpen] = useState(false);
+/** Short "key: value" lines for a tool's input. */
+function summarize(input: any): string {
+  if (!input || typeof input !== "object") return "";
+  return Object.entries(input)
+    .slice(0, 12)
+    .map(([k, v]) => {
+      const s = typeof v === "string" ? v : JSON.stringify(v);
+      return `${k}: ${s.length > 160 ? `${s.slice(0, 160)}…` : s}`;
+    })
+    .join("\n");
+}
+
+function useTick(on: boolean, ms = 500) {
   const [, tick] = useState(0);
   useEffect(() => {
-    if (t.status !== "running") return;
-    const id = window.setInterval(() => tick((n) => n + 1), 250);
+    if (!on) return;
+    const id = window.setInterval(() => tick((n) => n + 1), ms);
     return () => window.clearInterval(id);
-  }, [t.status]);
+  }, [on, ms]);
+}
+
+function ChipDetail({ t }: { t: ToolItem }) {
+  const [full, setFull] = useState(false);
+  const result = t.result || "";
+  const long = result.length > 700;
+  const copy = () =>
+    navigator.clipboard.writeText(`${t.name}\n${JSON.stringify(t.input, null, 2)}${result ? `\n\n${result}` : ""}`).then(
+      () => toast("Copied"),
+      () => toast("Could not copy", "error"),
+    );
+  return (
+    <div className="chip-detail">
+      {t.note && <div className="chip-note">{t.note}</div>}
+      {!!t.images?.length && (
+        <div className="chip-thumbs">
+          {t.images.map((p) => (
+            <img key={p} src={window.gargona.mediaUrl(p)} alt="Frame Claude looked at" onClick={() => window.gargona.showItem(p)} title="Show in folder" />
+          ))}
+        </div>
+      )}
+      {summarize(t.input) && <pre className="chip-args">{summarize(t.input)}</pre>}
+      {result && <pre className="chip-result">{full || !long ? result : `${result.slice(0, 700)}…`}</pre>}
+      <div className="chip-actions">
+        {typeof (t.input?.time ?? t.input?.start) === "number" && (
+          <button className="btn-text s20" onClick={() => seek(Number(t.input.time ?? t.input.start))}>
+            Go to {fmtTime(Number(t.input.time ?? t.input.start), getState().project?.fps || 30)}
+          </button>
+        )}
+        {long && (
+          <button className="btn-text s20" onClick={() => setFull(!full)}>
+            {full ? "Show less" : "Show full"}
+          </button>
+        )}
+        <button className="btn-text s20" onClick={copy}>
+          Copy
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const Chip = memo(function Chip({ t }: { t: ToolItem }) {
+  const [open, setOpen] = useState(false);
+  useTick(t.status === "running");
   const Icon = TOOL_ICON[t.name.replace(/^mcp__gargona__/, "")] || (t.name.startsWith("mcp__gargona__") ? Ic.link : foreignIcon(t.name));
-  const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const elapsed = t.status === "running" ? (t.startedAt ? secs(Date.now() - t.startedAt) : "") : t.startedAt && t.endedAt ? secs(t.endedAt - t.startedAt) : "";
   const args = argsOf(t);
   const hover = (on: boolean) => {
     const r = affectedRange(t.input);
     if (on && r) showInk(r.start, r.end, true);
     else if (!on) hideInk();
   };
+  const stateLabel = t.status === "denied" ? "Not allowed" : t.status === "stopped" ? "Stopped" : t.status === "error" ? "Failed" : t.status === "running" ? "Running" : "Done";
   return (
     <>
-      <button className={`chip ${t.status}`} aria-expanded={open} data-tool-id={t.id} onClick={() => setOpen(!open)} onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)} title={t.name}>
-        <span className="state">{t.status === "done" ? <Ic.check size={12} /> : t.status === "error" ? <Ic.close size={12} /> : null}</span>
+      <button className={`chip ${t.status}`} aria-expanded={open} data-tool-id={t.id} onClick={() => setOpen(!open)} onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)} title={`${stateLabel} · ${toolLabel(t)}`}>
+        <span className="state">{t.status === "done" ? <Ic.check size={12} /> : t.status === "error" || t.status === "denied" ? <Ic.close size={12} /> : null}</span>
         <Icon size={14} />
         <span className="label">{toolLabel(t)}</span>
         {args && <span className="args">{args}</span>}
-        <span className="elapsed">{t.status === "running" ? `${elapsed}s` : ""}</span>
+        <span className="elapsed">{elapsed}</span>
       </button>
-      {open && (
-        <pre className="chip-detail">
-          {JSON.stringify(t.input, null, 1)}
-          {t.result ? `\n→ ${t.result.slice(0, 800)}` : ""}
-        </pre>
-      )}
+      {open && <ChipDetail t={t} />}
     </>
   );
-}
+});
 
-function Turn({ m, running }: { m: BrainMessage; running: boolean }) {
-  const time = new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (m.role === "user") {
+function ErrorCard({ m }: { m: BrainMessage }) {
+  const loggedIn = useBrain((s) => s.loggedIn);
+  const signingIn = useBrain((s) => s.signingIn);
+  const copy = () => navigator.clipboard.writeText(m.detail || m.error || "").then(() => toast("Error copied"), () => {});
+  const switchModel = (model: string, label: string) => {
+    setPrefs({ model });
+    toast(`The Brain now uses ${label}`);
+  };
+  if (m.auth) {
     return (
-      <div className="turn user">
-        <div className="cap">YOU · {time}</div>
-        <div className="body">{m.text}</div>
+      <div className="turn-error">
+        <div>{loggedIn ? "You are signed in now." : signingIn ? "Waiting for you to finish signing in in the browser…" : "Claude Code needs you to sign in to your Claude account."}</div>
+        <div className="turn-actions">
+          {!loggedIn && (
+            <button className="btn-primary s20" onClick={async () => toast((await brainLogin()).message)}>
+              {signingIn ? "Open sign-in again" : "Sign in"}
+            </button>
+          )}
+          {m.retryPrompt && (
+            <button className={loggedIn ? "btn-primary s20" : "btn-text s20"} onClick={() => brainRetry(m)}>
+              Retry
+            </button>
+          )}
+        </div>
       </div>
     );
   }
-  const live = running && !m.done;
+  return (
+    <div className="turn-error" role="alert">
+      <div>{m.error}</div>
+      <div className="turn-actions">
+        {m.retryPrompt && (
+          <button className="btn-text s20" onClick={() => brainRetry(m)}>
+            Retry
+          </button>
+        )}
+        {m.errorKind === "too_long" && (
+          <button className="btn-text s20" onClick={() => brainReset()}>
+            New thread
+          </button>
+        )}
+        {(m.errorKind === "too_long" || m.errorKind === "overloaded" || m.errorKind === "rate_limit") && getState().prefs.model !== "sonnet" && (
+          <button className="btn-text s20" onClick={() => switchModel("sonnet", "Sonnet")}>
+            Switch to Sonnet
+          </button>
+        )}
+        {(m.detail || m.error) && (
+          <button className="btn-text s20" onClick={copy}>
+            Copy error
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function footerOf(m: BrainMessage): { text: string; title: string } | null {
+  if (!m.done || m.error || m.auth) return null;
+  const parts: string[] = [];
+  // What the creator waited: from sending to the end of the turn (Claude Code's own duration_ms leaves
+  // out its start-up, so a cold turn would look faster than it was).
+  const waited = m.endedAt && m.at && m.endedAt >= m.at ? m.endedAt - m.at : m.durationMs;
+  if (waited) parts.push(secs(waited));
+  const tools = m.items.filter((i) => i.type === "tool").length;
+  if (tools) parts.push(`${tools} tool${tools > 1 ? "s" : ""}`);
+  if (typeof m.costUsd === "number" && m.costUsd > 0) parts.push(m.costUsd < 0.01 ? "<$0.01" : `$${m.costUsd.toFixed(2)}`);
+  if (m.model) parts.push(m.model);
+  if (!parts.length) return null;
+  const u = m.usage;
+  const title = [u ? `Tokens: ${(u.input + u.cacheRead + u.cacheWrite).toLocaleString()} in (${u.cacheRead.toLocaleString()} from cache) · ${u.output.toLocaleString()} out` : "", m.durationMs && m.durationMs !== waited ? `Claude Code worked ${secs(m.durationMs)} of it` : ""].filter(Boolean).join(" · ");
+  return { text: parts.join(" · "), title };
+}
+
+function TurnImpl({ m, live }: { m: BrainMessage; live: boolean }) {
+  const time = new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (m.role === "user") {
+    return (
+      <div className={`turn user${m.failed ? " failed" : ""}`}>
+        <div className="cap">YOU · {time}</div>
+        <div className="body">{m.text}</div>
+        {m.failed && (
+          <div className="turn-error small">
+            <span>Not sent: {m.error}</span>
+            <button className="btn-text s20" onClick={() => brainRetry(m)}>
+              Retry
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
   // Group consecutive tool items into sidenotes.
   const blocks: ({ type: "text"; text: string; streaming?: boolean } | { type: "tools"; items: ToolItem[] })[] = [];
   for (const it of m.items) {
@@ -151,36 +298,62 @@ function Turn({ m, running }: { m: BrainMessage; running: boolean }) {
       else blocks.push({ type: "tools", items: [it] });
     }
   }
+  const text = m.items
+    .filter((i) => i.type === "text")
+    .map((i) => (i as any).text)
+    .join("\n\n");
+  const footer = footerOf(m);
+  const copy = () => navigator.clipboard.writeText(text).then(() => toast("Reply copied"), () => {});
   return (
-    <div className="turn assistant">
+    <div className="turn assistant" data-turn-id={m.turnId}>
       <div className="cap">
         {live && <span className="dot claude" />}
         CLAUDE · {time}
-        {m.error && !m.items.some((i) => i.type === "text") ? " · stopped" : ""}
+        {m.stopped ? " · stopped" : m.error ? " · failed" : ""}
+        {text && !live && (
+          <button className="btn-icon s20 turn-copy" onClick={copy} title="Copy reply" aria-label="Copy reply">
+            <Ic.file size={12} />
+          </button>
+        )}
       </div>
       {blocks.map((b, i) =>
         b.type === "text" ? (
-          <p key={i} className="prose">
-            {b.text}
-            {b.streaming && <span className="caret" />}
-          </p>
+          <Markdown key={i} className="prose" text={b.text} streaming={!!b.streaming && live} />
         ) : (
           <div key={i} className="sidenote">
             {b.items.map((t) => (
-              <Chip key={t.id} t={t} startedAt={m.at} />
+              <Chip key={t.id} t={t} />
             ))}
           </div>
         ),
       )}
       {live && !m.items.length && <p className="prose muted">Thinking…</p>}
-      {m.auth && !m.items.length && <p className="prose muted">Claude Code needs you to sign in before it can work.</p>}
-      {m.error && <div className="turn system error" style={{ marginTop: 8 }}>{m.error}</div>}
+      {m.stopped && (
+        <div className="turn-note">
+          Stopped by you{m.endedAt ? ` · ${secs(m.endedAt - m.at)}` : ""}
+          {m.retryPrompt && (
+            <button className="btn-text s20" onClick={() => brainRetry(m)}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {(m.error || m.auth) && !live && <ErrorCard m={m} />}
+      {m.error && live && <div className="turn-error">{m.error}</div>}
+      {footer && (
+        <div className="turn-foot" title={footer.title}>
+          {footer.text}
+        </div>
+      )}
     </div>
   );
 }
 
+const Turn = memo(TurnImpl);
+
 /** Turns synthesized from Claude Desktop actions (activity entries from external clients). */
 function DesktopTurns({ entries }: { entries: ActivityEntry[] }) {
+  const project = useStore((s) => s.project);
   const groups: ActivityEntry[][] = [];
   for (const e of entries) {
     const g = groups[groups.length - 1];
@@ -196,7 +369,7 @@ function DesktopTurns({ entries }: { entries: ActivityEntry[] }) {
             {g.map((e) => (
               <span key={e.id} className={`chip ${e.ok ? "done" : "error"}`} title={e.method}>
                 <span className="state">{e.ok ? <Ic.check size={12} /> : <Ic.close size={12} />}</span>
-                <span className="label">{e.summary}</span>
+                <span className="label">{humanActivity(e, project)}</span>
               </span>
             ))}
           </div>
@@ -206,13 +379,96 @@ function DesktopTurns({ entries }: { entries: ActivityEntry[] }) {
   );
 }
 
+function NowBar() {
+  const running = useBrain((s) => s.running);
+  const status = useBrain((s) => s.status);
+  const tools = useBrain((s) => s.runningTools);
+  const turnId = useBrain((s) => s.turnId);
+  const startedAt = useBrain((s) => s.messages.find((m) => m.role === "assistant" && m.turnId === s.turnId)?.at);
+  useTick(running, 1000);
+  if (!running) return null;
+  const last = tools[tools.length - 1];
+  const label = last ? `${toolLabel(last)}${tools.length > 1 ? ` · +${tools.length - 1} more` : ""}` : status || "Thinking…";
+  return (
+    <div className="now" onClick={() => (last ? document.querySelector(`[data-tool-id="${last.id}"]`) : document.querySelector(`[data-turn-id="${turnId}"]`))?.scrollIntoView({ block: "center" })}>
+      <span className="ring" />
+      <span className="now-label">{label}</span>
+      <span className="spacer" />
+      {startedAt && <span className="status">{secs(Math.max(0, Date.now() - startedAt))}</span>}
+    </div>
+  );
+}
+
+function ModelPicker() {
+  const prefs = useStore((s) => s.prefs);
+  const models = useBrain((s) => s.models);
+  const list: ModelInfo[] = models.length ? models : [{ value: "", label: "Default", effort: true, effortLevels: [] }];
+  const cur = list.find((m) => m.value === prefs.model);
+  const options = cur || !prefs.model ? list : [...list, { value: prefs.model, label: prefs.model, effort: true, effortLevels: [] }];
+  // Aliases (always the latest of a family) first; pinned versions in their own group.
+  const aliases = options.filter((m) => !/^claude-/.test(m.value));
+  const pinned = options.filter((m) => /^claude-/.test(m.value));
+  const nameOf = (m: ModelInfo) => {
+    if (m.value) return m.label;
+    const same = list.find((x) => x.value && x.resolved && x.resolved === m.resolved);
+    return same ? `Default (${same.label})` : "Default";
+  };
+  const effortOk = !cur || cur.effort;
+  const levels = cur?.effortLevels.length ? cur.effortLevels : ["low", "medium", "high", "xhigh", "max"];
+  return (
+    <span className="brain-opts">
+      <label className="opt" title={cur?.description ? `${nameOf(cur)}: ${cur.description}` : "Model the Brain runs on (your Claude subscription)"}>
+        <select value={prefs.model} onChange={(e) => setPrefs({ model: e.target.value })} aria-label="Model">
+          {aliases.map((m) => (
+            <option key={m.value || "default"} value={m.value}>
+              {nameOf(m)}
+            </option>
+          ))}
+          {pinned.length > 0 && (
+            <optgroup label="Other versions">
+              {pinned.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </label>
+      {effortOk && (
+        <label className="opt" title="How long Claude thinks before it acts">
+          <select value={levels.includes(prefs.effort) ? prefs.effort : ""} onChange={(e) => setPrefs({ effort: e.target.value as any })} aria-label="Effort">
+            <option value="">Effort: auto</option>
+            {levels.map((l) => (
+              <option key={l} value={l}>
+                Effort: {l}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="opt" title="Studio: Gargona, what your creative heads make (images, voice, music, video, 3D), reading this project's files, web search, and pages you link. Full access: also running code in Blender or Godot, other files and pages, writing files and running commands. Delete, account, payment, publishing, messaging, mail, drive, calendar, database and deploy tools are never used.">
+        <select value={prefs.autonomy} onChange={(e) => setPrefs({ autonomy: e.target.value as any })} aria-label="Autonomy">
+          <option value="studio">Studio</option>
+          <option value="full">Full access</option>
+        </select>
+      </label>
+    </span>
+  );
+}
+
 export default function BrainPanel() {
   const messages = useBrain((s) => s.messages);
   const running = useBrain((s) => s.running);
-  const status = useBrain((s) => s.status);
   const authError = useBrain((s) => s.authError);
+  const loggedIn = useBrain((s) => s.loggedIn);
+  const signingIn = useBrain((s) => s.signingIn);
   const cliPath = useBrain((s) => s.cliPath);
-  const lastTool = useBrain((s) => s.lastTool);
+  const queue = useBrain((s) => s.queue);
+  const sending = useBrain((s) => s.sending);
+  const announce = useBrain((s) => s.announce);
+  const resetAt = useBrain((s) => s.resetAt);
+  const rateLimit = useBrain((s) => s.rateLimit);
   const clients = useStore((s) => s.clients);
   const install = useStore((s) => s.install);
   const bridge = useStore((s) => s.bridge);
@@ -221,13 +477,16 @@ export default function BrainPanel() {
   const playhead = useStore((s) => s.playhead);
   const project = useStore((s) => s.project);
   const [draft, setDraft] = useState("");
-  const prefs = useStore((s) => s.prefs);
+  const [include, setInclude] = useState({ selection: true, playhead: true });
+  const [undoUntil, setUndoUntil] = useState(0);
   const composerDraft = useStore((s) => s.composerDraft);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const sendingRef = useRef(false);
   useEffect(() => {
     if (!composerDraft) return;
     setDraft(composerDraft.text);
     requestAnimationFrame(() => {
-      const ta = document.querySelector<HTMLTextAreaElement>(".composer textarea");
+      const ta = taRef.current;
       ta?.focus();
       ta?.setSelectionRange(ta.value.length, ta.value.length);
     });
@@ -237,13 +496,13 @@ export default function BrainPanel() {
   const stick = useRef(true);
 
   const external = clients.filter((c) => c.name !== "Gargona Brain");
-  const desktopEntries = useMemo(() => activity.filter((e) => e.source === "claude" && e.client !== "Gargona Brain" && !/^playback\.|^selection\.|^editor\./.test(e.method)), [activity]);
+  const desktopEntries = useMemo(() => activity.filter((e) => e.source === "claude" && e.client !== "Gargona Brain" && e.at >= resetAt && !/^playback\.|^selection\.|^editor\./.test(e.method)), [activity, resetAt]);
 
-  // Merge in-app turns and desktop turns chronologically.
+  // Merge in-app turns and desktop turns chronologically. Turns are memoized: only the live one re-renders.
+  const lastId = messages[messages.length - 1]?.id;
   const items = useMemo(() => {
-    const out: { at: number; el: React.ReactElement }[] = messages.map((m) => ({ at: m.at, el: <Turn key={m.id} m={m} running={running} /> }));
+    const out: { at: number; el: React.ReactElement }[] = messages.map((m) => ({ at: m.at, el: <Turn key={m.id} m={m} live={running && m.id === lastId && m.role === "assistant" && !m.done} /> }));
     if (desktopEntries.length) {
-      // group desktop entries by 30s windows, each group is one turn
       const groups: ActivityEntry[][] = [];
       for (const e of desktopEntries) {
         const g = groups[groups.length - 1];
@@ -253,7 +512,7 @@ export default function BrainPanel() {
       for (const g of groups) out.push({ at: g[0].at, el: <DesktopTurns key={`d${g[0].id}`} entries={g} /> });
     }
     return out.sort((a, b) => a.at - b.at).map((x) => x.el);
-  }, [messages, running, desktopEntries]);
+  }, [messages, running, desktopEntries, lastId]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -264,27 +523,51 @@ export default function BrainPanel() {
     el.addEventListener("scroll", onScroll);
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
-  useEffect(() => {
+  const empty = !messages.length && !desktopEntries.length;
+  useLayoutEffect(() => {
     const el = listRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, status]);
+    if (!el) return;
+    // The welcome screen reads from the top; a conversation follows its newest line.
+    if (empty) el.scrollTop = 0;
+    else if (stick.current) el.scrollTop = el.scrollHeight;
+  }, [items, empty]);
 
-  const send = async () => {
+  // The composer grows with its text (up to the CSS max-height).
+  useLayoutEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 180)}px`;
+  }, [draft]);
+
+  const submit = async () => {
     const p = draft.trim();
-    if (!p || running) return;
+    if (!p || sendingRef.current) return;
+    if (!running && sending) return;
+    sendingRef.current = true;
     setDraft("");
-    const ctx: string[] = [];
-    if (selection.length) ctx.push(`selected clip ids: ${selection.join(", ")}`);
-    ctx.push(`playhead ${fmtTime(playhead, project?.fps || 30)}`);
     stick.current = true;
-    await brainSend(p, { context: ctx.join("; "), model: prefs.model, effort: prefs.effort, autonomy: prefs.autonomy });
+    try {
+      const r = await brainSend(p, { include });
+      if (r.queued) toast("Queued: it goes out when Claude finishes");
+    } finally {
+      sendingRef.current = false;
+      setInclude({ selection: true, playhead: true });
+    }
   };
 
-  const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      send();
+      void submit();
     }
+  };
+
+  const newThread = async () => {
+    await brainReset();
+    setUndoUntil(Date.now() + 8000);
+    setTimeout(() => setUndoUntil(0), 8200);
+    taRef.current?.focus();
   };
 
   const [needsRestart, setNeedsRestart] = useState(false);
@@ -313,17 +596,49 @@ export default function BrainPanel() {
     ? ["Cut this into a punchy 30-second Reel with animated captions", "Make a beat-synced montage from my clips and the music", "Design a kinetic title and lower thirds in my brand colors", "Remove silences and filler words, then add music under the voice"]
     : ["Make a 20-second product teaser from scratch: images, voice-over, music, motion titles", "Plan a YouTube intro on the Board, then build it", "Design an animated logo reveal for “Gargona”", "What heads are connected and what can we make?"];
   const connected = cliPath || external.length;
+  const fps = project?.fps || 30;
+  const lastMsg = messages[messages.length - 1];
+  const authShownInTurn = !!lastMsg && lastMsg.role === "assistant" && !!lastMsg.auth;
+  const usage = rateLimit && Math.max(rateLimit.fiveHour || 0, rateLimit.sevenDay || 0, rateLimit.utilization || 0);
 
   return (
     <div className="brain">
-      <div className="thread" ref={listRef} aria-live="polite">
-        {!messages.length && !desktopEntries.length && (
+      {(messages.length > 0 || (usage && usage >= 0.8)) && (
+        <div className="brain-head">
+          <span className="brain-title">{project?.name ? `Conversation · ${project.name}` : "Conversation"}</span>
+          {usage && usage >= 0.8 ? <span className="brain-usage" title="Your Claude subscription usage in the current window">{`${Math.round(usage * 100)}% of your Claude limit used`}</span> : null}
+          <span className="spacer" />
+          {messages.length > 0 && (
+            <button className="btn-text s20" onClick={newThread} disabled={sending} title="Start a new conversation for this project (the current one is kept on disk)">
+              <Ic.plus size={12} /> New thread
+            </button>
+          )}
+        </div>
+      )}
+      <div className="thread" ref={listRef}>
+        {undoUntil > Date.now() && !messages.length && (
+          <div className="turn system">
+            New thread started.
+            <button className="btn-text s20" onClick={() => (brainUndoReset() ? setUndoUntil(0) : toast("Nothing to undo"))}>
+              Undo
+            </button>
+          </div>
+        )}
+        {empty && (
           <div className="welcome">
             <h2>What are we making?</h2>
             <p>Claude edits, animates and generates here: it sees every frame, hears every word, writes motion graphics and calls your connected heads for images, voice, music, video and 3D.</p>
             <div className="prompts">
               {prompts.map((s) => (
-                <button key={s} className="prompt" onClick={() => setDraft(s)} disabled={!connected}>
+                <button
+                  key={s}
+                  className="prompt"
+                  onClick={() => {
+                    setDraft(s);
+                    requestAnimationFrame(() => taRef.current?.focus());
+                  }}
+                  disabled={!connected}
+                >
                   {s}
                   <Ic.arrowUpRight size={14} />
                 </button>
@@ -340,66 +655,75 @@ export default function BrainPanel() {
           </div>
         )}
         {items}
-        {authError && (
+        {(authError || loggedIn === false) && !authShownInTurn && cliPath && (
           <div className="turn system error">
-            Sign in to Claude to continue.
+            {signingIn ? "Finish signing in in the browser; Gargona notices when you are done." : "Sign in to Claude to use the Brain."}
             <button className="btn-text" onClick={async () => toast((await brainLogin()).message)}>
-              Sign in
+              {signingIn ? "Open sign-in again" : "Sign in"}
             </button>
           </div>
         )}
       </div>
-      {running && lastTool && (
-        <div className="now" onClick={() => document.querySelector(`[data-tool-id="${lastTool.id}"]`)?.scrollIntoView({ block: "center" })}>
-          <span className="ring" />
-          <span>{toolLabel({ type: "tool", id: lastTool.id, name: lastTool.name, input: lastTool.input, status: "running" })}</span>
-          <span className="spacer" />
-          <span className="status">{status}</span>
-        </div>
-      )}
-      {running && !lastTool && status && (
-        <div className="now">
-          <span className="status">{status === "thinking" ? "Thinking…" : status}</span>
-        </div>
-      )}
+      <div className="sr-only" aria-live="polite">
+        {announce}
+      </div>
+      <NowBar />
       <div className={`composer ${running ? "working" : ""}`}>
-        <textarea value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} placeholder={cliPath ? "Tell the editor what to do…" : "Set up Claude to start…"} rows={2} />
+        {(queue.length > 0 || selection.length > 0 || cliPath) && (
+          <div className="ctx-row">
+            {include.playhead && (
+              <span className="ctx" title="Claude sees where the playhead is">
+                Playhead {fmtTime(playhead, fps)}
+                <button className="x btn-icon" onClick={() => setInclude({ ...include, playhead: false })} aria-label="Leave the playhead out">
+                  <Ic.close size={12} />
+                </button>
+              </span>
+            )}
+            {selection.length > 0 && include.selection && (
+              <span className="ctx" title="Claude sees which clips are selected">
+                {selection.length} clip{selection.length > 1 ? "s" : ""} selected
+                <button className="x btn-icon" onClick={() => setInclude({ ...include, selection: false })} aria-label="Leave the selection out">
+                  <Ic.close size={12} />
+                </button>
+              </span>
+            )}
+            {queue.map((q) => (
+              <span key={q.id} className="ctx queued" title={q.text}>
+                Queued: {q.text.length > 32 ? `${q.text.slice(0, 32)}…` : q.text}
+                <button className="x btn-icon" onClick={() => brainUnqueue(q.id)} aria-label="Remove from the queue">
+                  <Ic.close size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={taRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKey}
+          onFocus={() => {
+            // Start the Claude Code process while the creator types: the first answer comes ~5 s sooner.
+            if (!cliPath || running) return;
+            const p = getState().prefs as any;
+            window.gargona.brain.warm?.({ model: p.model ?? "", effort: p.effort ?? "", autonomy: p.autonomy ?? "studio" }).catch(() => {});
+          }}
+          placeholder={!cliPath ? "Set up Claude to start…" : running ? "Claude is working. Type the next message: it goes out when Claude finishes" : "Ask Claude… (Enter sends, Shift+Enter adds a line)"}
+          rows={2}
+          aria-label="Message to Claude"
+        />
         <div className="composer-row">
-          <span className="hint sees">
-            {selection.length ? `Brain sees: ${selection.length} clip${selection.length > 1 ? "s" : ""} selected · ` : "Brain sees: "}
-            {fmtTime(playhead, project?.fps || 30)} · {fmtTime(projectDuration(project), project?.fps || 30)} total
-          </span>
-          <span className="brain-opts">
-            <select value={prefs.model} onChange={(e) => setPrefs({ model: e.target.value })} title="Model the Brain runs on (your Claude subscription)" aria-label="Model">
-              <option value="">Default model</option>
-              <option value="fable">Fable 5.1</option>
-              <option value="opus">Opus 5.5</option>
-              <option value="sonnet">Sonnet 5.5</option>
-              <option value="haiku">Haiku 5.5</option>
-            </select>
-            <select value={prefs.effort} onChange={(e) => setPrefs({ effort: e.target.value as any })} title="Reasoning effort" aria-label="Effort">
-              <option value="">Effort: auto</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-            </select>
-            <select value={prefs.autonomy} onChange={(e) => setPrefs({ autonomy: e.target.value as any })} title="studio: Gargona + every connected head + reading files and the web. full: also shell commands and writing files." aria-label="Autonomy">
-              <option value="studio">Studio</option>
-              <option value="full">Full access</option>
-            </select>
-          </span>
-          <span className="hint keys">⏎ send · ⇧⏎ newline</span>
-          {messages.length > 0 && !running && (
-            <button className="btn-icon s20" onClick={() => brainReset()} title="New thread">
-              <Ic.plus size={12} />
+          {cliPath ? <ModelPicker /> : <span className="spacer" />}
+          <span className="spacer" />
+          {running && draft.trim() && (
+            <button className="send" onClick={() => void submit()} aria-label="Queue message" title="Queue: send when Claude finishes">
+              <Ic.send size={14} />
             </button>
           )}
           {running ? (
-            <button className="stop" onClick={() => brainStop()} title="Stop  Esc" aria-label="Stop" />
+            <button className="stop" onClick={() => brainStop()} title="Stop Claude" aria-label="Stop" />
           ) : cliPath ? (
-            <button className="send" onClick={send} disabled={!draft.trim()} aria-label="Send">
+            <button className="send" onClick={() => void submit()} disabled={!draft.trim() || sending} aria-label="Send">
               <Ic.send size={14} />
             </button>
           ) : (
@@ -426,7 +750,7 @@ export default function BrainPanel() {
             <dt>Claude Desktop</dt>
             <dd>{install?.desktopInstalled ? "registered" : "not registered"}</dd>
             <dt>Claude Code</dt>
-            <dd>{cliPath ? `installed${install?.claudeCodeInstalled ? " · registered" : ""}` : "not installed"}</dd>
+            <dd>{cliPath ? `installed${install?.claudeCodeInstalled ? " · registered" : ""}${loggedIn === false ? " · not signed in" : loggedIn ? " · signed in" : ""}` : "not installed"}</dd>
             <dt>Local port</dt>
             <dd>{bridge?.port}</dd>
           </dl>
@@ -440,8 +764,19 @@ export default function BrainPanel() {
               </button>
             )}
             {!cliPath && (
-              <button className="btn-text" onClick={() => { navigator.clipboard.writeText("npm install -g @anthropic-ai/claude-code"); toast("Command copied"); }}>
+              <button
+                className="btn-text"
+                onClick={() => {
+                  navigator.clipboard.writeText("npm install -g @anthropic-ai/claude-code");
+                  toast("Command copied");
+                }}
+              >
                 Copy install command
+              </button>
+            )}
+            {cliPath && loggedIn === false && (
+              <button className="btn-text" onClick={async () => toast((await brainLogin()).message)}>
+                Sign in to Claude
               </button>
             )}
             <button className="btn-text" onClick={() => setState({ showActivity: true })}>

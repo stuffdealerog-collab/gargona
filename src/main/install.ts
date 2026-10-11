@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { gargonaHome, isPrivateHome } from "../shared/paths";
 
 export interface ConfigLocation {
   path: string;
@@ -79,8 +80,11 @@ export function serverEntry(appRoot: string, clientName = "Claude Desktop"): { c
   return { command: findNode(), args: [path.join(appRoot, "dist", "main", "mcp", "server.js")], env: { GARGONA_CLIENT_NAME: clientName } };
 }
 
-/** Parse a config tolerantly (UTF-8 BOM, UTF-16 from PowerShell). Throws on invalid JSON. */
-export function readJsonConfig(file: string): any {
+/**
+ * Parse a config (UTF-8 BOM, UTF-16 from PowerShell). Throws when the file cannot be read or is not
+ * valid JSON. Writers use this so they never overwrite a file they could not understand.
+ */
+export function readJsonConfigStrict(file: string): any {
   const buf = fs.readFileSync(file);
   let text: string;
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) text = buf.subarray(2).toString("utf16le");
@@ -88,6 +92,31 @@ export function readJsonConfig(file: string): any {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (!text.trim()) return {};
   return JSON.parse(text);
+}
+
+/**
+ * Read a config for information only. Never throws: a missing, locked, half-written (Claude Desktop
+ * rewrites its config itself) or hand-broken file reads as `fallback`. Readers that crash on a bad
+ * config took the whole editor down with them (no window at startup, heads_list and brain.send failing).
+ */
+export function readJsonConfig(file: string, fallback: any = {}): any {
+  try {
+    const v = readJsonConfigStrict(file);
+    return v && typeof v === "object" ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Whether a config file exists but cannot be parsed (for status messages). */
+export function configIsBroken(file: string): boolean {
+  if (!fs.existsSync(file)) return false;
+  try {
+    readJsonConfigStrict(file);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function sameEntry(a: any, b: { command: string; args: string[] }): boolean {
@@ -101,25 +130,17 @@ function sameEntry(a: any, b: { command: string; args: string[] }): boolean {
 }
 
 export function claudeCodeEntry(): any {
-  try {
-    return readJsonConfig(path.join(os.homedir(), ".claude.json")).mcpServers?.gargona;
-  } catch {
-    return undefined;
-  }
+  return readJsonConfig(path.join(os.homedir(), ".claude.json")).mcpServers?.gargona;
 }
 
-export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean }[] } {
+export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
   const want = serverEntry(appRoot);
   const locations = claudeDesktopConfigLocations().map((l) => {
     let registered = false;
-    if (l.exists) {
-      try {
-        registered = sameEntry(readJsonConfig(l.path).mcpServers?.gargona, want);
-      } catch {
-        registered = false;
-      }
-    }
-    return { path: l.path, kind: l.kind, registered };
+    if (l.exists) registered = sameEntry(readJsonConfig(l.path).mcpServers?.gargona, want);
+    // A config that exists but is not valid JSON: Claude Desktop will not load Gargona from it.
+    const broken = l.exists && configIsBroken(l.path);
+    return { path: l.path, kind: l.kind, registered, ...(broken ? { broken: true } : {}) };
   });
   const primary = locations.find((l) => l.kind === "msix") || locations[0];
   return {
@@ -135,7 +156,7 @@ function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: {
   let backup: string | undefined;
   if (fs.existsSync(file)) {
     try {
-      cfg = readJsonConfig(file);
+      cfg = readJsonConfigStrict(file);
     } catch (e: any) {
       return { ok: false, error: `${file} is not valid JSON (${e?.message || e}); fix it or remove it, then retry. It was left untouched.` };
     }
@@ -157,7 +178,8 @@ function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: {
   return { ok: true, backup, changed: true };
 }
 
-const wantFile = () => path.join(os.homedir(), ".gargona", "claude-desktop.json");
+// Lives in this instance's home: a test or private instance (GARGONA_HOME) has its own, empty one.
+const wantFile = () => path.join(gargonaHome(), "claude-desktop.json");
 
 /** Remember that the user connected Gargona to Claude Desktop (the keeper only acts after this). */
 function setWanted(appRoot: string) {
@@ -183,6 +205,9 @@ function isWanted(): boolean {
  * runs, put the entry back whenever it disappears, so the next Claude Desktop start loads Gargona.
  */
 export function keepClaudeDesktopRegistration(appRoot: string, onRestore: (file: string) => void = () => {}): () => void {
+  // Test runs and private instances (GARGONA_HOME) never touch the user's real Claude Desktop config:
+  // a run from another checkout would otherwise repoint Claude Desktop at that checkout.
+  if (isPrivateHome() && process.env.GARGONA_KEEP_REGISTRATION !== "1") return () => {};
   const entry = serverEntry(appRoot, "Claude Desktop");
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
@@ -258,13 +283,8 @@ export function findClaudeCli(): { script: string; node?: string } | null {
 
 export function registerClaudeCode(appRoot: string): string {
   const entry = serverEntry(appRoot, "Claude Code");
-  try {
-    // Drop the registration made under the previous product name.
-    const j = readJsonConfig(path.join(os.homedir(), ".claude.json"));
-    if (j.mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
-  } catch {
-    /* no config */
-  }
+  // Drop the registration made under the previous product name.
+  if (readJsonConfig(path.join(os.homedir(), ".claude.json")).mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
   const current = claudeCodeEntry();
   if (sameEntry(current, entry) && current?.env?.GARGONA_CLIENT_NAME === "Claude Code") return "Claude Code: already registered";
   if (!findClaudeCli()) return "Claude Code CLI not found (skipped)";

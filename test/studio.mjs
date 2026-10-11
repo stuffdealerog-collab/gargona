@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const { Engine } = require(path.join(root, "dist/main/engine/engine.js"));
+const { Engine, normalizeProject } = require(path.join(root, "dist/main/engine/engine.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-studio-"));
 const engine = new Engine({ cacheDir: path.join(tmp, "cache"), sttPython: path.join(root, "tools/stt/.venv/Scripts/python.exe"), sttScript: path.join(root, "tools/stt/transcribe.py") });
 engine.templatesDir = path.join(root, "assets/motion/templates");
@@ -145,6 +145,17 @@ try {
     const capm = await d("captions.generate", { style: "motion", params: { animation: "karaoke" } });
     const cm = engine.project.media.find((m) => m.id === capm.mediaId);
     ok(cm && cm.kind === "motion" && cm.motion.template === "captions" && cm.motion.params.phrases.length === capm.phrases, "captions as a motion composition with word timings");
+    // CB-3: titles and lower thirds survive animated captions (captions get their own track)
+    const kt = await d("motion.fromTemplate", { template: "kinetic-title", params: { text: "TITLE" }, start: 0.2, duration: 1.5, preview: false });
+    const lt = await d("motion.fromTemplate", { template: "lower-third", params: { name: "Name" }, start: 2.0, duration: 3, preview: false });
+    const capm2 = await d("captions.generate", { style: "motion" });
+    const capTrack = engine.project.tracks.find((t) => t.id === capm2.trackId);
+    const kc = engine.project.tracks.flatMap((t) => t.clips).find((c) => c.id === kt.clip.id);
+    const lc = engine.project.tracks.flatMap((t) => t.clips).find((c) => c.id === lt.clip.id);
+    ok(capTrack && capTrack.kind === "video" && capTrack.name === "Captions" && capTrack.clips.length === 1, `CB-3: animated captions sit on their own Captions track (${capTrack?.name}, ${capTrack?.clips.length} clip)`);
+    ok(kc && lc && Math.abs(kc.start - 0.2) < 1e-6 && Math.abs(lc.start - 2.0) < 1e-6 && Math.abs(kc.duration - 1.5) < 1e-6 && Math.abs(lc.duration - 3) < 1e-6, "CB-3: the title and the lower third are untouched by captions");
+    const capm3 = await d("captions.generate", { style: "motion" });
+    ok(capm3.trackId === capm2.trackId && engine.project.tracks.find((t) => t.id === capm3.trackId).clips.length === 1, "CB-3: regenerating captions replaces them on the same track");
   }
 
   // ---- motion in headless mode ----
@@ -161,6 +172,175 @@ try {
   const lookErr = await d("timeline.look", { time: 0.5 }).catch((e) => e);
   ok(lookErr instanceof Error && /Gargona app/.test(lookErr.message), "rendering motion headless fails with a clear message");
 
+  // ---------- S2 backend regressions ----------
+  const allClips = () => engine.project.tracks.flatMap((t) => t.clips);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // CB-3: transparent overlays without a track never overwrite each other
+  await d("project.new", { name: "Overlays", width: 1280, height: 720, fps: 30 });
+  const o1 = await d("motion.create", { html: "<div>one</div>", name: "One", start: 1, duration: 4, preview: false });
+  const o2 = await d("motion.create", { html: "<div>two</div>", name: "Two", start: 2, duration: 4, preview: false });
+  const o3 = await d("motion.create", { html: "<div>three</div>", name: "Three", start: 6, duration: 2, preview: false });
+  const trackOf = (id) => engine.project.tracks.find((t) => t.clips.some((c) => c.id === id));
+  ok(o1.clip && o2.clip && trackOf(o1.clip.id) !== trackOf(o2.clip.id), `CB-3: overlapping overlays land on different tracks (${trackOf(o1.clip.id)?.name}, ${trackOf(o2.clip.id)?.name})`);
+  ok(allClips().find((c) => c.id === o1.clip.id).duration === 4 && allClips().find((c) => c.id === o2.clip.id).duration === 4, "CB-3: neither overlay was trimmed");
+  ok(trackOf(o3.clip.id) === trackOf(o1.clip.id), "CB-3: a later overlay reuses the first free overlay track");
+  ok(trackOf(o1.clip.id) !== engine.project.tracks.find((t) => t.kind === "video"), "CB-3: overlays never go on the base (footage) track");
+  const v1o = engine.project.tracks.find((t) => t.kind === "video");
+  const [barsO] = await d("media.import", { paths: [path.join(here, "media/bars_noaudio.mp4")] });
+  const base = await d("timeline.addClip", { mediaId: barsO.id, trackId: v1o.id, start: 0 });
+  const over = await d("timeline.addClip", { mediaId: barsO.id, trackId: v1o.id, start: 2, duration: 2 });
+  ok(Array.isArray(over.displaced) && over.displaced.some((x) => x.clipId === base.id && x.action === "split"), `CB-3: placing over a clip reports what was overwritten (${JSON.stringify(over.displaced)})`);
+
+  // CB-14: re-assembling after a new shot list removes the previous assembly's clips
+  await d("project.new", { name: "Reassemble", width: 1280, height: 720, fps: 30 });
+  const [ra, rb, rv, rc] = await d("media.import", { paths: [png, path.join(here, "media/bars_noaudio.mp4"), path.join(here, "media/speech.wav"), path.join(here, "media/talk.mp4")] });
+  await d("storyboard.set", { brief: "first", shots: [{ title: "A", kind: "image", mediaId: ra.id, duration: 1 }, { title: "B", kind: "video", mediaId: rb.id, duration: 2 }, { title: "VO", kind: "voice", mediaId: rv.id }] });
+  const asmA = await d("storyboard.assemble", {});
+  ok(asmA.placed.length === 3 && allClips().length === 3, `CB-14: first assembly placed ${allClips().length} clips`);
+  await d("storyboard.set", { brief: "second", shots: [{ title: "C", kind: "video", mediaId: rc.id, duration: 1 }] });
+  const asmB = await d("storyboard.assemble", {});
+  const left = allClips();
+  ok(asmB.placed.length === 1 && left.length === 1 && left[0].mediaId === rc.id, `CB-14: re-assembly leaves only the new shot (${left.length} clip(s): ${left.map((c) => c.name).join(", ")})`);
+  await d("storyboard.addShot", { title: "D", kind: "image", mediaId: ra.id, duration: 1 });
+  await d("storyboard.assemble", {});
+  const dShot = engine.project.storyboard.shots.find((s) => s.title === "D");
+  await d("storyboard.removeShot", { shotIds: [dShot.id] });
+  await d("storyboard.assemble", {});
+  ok(allClips().length === 1 && allClips()[0].mediaId === rc.id, "CB-14: a removed shot's clip goes away on the next assembly");
+  const manual = await d("timeline.addClip", { mediaId: rb.id, start: 10 });
+  await d("storyboard.assemble", {});
+  ok(allClips().some((c) => c.id === manual.id), "CB-14: clips the creator placed by hand are never touched");
+
+  // CB-14 (second pass): pieces of assembled clips (split, removed range, auto-cut) are replaced too
+  await d("project.new", { name: "Pieces", width: 1280, height: 720, fps: 30 });
+  const [pa, pb] = await d("media.import", { paths: [path.join(here, "media/talk.mp4"), path.join(here, "media/bars_noaudio.mp4")] });
+  await d("storyboard.set", { brief: "a", shots: [{ title: "A", kind: "video", mediaId: pa.id, duration: 10 }] });
+  await d("storyboard.assemble", {});
+  const aClip = allClips()[0];
+  await d("timeline.splitClip", { clipId: aClip.id, time: 5 });
+  await d("timeline.removeRange", { start: 1, end: 2 });
+  const pieces = allClips().filter((c) => c.mediaId === pa.id);
+  ok(pieces.length === 3 && pieces.every((c) => c.origin === "storyboard"), `CB-14: every piece of a split assembled clip keeps its storyboard origin (${pieces.length} pieces)`);
+  ok(normalizeProject(JSON.parse(JSON.stringify(engine.project))).tracks.flatMap((t) => t.clips).filter((c) => c.origin === "storyboard").length === 3, "CB-14: the origin survives saving and opening the project");
+  const manualP = await d("timeline.addClip", { mediaId: pb.id, start: 20, duration: 1 });
+  await d("storyboard.set", { brief: "b", shots: [{ title: "B", kind: "video", mediaId: pb.id, duration: 2 }] });
+  const reB = await d("storyboard.assemble", {});
+  const afterB = allClips();
+  ok(afterB.filter((c) => c.mediaId === pa.id).length === 0 && reB.replaced === 3, `CB-14: re-assembly removes all pieces of the old shot (${afterB.filter((c) => c.mediaId === pa.id).length} left, replaced ${reB.replaced})`);
+  ok(afterB.some((c) => c.id === manualP.id) && afterB.length === 2, "CB-14: the hand-placed clip stays, the new shot is placed");
+
+  // CB-3 (second pass): the captions track is not an overlay track; regenerating never removes the
+  // creator's clips (a fake transcript stands in for speech, so this runs without the STT model)
+  await d("project.new", { name: "CaptionsTrack", width: 1280, height: 720, fps: 30 });
+  const [talkC] = await d("media.import", { paths: [path.join(here, "media/talk.mp4")] });
+  await d("timeline.addClip", { mediaId: talkC.id, trackId: engine.project.tracks.find((t) => t.kind === "video").id, start: 0 });
+  const setSpeech = (from, to) => {
+    const words = [];
+    for (let t = from, i = 0; t < to - 0.2; t += 0.5, i++) words.push({ start: t, end: t + 0.4, word: `w${i}` });
+    engine.getAnalysis(talkC.id).transcript = { language: "en", model: "fake", device: "cpu", duration: talkC.duration, segments: [{ start: from, end: to, text: words.map((w) => w.word).join(" "), words }] };
+  };
+  setSpeech(0.6, 8.5);
+  const capA = await d("captions.generate", { style: "motion" });
+  const capTr = () => engine.project.tracks.find((t) => t.id === capA.trackId);
+  ok(capTr() && capTr().role === "captions" && capTr().name === "Captions", `CB-3: animated captions get a captions track (${capTr()?.name}, role ${capTr()?.role})`);
+  const endTitle = await d("motion.create", { html: "<div>End title</div>", name: "End title", duration: 2, preview: false });
+  const etClip = await d("timeline.addClip", { mediaId: endTitle.media.id });
+  const lt3 = await d("timeline.addClip", { mediaId: endTitle.media.id, start: 3 });
+  ok(trackOf(etClip.id) !== capTr() && trackOf(lt3.id) !== capTr(), `CB-3: overlays added without a track never land on the captions track (${trackOf(etClip.id)?.name}, ${trackOf(lt3.id)?.name})`);
+  const tAuto = await d("timeline.addText", { content: "auto", start: 1, duration: 1 });
+  ok(!trackOf(tAuto.id).role, "CB-3: text without a track goes on a normal text track");
+  setSpeech(0.6, 12);
+  const capB = await d("captions.generate", { style: "motion" });
+  ok(!capB.displaced && capB.trackId === capA.trackId && allClips().some((c) => c.id === etClip.id) && allClips().some((c) => c.id === lt3.id), `CB-3: regenerating longer captions keeps every title (${JSON.stringify(capB.displaced || [])})`);
+  // A clip the creator moved onto the captions track by hand: captions go on a new captions track
+  await d("timeline.moveClip", { clipId: etClip.id, trackId: capA.trackId, start: 13 });
+  setSpeech(0.6, 15);
+  const capC = await d("captions.generate", { style: "motion" });
+  const capCTrack = engine.project.tracks.find((t) => t.id === capC.trackId);
+  ok(capC.trackId !== capA.trackId && capCTrack.role === "captions" && /Captions/.test(capCTrack.name) && allClips().some((c) => c.id === etClip.id && trackOf(c.id).id === capA.trackId), `CB-3: a creator's clip on the captions track is kept; captions go on ${capCTrack?.name} (${capC.note || "no note"})`);
+  ok(allClips().filter((c) => c.mediaId && engine.media(c.mediaId).motion?.template === "captions").length === 1, "CB-3: only one captions composition is on the timeline");
+  ok(normalizeProject(JSON.parse(JSON.stringify(engine.project))).tracks.find((t) => t.id === capA.trackId).role === "captions", "CB-3: the captions role survives saving and opening");
+  // Legacy projects: a video track named "Captions" (no role) is not used for overlays either
+  const legacy = await d("timeline.addTrack", { kind: "video", name: "Captions" });
+  const ov = await d("motion.create", { html: "<div>ov</div>", name: "Overlay", duration: 1, start: 30, preview: false });
+  ok(trackOf(ov.clip.id) !== engine.project.tracks.find((t) => t.id === legacy.id), "CB-3: a legacy \"Captions\" track is skipped by overlays");
+  // Caption clips (style clips): the creator's titles on the captions text track survive regeneration
+  const capT1 = await d("captions.generate", { style: "clips" });
+  const textCaps = engine.project.tracks.find((t) => t.id === capT1.trackId);
+  ok(textCaps.kind === "text" && textCaps.role === "captions" && textCaps.clips.every((c) => c.origin === "captions"), `CB-3: caption clips are tagged on a captions text track (${textCaps.name})`);
+  const keep = await d("timeline.addText", { trackId: textCaps.id, content: "Keep me", start: 40, duration: 2 });
+  const capT2 = await d("captions.generate", { style: "clips" });
+  ok(capT2.trackId === textCaps.id && allClips().some((c) => c.id === keep.id) && engine.project.tracks.find((t) => t.id === capT2.trackId).clips.filter((c) => c.origin === "captions").length === capT2.phrases, "CB-3: regenerating caption clips replaces only the generated ones");
+  await d("timeline.moveClip", { clipId: keep.id, start: 2 });
+  const capT3 = await d("captions.generate", { style: "clips" });
+  ok(capT3.trackId !== textCaps.id && allClips().some((c) => c.id === keep.id) && !textCaps.clips.some((c) => c.origin === "captions") && /Keep me|holds other clips/.test(capT3.note || ""), `CB-3: a title in the way sends caption clips to a new track (${capT3.trackName}: ${capT3.note})`);
+
+  // CB-23: titles export with the viewer's weight (bold flag) and fade in/out
+  await d("project.new", { name: "Titles", width: 640, height: 360, fps: 30 });
+  const reg = await d("timeline.addText", { content: "Regular", start: 0, duration: 3, style: { bold: false, fontSize: 80, color: "#ffffff", box: false, y: 0.5 } });
+  await d("timeline.setClip", { clipId: reg.id, patch: { fadeIn: 1, fadeOut: 0.5 } });
+  const bolded = await d("timeline.addText", { content: "Bold", start: 3, duration: 1, style: { bold: true } });
+  void bolded;
+  const { buildRenderGraph, textAlphaExpr } = require(path.join(root, "dist/main/engine/render-graph.js"));
+  const g = buildRenderGraph(engine.project, { videoOnly: true });
+  const script = g.args[g.args.indexOf("-/filter_complex") + 1];
+  const graphText = fs.readFileSync(script, "utf8");
+  g.temp.cleanup();
+  const regPart = graphText.split("drawtext=").find((x) => /alpha=/.test(x)) || "";
+  if (process.platform === "win32") ok(/arial\.ttf/i.test(graphText) && /arialbd\.ttf/i.test(graphText), "CB-23: regular titles use Arial, bold titles Arial Bold (as in the viewer)");
+  ok(/alpha='max\(0,min\(1,min\(/.test(regPart) && textAlphaExpr(engine.findClip(bolded.id).clip, 0) === null, "CB-23: faded titles get an alpha expression, others none");
+  const lum = async (t) => {
+    const look = await d("timeline.look", { time: t, maxWidth: 640 });
+    const r = spawnSync(FF, ["-v", "error", "-i", look.path, "-vf", "format=gray", "-f", "rawvideo", "-"], { maxBuffer: 64 * 1024 * 1024 });
+    const buf = r.stdout;
+    let s = 0;
+    for (const v of buf) s += v;
+    return s / Math.max(1, buf.length);
+  };
+  const early = await lum(0.05);
+  const full = await lum(1.6);
+  const late = await lum(2.97);
+  ok(full > 2 && early < full * 0.35 && late < full * 0.5, `CB-23: the title fades in and out in renders (luma ${early.toFixed(2)} -> ${full.toFixed(2)} -> ${late.toFixed(2)})`);
+
+  // CB-5: motion previews render outside the edit queue; the preview comes before the filmstrip
+  const calls = [];
+  const slowHost = {
+    frames: async (spec, times) => {
+      calls.push(times[0]);
+      await sleep(1500);
+      return [];
+    },
+    render: async () => {
+      throw new Error("not used");
+    },
+  };
+  const e2 = new Engine({ cacheDir: path.join(tmp, "cache-slow") });
+  e2.motionHost = slowHost;
+  await e2.dispatch("project.new", { name: "Queue", width: 640, height: 360, fps: 30 });
+  const t0 = Date.now();
+  const pending = e2.dispatch("motion.create", { html: "<div>slow</div>", start: 0, duration: 2 });
+  await sleep(100);
+  const t1 = Date.now();
+  await e2.dispatch("timeline.addTrack", { kind: "video", name: "while previewing" });
+  const editMs = Date.now() - t1;
+  const created = await pending;
+  const totalMs = Date.now() - t0;
+  ok(editMs < 600, `CB-5: an edit during a motion preview is not blocked (${editMs} ms)`);
+  ok(totalMs >= 1400 && created.preview && Array.isArray(created.preview.frames) && created.clip, `CB-5: motion.create still returns its preview (${totalMs} ms)`);
+  ok(Math.abs(calls[0] - 0.3) < 1e-6, `CB-5: the preview renders before the filmstrip (first frames call at t=${calls[0]})`);
+  const t2 = Date.now();
+  const upd = e2.dispatch("motion.update", { mediaId: created.media.id, params: { x: 1 } });
+  await sleep(50);
+  const t3 = Date.now();
+  await e2.dispatch("timeline.addTrack", { kind: "audio" });
+  ok(Date.now() - t3 < 600, `CB-5: motion.update previews outside the queue too (${Date.now() - t3} ms)`);
+  const updated = await upd;
+  ok(updated.media.motion.version === 2 && updated.preview && Date.now() - t2 >= 1400, "CB-5: motion.update returns its preview");
+  await e2.dispatch("history.undo"); // the audio track
+  const undoOne = await e2.dispatch("history.undo"); // the whole motion.update
+  ok(undoOne.ok && e2.media(created.media.id).motion.version === 1 && e2.project.tracks.some((t) => t.name === "while previewing"), "CB-5: the update is still one undo step");
+  e2.shutdown();
   const guide = await d("guide.get", { topic: "motion-design" });
   ok(/Motion design in Gargona/.test(guide), "guides served from skills folder");
 } catch (e) {

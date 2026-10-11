@@ -1,4 +1,4 @@
-# BASALT: a design direction for Gargona v1 (desktop app and the «Нейразумер» website)
+# BASALT: a design direction for Gargona v1 (desktop app and the «Нейрозумер» website)
 
 *A premium pro tool: calm, dense and precise. Dark-first. The character comes from motion and from one snake.*
 
@@ -335,7 +335,7 @@ The recipe is `background: rgb(17 17 16 / .72); backdrop-filter: blur(20px) satu
 | 0–200 | Floor color only. Fonts preload during this. |
 | 200–900 | The Coil body draws by `stroke-dashoffset`, tail to head, in `--claude`, over 700ms `--ease-in-out`. The head ellipse scales 0→1 at 820ms with `--spring-soft`. |
 | 900–1050 | Eye blink: the eye scales 1→0.1→1 vertically. A forked tongue (two 4px lines) flicks out and back in 140ms. |
-| 1000–1400 | Wordmark "GARGONA" in Unbounded 500, 28px, `--fg-1`. Letter-spacing goes 0.42em→0.14em and opacity 0→1 over 400ms `--ease-out`. The coil stroke cross-fades lilac→bone; only the eye stays lilac. Under it, "для Нейразумер" in `--t-xs` `--fg-3` fades in at 1200. |
+| 1000–1400 | Wordmark "GARGONA" in Unbounded 500, 28px, `--fg-1`. Letter-spacing goes 0.42em→0.14em and opacity 0→1 over 400ms `--ease-out`. The coil stroke cross-fades lilac→bone; only the eye stays lilac. Under it, "для Нейрозумер" in `--t-xs` `--fg-3` fades in at 1200. |
 | 1400–1800 | Shared-element FLIP: mark and wordmark shrink to the Dashboard rail logo position (scale about 0.45, `--ease-in-out`, 400ms). The Dashboard fades in behind it, with sections staggered by 40ms. This is the only stagger in the product. |
 | Sound | Off by default. Settings has "Звук запуска". |
 | Reduced motion | The mark appears fully drawn for 600ms, then cross-fades to the Dashboard. |
@@ -367,7 +367,7 @@ Full-window floor, with a centered column 520px wide. Progress is shown as 6 hai
    - Copy: "Выделите что угодно — и спросите." The user clicks a clip and presses **Ctrl+Enter**. An inline box appears prefilled with «сделай короче и динамичнее»; Enter sends it.
    - The user watches the snake do 4 actions: strike, drag, spawn a caption, gaze. A before/after line follows: «0:12 → 0:07, +титры».
    - Teaching Ctrl+Enter here teaches the one move that works everywhere. Ctrl+K is mentioned as "всё остальное".
-6. **Карта участника.** The member card (§6.4) flips in once (rotateY 180°, 360ms). "Добро пожаловать в Нейразумер". Buttons: "Поделиться в Telegram" (PNG plus a link) and **"Начать"**. No confetti.
+6. **Карта участника.** The member card (§6.4) flips in once (rotateY 180°, 360ms). "Добро пожаловать в Нейрозумер". Buttons: "Поделиться в Telegram" (PNG plus a link) and **"Начать"**. No confetti.
 
 **After onboarding:**
 - The Dashboard shows a **"Освоиться"** checklist card. Each item unlocks the next: Создать проект → Импорт или генерация → Попросить Claude смонтировать → Оставить заметку на кадре (N) → Экспорт. The card collapses when done and can be replayed from Ctrl+K "обучение".
@@ -504,7 +504,7 @@ Full-window floor, with a centered column 520px wide. Progress is shown as 6 hai
 | Video | Кадр (transform), Цвет, Звук, Скорость, Эффекты |
 | Image | Кадр, Ken Burns (start and end rectangles drawn on the viewer and dragged there), Цвет |
 | Motion | Содержание, Стиль, Тайминг, plus "Открыть код" for Claude-made motion |
-| Text / captions | Шрифт, Стиль (preset chips: "Нейразумер", "Чистый", "Каракули"…), Позиция (a 9-grid plus drag on the canvas), Появление / Исчезновение |
+| Text / captions | Шрифт, Стиль (preset chips: "Нейрозумер", "Чистый", "Каракули"…), Позиция (a 9-grid plus drag on the canvas), Появление / Исчезновение |
 | Audio | Громкость, Шумоподавление, Голос ярче, Фейды, "Найти биты" |
 
 - Header: type icon in the track color, name, a type chip ("Моушн v2"), and a ⋯ menu (Удалить, Удалить со сдвигом, Заменить, Показать в медиа).
@@ -552,7 +552,7 @@ Full-window floor, with a centered column 520px wide. Progress is shown as 6 hai
 │                                                       │
 │                         ┌─────────────────────────┐   │
 │                         │ сделай шортс 30 сек      │   │  ← you: bone-tinted bubble (--bg-3), right
-│                         │ в стиле @Нейразумер      │   │
+│                         │ в стиле @Нейрозумер      │   │
 │                         └─────────────────────────┘   │
 │ ◉ Claude                                       14:02  │  ← Claude: no bubble, full width, coil mark
 │ Посмотрел 6 последних роликов канала. Темп высокий —  │
@@ -627,7 +627,7 @@ Full-window floor, with a centered column 520px wide. Progress is shown as 6 hai
 ```
 ┌ Доска ─────────────────────────── [Сетка│Лента] [▶ Презентация] ┐
 │ Бриф                                                    Изменить │
-│ 30-секундный шортс для Нейразумера: новый Kling за 3 факта,     │  ← --t-read, 15/24, editable on click
+│ 30-секундный шортс для Нейрозумера: новый Kling за 3 факта,     │  ← --t-read, 15/24, editable on click
 │ для тех, кто ещё не пробовал. Тон — уверенный, без хайпа.       │
 │ ─────────────────────────────────────────────────────────────── │
 │ Кадры · 6 · 0:29                            [Собрать на таймлайн]│
@@ -642,10 +642,10 @@ Full-window floor, with a centered column 520px wide. Progress is shown as 6 hai
 │ ┌────────────┐ ┌────────────┐ ┌────────────┐                    │
 │ │ ▶ yt thumb │ │ tg avatar  │ │ image      │                    │
 │ └────────────┘ └────────────┘ └────────────┘                    │
-│ Как снимают ИИ…  @neyrazumer   moodboard-3                       │
+│ Как снимают ИИ…  @neyrozumer   moodboard-3                       │
 │ [Темп] [Цвет]    [Титры] [Хук]  [Стиль]                          │  ← role chips (toggle), not selects
 │ ─────────────────────────────────────────────────────────────── │
-│ Паспорт стиля · @neyrazumer                         Обновить ↻   │
+│ Паспорт стиля · @neyrozumer                         Обновить ↻   │
 │ Темп      ▁▃▇▅▂  34 склейки/мин · кадр 1,8 с                    │
 │ Цвет      ■ ■ ■ ■ ■   холодный, контраст высокий                │
 │ Титры     Unbounded, жёлтая подложка, по 2–3 слова              │
@@ -768,7 +768,7 @@ This is a full-window sheet, also opened from the rail plan chip.
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │                         ◉                                                │
-│               Gargona Pro для Нейразумер                                 │
+│               Gargona Pro для Нейрозумер                                 │
 │      Пробный период: осталось 3 дня из 7                ━━━━━━━━━━──────  │
 │                                                                          │
 │  ┌──────────────────────────────┐   ┌──────────────────────────────┐     │
@@ -1037,7 +1037,7 @@ Each empty state has a centered 32px line icon in `--fg-3`, a headline at `--t-l
 
 ---
 
-## 6. Website for «Нейразумер»
+## 6. Website for «Нейрозумер»
 
 ### 6.1 Direction
 
@@ -1054,7 +1054,7 @@ The site is the app's window: Basalt, dark-first, with the same tokens.
 ### 6.2 Structure
 
 ```
-┌ ◉ GARGONA  от Нейразумер        Возможности  Как это работает  Цены  FAQ  Канал ↗     [Попробовать 7 дней] ┐
+┌ ◉ GARGONA  от Нейрозумер        Возможности  Как это работает  Цены  FAQ  Канал ↗     [Попробовать 7 дней] ┐
 │                                                                                                            │
 │   Вы — режиссёр.                                                                                           │
 │   Монтирует змея.                       ← Unbounded 600, 72/76 desktop, 40/44 mobile                       │
@@ -1075,7 +1075,7 @@ The site is the app's window: Basalt, dark-first, with the same tokens.
 │   Бриф → Раскадровка → Сборка → Заметки на кадрах. Each step = real UI crop, not illustration.             │
 │ 03 Изучает, а не копирует                                                                                  │
 │   Interactive demo: a channel link → Паспорт стиля animates in → three original approaches.                │
-│ 04 Сделано в Gargona — ролики канала Нейразумер (vertical video rail, click = play with sound)             │
+│ 04 Сделано в Gargona — ролики канала Нейрозумер (vertical video rail, click = play with sound)             │
 │ 05 Честно о соседях — table vs CapCut, Descript, Runway, Higgsfield: words, not checkmarks                 │
 ├──────────────────────────── LIGHT SECTION (light tokens) ─────────────────────────────────────────────────┤
 │ 06 Цены          [Месяц │ Год −30 %]          [₽ │ сум │ $]                                              │
@@ -1090,7 +1090,7 @@ The site is the app's window: Basalt, dark-first, with the same tokens.
 ├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ 07 FAQ (accordion): нужна ли подписка Claude · только Windows? · как отменить · возвраты · оплата из        │
 │    Узбекистана · работает ли офлайн · что с моими файлами (всё локально)                                   │
-│ Footer: оферта · политика ПДн · канал Нейразумер · бот · © 2026                                            │
+│ Footer: оферта · политика ПДн · канал Нейрозумер · бот · © 2026                                            │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1134,11 +1134,11 @@ Rows are 44px with `--hair-1` dividers. Status words go with dots. The only lila
 - **Size and surface:** 340×214 (credit-card ratio). `--r-lg`, a stone gradient `#151514 → #0A0A09`, a 2% noise texture and `--e-2`.
 - **Front:**
   - Top-left: the embossed coil, a 1px `--hair-3` stroke with a lilac eye.
-  - Top-right: «НЕЙРАЗУМЕР» in Unbounded 500 at 10px, +0.2em.
+  - Top-right: «НЕЙРОЗУМЕР» in Unbounded 500 at 10px, +0.2em.
   - Center: «№ 0412» in Unbounded 600 at 28px.
   - Bottom row: «@nick», «Gargona Pro», «с октября 2026» in Inter 12px `--fg-2`.
 - **Specular edge:** a 1px lilac highlight along the top edge follows the pointer angle, done with a CSS conic-gradient mask. It is static under reduced motion.
-- **Export:** a 2× PNG for "Поделиться в Telegram", carrying a referral deep link into the channel. This is free marketing for Neyrazumer.
+- **Export:** a 2× PNG for "Поделиться в Telegram", carrying a referral deep link into the channel. This is free marketing for Neyrozumer.
 
 ---
 

@@ -9,6 +9,10 @@ export interface ClientSession {
   connectedAt: number;
   lastSeen: number;
   calls: number;
+  /** Calls of this client running right now. */
+  busy?: number;
+  /** Method of the most recent call. */
+  lastMethod?: string;
 }
 
 export interface Toast {
@@ -153,10 +157,29 @@ export function getState(): State {
   return state;
 }
 
-export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
+/** playback.report calls in flight: until they land, the engine's idea of play/pause is stale. */
+let pendingPlayReports = 0;
+
+function reportPlaying() {
+  pendingPlayReports++;
+  const done = () => {
+    pendingPlayReports--;
+  };
+  try {
+    window.gargona.rpc("playback.report", { time: state.playhead, playing: state.playing }).then(done, done);
+  } catch {
+    done();
+  }
+}
+
+export function setState(patch: Partial<State> | ((s: State) => Partial<State>), opts: { fromEngine?: boolean } = {}) {
+  const prev = state;
   const p = typeof patch === "function" ? patch(state) : patch;
   state = { ...state, ...p };
   for (const l of listeners) l();
+  // Tell the engine about play/pause right away (not with the next 250 ms report), so a seek from
+  // Claude does not echo a stale playing flag back.
+  if (!opts.fromEngine && state.playing !== prev.playing) reportPlaying();
 }
 
 export function setPrefs(patch: Partial<Prefs>) {
@@ -199,10 +222,33 @@ export async function rpc<T = any>(method: string, params?: any, opts: { silent?
   return r.result as T;
 }
 
+/** Time of the last whole frame of the sequence (the end itself shows nothing). */
+export function lastFrameTime(p: Project | null): number {
+  const fps = p?.fps || 30;
+  const dur = projectDuration(p);
+  return dur > 0 ? Math.max(0, Math.ceil(dur * fps - 1e-6) - 1) / fps : 0;
+}
+
+/** Snap a time to the project's frame grid, within [0, last frame]. */
+export function quantizeTime(time: number, p: Project | null = state.project): number {
+  const fps = p?.fps || 30;
+  const dur = projectDuration(p);
+  const last = dur > 0 ? Math.max(0, Math.ceil(dur * fps - 1e-6) - 1) : Number.MAX_SAFE_INTEGER;
+  const f = Math.max(0, Math.min(last, Math.round((isFinite(time) ? time : 0) * fps)));
+  return f / fps;
+}
+
+/** Seek to a whole frame. */
 export function seek(time: number) {
-  const dur = projectDuration(state.project);
-  const t = Math.max(0, Math.min(dur > 0 ? dur : Number.MAX_SAFE_INTEGER, time));
+  const t = quantizeTime(time);
   setState((s) => ({ playhead: t, seekNonce: s.seekNonce + 1 }));
+}
+
+/** Move the playhead by whole frames (integer frame index, no float drift). */
+export function stepFrames(n: number) {
+  const fps = state.project?.fps || 30;
+  const f = Math.round(state.playhead * fps);
+  seek((f + n) / fps);
 }
 
 export function setPlaying(playing: boolean) {
@@ -225,14 +271,16 @@ export function findClip(p: Project | null, id: string): { clip: Clip; track: Tr
   return null;
 }
 
-/** HH:MM:SS:FF (hours only when needed). */
+/** HH:MM:SS:FF (hours only when needed). Counts whole frames first, so f/fps always reads as frame f. */
 export function fmtTime(sec: number, fps = 30): string {
   if (!isFinite(sec)) sec = 0;
-  const s = Math.max(0, sec);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = Math.floor(s % 60);
-  const fr = Math.floor((s - Math.floor(s)) * fps);
+  if (!(fps > 0)) fps = 30;
+  const total = Math.floor(Math.max(0, sec) * fps + 1e-4);
+  const whole = Math.floor((total + 1e-6) / fps);
+  const fr = total - Math.ceil(whole * fps - 1e-6);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const r = whole % 60;
   const mm = String(m).padStart(2, "0");
   const ss = String(r).padStart(2, "0");
   const ff = String(fr).padStart(2, "0");
@@ -302,8 +350,22 @@ export async function connect() {
     if (e.method === "project.save" && e.ok) setState((s) => ({ savedAt: s.project?.modifiedAt || Date.now() }));
     if (e.method === "project.open" && e.ok) setState((s) => ({ savedAt: s.project?.modifiedAt || Date.now() }));
   });
-  window.gargona.on("playback", (pb: { time: number; playing: boolean; seek?: boolean }) => {
-    setState((s) => ({ playhead: pb.seek ? pb.time : s.playhead, playing: pb.playing, seekNonce: pb.seek ? s.seekNonce + 1 : s.seekNonce }));
+  window.gargona.on("playback", (pb: { time: number; playing?: boolean; seek?: boolean; play?: boolean }) => {
+    setState(
+      (s) => {
+        const patch: Partial<State> = {};
+        if (pb.seek) {
+          patch.playhead = quantizeTime(pb.time, s.project);
+          patch.seekNonce = s.seekNonce + 1;
+        }
+        // An explicit playback.play / playback.pause (`play: true` from the engine) always applies.
+        // A plain seek only echoes the engine's last known play state: while our own play/pause report is
+        // still in flight that echo is stale and must not flip the user's play/pause.
+        if (typeof pb.playing === "boolean" && (pb.play === true || !(pb.seek && pendingPlayReports > 0))) patch.playing = pb.playing;
+        return patch;
+      },
+      { fromEngine: true },
+    );
   });
   window.gargona.on("export", (j: ExportJob) =>
     setState((s) => {

@@ -1,59 +1,59 @@
 # Аудит Gargona (S1)
 
-Найдено агентами S1: вьюер, чат, UI/UX, код. ID вида `GL-3` = область + номер. Статус: ⏳ открыто, ✅ исправлено, ➖ отложено.
+Найдено агентами S1: вьюер, чат, UI/UX, код. ID вида `GL-3` = область + номер. Статус: ⏳ открыто, ✅ исправлено, 🔶 частично (остаток назван), ➖ отложено.
 
 Итого: P0: 2, P1: 26, P2: 33, P3: 24
 
 | ID | Sev | Область | Проблема | Статус |
 |---|---|---|---|---|
-| CH-1 | P0 | Чат Brain | Every Brain request carries ~0.8M input tokens: all 670 MCP tool schemas are inlined because --tools excludes ToolSearch, and the user's whole Claude Code setup (30 plugin MCP servers, 243 skills, hooks) loads on every turn | ⏳ |
-| GL-1 | P0 | Вьюер (глич) | Black flash whenever the playhead moves between clips of different media on the same track (the owner's reported glitch) | ⏳ |
-| CH-2 | P1 | Чат Brain | Each message cold-starts a new Claude Code process plus 40+ MCP servers: about 8.5 s before the request goes out, and the first words appear only after 16.6 s | ⏳ |
-| CH-3 | P1 | Чат Brain | Claude's replies are not rendered as Markdown: raw **, ##, / tables and ``` fences appear in the serif body font, and links cannot be clicked | ⏳ |
-| CH-4 | P1 | Чат Brain | After Stop, a crash or a restore, tool chips stay 'running' forever with a ticking timer, and 'Stopped.' is shown as if Claude had written it | ⏳ |
-| CH-5 | P1 | Чат Brain | Esc anywhere stops Claude: closing the command strip, a dialog or note mode, or cancelling an IME composition, kills the running turn | ⏳ |
-| CH-6 | P1 | Чат Brain | 'Studio' autonomy auto-approves every connected MCP server, including Gmail, Google Drive, Calendar, Supabase, Vercel and the ElevenLabs delete tools, while tools that are not listed are denied with no way to approve them in the app | ⏳ |
-| CB-1 | P1 | Код | A malformed Claude Desktop config makes Gargona start with no window (headless zombie); heads_list and brain.send also throw | ⏳ |
-| CB-2 | P1 | Код | Motion compositions can read any local file through gargona://motion/ and gargona://file/ (exfiltration risk from imported or downloaded HTML) | ⏳ |
-| CB-3 | P1 | Код | captions_generate style=motion (and any overlapping motion overlay) silently deletes existing titles and lower thirds on the top video track | ⏳ |
-| CB-4 | P1 | Код | Clearing the Inspector Speed number field applies 0.1x and permanently overwrites the following clips | ⏳ |
-| GL-2 | P1 | Вьюер (глич) | Stale or black frame when a hidden layer becomes visible (video after a still, motion or gap; first display of a still) | ⏳ |
-| GL-3 | P1 | Вьюер (глич) | Frame stepping shows the previous video frame 1/3-2/3 of the time; transport timecode off by one | ⏳ |
-| GL-4 | P1 | Вьюер (глич) | Forced re-seek at every clip boundary even when the media continues (split clips): playback hitch | ⏳ |
+| CH-1 | P0 | Чат Brain | Every Brain request carries ~0.8M input tokens: all 670 MCP tool schemas are inlined because --tools excludes ToolSearch, and the user's whole Claude Code setup (30 plugin MCP servers, 243 skills, hooks) loads on every turn | ✅ S2 |
+| GL-1 | P0 | Вьюер (глич) | Black flash whenever the playhead moves between clips of different media on the same track (the owner's reported glitch) | ✅ S2 |
+| CH-2 | P1 | Чат Brain | Each message cold-starts a new Claude Code process plus 40+ MCP servers: about 8.5 s before the request goes out, and the first words appear only after 16.6 s | ✅ S2 |
+| CH-3 | P1 | Чат Brain | Claude's replies are not rendered as Markdown: raw **, ##, / tables and ``` fences appear in the serif body font, and links cannot be clicked | ✅ S2 |
+| CH-4 | P1 | Чат Brain | After Stop, a crash or a restore, tool chips stay 'running' forever with a ticking timer, and 'Stopped.' is shown as if Claude had written it | ✅ S2 |
+| CH-5 | P1 | Чат Brain | Esc anywhere stops Claude: closing the command strip, a dialog or note mode, or cancelling an IME composition, kills the running turn | ✅ S2 |
+| CH-6 | P1 | Чат Brain | 'Studio' autonomy auto-approves every connected MCP server, including Gmail, Google Drive, Calendar, Supabase, Vercel and the ElevenLabs delete tools, while tools that are not listed are denied with no way to approve them in the app | ✅ S2 |
+| CB-1 | P1 | Код | A malformed Claude Desktop config makes Gargona start with no window (headless zombie); heads_list and brain.send also throw | ✅ S2 |
+| CB-2 | P1 | Код | Motion compositions can read any local file through gargona://motion/ and gargona://file/ (exfiltration risk from imported or downloaded HTML) | ✅ S2 |
+| CB-3 | P1 | Код | captions_generate style=motion (and any overlapping motion overlay) silently deletes existing titles and lower thirds on the top video track | ✅ S2 |
+| CB-4 | P1 | Код | Clearing the Inspector Speed number field applies 0.1x and permanently overwrites the following clips | ✅ S2 |
+| GL-2 | P1 | Вьюер (глич) | Stale or black frame when a hidden layer becomes visible (video after a still, motion or gap; first display of a still) | ✅ S2 |
+| GL-3 | P1 | Вьюер (глич) | Frame stepping shows the previous video frame 1/3-2/3 of the time; transport timecode off by one | ✅ S2 |
+| GL-4 | P1 | Вьюер (глич) | Forced re-seek at every clip boundary even when the media continues (split clips): playback hitch | ✅ S2 |
 | UI-1 | P1 | UI/UX | Light theme is broken: headings and names render white-on-white | ⏳ |
-| UI-2 | P1 | UI/UX | Review-note overlay draws on top of the Export and Settings modals and the Ctrl+K palette | ⏳ |
-| UI-3 | P1 | UI/UX | Viewer overflows its column at 1280 px and narrower and covers the Media and Inspector panels | ⏳ |
-| UI-4 | P1 | UI/UX | Collapsing panels leaves 420 px and 320 px empty black columns | ⏳ |
+| UI-2 | P1 | UI/UX | Review-note overlay draws on top of the Export and Settings modals and the Ctrl+K palette | ✅ S2 |
+| UI-3 | P1 | UI/UX | Viewer overflows its column at 1280 px and narrower and covers the Media and Inspector panels | 🔶 → S4 (брейкпоинты) |
+| UI-4 | P1 | UI/UX | Collapsing panels leaves 420 px and 320 px empty black columns | ✅ S2 |
 | UI-5 | P1 | UI/UX | No home Dashboard, intro or onboarding; launch is a blank black frame and then an empty editor | ⏳ |
-| UI-6 | P1 | UI/UX | Brain empty state opens scrolled to the bottom and cuts off its own headline | ⏳ |
-| UI-7 | P1 | UI/UX | Heads tab is LLM prompt text shown as UI, and it lists unrelated dev servers as creative heads | ⏳ |
-| UI-8 | P1 | UI/UX | Developer jargon and raw IDs leak into creator-facing surfaces | ⏳ |
-| UI-9 | P1 | UI/UX | Six different time formats; the main timecode reads as minutes | ⏳ |
+| UI-6 | P1 | UI/UX | Brain empty state opens scrolled to the bottom and cuts off its own headline | ✅ S2 |
+| UI-7 | P1 | UI/UX | Heads tab is LLM prompt text shown as UI, and it lists unrelated dev servers as creative heads | ✅ S2 |
+| UI-8 | P1 | UI/UX | Developer jargon and raw IDs leak into creator-facing surfaces | ✅ S2 |
+| UI-9 | P1 | UI/UX | Six different time formats; the main timecode reads as minutes | 🔶 → S4 (формат времени везде) |
 | UI-10 | P1 | UI/UX | Two visual languages: old Folio panels and new studio panels do not match | ⏳ |
 | UI-11 | P1 | UI/UX | Typography: designed fonts are not bundled, too many sizes, and serif used at random | ⏳ |
 | UI-12 | P1 | UI/UX | No brand identity: plain-text wordmark, no logomark, and a neon-lime default accent that clashes with Folio | ⏳ |
 | UI-13 | P1 | UI/UX | Timeline looks like a prototype | ⏳ |
-| UI-14 | P1 | UI/UX | Create menu is a plain text list with identical icons instead of a visual gallery | ⏳ |
-| CH-7 | P2 | Чат Brain | The model picker is hard-coded and partly wrong: 'Haiku 5.5' is really Haiku 4.5 and always fails with 'Prompt is too long'; effort is silently ignored on Haiku | ⏳ |
-| CH-8 | P2 | Чат Brain | The 'now' status bar shows the previous turn's tool and raw internal strings ('requesting', 'compacting', 'using mcp__gargona__editor_status') | ⏳ |
-| CH-10 | P2 | Чат Brain | History is lost when the app restarts, is not tied to a project, and timestamps change after a reload | ⏳ |
-| CH-11 | P2 | Чат Brain | Composer input bugs: IME Enter sends the message, a double-click on Send sends twice and shows the error twice, and typing while Claude works gives no feedback | ⏳ |
-| CH-12 | P2 | Чат Brain | Sign-in and error handling: the 'Sign in' button runs `claude login` (not a command in CLI 2.1.289), the prompt is lost with no Retry, and errors show raw and mislabeled | ⏳ |
-| CH-13 | P2 | Чат Brain | Editor screenshots (including Claude's own editor_screenshot) return stale frames when the Gargona window is covered by other windows | ⏳ |
-| CH-14 | P2 | Чат Brain | The composer and controls lack polish: the textarea never grows, the Enter/Shift+Enter hint is always hidden, the selects look like plain text, and 'New thread' only half resets | ⏳ |
-| CB-5 | P2 | Код | A broken or slow composition from Claude freezes all user edits for about 60 s (motion previews run inside the edit queue) | ⏳ |
-| CB-6 | P2 | Код | motion render leaks an FFmpeg process when the composition fails to open | ⏳ |
-| CB-8 | P2 | Код | Pressing Escape anywhere (dialogs, note form, command palette, Create menu, inspector fields) stops Claude's running turn | ⏳ |
-| CB-9 | P2 | Код | Transcript range selection can never be started, so its Cut/Seek/Ask-Claude tools are unreachable | ⏳ |
-| CB-10 | P2 | Код | Auto-cut silence and remove-words ripple only the speech tracks but shift all markers, desyncing titles, captions, overlays and music | ⏳ |
-| CB-11 | P2 | Код | Two exports to the same file run concurrently and corrupt or fail each other (the Export button allows double-start) | ⏳ |
-| CB-12 | P2 | Код | Dragging a color picker in MotionParams fires one motion.update per input event (versions, undo steps and filmstrip renders explode) | ⏳ |
-| CB-13 | P2 | Код | Long MCP calls likely hit Claude Desktop's ~60 s request timeout (no progress notifications) | ⏳ |
-| CB-14 | P2 | Код | Re-assembling after storyboard_set (new shot list) leaves the previous assembly's clips on the timeline | ⏳ |
-| GL-5 | P2 | Вьюер (глич) | Free-running rAF clock: video lags 50-90 ms, a 2-3 frame jump on pause, overlays lead the video | ⏳ |
-| GL-6 | P2 | Вьюер (глич) | Viewer goes black at the end: playback stop and the End key land on t = duration, where no clip is active | ⏳ |
-| GL-7 | P2 | Вьюер (глич) | A Claude/MCP playback.seek can flip the user's play/pause (stale 'playing' echo from the 250 ms report) | ⏳ |
-| GL-8 | P2 | Вьюер (глич) | kinetic-title 'rise'/'stretch': letters visible and tilted at t=0 (mask not applied); pop-in glitch in both preview and export | ⏳ |
+| UI-14 | P1 | UI/UX | Create menu is a plain text list with identical icons instead of a visual gallery | ✅ S2 |
+| CH-7 | P2 | Чат Brain | The model picker is hard-coded and partly wrong: 'Haiku 5.5' is really Haiku 4.5 and always fails with 'Prompt is too long'; effort is silently ignored on Haiku | ✅ S2 |
+| CH-8 | P2 | Чат Brain | The 'now' status bar shows the previous turn's tool and raw internal strings ('requesting', 'compacting', 'using mcp__gargona__editor_status') | ✅ S2 |
+| CH-10 | P2 | Чат Brain | History is lost when the app restarts, is not tied to a project, and timestamps change after a reload | ✅ S2 |
+| CH-11 | P2 | Чат Brain | Composer input bugs: IME Enter sends the message, a double-click on Send sends twice and shows the error twice, and typing while Claude works gives no feedback | ✅ S2 |
+| CH-12 | P2 | Чат Brain | Sign-in and error handling: the 'Sign in' button runs `claude login` (not a command in CLI 2.1.289), the prompt is lost with no Retry, and errors show raw and mislabeled | ✅ S2 |
+| CH-13 | P2 | Чат Brain | Editor screenshots (including Claude's own editor_screenshot) return stale frames when the Gargona window is covered by other windows | ✅ S2 |
+| CH-14 | P2 | Чат Brain | The composer and controls lack polish: the textarea never grows, the Enter/Shift+Enter hint is always hidden, the selects look like plain text, and 'New thread' only half resets | ✅ S2 |
+| CB-5 | P2 | Код | A broken or slow composition from Claude freezes all user edits for about 60 s (motion previews run inside the edit queue) | ✅ S2 |
+| CB-6 | P2 | Код | motion render leaks an FFmpeg process when the composition fails to open | ✅ S2 |
+| CB-8 | P2 | Код | Pressing Escape anywhere (dialogs, note form, command palette, Create menu, inspector fields) stops Claude's running turn | ✅ S2 |
+| CB-9 | P2 | Код | Transcript range selection can never be started, so its Cut/Seek/Ask-Claude tools are unreachable | ✅ S2 |
+| CB-10 | P2 | Код | Auto-cut silence and remove-words ripple only the speech tracks but shift all markers, desyncing titles, captions, overlays and music | ✅ S2 |
+| CB-11 | P2 | Код | Two exports to the same file run concurrently and corrupt or fail each other (the Export button allows double-start) | ✅ S2 |
+| CB-12 | P2 | Код | Dragging a color picker in MotionParams fires one motion.update per input event (versions, undo steps and filmstrip renders explode) | ✅ S2 |
+| CB-13 | P2 | Код | Long MCP calls likely hit Claude Desktop's ~60 s request timeout (no progress notifications) | ✅ S2 |
+| CB-14 | P2 | Код | Re-assembling after storyboard_set (new shot list) leaves the previous assembly's clips on the timeline | ✅ S2 |
+| GL-5 | P2 | Вьюер (глич) | Free-running rAF clock: video lags 50-90 ms, a 2-3 frame jump on pause, overlays lead the video | ✅ S2 |
+| GL-6 | P2 | Вьюер (глич) | Viewer goes black at the end: playback stop and the End key land on t = duration, where no clip is active | ✅ S2 |
+| GL-7 | P2 | Вьюер (глич) | A Claude/MCP playback.seek can flip the user's play/pause (stale 'playing' echo from the 250 ms report) | ✅ S2 |
+| GL-8 | P2 | Вьюер (глич) | kinetic-title 'rise'/'stretch': letters visible and tilted at t=0 (mask not applied); pop-in glitch in both preview and export | ✅ S2 |
 | UI-15 | P2 | UI/UX | Inspector is a generic cramped form with wrong labels and controls that do nothing | ⏳ |
 | UI-16 | P2 | UI/UX | Claude's work has no visible presence on the canvas | ⏳ |
 | UI-17 | P2 | UI/UX | Export dialog is technical and missing standard controls | ⏳ |
@@ -64,33 +64,33 @@
 | UI-22 | P2 | UI/UX | Layout does not use space at any window size | ⏳ |
 | UI-23 | P2 | UI/UX | Brain composer and status chrome are cluttered and unclear | ⏳ |
 | UI-24 | P2 | UI/UX | Iconography is inconsistent: letters as icons and unlabeled icon-only clusters | ⏳ |
-| UI-25 | P2 | UI/UX | Transcript panel: justified serif text, truncated search and a misleading badge | ⏳ |
-| UI-26 | P2 | UI/UX | Single-key destructive shortcuts fire while popovers are open and right after window focus | ⏳ |
+| UI-25 | P2 | UI/UX | Transcript panel: justified serif text, truncated search and a misleading badge | ✅ S2 |
+| UI-26 | P2 | UI/UX | Single-key destructive shortcuts fire while popovers are open and right after window focus | ✅ S2 |
 | UI-27 | P2 | UI/UX | Default text clip style looks dated and collides with other graphics | ⏳ |
-| CH-9 | P3 | Чат Brain | The tool chip timer counts from the start of the turn, not of the tool | ⏳ |
-| CH-15 | P3 | Чат Brain | Tool results are opaque: frames Claude looked at appear as an internal file path, details are raw JSON cut to 800 characters, and there is no copy, link or timecode action on messages | ⏳ |
-| CH-16 | P3 | Чат Brain | Cost, time and usage data is collected but never shown, and total_cost_usd is cumulative for the session, so storing it per turn is wrong | ⏳ |
-| CH-17 | P3 | Чат Brain | Heads live status never applies to claude.ai connectors because the keys do not match (raw name vs sanitized name) | ⏳ |
-| CH-18 | P3 | Чат Brain | The [context: …] suffix is thin and invisible, rendering is inefficient (the whole thread re-renders on every token), and aria-live reads out every token | ⏳ |
-| CB-7 | P3 | Код | Viewer badge stays at 'rendering motion 17%' forever after a failed motion render | ⏳ |
-| CB-15 | P3 | Код | timeline.trimClip accepts negative starts; stills cannot be extended to the left; addClip can create zero-length clips | ⏳ |
-| CB-16 | P3 | Код | timeline.removeTrack deletes locked tracks (with their clips) | ⏳ |
-| CB-17 | P3 | Код | Odd project width/height (allowed by project_settings) makes every export fail with a cryptic libx264 error | ⏳ |
-| CB-18 | P3 | Код | Heads registry never caches an empty or absent server list, so it says 'still being discovered' forever | ⏳ |
-| CB-19 | P3 | Код | keepClaudeDesktopRegistration ignores GARGONA_HOME: test and private instances rewrite the user's real Claude Desktop config | ⏳ |
-| CB-20 | P3 | Код | Viewer does not reload a motion composition when only transparency/background (or other non-param spec) changes | ⏳ |
-| CB-21 | P3 | Код | Claude Desktop 'Working…' and call counters never update (client snapshots are only pushed on connect/bye) | ⏳ |
-| CB-22 | P3 | Код | Motion render cache grows without bound (783 MB after one day on this machine) | ⏳ |
-| CB-23 | P3 | Код | Title 'Fade' slider does nothing, and text renders differently in preview and export (bold flag and font ignored on export) | ⏳ |
-| CB-24 | P3 | Код | Board: shot duration commits on every keystroke; format and reference role cannot be cleared | ⏳ |
-| CB-25 | P3 | Код | Inspector: text color picker is remounted on every update (closes mid-drag); pending slider edits are dropped when switching clips | ⏳ |
-| CB-26 | P3 | Код | Keyboard: arrow/Home/End on focused sliders move the playhead instead of the slider; timeline drop ghost width is always 120 px | ⏳ |
-| GL-9 | P3 | Вьюер (глич) | Motion iframe reloads in place on every param change: 1-2 frame blink, and a blank window on first load | ⏳ |
-| GL-10 | P3 | Вьюер (глич) | Preview audio ignores clip fades and caps gain at 1 (export applies afade and volume up to 4x) | ⏳ |
-| GL-11 | P3 | Вьюер (глич) | Review-note boxes and pins (and text layers) render above modal dialogs (Export/Settings) | ⏳ |
-| UI-28 | P3 | UI/UX | Command palette has no backdrop and very few results | ⏳ |
-| UI-29 | P3 | UI/UX | Note composer is a bare input with a truncated placeholder | ⏳ |
-| UI-30 | P3 | UI/UX | Media bin cards cut off mid-row; audio items use generic glyphs | ⏳ |
+| CH-9 | P3 | Чат Brain | The tool chip timer counts from the start of the turn, not of the tool | ✅ S2 |
+| CH-15 | P3 | Чат Brain | Tool results are opaque: frames Claude looked at appear as an internal file path, details are raw JSON cut to 800 characters, and there is no copy, link or timecode action on messages | ✅ S2 |
+| CH-16 | P3 | Чат Brain | Cost, time and usage data is collected but never shown, and total_cost_usd is cumulative for the session, so storing it per turn is wrong | ✅ S2 |
+| CH-17 | P3 | Чат Brain | Heads live status never applies to claude.ai connectors because the keys do not match (raw name vs sanitized name) | ✅ S2 |
+| CH-18 | P3 | Чат Brain | The [context: …] suffix is thin and invisible, rendering is inefficient (the whole thread re-renders on every token), and aria-live reads out every token | ✅ S2 |
+| CB-7 | P3 | Код | Viewer badge stays at 'rendering motion 17%' forever after a failed motion render | ✅ S2 |
+| CB-15 | P3 | Код | timeline.trimClip accepts negative starts; stills cannot be extended to the left; addClip can create zero-length clips | 🔶 → S4 (drag-trim в Timeline) |
+| CB-16 | P3 | Код | timeline.removeTrack deletes locked tracks (with their clips) | ✅ S2 |
+| CB-17 | P3 | Код | Odd project width/height (allowed by project_settings) makes every export fail with a cryptic libx264 error | ✅ S2 |
+| CB-18 | P3 | Код | Heads registry never caches an empty or absent server list, so it says 'still being discovered' forever | ✅ S2 |
+| CB-19 | P3 | Код | keepClaudeDesktopRegistration ignores GARGONA_HOME: test and private instances rewrite the user's real Claude Desktop config | ✅ S2 |
+| CB-20 | P3 | Код | Viewer does not reload a motion composition when only transparency/background (or other non-param spec) changes | ✅ S2 |
+| CB-21 | P3 | Код | Claude Desktop 'Working…' and call counters never update (client snapshots are only pushed on connect/bye) | ✅ S2 |
+| CB-22 | P3 | Код | Motion render cache grows without bound (783 MB after one day on this machine) | ✅ S2 |
+| CB-23 | P3 | Код | Title 'Fade' slider does nothing, and text renders differently in preview and export (bold flag and font ignored on export) | ✅ S2 |
+| CB-24 | P3 | Код | Board: shot duration commits on every keystroke; format and reference role cannot be cleared | ✅ S2 |
+| CB-25 | P3 | Код | Inspector: text color picker is remounted on every update (closes mid-drag); pending slider edits are dropped when switching clips | ✅ S2 |
+| CB-26 | P3 | Код | Keyboard: arrow/Home/End on focused sliders move the playhead instead of the slider; timeline drop ghost width is always 120 px | ✅ S2 |
+| GL-9 | P3 | Вьюер (глич) | Motion iframe reloads in place on every param change: 1-2 frame blink, and a blank window on first load | ✅ S2 |
+| GL-10 | P3 | Вьюер (глич) | Preview audio ignores clip fades and caps gain at 1 (export applies afade and volume up to 4x) | ✅ S2 |
+| GL-11 | P3 | Вьюер (глич) | Review-note boxes and pins (and text layers) render above modal dialogs (Export/Settings) | ✅ S2 |
+| UI-28 | P3 | UI/UX | Command palette has no backdrop and very few results | ✅ S2 |
+| UI-29 | P3 | UI/UX | Note composer is a bare input with a truncated placeholder | ✅ S2 |
+| UI-30 | P3 | UI/UX | Media bin cards cut off mid-row; audio items use generic glyphs | ✅ S2 |
 
 ## CH-1 [P0] Every Brain request carries ~0.8M input tokens: all 670 MCP tool schemas are inlined because --tools excludes ToolSearch, and the user's whole Claude Code setup (30 plugin MCP servers, 243 skills, hooks) loads on every turn
 *Область:* src/main/brain.ts: CLI args / cost / limits · *Файлы:* C:\Users\st3rvoz\Downloads\FABLE GAME\gargona\src\main\brain.ts, C:\Users\st3rvoz\Downloads\FABLE GAME\gargona\src\main\heads.ts
@@ -756,7 +756,7 @@ End-card (words,lines) and three-orbit (chars/chars) are already correct.
 
 **Причина.** SettingsDialog.tsx was grown ad hoc (SettingsDialog.tsx:83-84 'Hairlines', 'Track tints').
 
-**Исправление.** Split it into Project settings (from the project-name menu) and App Preferences (gear icon plus Ctrl+, shortcut) with a left nav: General, Appearance, Claude & Heads, Transcription (filler words as removable chips), Shortcuts, Account & Subscription (Neyrazumer plan, renew link). Replace designer jargon: Hairlines → 'Panel borders', Track tints → 'Color-code tracks'.
+**Исправление.** Split it into Project settings (from the project-name menu) and App Preferences (gear icon plus Ctrl+, shortcut) with a left nav: General, Appearance, Claude & Heads, Transcription (filler words as removable chips), Shortcuts, Account & Subscription (Neyrozumer plan, renew link). Replace designer jargon: Hairlines → 'Panel borders', Track tints → 'Color-code tracks'.
 
 ## UI-19 [P2] Empty states are text-only and give no starting momentum
 *Область:* Empty states · *Файлы:* src/renderer/components/Preview.tsx, src/renderer/components/MediaBin.tsx, src/renderer/components/Inspector.tsx, src/renderer/components/Transcript.tsx
@@ -851,7 +851,7 @@ End-card (words,lines) and three-orbit (chars/chars) are already correct.
 
 **Воспроизведение.** Press T at the playhead.
 
-**Доказательства.** UA\12-inspector-text.png: the default text 'Subscribe to Neyrazumer' is bold white sans in a hard black box at y=0.85, overlapping the lower third (also visible in UA\10-inspector-image-kenburns.png). UA\13-inspector-full-text.png: the text inspector has only Size, X, Y, Color, Box, Bold and Fade. There is no font family, alignment, style presets or animation.
+**Доказательства.** UA\12-inspector-text.png: the default text 'Subscribe to Neyrozumer' is bold white sans in a hard black box at y=0.85, overlapping the lower third (also visible in UA\10-inspector-image-kenburns.png). UA\13-inspector-full-text.png: the text inspector has only Size, X, Y, Color, Box, Bold and Fade. There is no font family, alignment, style presets or animation.
 
 **Причина.** timeline.addText uses a single hardcoded style, and the Inspector exposes raw normalized coordinates.
 

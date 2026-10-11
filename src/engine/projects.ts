@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { projectDuration } from "./render-graph";
 import { newProject, normalizeProject, type Engine } from "./engine";
-import type { Project } from "../shared/types";
+import { evenSize, type Project } from "../shared/types";
 
 export interface ProjectCard {
   path: string;
@@ -179,8 +179,9 @@ export class ProjectStore {
   // ---------- create ----------
   create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string }): Project {
     const fmt = FORMATS[q.format || ""] || null;
-    const width = Math.round(q.width || fmt?.width || 1920);
-    const height = Math.round(q.height || fmt?.height || 1080);
+    // Even sizes: H.264 / yuv420p exports fail on odd ones.
+    const width = evenSize(Number(q.width || fmt?.width || 1920), 1920);
+    const height = evenSize(Number(q.height || fmt?.height || 1080), 1080);
     const base = safeName(q.name || "Новый проект");
     const parent = q.folder || this.root;
     fs.mkdirSync(parent, { recursive: true });

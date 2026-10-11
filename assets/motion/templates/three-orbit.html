@@ -49,7 +49,16 @@
   scene.add(key, new THREE.AmbientLight(0xffffff, 0.25));
   const pivot = new THREE.Group();
   scene.add(pivot);
-  let radius = 4.2;
+  let radius = 4.2, lookY = 0;
+  // Camera distance that keeps the whole object in frame (both axes, any aspect), with a margin.
+  function fit() {
+    const sphere = new THREE.Box3().setFromObject(pivot).getBoundingSphere(new THREE.Sphere());
+    if (!isFinite(sphere.radius) || sphere.radius <= 0) return;
+    const vf = THREE.MathUtils.degToRad(cam.fov) / 2;
+    const hf = Math.atan(Math.tan(vf) * cam.aspect);
+    radius = (sphere.radius / Math.sin(Math.min(vf, hf))) * (P.title ? 1.22 : 1.0);
+    lookY = P.title ? -sphere.radius * 0.22 : 0;
+  }
   function frameObject(obj) {
     const box = new THREE.Box3().setFromObject(obj);
     const size = box.getSize(new THREE.Vector3());
@@ -57,7 +66,6 @@
     obj.position.sub(center);
     const s = 2 / Math.max(size.x, size.y, size.z, 1e-6);
     obj.scale.multiplyScalar(s);
-    radius = 4.6;
   }
   async function load() {
     if (P.model) {
@@ -81,14 +89,14 @@
     tl.from(split.chars, { yPercent: 110, duration: 0.8, ease: "expo.out", stagger: 0.03 }, 0.5);
     if (D > 2.5) tl.to(split.chars, { yPercent: -110, duration: 0.45, ease: "expo.in", stagger: 0.015 }, D - 0.6);
   }
-  gargona.ready(load().catch((e) => { console.error("model load failed: " + e.message); pivot.add(new THREE.Mesh(new THREE.TorusKnotGeometry(0.8, 0.28, 200, 32), new THREE.MeshStandardMaterial({ color: P.color }))); }));
+  gargona.ready(load().catch((e) => { console.error("model load failed: " + e.message); pivot.add(new THREE.Mesh(new THREE.TorusKnotGeometry(0.8, 0.28, 200, 32), new THREE.MeshStandardMaterial({ color: P.color }))); }).then(fit));
   gargona.onFrame((t) => {
     const k = D ? t / D : 0;
     const a = k * Math.PI * 2 * P.orbit;
     const intro = gargona.ease.outCubic(gargona.clamp(t / 1.2, 0, 1));
     const r = radius * (1.25 - 0.25 * intro);
     cam.position.set(Math.sin(a) * r * Math.cos(P.tilt), Math.sin(P.tilt) * r + 0.2, Math.cos(a) * r * Math.cos(P.tilt));
-    cam.lookAt(0, 0, 0);
+    cam.lookAt(0, lookY, 0);
     pivot.rotation.y = t * 0.15;
     pivot.position.y = Math.sin(t * 1.4) * 0.05;
     tl.totalTime(Math.min(t, tl.totalDuration()));

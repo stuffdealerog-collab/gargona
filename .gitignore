@@ -10,3 +10,6 @@ site/.next
 site/dist
 site/data/*.db
 docs/.agent-heartbeat
+dist-next
+tools/gaze/.venv/
+tools/gaze/yt-dlp.exe

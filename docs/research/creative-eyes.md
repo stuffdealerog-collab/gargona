@@ -37,7 +37,7 @@ Audit only. Nothing under the project was changed. All scratch work is in `C:\Wi
 | `?before=529` | 200, older posts 509–528, `data-before` gives the next cursor |
 | POST `?before=` with `X-Requested-With: XMLHttpRequest` and empty body | 200 `application/json` (an HTML string). Without a body it returns 411 |
 | `?q=term`, `/<ch>/<id>?embed=1&mode=tme` | 200, 200 |
-| guessed handles `neyrazumer`, `neurazumer`, `neyrazum` | 302 to `https://t.me/<h>`, so none of them is a public channel. **The owner must give the real @handle of "Нейразумер".** |
+| guessed handles `neyrozumer`, `neurazumer`, `neyrazum` | 302 to `https://t.me/<h>`, so none of them is a public channel. **The owner must give the real @handle of "Нейрозумер".** |
 | Existing `media_import_url` with a YouTube watch URL (read from code, `studio.ts:331-354`) | Saves the HTML page as `.bin`, then the import fails. There is no URL resolver. A telesco.pe mp4 URL would import, because its content-type is video/mp4 (not run) |
 | Existing scene detection (`ff.detectScenes`, threshold 0.4) on the synthetic reference | Missed the cut at 8.53 s (to the black title card) and the dissolve at 6.0–6.5 s |
 
