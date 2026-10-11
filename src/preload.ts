@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved"];
 
 contextBridge.exposeInMainWorld("gargona", {
   rpc: (method: string, params?: any) => ipcRenderer.invoke("rpc", { method, params }),

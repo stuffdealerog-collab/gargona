@@ -8,6 +8,7 @@ import { installClaudeDesktop, installStatus, keepClaudeDesktopRegistration, res
 import { Brain } from "./brain";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
+import { ProjectStore, registerProjects } from "../engine/projects";
 import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
@@ -23,6 +24,7 @@ let engine: Engine | undefined;
 let control: ControlServer | undefined;
 let brain: Brain | undefined;
 let stopKeeper: (() => void) | undefined;
+let projects: ProjectStore | undefined;
 
 function send(channel: string, payload: any) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -128,6 +130,10 @@ async function start() {
   heads.sttReady = () => fs.existsSync(sttPython);
   if (!heads.fresh()) setTimeout(() => heads.refresh().then(() => send("heads", heads.list().map(({ config, ...h }) => (void config, h)))), 4000);
   eng.registerCommand("heads.list", { mutates: false, handler: () => heads.describe() });
+  // Projects: folders under ~/Documents/Gargona, recent list, autosave and crash recovery.
+  projects = new ProjectStore(eng, { home: gargonaHome() });
+  registerProjects(eng, projects);
+  projects.enableAutosave();
   eng.registerCommand("heads.get", {
     mutates: false,
     handler: async (q: any) => {
@@ -188,6 +194,7 @@ async function start() {
   eng.on("export", (j) => send("export", j));
   eng.on("selection", (s) => send("selection", s));
   eng.on("warn", (w) => send("warn", w));
+  eng.on("saved", (s) => send("saved", s));
   eng.on("stt-progress", (p) => send("stt", p));
 
   protocol.handle("gargona", (req) => {
@@ -275,6 +282,7 @@ async function start() {
 }
 
 function shutdown() {
+  projects?.flush();
   stopKeeper?.();
   control?.stop();
   brain?.stop();

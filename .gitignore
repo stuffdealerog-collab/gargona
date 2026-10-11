@@ -9,3 +9,4 @@ site/node_modules
 site/.next
 site/dist
 site/data/*.db
+docs/.agent-heartbeat

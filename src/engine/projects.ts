@@ -1,0 +1,380 @@
+// Projects: where creators' work lives. A project is a folder in the projects root
+// (default ~/Documents/Gargona) with <Name>.gargona (JSON) and <Name>.assets/ (generated media,
+// motion compositions, renders). Recent projects, crash-safe atomic saves, autosave every few
+// seconds after an edit, recovery copies for never-saved projects, and dashboard thumbnails.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { projectDuration } from "./render-graph";
+import { newProject, normalizeProject, type Engine } from "./engine";
+import type { Project } from "../shared/types";
+
+export interface ProjectCard {
+  path: string;
+  name: string;
+  modifiedAt: number;
+  openedAt?: number;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  clips: number;
+  media: number;
+  thumb?: string;
+  brief?: string;
+  current?: boolean;
+}
+
+export interface RecoveredCard {
+  id: string;
+  name: string;
+  modifiedAt: number;
+  file: string;
+  thumb?: string;
+  duration: number;
+}
+
+interface Recent {
+  path: string;
+  openedAt: number;
+}
+
+const FORMATS: Record<string, { width: number; height: number; label: string }> = {
+  "16:9": { width: 1920, height: 1080, label: "YouTube 16:9" },
+  "9:16": { width: 1080, height: 1920, label: "Reels / Shorts / TikTok 9:16" },
+  "1:1": { width: 1080, height: 1080, label: "Feed 1:1" },
+  "4:5": { width: 1080, height: 1350, label: "Feed 4:5" },
+  "4k": { width: 3840, height: 2160, label: "4K 16:9" },
+};
+
+/** Write a file so that a crash never leaves a half-written project behind. */
+export function writeAtomic(file: string, data: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, file);
+}
+
+function safeName(name: string): string {
+  const n = String(name || "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .slice(0, 80);
+  return n || "Без названия";
+}
+
+function readJson<T>(file: string, fallback: T): T {
+  try {
+    let raw = fs.readFileSync(file, "utf8");
+    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export class ProjectStore {
+  root: string;
+  private recentFile: string;
+  private autosaveDir: string;
+  private timer: NodeJS.Timeout | null = null;
+  private thumbAt = new Map<string, number>();
+  private lastSaved = "";
+  /** Autosave delay after the last edit. */
+  delayMs = 2500;
+
+  constructor(
+    private engine: Engine,
+    opts: { home: string; root?: string },
+  ) {
+    this.recentFile = path.join(opts.home, "recent.json");
+    this.autosaveDir = path.join(opts.home, "autosave");
+    this.root = opts.root || ProjectStore.defaultRoot();
+  }
+
+  static defaultRoot(): string {
+    const docs = path.join(os.homedir(), "Documents");
+    return fs.existsSync(docs) ? path.join(docs, "Gargona") : path.join(os.homedir(), "Gargona Projects");
+  }
+
+  // ---------- recent ----------
+  recent(): Recent[] {
+    const r = readJson<Recent[]>(this.recentFile, []);
+    return Array.isArray(r) ? r.filter((x) => x && typeof x.path === "string") : [];
+  }
+
+  touch(file: string) {
+    const list = this.recent().filter((r) => path.resolve(r.path).toLowerCase() !== path.resolve(file).toLowerCase());
+    list.unshift({ path: path.resolve(file), openedAt: Date.now() });
+    writeAtomic(this.recentFile, JSON.stringify(list.slice(0, 60), null, 1));
+  }
+
+  forget(file: string) {
+    const list = this.recent().filter((r) => path.resolve(r.path).toLowerCase() !== path.resolve(file).toLowerCase());
+    writeAtomic(this.recentFile, JSON.stringify(list, null, 1));
+  }
+
+  // ---------- cards ----------
+  private card(file: string, openedAt?: number): ProjectCard | null {
+    try {
+      const st = fs.statSync(file);
+      const raw = readJson<any>(file, null);
+      if (!raw || !Array.isArray(raw.tracks)) return null;
+      const p = raw as Project;
+      const thumb = this.thumbFile(p, file);
+      return {
+        path: file,
+        name: p.name || path.basename(file, path.extname(file)),
+        modifiedAt: typeof p.modifiedAt === "number" ? p.modifiedAt : st.mtimeMs,
+        openedAt,
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        duration: projectDuration(p),
+        clips: p.tracks.reduce((n, t) => n + (Array.isArray(t.clips) ? t.clips.length : 0), 0),
+        media: Array.isArray(p.media) ? p.media.length : 0,
+        thumb: fs.existsSync(thumb) ? thumb : undefined,
+        brief: p.storyboard?.brief ? String(p.storyboard.brief).slice(0, 200) : undefined,
+        current: !!this.engine.project.path && path.resolve(this.engine.project.path).toLowerCase() === path.resolve(file).toLowerCase(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  list(): { root: string; projects: ProjectCard[]; recovered: RecoveredCard[]; formats: typeof FORMATS } {
+    const seen = new Set<string>();
+    const out: ProjectCard[] = [];
+    for (const r of this.recent()) {
+      const k = path.resolve(r.path).toLowerCase();
+      if (seen.has(k) || !fs.existsSync(r.path)) continue;
+      seen.add(k);
+      const c = this.card(r.path, r.openedAt);
+      if (c) out.push(c);
+    }
+    // Projects copied into the root folder by hand show up too.
+    try {
+      for (const d of fs.readdirSync(this.root, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        const dir = path.join(this.root, d.name);
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith(".gargona")) continue;
+          const file = path.join(dir, f);
+          const k = path.resolve(file).toLowerCase();
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const c = this.card(file);
+          if (c) out.push(c);
+        }
+      }
+    } catch {
+      /* root does not exist yet */
+    }
+    out.sort((a, b) => Math.max(b.openedAt || 0, b.modifiedAt) - Math.max(a.openedAt || 0, a.modifiedAt));
+    return { root: this.root, projects: out, recovered: this.recovered(), formats: FORMATS };
+  }
+
+  // ---------- create ----------
+  create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string }): Project {
+    const fmt = FORMATS[q.format || ""] || null;
+    const width = Math.round(q.width || fmt?.width || 1920);
+    const height = Math.round(q.height || fmt?.height || 1080);
+    const base = safeName(q.name || "Новый проект");
+    const parent = q.folder || this.root;
+    fs.mkdirSync(parent, { recursive: true });
+    let name = base;
+    for (let i = 2; fs.existsSync(path.join(parent, name)); i++) name = `${base} ${i}`;
+    const dir = path.join(parent, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${name}.gargona`);
+    const p = newProject({ name, width, height, fps: q.fps || 30 });
+    p.path = file;
+    if (q.brief && q.brief.trim()) p.storyboard = { brief: q.brief.trim(), format: fmt?.label, shots: [], updatedAt: Date.now() };
+    writeAtomic(file, JSON.stringify(p, null, 2));
+    this.touch(file);
+    return p;
+  }
+
+  // ---------- save / autosave ----------
+  /** Save the open project to its file (atomic). Returns false when it has no path yet. */
+  saveNow(): boolean {
+    const p = this.engine.project;
+    const json = JSON.stringify(p, null, 2);
+    if (p.path) {
+      if (json === this.lastSaved) return true;
+      writeAtomic(p.path, json);
+      this.lastSaved = json;
+      this.engine.emit("saved", { path: p.path, modifiedAt: p.modifiedAt, auto: true });
+      this.thumbnail(p, p.path).catch(() => {});
+      return true;
+    }
+    // Never saved: keep a recovery copy so a crash or an accidental "new project" loses nothing.
+    if (!p.tracks.some((t) => t.clips.length) && !p.media.length) return false;
+    const file = path.join(this.autosaveDir, `${p.id}.gargona`);
+    writeAtomic(file, json);
+    this.thumbnail(p, file).catch(() => {});
+    return false;
+  }
+
+  /** Start autosaving after every change (debounced). */
+  enableAutosave() {
+    this.engine.on("change", () => {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        try {
+          this.saveNow();
+        } catch (e: any) {
+          this.engine.emit("warn", `Autosave failed: ${e?.message || e}`);
+        }
+      }, this.delayMs);
+    });
+    this.engine.on("activity", (e: { method: string; ok: boolean }) => {
+      if (!e.ok) return;
+      if (e.method === "project.open" || e.method === "project.save") {
+        const p = this.engine.project;
+        if (p.path) {
+          this.touch(p.path);
+          this.lastSaved = JSON.stringify(p, null, 2);
+          this.thumbnail(p, p.path).catch(() => {});
+          // A saved project no longer needs its recovery copy.
+          fs.rmSync(path.join(this.autosaveDir, `${p.id}.gargona`), { force: true });
+          fs.rmSync(path.join(this.autosaveDir, `${p.id}.jpg`), { force: true });
+        }
+      }
+    });
+  }
+
+  flush() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+      try {
+        this.saveNow();
+      } catch {
+        /* quitting anyway */
+      }
+    }
+  }
+
+  recovered(): RecoveredCard[] {
+    const out: RecoveredCard[] = [];
+    try {
+      for (const f of fs.readdirSync(this.autosaveDir)) {
+        if (!f.endsWith(".gargona")) continue;
+        const file = path.join(this.autosaveDir, f);
+        const p = readJson<any>(file, null);
+        if (!p || !Array.isArray(p.tracks)) continue;
+        if (this.engine.project.id === p.id) continue;
+        const thumb = file.replace(/\.gargona$/, ".jpg");
+        out.push({ id: p.id, name: p.name || "Без названия", modifiedAt: p.modifiedAt || fs.statSync(file).mtimeMs, file, thumb: fs.existsSync(thumb) ? thumb : undefined, duration: projectDuration(p) });
+      }
+    } catch {
+      /* none */
+    }
+    return out.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, 12);
+  }
+
+  recover(id: string): Project {
+    const file = path.join(this.autosaveDir, `${id.replace(/[^A-Za-z0-9_-]/g, "")}.gargona`);
+    const p = normalizeProject(readJson<any>(file, null));
+    delete p.path;
+    return p;
+  }
+
+  discardRecovered(id: string) {
+    const clean = id.replace(/[^A-Za-z0-9_-]/g, "");
+    fs.rmSync(path.join(this.autosaveDir, `${clean}.gargona`), { force: true });
+    fs.rmSync(path.join(this.autosaveDir, `${clean}.jpg`), { force: true });
+  }
+
+  // ---------- thumbnails ----------
+  private thumbFile(p: { id?: string }, file: string): string {
+    if (file.startsWith(this.autosaveDir)) return file.replace(/\.gargona$/, ".jpg");
+    return path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.assets`, "thumb.jpg");
+  }
+
+  /** Dashboard picture of a project: the composed frame at ~1/3 of the timeline (at most every 20 s). */
+  async thumbnail(p: Project, file: string) {
+    const key = file.toLowerCase();
+    const now = Date.now();
+    if (now - (this.thumbAt.get(key) || 0) < 20000) return;
+    const dur = projectDuration(p);
+    if (dur <= 0) return;
+    this.thumbAt.set(key, now);
+    const out = this.thumbFile(p, file);
+    try {
+      const look = await this.engine.invoke("timeline.look", { time: Math.min(dur * 0.33, 3), maxWidth: 480 });
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.copyFileSync(look.path, out);
+    } catch {
+      // Fall back to the first media thumbnail (e.g. headless engine with motion clips).
+      for (const m of p.media) {
+        const t = this.engine.getAnalysis(m.id).thumbnail;
+        if (t && fs.existsSync(t)) {
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          fs.copyFileSync(t, out);
+          return;
+        }
+      }
+    }
+  }
+}
+
+/** Engine commands for the dashboard and for Claude. */
+export function registerProjects(engine: Engine, store: ProjectStore) {
+  engine.registerCommand("projects.list", { mutates: false, handler: () => store.list() });
+  engine.registerCommand("projects.create", {
+    mutates: true,
+    noUndo: true,
+    handler: (q: any) => {
+      store.flush();
+      const p = store.create(q || {});
+      engine.project = p;
+      (engine as any).undoStack = [];
+      (engine as any).redoStack = [];
+      engine.setSelection([]);
+      return p;
+    },
+    summary: (_q: any, r: any) => `Created project "${r.name}" (${r.width}x${r.height})`,
+  });
+  engine.registerCommand("projects.forget", {
+    mutates: false,
+    handler: (q: any) => {
+      store.forget(String(q.path || ""));
+      return { ok: true };
+    },
+  });
+  engine.registerCommand("projects.recover", {
+    mutates: true,
+    noUndo: true,
+    handler: (q: any) => {
+      store.flush();
+      const p = store.recover(String(q.id || ""));
+      engine.project = p;
+      (engine as any).undoStack = [];
+      (engine as any).redoStack = [];
+      engine.setSelection([]);
+      for (const m of p.media) engine.analyzeMedia(m).catch(() => {});
+      return p;
+    },
+    summary: (_q: any, r: any) => `Recovered unsaved project "${r.name}"`,
+  });
+  engine.registerCommand("projects.discardRecovered", {
+    mutates: false,
+    handler: (q: any) => {
+      store.discardRecovered(String(q.id || ""));
+      return { ok: true };
+    },
+  });
+  engine.registerCommand("projects.saveNow", { mutates: false, handler: () => ({ saved: store.saveNow(), path: engine.project.path }) });
+  engine.registerCommand("projects.root", {
+    mutates: false,
+    handler: (q: any) => {
+      if (typeof q?.root === "string" && q.root.trim()) store.root = path.resolve(q.root.trim());
+      return { root: store.root };
+    },
+  });
+}

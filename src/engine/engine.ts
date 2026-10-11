@@ -655,8 +655,11 @@ export class Engine extends EventEmitter {
         const target = q.path || this.project.path;
         if (!target) throw new Error("No path given and project has never been saved");
         this.project.path = target;
+        // Atomic write: a crash mid-save never leaves a truncated project file.
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, JSON.stringify(this.project, null, 2));
+        const tmp = `${target}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(this.project, null, 2));
+        fs.renameSync(tmp, target);
         this.emitChange();
         return { path: target };
       },
