@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell } from "electron";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { Brain } from "./brain";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
 import { ProjectStore, registerProjects } from "../engine/projects";
+import { License, licenseRpc } from "./license";
 import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
@@ -29,6 +30,7 @@ let control: ControlServer | undefined;
 let brain: Brain | undefined;
 let stopKeeper: (() => void) | undefined;
 let projects: ProjectStore | undefined;
+let license: License | undefined;
 
 function send(channel: string, payload: any) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -167,6 +169,19 @@ async function start() {
       }
     },
   });
+  // Subscription licence («Нейрозумер» site). Only the editor UI reaches it (license.* over IPC below),
+  // never MCP clients. A build may pin the site's public key in assets/license-public.json.
+  let embeddedKey: any = null;
+  try {
+    embeddedKey = JSON.parse(fs.readFileSync(path.join(appRoot, "assets", "license-public.json"), "utf8"));
+  } catch {}
+  license = new License({
+    appVersion: app.getVersion(),
+    embeddedPublicKey: embeddedKey,
+    protect: { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) },
+  });
+  license.onChange((s) => send("license", s));
+  license.start();
   // Projects: folders under ~/Documents/Gargona, recent list, autosave and crash recovery.
   projects = new ProjectStore(eng, { home: gargonaHome() });
   registerProjects(eng, projects);
@@ -250,6 +265,10 @@ async function start() {
 
   ipcMain.handle("rpc", async (_e, { method, params }) => {
     try {
+      if (typeof method === "string" && method.startsWith("license.") && license) {
+        const r = await licenseRpc(license, method, params);
+        return { result: r === undefined ? null : r };
+      }
       const result = await eng.dispatch(method, params, { source: "ui" });
       return { result: result === undefined ? null : result };
     } catch (e: any) {
@@ -348,6 +367,7 @@ async function start() {
 function shutdown() {
   projects?.flush();
   stopKeeper?.();
+  license?.stop();
   control?.stop();
   brain?.dispose();
   engine?.shutdown();
