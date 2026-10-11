@@ -4,6 +4,11 @@ import "../renderer-next/styles/index.css";
 import "./styles.css";
 import "./studio.css";
 import Root from "./shell/Root";
+import { setUiPrefs } from "../renderer-next";
+
+// ?lang=ru|uz|en (GARGONA_LANG in main): this launch only, the saved choice stays.
+const forcedLang = new URLSearchParams(location.search).get("lang");
+if (forcedLang === "ru" || forcedLang === "uz" || forcedLang === "en") setUiPrefs({ lang: forcedLang }, { persist: false });
 import { connect } from "./store";
 
 // Frameless window: the toolbar becomes the drag region (shell.css). Main tells us via window.chrome.

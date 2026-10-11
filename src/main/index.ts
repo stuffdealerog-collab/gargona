@@ -151,7 +151,11 @@ async function createWindow() {
   const start = process.env.GARGONA_START;
   // GARGONA_RENDERER_DIR: load a renderer built elsewhere (parallel UI work builds into its own folder).
   const rendererDir = process.env.GARGONA_RENDERER_DIR || path.join(appRoot, "dist", "renderer");
-  await win.loadFile(path.join(rendererDir, "index.html"), start ? { query: { start } } : undefined);
+  // GARGONA_LANG=ru|uz|en: UI language for this launch only (tests pin English).
+  const query: Record<string, string> = {};
+  if (start) query.start = start;
+  if (process.env.GARGONA_LANG) query.lang = process.env.GARGONA_LANG;
+  await win.loadFile(path.join(rendererDir, "index.html"), Object.keys(query).length ? { query } : undefined);
 }
 
 async function start() {

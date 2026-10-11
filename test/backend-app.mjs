@@ -38,7 +38,7 @@ fs.writeFileSync(path.join(msixDir, "claude_desktop_config.json"), goodCfg);
 fs.mkdirSync(path.join(prof, ".gargona"), { recursive: true });
 fs.writeFileSync(path.join(prof, ".gargona", "claude-desktop.json"), JSON.stringify({ wanted: true }));
 
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", USERPROFILE: prof, HOME: prof, APPDATA: path.join(prof, "AppData", "Roaming"), LOCALAPPDATA: path.join(prof, "AppData", "Local") };
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", USERPROFILE: prof, HOME: prof, APPDATA: path.join(prof, "AppData", "Roaming"), LOCALAPPDATA: path.join(prof, "AppData", "Local") };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: ["ignore", "ignore", "pipe"] });
 let stderr = "";

@@ -22,7 +22,7 @@ const root = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-frames-"));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace" };
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
 delete env.ELECTRON_RUN_AS_NODE;
 // keep rendering when other windows cover this one (rAF and video callbacks must run)
 const flags = ["--disable-features=CalculateNativeWinOcclusion", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"];

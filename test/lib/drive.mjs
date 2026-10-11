@@ -9,7 +9,7 @@
 //   await g.rpc("timeline.addText", { content: "Hi" });          // any engine command (counts as an external client)
 //   g.close();
 //
-// rendererDir: a renderer built elsewhere (`npx vite build --outDir <dir>`); default dist/renderer.
+// lang: ru|uz|en for this launch (else the saved/auto language). rendererDir: a renderer built elsewhere (`npx vite build --outDir <dir>`); default dist/renderer.
 // The window is frameless (native controls are drawn by Windows over the right 146 px of the top bar,
 // and they are NOT in screenshots). Calls from this harness show up as an external client «UI drive».
 import fs from "node:fs";
@@ -31,6 +31,7 @@ export async function launch(opts = {}) {
   delete env.ELECTRON_RUN_AS_NODE;
   if (opts.start === null) delete env.GARGONA_START;
   else env.GARGONA_START = opts.start || "workspace";
+  if (opts.lang) env.GARGONA_LANG = opts.lang;
   if (opts.rendererDir) env.GARGONA_RENDERER_DIR = path.resolve(opts.rendererDir);
   if (opts.env) Object.assign(env, opts.env);
   const app = spawn(require("electron"), [root], { env, stdio: ["ignore", "pipe", "pipe"] });

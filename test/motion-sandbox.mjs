@@ -18,7 +18,7 @@ const root = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-sandbox-"));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace" };
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
