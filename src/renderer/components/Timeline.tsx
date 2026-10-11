@@ -1,61 +1,41 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+// Timeline island (DESIGN §4.10, §5.5): toolbar row with the agent bar, the ruler, track rows and the
+// playhead. Clips, tracks, ruler, toolbar and agent bar live in ../ws/timeline-*.tsx; styles in
+// ../ws/timeline.css. Publishes its geometry for the presence engine (ws/timeline-geometry.ts).
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Clip, MediaAnalysis, MediaItem, Project, Track } from "../../shared/types";
-import { deleteSelection, splitAtPlayhead } from "../App";
-import { Ic } from "./Icons";
-import { fillerSet, fmtTime, getState, projectDuration, quantizeTime, rpc, seek, select, setPrefs, setState, toast, useStore } from "../store";
+import { deleteSelection, focusComposer } from "../App";
+import { useBrain } from "../brain";
+import { findClip, getState, projectDuration, quantizeTime, rpc, select, setPrefs, setState, toast, useStore } from "../store";
+import { Button, Dialog, Menu, isReducedMotion, setUiPrefs, useLang, useUiPrefs, type IconName, type MenuEntry } from "../../renderer-next";
+import { askClaude } from "./CommandStrip";
+import { setTimelineGeometry } from "../ws/timeline-geometry";
+import { tm } from "../ws/timeline.messages";
+import { AgentBar, toolKey, useAgentStatus } from "../ws/timeline-agentbar";
+import { TimelineToolbar, PPS_MAX, PPS_MIN } from "../ws/timeline-toolbar";
+import { RULER_H, Ruler } from "../ws/timeline-ruler";
+import { AddTrackRow, ROW_H, TrackRow, rowKindOf, type DropHint, type RowKind } from "../ws/timeline-track";
+import { SNAP_PX, snapPoints, snapTo, type GenJob, type View } from "../ws/timeline-clip";
+import { getTlUi, setTlUi, useTlUi } from "../ws/timeline-state";
+import { durationLabel, tickInterval } from "../ws/timeline-format";
+import "../ws/timeline.css";
 
+/** Track header column (= --head-w, §3.6). InkLayer reads --head-w for its ruler band. */
 const HEAD_W = 160;
-const RULER_H = 28;
-const ROW_H: Record<"s" | "m" | "l", Record<Track["kind"], number>> = {
-  s: { video: 48, audio: 36, text: 28 },
-  m: { video: 64, audio: 48, text: 32 },
-  l: { video: 88, audio: 64, text: 36 },
-};
-const SNAP_PX = 8;
+const ADD_ROW_H = 32;
+const NO_JOBS: readonly GenJob[] = [];
+/** The store's zoom at boot; a short project opened at this zoom is fitted to the island instead. */
+const DEFAULT_PPS = 40;
+/** Ревью minimap (§5.5 «18vh minimap»): every row fits; relative weights and caps per row kind. */
+const MINI_WEIGHT: Record<RowKind, number> = { video: 1.4, motion: 1.1, audio: 1.1, text: 0.8 };
+const MINI_MAX: Record<RowKind, number> = { video: 48, motion: 36, audio: 36, text: 28 };
+const MINI_MIN = 10;
 
-interface View {
-  left: number;
-  right: number;
-}
-
+/** Rows top to bottom: text, video (top track first), audio. */
 function rowsOf(p: Project): Track[] {
   const text = p.tracks.filter((t) => t.kind === "text");
   const video = p.tracks.filter((t) => t.kind === "video").reverse();
   const audio = p.tracks.filter((t) => t.kind === "audio");
   return [...text, ...video, ...audio];
-}
-
-function snapPoints(p: Project, excludeClip: string, playhead: number): number[] {
-  const pts = [0, playhead, ...p.markers.map((m) => m.time)];
-  for (const t of p.tracks) for (const c of t.clips) if (c.id !== excludeClip) pts.push(c.start, c.start + c.duration);
-  return pts;
-}
-
-function snapTo(value: number, pts: number[], pps: number): number {
-  let best = value;
-  let bestD = SNAP_PX / pps;
-  for (const p of pts) {
-    const d = Math.abs(p - value);
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
-  }
-  return best;
-}
-
-function tickInterval(pps: number): { major: number; minor: number } {
-  const cands = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
-  const major = cands.find((c) => c * pps >= 90) || 3600;
-  const minor = major / (major >= 60 ? 6 : major === 15 ? 3 : 5);
-  return { major, minor: minor * pps >= 6 ? minor : major };
-}
-
-function setBusy(on: boolean) {
-  const app = document.querySelector(".app");
-  if (!app) return;
-  if (on) app.setAttribute("data-busy", "1");
-  else app.removeAttribute("data-busy");
 }
 
 /**
@@ -80,628 +60,804 @@ function dropLength(m: MediaItem): number {
   return m.kind === "image" ? Math.min(4, m.duration || 4) : m.duration;
 }
 
-/** Close a small menu on Esc or on a pointer press outside it. */
-function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement | null>) {
+/** The focused control uses these keys itself (fields, sliders, selects). */
+function ownsKeys(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+}
+
+/** A menu, dialog or palette is open: it owns the keyboard. */
+function overlayOpen(): boolean {
+  return !!document.querySelector('[role="dialog"], [aria-modal="true"], .modal-backdrop, .strip-backdrop, .g-menu[data-state="open"], .create-pop, .activity-pop');
+}
+
+/** Place a copy of a clip (text or media, with its sound, fades and effects) on a track at a time. */
+async function placeCopy(c: Clip, trackId: string, start: number): Promise<Clip | undefined> {
+  if (c.kind === "text" && c.text) return rpc<Clip>("timeline.addText", { trackId, content: c.text.content, start, duration: c.duration, style: c.text.style });
+  if (!c.mediaId) return undefined;
+  const n = await rpc<Clip>("timeline.addClip", { mediaId: c.mediaId, trackId, start, inPoint: c.inPoint, duration: c.duration, speed: c.speed, name: c.name });
+  if (!n) return undefined;
+  if (c.volume !== 1 || c.fadeIn || c.fadeOut) await rpc("timeline.setClip", { clipId: n.id, patch: { volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut } }, { silent: true });
+  for (const fx of c.effects) await rpc("timeline.addEffect", { clipId: n.id, type: fx.type, params: fx.params }, { silent: true });
+  return n;
+}
+
+/** Copy clips right after themselves (or at the end of their track when that spot is taken). */
+async function duplicateClips(ids: string[]) {
+  const p = getState().project;
+  if (!p) return;
+  for (const id of ids) {
+    const f = findClip(p, id);
+    if (!f || f.track.locked) continue;
+    const { clip: c, track } = f;
+    const end = c.start + c.duration;
+    const busy = track.clips.some((o) => o.id !== c.id && o.start < end + c.duration - 1e-3 && o.start + o.duration > end + 1e-3);
+    const start = busy ? track.clips.reduce((mx, o) => Math.max(mx, o.start + o.duration), 0) : end;
+    await placeCopy(c, track.id, start);
+  }
+}
+
+/** Copied clips (a snapshot: they paste even after the originals were changed or deleted). */
+let clipboard: { trackId: string; kind: Track["kind"]; clip: Clip }[] = [];
+
+function copyClips(ids: string[]): number {
+  const p = getState().project;
+  if (!p) return 0;
+  const out: typeof clipboard = [];
+  for (const id of ids) {
+    const f = findClip(p, id);
+    if (f) out.push({ trackId: f.track.id, kind: f.track.kind, clip: JSON.parse(JSON.stringify(f.clip)) as Clip });
+  }
+  if (out.length) clipboard = out;
+  return out.length;
+}
+
+/** Paste the copied clips at a time, keeping their spacing and tracks (overwrite, like any NLE). */
+async function pasteClips(at: number) {
+  const p = getState().project;
+  if (!p || !clipboard.length) return;
+  const base = Math.min(...clipboard.map((c) => c.clip.start));
+  const made: string[] = [];
+  for (const it of clipboard) {
+    if (it.clip.mediaId && !p.media.some((x) => x.id === it.clip.mediaId)) continue;
+    const track = p.tracks.find((t) => t.id === it.trackId && !t.locked) ?? p.tracks.find((t) => t.kind === it.kind && !t.locked);
+    if (!track) continue;
+    const n = await placeCopy(it.clip, track.id, at + it.clip.start - base);
+    if (n) made.push(n.id);
+  }
+  if (made.length) select(made);
+}
+
+/** Put another file from the media bin in a clip's place: same start, length (as far as the file
+ *  allows), speed, sound, fades and effects. */
+async function replaceClip(clipId: string, mediaId: string) {
+  const p = getState().project;
+  const f = p && findClip(p, clipId);
+  const media = p?.media.find((x) => x.id === mediaId);
+  if (!f || !media) return;
+  const { clip: c, track } = f;
+  const speed = media.kind === "image" ? 1 : c.speed;
+  const dur = media.kind === "image" ? c.duration : Math.min(c.duration, media.duration / speed);
+  // a shorter file cannot cover the old clip: remove it first so nothing of it is left behind
+  if (dur < c.duration - 1e-3) await rpc("timeline.removeClip", { clipId: c.id });
+  const n = await rpc<Clip>("timeline.addClip", { mediaId, trackId: track.id, start: c.start, duration: dur, speed, name: media.name });
+  if (!n) return;
+  if (c.volume !== 1 || c.fadeIn || c.fadeOut) await rpc("timeline.setClip", { clipId: n.id, patch: { volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut } }, { silent: true });
+  for (const fx of c.effects) if (!(fx.type === "kenburns" && media.kind !== "image")) await rpc("timeline.addEffect", { clipId: n.id, type: fx.type, params: fx.params }, { silent: true });
+  select([n.id]);
+}
+
+/** Open the Inspector (island or drawer) and put the caret in one of its fields. */
+function focusInspectorField(field: string) {
+  const narrow = document.querySelector(".ws-app")?.getAttribute("data-side-island") === "auto-rail";
+  if (narrow) setState({ drawer: "side" });
+  else setPrefs({ sideCollapsed: false });
+  let tries = 0;
+  const go = () => {
+    const el = document.querySelector<HTMLInputElement>(`[data-inspector-field="${field}"] input:not([type="range"])`) ?? document.querySelector<HTMLInputElement>(`[data-inspector-field="${field}"] input`);
+    if (el) {
+      el.scrollIntoView({ block: "nearest" });
+      el.focus();
+      el.select?.();
+    } else if (++tries < 15) window.setTimeout(go, 60);
+  };
+  window.setTimeout(go, 60);
+}
+
+/** Ctrl+C / Ctrl+V belong to the timeline only when nothing else claims them (no text selected,
+ *  focus on the page, the timeline or the viewer). */
+function clipboardKeysOurs(target: EventTarget | null): boolean {
+  if (window.getSelection()?.toString()) return false;
+  if (!(target instanceof HTMLElement) || target === document.body) return true;
+  return !!target.closest(".tl, [data-island=\"viewer\"]");
+}
+
+const MEDIA_ICON: Record<string, IconName> = { video: "film", image: "image", motion: "trackMotion", audio: "trackAudio" };
+
+/**
+ * Row density lives in two prefs while S4 migrates (store prefs.density for the timeline, UiPrefs.density
+ * for the tokens on <html>): keep them in step, whichever changed (the timeline's choice wins at boot).
+ */
+function useDensityBridge() {
+  const old = useStore((s) => s.prefs.density);
+  const ui = useUiPrefs().density;
+  const seen = useRef<{ old: string; ui: string } | null>(null);
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
-      e.stopPropagation();
-      close();
-    };
-    const onDown = (e: PointerEvent) => {
-      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return;
-      close();
-    };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("pointerdown", onDown, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("pointerdown", onDown, true);
-    };
-  }, [open, close, ref]);
+    const prev = seen.current;
+    seen.current = { old, ui };
+    if (old === ui) return;
+    if (!prev || old !== prev.old) setUiPrefs({ density: old });
+    else if (ui !== prev.ui) setPrefs({ density: ui });
+  }, [old, ui]);
 }
 
 export default function Timeline() {
+  useDensityBridge();
   const project = useStore((s) => s.project);
   const pps = useStore((s) => s.pps);
-  const playhead = useStore((s) => s.playhead);
-  const playing = useStore((s) => s.playing);
-  const selection = useStore((s) => s.selection);
   const density = useStore((s) => s.prefs.density);
+  const activity = useStore((s) => s.activity);
+  const motionProgress = useStore((s) => s.motionProgress);
+  const analysis = useStore((s) => s.analysis);
+  const runningTools = useBrain((s) => s.runningTools);
+  const lastTool = useBrain((s) => s.lastTool);
+  const tool = useTlUi((s) => s.tool);
+  const follow = useTlUi((s) => s.follow);
+  const mini = useStore((s) => s.prefs.layout === "review");
+  const guide = useTlUi((s) => s.guide);
+  const m = tm.useT();
+  const lang = useLang();
+  const status = useAgentStatus();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ left: 0, right: 60 });
-  const [snap, setSnap] = useState(true);
-  const [dropHint, setDropHint] = useState<{ trackId: string; time: number; width: number } | null>(null);
-  const [trackMenu, setTrackMenu] = useState(false);
-  const trackMenuRef = useRef<HTMLDivElement>(null);
-  const closeTrackMenu = useCallback(() => setTrackMenu(false), []);
-  useDismiss(trackMenu, closeTrackMenu, trackMenuRef);
-  const [ghost, setGhost] = useState<number | null>(null);
+  const [dropHint, setDropHint] = useState<DropHint | null>(null);
+  const [blade, setBlade] = useState<{ trackId: string; time: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; clipId: string; time: number } | null>(null);
+  const [replacing, setReplacing] = useState<{ x: number; y: number; clipId: string } | null>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [removing, setRemoving] = useState<Track | null>(null);
+  const beats = useMemo(() => (project ? beatTimes(project, analysis) : []), [project, analysis]);
+  const [looks, setLooks] = useState<{ id: string; time: number }[]>([]);
+  const flipFrom = useRef<Map<string, number> | null>(null);
 
   const duration = projectDuration(project);
-  const contentSec = Math.max(duration + 30, view.right + 10, 60);
+  const contentSec = mini ? Math.max(duration + 1, view.right) : Math.max(duration + 30, view.right + 10, 60);
   const contentW = HEAD_W + contentSec * pps;
-  const rowH = ROW_H[density];
 
-  const updateView = useCallback(() => {
+  // ── geometry: visible range + the presence contract ─────────────────────────────────────────
+  const publish = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const left = el.scrollLeft / pps;
-    const right = (el.scrollLeft + el.clientWidth - HEAD_W) / pps;
+    const s = getState();
+    const left = el.scrollLeft / s.pps;
+    const right = (el.scrollLeft + el.clientWidth - HEAD_W) / s.pps;
     setView((v) => (Math.abs(v.left - left) < 0.001 && Math.abs(v.right - right) < 0.001 ? v : { left, right }));
-  }, [pps]);
+    setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
+    const r = el.getBoundingClientRect();
+    const lanesLeft = r.left + HEAD_W;
+    setTimelineGeometry({ originX: lanesLeft - el.scrollLeft, pps: s.pps, left: lanesLeft, right: r.left + el.clientWidth });
+  }, []);
 
-  useLayoutEffect(updateView, [updateView, pps]);
+  useLayoutEffect(publish, [publish, pps, project ? 1 : 0]);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let raf = 0;
-    const onScroll = () => {
+    const later = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(updateView);
+      raf = requestAnimationFrame(publish);
     };
-    el.addEventListener("scroll", onScroll);
-    const ro = new ResizeObserver(updateView);
+    el.addEventListener("scroll", later, { passive: true });
+    window.addEventListener("resize", later);
+    // islands move with FLIP transitions on layout switches (no resize): re-measure when they settle
+    document.addEventListener("transitionend", later, true);
+    document.addEventListener("animationend", later, true);
+    const ro = new ResizeObserver(later);
     ro.observe(el);
     return () => {
-      el.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+      el.removeEventListener("scroll", later);
+      window.removeEventListener("resize", later);
+      document.removeEventListener("transitionend", later, true);
+      document.removeEventListener("animationend", later, true);
       ro.disconnect();
     };
-  }, [updateView]);
+  }, [publish, project ? 1 : 0]);
+  useEffect(() => () => setTimelineGeometry(null), []);
 
-  // Keep the playhead visible while playing.
-  useEffect(() => {
+  /** client x → timeline seconds */
+  const toTime = useCallback((clientX: number) => {
     const el = scrollRef.current;
-    if (!el || !playing) return;
-    const x = playhead * pps;
-    const visW = el.clientWidth - HEAD_W;
-    if (x < el.scrollLeft || x > el.scrollLeft + visW - 40) el.scrollLeft = Math.max(0, x - 80);
-  }, [playhead, playing, pps]);
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    return Math.max(0, (clientX - rect.left - HEAD_W + el.scrollLeft) / getState().pps);
+  }, []);
 
-  // Zoom with ctrl+wheel around the cursor; plain wheel scrolls horizontally.
+  /** Fit a short project to the island right after it opens (until the creator zooms by hand). */
+  const autoFit = useRef({ id: "", until: 0, raised: false });
+
+  /** Zoom keeping a time (default: the playhead, else the view centre) under the same x. */
+  const zoomTo = useCallback((next: number, anchorClientX?: number) => {
+    autoFit.current.until = 0;
+    const el = scrollRef.current;
+    const s = getState();
+    const pNext = Math.min(PPS_MAX, Math.max(PPS_MIN, next));
+    if (!el) return setState({ pps: pNext });
+    const rect = el.getBoundingClientRect();
+    const visW = el.clientWidth - HEAD_W;
+    const ax = anchorClientX !== undefined ? anchorClientX - rect.left - HEAD_W : Math.max(0, Math.min(visW, s.playhead * s.pps - el.scrollLeft));
+    const tAt = (ax + el.scrollLeft) / s.pps;
+    setState({ pps: pNext });
+    requestAnimationFrame(() => {
+      el.scrollLeft = Math.max(0, tAt * pNext - ax);
+    });
+  }, []);
+
+  /** The whole sequence fills the lanes. `auto`: an automatic fit (open, Ревью), not the creator's. */
+  const fitZoom = useCallback((auto?: boolean) => {
+    if (auto !== true) autoFit.current.until = 0;
+    const el = scrollRef.current;
+    const isMini = getState().prefs.layout === "review";
+    const w = (el?.clientWidth || 800) - HEAD_W - (isMini ? 16 : 40);
+    setState({ pps: Math.max(PPS_MIN, Math.min(PPS_MAX, w / Math.max(isMini ? 1 : 5, projectDuration(getState().project) + (isMini ? 0.25 : 1)))) });
+    requestAnimationFrame(() => el && (el.scrollLeft = 0));
+  }, []);
+
+  // A project opened at the default zoom that is shorter than the lanes fills them (no empty void,
+  // §9.3); long projects keep 40 px/s. Clips land over the first seconds (seed, import), so the fit
+  // follows the length for a short while after opening and stops at the first manual zoom.
+  const projectId = project?.id ?? "";
+  useEffect(() => {
+    if (projectId) autoFit.current = { id: projectId, until: performance.now() + 4000, raised: false };
+  }, [projectId]);
+  useEffect(() => {
+    const a = autoFit.current;
+    if (!duration || mini || performance.now() > a.until) return;
+    const h = window.setTimeout(() => {
+      const el = scrollRef.current;
+      if (!el || performance.now() > autoFit.current.until) return;
+      const fit = Math.min(PPS_MAX, (el.clientWidth - HEAD_W - 40) / (duration + 1));
+      const cur = getState().pps;
+      if (fit > DEFAULT_PPS && (cur === DEFAULT_PPS || autoFit.current.raised)) {
+        autoFit.current.raised = true;
+        setState({ pps: fit });
+        el.scrollLeft = 0;
+      } else if (autoFit.current.raised && fit <= DEFAULT_PPS) setState({ pps: DEFAULT_PPS });
+    }, 220);
+    return () => window.clearTimeout(h);
+  }, [duration, projectId, mini]);
+
+  // Ревью: fit the whole sequence into the minimap on entry and on resize; leaving restores the zoom.
+  const prePps = useRef<number | null>(null);
+  useEffect(() => {
+    if (mini) {
+      if (prePps.current === null) prePps.current = getState().pps;
+      const raf = requestAnimationFrame(() => fitZoom(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    if (prePps.current !== null) {
+      const was = prePps.current;
+      prePps.current = null;
+      setState({ pps: was });
+    }
+    return undefined;
+  }, [mini, box.w, duration, fitZoom]);
+
+  // ── wheel: Ctrl zooms around the pointer; plain scrolls in time; over the headers (or Shift) scrolls tracks
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      const rect = el.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const s = getState();
-        const rect = el.getBoundingClientRect();
-        const cursorX = e.clientX - rect.left - HEAD_W + el.scrollLeft;
-        const tAtCursor = cursorX / s.pps;
-        const next = Math.min(600, Math.max(2, s.pps * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
-        setState({ pps: next });
-        requestAnimationFrame(() => {
-          el.scrollLeft = Math.max(0, tAtCursor * next - (e.clientX - rect.left - HEAD_W));
-        });
-      } else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        zoomTo(getState().pps * (e.deltaY < 0 ? 1.15 : 1 / 1.15), Math.max(rect.left + HEAD_W, e.clientX));
+        return;
+      }
+      const overHeads = e.clientX < rect.left + HEAD_W;
+      if (e.shiftKey || overHeads) {
+        if (Math.abs(e.deltaY) > 0) {
+          e.preventDefault();
+          el.scrollTop += e.deltaY;
+        }
+      } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         e.preventDefault();
         el.scrollLeft += e.deltaY;
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomTo, project ? 1 : 0]);
+
+  // ── ripple FLIP: neighbours slide to their new place (§4.10, --dur-base --ease-out)
+  const armRipple = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || isReducedMotion()) return;
+    const map = new Map<string, number>();
+    el.querySelectorAll<HTMLElement>(".tl-clip[data-clip-id]").forEach((c) => map.set(c.dataset.clipId!, c.offsetLeft));
+    flipFrom.current = map;
+    window.setTimeout(() => (flipFrom.current = null), 1500);
   }, []);
+  useLayoutEffect(() => {
+    const from = flipFrom.current;
+    const el = scrollRef.current;
+    if (!from || !el) return;
+    flipFrom.current = null;
+    el.querySelectorAll<HTMLElement>(".tl-clip[data-clip-id]").forEach((c) => {
+      const was = from.get(c.dataset.clipId!);
+      if (was === undefined) return;
+      const dx = was - c.offsetLeft;
+      if (Math.abs(dx) < 1 || c.style.clipPath) return;
+      c.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }], { duration: 200, easing: "cubic-bezier(.16,1,.3,1)" });
+    });
+  }, [project]);
 
-  const toTime = (clientX: number) => {
-    const el = scrollRef.current!;
-    const rect = el.getBoundingClientRect();
-    return Math.max(0, (clientX - rect.left - HEAD_W + el.scrollLeft) / pps);
-  };
-
-  const onRulerPointer = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    seek(toTime(e.clientX));
-    setGhost(null);
-    const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
-    setBusy(true);
-    const move = (ev: PointerEvent) => seek(toTime(ev.clientX));
-    const up = () => {
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", up);
-      setBusy(false);
+  // ── keyboard: V / C tools, Shift+S snapping, Shift+Z fit, Ctrl+D duplicate, Delete with «Сдвиг» on,
+  //    Esc leaves the blade. Capture phase: these never reach the app-wide single-key shortcuts.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (ownsKeys(e.target) || overlayOpen()) return;
+      // by key position on non-Latin layouts (V and C work on the Russian keyboard too)
+      let k = e.key.toLowerCase();
+      if (k.length === 1 && /[^\x20-\x7e]/.test(k) && /^Key[A-Z]$/.test(e.code)) k = e.code.slice(3).toLowerCase();
+      const ctrl = e.ctrlKey || e.metaKey;
+      const s = getState();
+      if (!s.project) return;
+      const stop = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      if (!ctrl && !e.altKey && !e.shiftKey && k === "v") setTlUi({ tool: "select" });
+      else if (!ctrl && !e.altKey && !e.shiftKey && k === "c") setTlUi({ tool: "blade" });
+      else if (!ctrl && !e.altKey && e.shiftKey && k === "s") {
+        stop();
+        setTlUi({ snap: !getTlUi().snap });
+      } else if (!ctrl && !e.altKey && e.shiftKey && k === "z") {
+        stop();
+        fitZoom(false);
+      } else if (ctrl && !e.shiftKey && !e.altKey && k === "d" && s.selection.length) {
+        stop();
+        void duplicateClips(s.selection);
+      } else if (ctrl && !e.shiftKey && !e.altKey && k === "c" && s.selection.length && clipboardKeysOurs(e.target)) {
+        stop();
+        copyClips(s.selection);
+      } else if (ctrl && !e.shiftKey && !e.altKey && k === "v" && clipboard.length && clipboardKeysOurs(e.target)) {
+        stop();
+        void pasteClips(s.playhead);
+      } else if (!ctrl && !e.altKey && !e.shiftKey && (k === "delete" || k === "backspace") && getTlUi().ripple && s.selection.length) {
+        stop();
+        armRipple();
+        void deleteSelection(true);
+      } else if (k === "escape" && getTlUi().tool === "blade") {
+        stop();
+        setTlUi({ tool: "select" });
+      }
     };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", up);
-  };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [fitZoom, armRipple]);
 
-  const laneTime = (e: React.DragEvent | React.MouseEvent, lane: HTMLElement) => {
-    const rect = lane.getBoundingClientRect();
-    return Math.max(0, (e.clientX - rect.left) / pps);
-  };
-
-  const onLaneDragOver = (e: React.DragEvent, t: Track) => {
-    const hasMedia = e.dataTransfer.types.includes("application/x-gargona-media") || e.dataTransfer.types.includes("Files");
-    if (!hasMedia || t.kind === "text" || t.locked) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-    const time = laneTime(e, e.currentTarget as HTMLElement);
-    const snapped = snap ? snapTo(time, snapPoints(project!, "", playhead), pps) : time;
-    const m = draggedMediaId ? project!.media.find((x) => x.id === draggedMediaId) : undefined;
-    setDropHint({ trackId: t.id, time: snapped, width: m ? Math.max(2, dropLength(m) * pps) : 120 });
-  };
-
-  const onLaneDrop = async (e: React.DragEvent, t: Track) => {
-    e.preventDefault();
-    setDropHint(null);
-    let time = laneTime(e, e.currentTarget as HTMLElement);
-    if (snap) time = snapTo(time, snapPoints(project!, "", playhead), pps);
-    const mediaId = e.dataTransfer.getData("application/x-gargona-media");
-    if (mediaId) {
-      const m = project!.media.find((m) => m.id === mediaId);
-      if (!m) return;
-      if (t.kind === "video" && !m.hasVideo) return toast("Audio-only media must go on an audio track", "error");
-      await rpc("timeline.addClip", { mediaId, trackId: t.id, start: time });
-      return;
-    }
-    const paths = Array.from(e.dataTransfer.files).map((f) => window.gargona.pathForFile(f)).filter(Boolean);
-    if (paths.length) {
-      const added = (await rpc<MediaItem[]>("media.import", { paths })) || [];
-      let cursor = time;
-      for (const m of added) {
-        if (t.kind === "video" && !m.hasVideo) continue;
-        const c = await rpc<Clip>("timeline.addClip", { mediaId: m.id, trackId: t.id, start: cursor });
-        if (c) cursor = c.start + c.duration;
+  // ── Claude: «Следить» scrolls to what Claude touches; look ticks on the ruler
+  const focusKey = status.focus?.key;
+  useEffect(() => {
+    const el = scrollRef.current;
+    const f = status.focus;
+    if (!follow || !f || !el || document.querySelector(".app[data-busy]")) return;
+    const s = getState();
+    let t = f.time;
+    const hit = f.clipId ? findClip(s.project, f.clipId) : null;
+    if (hit) t = hit.clip.start;
+    if (t === undefined) return;
+    const x = t * s.pps;
+    const visW = el.clientWidth - HEAD_W;
+    const behavior: ScrollBehavior = isReducedMotion() ? "auto" : "smooth";
+    if (x < el.scrollLeft + 24 || x > el.scrollLeft + visW - 48) el.scrollTo({ left: Math.max(0, x - visW * 0.3), behavior });
+    if (hit) {
+      const lane = el.querySelector<HTMLElement>(`.tl-lane[data-track-id="${CSS.escape(hit.track.id)}"]`);
+      if (lane) {
+        const lr = lane.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        if (lr.top < er.top + RULER_H || lr.bottom > er.bottom) el.scrollTo({ top: el.scrollTop + (lr.top - er.top) - RULER_H - 8, behavior });
       }
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusKey, follow]);
+
+  useEffect(() => {
+    if (!lastTool || toolKey(lastTool.name) !== "timeline_look") return;
+    const t = typeof lastTool.input?.time === "number" ? lastTool.input.time : getState().playhead;
+    const id = lastTool.id;
+    setLooks((l) => [...l.filter((x) => x.id !== id).slice(-5), { id, time: t }]);
+    const h = window.setTimeout(() => setLooks((l) => l.filter((x) => x.id !== id)), 3200);
+    return () => window.clearTimeout(h);
+  }, [lastTool]);
+
+  // ── clips Claude made or changed, until the creator edits them (signature underline)
+  const claudeClips = useMemo(() => {
+    const set = new Set<string>();
+    const userEdited = new Set<string>();
+    for (const e of activity) {
+      const id = e.target?.clipId;
+      if (!id || !e.ok) continue;
+      if (e.source === "claude") {
+        set.add(id);
+        userEdited.delete(id);
+      } else if (e.source === "ui") {
+        set.delete(id);
+        userEdited.add(id);
+      }
+    }
+    if (project) for (const t of project.tracks) for (const c of t.clips) if (c.origin && !userEdited.has(c.id)) set.add(c.id);
+    return set;
+  }, [activity, project]);
+
+  // ── generating placeholders: Claude's motion jobs that land on the timeline (the in-app Brain and
+  //    an external Claude). The engine places the clip at once and renders its frames afterwards:
+  //    while they render, the placeholder sits over the new clip; before that, where it will land.
+  const clients = useStore((s) => s.clients);
+  const jobsByTrack = useMemo(() => {
+    const out = new Map<string, GenJob[]>();
+    if (!project) return out;
+    const progress = motionProgress && motionProgress.total > 0 && motionProgress.done < motionProgress.total ? motionProgress.done / motionProgress.total : null;
+    const push = (j: GenJob) => {
+      const list = out.get(j.trackId) ?? [];
+      list.push(j);
+      out.set(j.trackId, list);
+    };
+    // motion clips whose frames are still rendering (no filmstrip yet)
+    const rendering: { clip: Clip; track: Track }[] = [];
+    for (const t of project.tracks) {
+      if (t.kind !== "video") continue;
+      for (const c of t.clips) {
+        const md = c.mediaId ? project.media.find((x) => x.id === c.mediaId) : undefined;
+        if (md?.kind === "motion" && !analysis[md.id]?.filmstrip) rendering.push({ clip: c, track: t });
+      }
+    }
+    const used = new Set<string>();
+    const landed = (start?: number) => {
+      const hit = rendering.find((r) => !used.has(r.clip.id) && (start === undefined || Math.abs(r.clip.start - start) < 0.05));
+      if (hit) used.add(hit.clip.id);
+      return hit;
+    };
+    const video = project.tracks.filter((t) => t.kind === "video").reverse();
+    for (const rt of runningTools) {
+      const k = toolKey(rt.name);
+      if (k !== "motion_create" && k !== "motion_from_template") continue;
+      const i = rt.input || {};
+      const places = typeof i.start === "number" || i.place === true || typeof i.trackId === "string";
+      if (!places) continue; // the engine only creates the media: nothing lands on the timeline
+      const start = typeof i.start === "number" ? i.start : getState().playhead;
+      const hit = landed(start);
+      if (hit) {
+        push({ id: rt.id, trackId: hit.track.id, start: hit.clip.start, duration: hit.clip.duration, head: "motion", progress });
+        continue;
+      }
+      const dur = typeof i.clipDuration === "number" && i.clipDuration > 0 ? i.clipDuration : typeof i.duration === "number" && i.duration > 0 ? i.duration : 5;
+      const free = video.find((t) => !t.locked && !t.clips.some((c) => c.start < start + dur && c.start + c.duration > start));
+      const track = (typeof i.trackId === "string" && project.tracks.find((t) => t.id === i.trackId)) || free || video[0];
+      if (track) push({ id: rt.id, trackId: track.id, start, duration: dur, head: "motion", progress });
+    }
+    // an external Claude (Desktop / Code over MCP): its parameters are not visible here, so only the
+    // clip that already landed and is still rendering gets the placeholder
+    const ext = clients.filter((c) => c.name !== "Gargona Brain" && (c.busy || 0) > 0 && c.lastMethod && /^motion_(create|from_template)$/.test(toolKey(c.lastMethod)));
+    for (const c of ext) {
+      const hit = landed();
+      if (hit) push({ id: `ext-${c.id}`, trackId: hit.track.id, start: hit.clip.start, duration: hit.clip.duration, head: "motion", progress });
+    }
+    return out;
+  }, [project, runningTools, motionProgress, clients, analysis]);
+
+  // ── drag and drop from the media bin / the file system
+  const laneTime = (e: React.DragEvent, lane: HTMLElement) => Math.max(0, (e.clientX - lane.getBoundingClientRect().left) / pps);
+
+  const onLaneDragOver = useCallback(
+    (e: React.DragEvent, t: Track) => {
+      const p = getState().project;
+      const hasMedia = e.dataTransfer.types.includes("application/x-gargona-media") || e.dataTransfer.types.includes("Files");
+      if (!p || !hasMedia || t.kind === "text" || t.locked) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      const lane = e.currentTarget as HTMLElement;
+      const s = getState();
+      const time = Math.max(0, (e.clientX - lane.getBoundingClientRect().left) / s.pps);
+      const snapped = getTlUi().snap ? snapTo(time, snapPoints(p, "", s.playhead), s.pps).t : time;
+      const media = draggedMediaId ? p.media.find((x) => x.id === draggedMediaId) : undefined;
+      const width = media ? Math.max(2, dropLength(media) * s.pps) : 120;
+      setDropHint((h) => (h && h.trackId === t.id && Math.abs(h.time - snapped) < 1e-6 && h.width === width ? h : { trackId: t.id, time: snapped, width }));
+    },
+    [],
+  );
+  const onLaneDragLeave = useCallback(() => setDropHint(null), []);
+  const onLaneDrop = useCallback(
+    async (e: React.DragEvent, t: Track) => {
+      e.preventDefault();
+      setDropHint(null);
+      const p = getState().project;
+      if (!p) return;
+      const s = getState();
+      let time = laneTime(e, e.currentTarget as HTMLElement);
+      if (getTlUi().snap) time = snapTo(time, snapPoints(p, "", s.playhead), s.pps).t;
+      const mediaId = e.dataTransfer.getData("application/x-gargona-media");
+      if (mediaId) {
+        const media = p.media.find((x) => x.id === mediaId);
+        if (!media) return;
+        if (t.kind === "video" && !media.hasVideo) return toast(tm.t("clip.audioOnly"), "error");
+        await rpc("timeline.addClip", { mediaId, trackId: t.id, start: time });
+        return;
+      }
+      const paths = Array.from(e.dataTransfer.files)
+        .map((f) => window.gargona.pathForFile(f))
+        .filter(Boolean);
+      if (paths.length) {
+        const added = (await rpc<MediaItem[]>("media.import", { paths })) || [];
+        let cursor = time;
+        for (const media of added) {
+          if (t.kind === "video" && !media.hasVideo) continue;
+          const c = await rpc<Clip>("timeline.addClip", { mediaId: media.id, trackId: t.id, start: cursor });
+          if (c) cursor = c.start + c.duration;
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pps],
+  );
+
+  const onBladeMove = useCallback(
+    (trackId: string, clientX: number | null) => {
+      if (clientX === null) return setBlade((b) => (b && b.trackId === trackId ? null : b));
+      const s = getState();
+      let t = quantizeTime(toTime(clientX), s.project);
+      if (getTlUi().snap && Math.abs(s.playhead - t) * s.pps < SNAP_PX) t = s.playhead;
+      setBlade((b) => (b && b.trackId === trackId && Math.abs(b.time - t) < 1e-6 ? b : { trackId, time: t }));
+    },
+    [toTime],
+  );
+  useEffect(() => {
+    if (tool !== "blade") setBlade(null);
+  }, [tool]);
+
+  const onClipMenu = useCallback((x: number, y: number, clip: Clip, time: number) => setMenu({ x, y, clipId: clip.id, time }), []);
+  const onRemoveTrack = useCallback((t: Track) => {
+    if (!t.clips.length) void rpc("timeline.removeTrack", { trackId: t.id });
+    else setRemoving(t);
+  }, []);
+
+  const menuItems = useMemo<MenuEntry[]>(() => {
+    if (!menu || !project) return [];
+    const f = findClip(project, menu.clipId);
+    if (!f) return [];
+    const { clip, track } = f;
+    const fps = project.fps || 30;
+    const t = Math.round(menu.time * fps) / fps;
+    const canSplit = !track.locked && t > clip.start + 0.01 && t < clip.start + clip.duration - 0.01;
+    const targets = () => (getState().selection.includes(clip.id) ? getState().selection : [clip.id]);
+    return [
+      { id: "split", label: m("clip.split"), icon: "scissors", kbd: "S", disabled: !canSplit, onSelect: () => void rpc("timeline.splitClip", { clipId: clip.id, time: t }) },
+      { id: "copy", label: m("clip.copy"), icon: "copy", kbd: "Ctrl+C", onSelect: () => void copyClips(targets()) },
+      { id: "paste", label: m("clip.paste"), icon: "filePlus", kbd: "Ctrl+V", disabled: !clipboard.length, onSelect: () => void pasteClips(getState().playhead) },
+      { id: "dup", label: m("clip.duplicate"), icon: "duplicate", kbd: "Ctrl+D", disabled: track.locked, onSelect: () => void duplicateClips(targets()) },
+      {
+        id: "speed",
+        label: m("clip.speedEdit"),
+        icon: "speed",
+        disabled: clip.kind === "text",
+        onSelect: () => {
+          select([clip.id]);
+          focusInspectorField("speed");
+        },
+      },
+      { id: "replace", label: m("clip.replace"), icon: "refresh", disabled: track.locked || clip.kind === "text", onSelect: () => setReplacing({ x: menu.x, y: menu.y, clipId: clip.id }) },
+      {
+        id: "media",
+        label: m("clip.inMedia"),
+        icon: "film",
+        disabled: !clip.mediaId,
+        onSelect: () => {
+          setState({ selectedMedia: clip.mediaId || null });
+          setPrefs({ sideCollapsed: false });
+        },
+      },
+      {
+        id: "ask",
+        label: m("clip.ask"),
+        icon: "sparkle",
+        agent: true,
+        kbd: "Ctrl+Enter",
+        onSelect: () => {
+          if (!getState().selection.includes(clip.id)) select([clip.id]);
+          focusComposer();
+        },
+      },
+      { type: "separator" },
+      { id: "del", label: m("clip.delete"), icon: "trash", kbd: "Del", danger: true, disabled: track.locked, onSelect: () => void deleteSelection(false) },
+      {
+        id: "rdel",
+        label: m("clip.rippleDelete"),
+        icon: "ripple",
+        kbd: "Shift+Del",
+        danger: true,
+        disabled: track.locked,
+        onSelect: () => {
+          armRipple();
+          void deleteSelection(true);
+        },
+      },
+    ];
+  }, [menu, project, m, armRipple]);
+
+  // «Заменить…»: files from the media bin that fit this clip's track
+  const replaceItems = useMemo<MenuEntry[]>(() => {
+    if (!replacing || !project) return [];
+    const f = findClip(project, replacing.clipId);
+    if (!f) return [];
+    const { clip, track } = f;
+    const fits = project.media.filter((x) => x.id !== clip.mediaId && (track.kind === "video" ? x.hasVideo : x.hasAudio));
+    const items: MenuEntry[] = fits.slice(-14).reverse().map((x) => ({
+      id: `r-${x.id}`,
+      label: x.name,
+      icon: MEDIA_ICON[x.kind === "image" ? "image" : x.kind === "motion" ? "motion" : x.hasVideo ? "video" : "audio"],
+      hint: x.kind === "image" ? undefined : durationLabel(lang, x.duration, m("unit.s")),
+      onSelect: () => void replaceClip(clip.id, x.id),
+    }));
+    if (!items.length) items.push({ id: "none", label: m("replace.none"), disabled: true });
+    items.push({ type: "separator" });
+    items.push({
+      id: "ask",
+      label: m("replace.ask"),
+      icon: "sparkle",
+      agent: true,
+      onSelect: () => {
+        select([clip.id]);
+        void askClaude(m("replace.prompt", { name: clip.name }));
+      },
+    });
+    return items;
+  }, [replacing, project, m, lang]);
 
   if (!project) return null;
   const rows = rowsOf(project);
-  const { major, minor } = tickInterval(pps);
-  const ticks: { t: number; major: boolean }[] = [];
-  const from = Math.max(0, Math.floor(view.left / minor) * minor);
-  for (let t = from; t <= view.right + minor; t += minor) ticks.push({ t: Math.round(t * 1000) / 1000, major: Math.abs(t / major - Math.round(t / major)) < 1e-6 });
-  const totalH = RULER_H + rows.reduce((h, r) => h + rowH[r.kind], 0);
+  const rowH = ROW_H[density] ?? ROW_H.m;
+  const kinds = rows.map((r) => rowKindOf(r, project));
+  let heights = kinds.map((k) => rowH[k]);
+  if (mini) {
+    // every row fits the minimap island (the ruler stays for scrubbing)
+    const avail = Math.max(0, (box.h || 140) - RULER_H - 2);
+    const unit = avail / Math.max(1, kinds.reduce((a, k) => a + MINI_WEIGHT[k], 0));
+    heights = kinds.map((k) => Math.max(MINI_MIN, Math.min(MINI_MAX[k], Math.floor(unit * MINI_WEIGHT[k]))));
+  }
+  const totalH = RULER_H + heights.reduce((a, b) => a + b, 0) + (mini ? 0 : ADD_ROW_H);
   const empty = !project.tracks.some((t) => t.clips.length);
-  const phX = HEAD_W + playhead * pps;
-  const el = scrollRef.current;
-  const flip = el ? phX - el.scrollLeft > el.clientWidth - 90 : false;
-  const fitZoom = () => {
-    const w = (scrollRef.current?.clientWidth || 800) - HEAD_W - 40;
-    setState({ pps: Math.max(2, Math.min(600, w / Math.max(5, duration + 1))) });
-  };
+  const firstVideo = project.tracks.find((r) => r.kind === "video");
+  const major = tickInterval(pps, project.fps).major;
+  const agentBar = <AgentBar status={status} onTakeOver={() => scrollRef.current?.focus({ preventScroll: true })} />;
 
   return (
-    <div className="timeline">
-      <div className="tl-bar">
-        <button className="btn-icon" onClick={splitAtPlayhead} title="Split at playhead  S" disabled={empty}>
-          <Ic.scissors />
-        </button>
-        <button
-          className="btn-icon"
-          onClick={() => deleteSelection(true)}
-          disabled={!selection.length}
-          title="Ripple delete selection  Shift Del"
-          onMouseEnter={() => document.querySelector(".timeline")?.setAttribute("data-preview", "ripple")}
-          onMouseLeave={() => document.querySelector(".timeline")?.removeAttribute("data-preview")}
-        >
-          <Ic.ripple />
-        </button>
-        <button className="btn-icon" onClick={() => rpc("timeline.closeGaps", {})} title="Close all gaps" disabled={empty}>
-          <Ic.gaps />
-        </button>
-        <button className="btn-icon" onClick={() => rpc("timeline.addText", { content: "Title", start: getState().playhead, duration: 4 })} title="Add title at playhead  T">
-          <Ic.type />
-        </button>
-        <button className="btn-icon" onClick={() => rpc("markers.add", { time: getState().playhead, label: `Marker ${project.markers.length + 1}` })} title="Add marker  M">
-          <Ic.flag />
-        </button>
-        <span className="divider" />
-        <button className={`btn-icon ${snap ? "on" : ""}`} onClick={() => setSnap(!snap)} title="Snap to clips, markers and playhead" aria-pressed={snap}>
-          <Ic.magnet />
-        </button>
-        <span className="spacer" />
-        <div className="menu-wrap" ref={trackMenuRef}>
-          <button className="btn-text" onClick={() => setTrackMenu(!trackMenu)}>
-            + Track <Ic.chevronDown size={12} />
-          </button>
-          {trackMenu && (
-            <div className="menu right" onMouseLeave={() => setTrackMenu(false)}>
-              <button onClick={() => { rpc("timeline.addTrack", { kind: "video" }); setTrackMenu(false); }}>
-                <Ic.film size={14} /> Video track
-              </button>
-              <button onClick={() => { rpc("timeline.addTrack", { kind: "audio" }); setTrackMenu(false); }}>
-                <Ic.waveform size={14} /> Audio track
-              </button>
-              <button onClick={() => { rpc("timeline.addTrack", { kind: "text" }); setTrackMenu(false); }}>
-                <Ic.type size={14} /> Text track
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="seg-ctl" title="Row density">
-          {(["s", "m", "l"] as const).map((d) => (
-            <button key={d} className={density === d ? "on" : ""} onClick={() => setPrefs({ density: d })}>
-              {d.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        <span className="divider" />
-        <button className="btn-icon" onClick={() => setState({ pps: Math.max(2, pps / 1.25) })} title="Zoom out  −">
-          <Ic.zoomOut />
-        </button>
-        <input type="range" min={0} max={100} value={Math.round((Math.log(pps / 2) / Math.log(300)) * 100)} onChange={(e) => setState({ pps: 2 * Math.pow(300, Number(e.target.value) / 100) })} title={`${Math.round(pps)} px/s · Ctrl+wheel`} aria-label="Timeline zoom" />
-        <button className="btn-icon" onClick={() => setState({ pps: Math.min(600, pps * 1.25) })} title="Zoom in  +">
-          <Ic.zoomIn />
-        </button>
-        <button className="btn-text" onClick={fitZoom} title="Zoom to fit the whole sequence">
-          Fit
-        </button>
-      </div>
-      <div className="tl-scroll" ref={scrollRef}>
-        <div className="tl-content" style={{ width: contentW, height: totalH, "--pps": pps, "--grid-s": major } as React.CSSProperties}>
-          <div className="tl-ruler">
-            <div className="ruler-head">{fmtTime(duration, project.fps)}</div>
-            <div className="ruler-lane" onPointerDown={onRulerPointer} onPointerMove={(e) => setGhost(quantizeTime(toTime(e.clientX), project))} onPointerLeave={() => setGhost(null)}>
-              {ticks.map((tk) => (
-                <div key={tk.t} className={`tick ${tk.major ? "major" : ""}`} style={{ left: tk.t * pps }}>
-                  {tk.major && <span>{fmtTime(tk.t, project.fps).replace(/:\d\d$/, "")}</span>}
-                </div>
-              ))}
-              {project.markers.map((m) => (
-                <div
-                  key={m.id}
-                  className={`marker ${/claude/i.test(m.color) ? "claude" : ""}`}
-                  style={{ left: m.time * pps }}
-                  title={`${m.label} · ${fmtTime(m.time, project.fps)} — Alt+click to remove`}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    if (e.altKey) rpc("markers.remove", { markerId: m.id });
-                    else seek(m.time);
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          {rows.map((t) => (
-            <TrackRow key={t.id} track={t} project={project} pps={pps} view={view} snap={snap} height={rowH[t.kind]} dropHint={dropHint?.trackId === t.id ? dropHint : null} onDragOver={(e) => onLaneDragOver(e, t)} onDragLeave={() => setDropHint(null)} onDrop={(e) => onLaneDrop(e, t)} ghostClip={empty && t.kind === "video" && t === project.tracks.find((r) => r.kind === "video")} />
-          ))}
-          {project.markers.map((m) => (
-            <div key={`l${m.id}`} className="marker-line" style={{ left: HEAD_W + m.time * pps, height: totalH }} />
-          ))}
-          {ghost !== null && !playing && (
-            <div className="tl-ghost" style={{ left: HEAD_W + ghost * pps, height: totalH }}>
-              <span>{fmtTime(ghost, project.fps)}</span>
-            </div>
-          )}
-          <div className={`tl-playhead ${flip ? "flip" : ""}`} style={{ height: totalH, "--ph": playhead } as React.CSSProperties}>
-            <div className="ph-head" onPointerDown={onRulerPointer}>
-              {fmtTime(playhead, project.fps)}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface RowProps {
-  track: Track;
-  project: Project;
-  pps: number;
-  view: View;
-  snap: boolean;
-  height: number;
-  dropHint: { time: number; width: number } | null;
-  ghostClip: boolean;
-  onDragOver: (e: React.DragEvent) => void;
-  onDragLeave: () => void;
-  onDrop: (e: React.DragEvent) => void;
-}
-
-const TrackRow = memo(function TrackRow({ track, project, pps, view, snap, height, dropHint, ghostClip, onDragOver, onDragLeave, onDrop }: RowProps) {
-  const [menu, setMenu] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const closeMenu = useCallback(() => setMenu(false), []);
-  useDismiss(menu, closeMenu, menuRef);
-  const canDelete = project.tracks.filter((t) => t.kind === track.kind).length > 1 || track.clips.length === 0;
-  const glyph = track.locked ? <Ic.lock size={14} /> : track.kind === "video" ? <Ic.film size={14} /> : track.kind === "audio" ? <Ic.waveform size={14} /> : <Ic.type size={14} />;
-  return (
-    <div className={`tl-row ${track.kind} ${track.muted ? "muted-track" : ""} ${track.locked ? "locked-track" : ""}`} style={{ height }}>
-      <div className="tl-head">
-        {glyph}
-        <span className="track-name" title={track.id} onDoubleClick={() => { const n = window.prompt("Track name", track.name); if (n && n.trim()) rpc("timeline.setTrack", { trackId: track.id, patch: { name: n.trim() } }); }}>
-          {track.name}
-        </span>
-        <span className="spacer" />
-        <button className={`letter ${track.muted ? "on" : ""}`} title={track.muted ? "Unmute" : "Mute"} onClick={() => rpc("timeline.setTrack", { trackId: track.id, patch: { muted: !track.muted } })}>
-          M
-        </button>
-        <button className={`letter ${track.locked ? "on" : ""}`} title={track.locked ? "Unlock" : "Lock"} onClick={() => rpc("timeline.setTrack", { trackId: track.id, patch: { locked: !track.locked } })}>
-          L
-        </button>
-        <div className="menu-wrap" ref={menuRef}>
-          <button className="btn-icon s20 more" onClick={() => setMenu(!menu)} title="Track options">
-            <Ic.more size={14} />
-          </button>
-          {menu && (
-            <div className="menu" style={{ left: 0 }} onMouseLeave={() => setMenu(false)}>
-              <button onClick={() => { const n = window.prompt("Track name", track.name); if (n && n.trim()) rpc("timeline.setTrack", { trackId: track.id, patch: { name: n.trim() } }); setMenu(false); }}>Rename</button>
-              <button onClick={() => { rpc("timeline.addTrack", { kind: track.kind }); setMenu(false); }}>Add {track.kind} track</button>
-              <div className="sep" />
-              <button className="live" disabled={!canDelete} onClick={() => { if (!track.clips.length || window.confirm(`Remove track ${track.name} and its ${track.clips.length} clips?`)) rpc("timeline.removeTrack", { trackId: track.id }); setMenu(false); }}>
-                Remove track
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-      <div className={`tl-lane ${dropHint ? "target" : ""}`} data-track-id={track.id} data-kind={track.kind} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPointerDown={(e) => { if (e.target === e.currentTarget) select([]); }}>
-        {track.clips.map((c) => (
-          <ClipView key={c.id} clip={c} track={track} project={project} pps={pps} view={view} snap={snap} height={height} />
-        ))}
-        {ghostClip && <div className="clip-ghost">first clip</div>}
-        {dropHint && (
-          <>
-            <div className="drop-hint" style={{ left: dropHint.time * pps }} />
-            <div className="drop-ghost" style={{ left: dropHint.time * pps, width: dropHint.width }} />
-          </>
-        )}
-      </div>
-    </div>
-  );
-});
-
-interface ClipProps {
-  clip: Clip;
-  track: Track;
-  project: Project;
-  pps: number;
-  view: View;
-  snap: boolean;
-  height: number;
-}
-
-type DragMode = "move" | "trim-left" | "trim-right";
-
-const ClipView = memo(function ClipView({ clip, track, project, pps, view, snap, height }: ClipProps) {
-  const selected = useStore((s) => s.selection.includes(clip.id));
-  const analysis = useStore((s) => (clip.mediaId ? s.analysis[clip.mediaId] : undefined));
-  const [ghost, setGhost] = useState<{ start: number; duration: number; dy: number; targetTrack: string | null; mode: DragMode } | null>(null);
-  const media = clip.mediaId ? project.media.find((m) => m.id === clip.mediaId) : undefined;
-
-  const start = ghost ? ghost.start : clip.start;
-  const duration = ghost ? ghost.duration : clip.duration;
-  const left = start * pps;
-  const width = Math.max(2, duration * pps);
-  const sizeClass = width < 24 ? "narrow" : width < 48 ? "xs" : width < 60 ? "sm" : width >= 140 ? "wide" : "";
-
-  const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    const el = e.currentTarget as HTMLElement;
-    const rect = el.getBoundingClientRect();
-    const offX = e.clientX - rect.left;
-    const hz = 10;
-    const mode: DragMode = offX < hz && rect.width > 24 ? "trim-left" : offX > rect.width - hz && rect.width > 24 ? "trim-right" : "move";
-    if (!selected) select([clip.id], e.shiftKey);
-    else if (e.shiftKey) select(getState().selection.filter((id) => id !== clip.id));
-    if (track.locked) return;
-    el.setPointerCapture(e.pointerId);
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const orig = { start: clip.start, duration: clip.duration, inPoint: clip.inPoint };
-    const pts = snapPoints(project, clip.id, getState().playhead);
-    const maxEnd = media && clip.kind !== "text" ? clip.start + (media.duration - clip.inPoint) / clip.speed : Infinity;
-    const minStart = media && clip.kind !== "text" ? clip.start - clip.inPoint / clip.speed : 0;
-    let last: typeof ghost = null;
-    let moved = false;
-    const move = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / pps;
-      const dy = ev.clientY - startY;
-      if (!moved && (Math.abs(ev.clientX - startX) > 2 || Math.abs(dy) > 2)) {
-        moved = true;
-        setBusy(true);
-      }
-      if (!moved) return;
-      let targetTrack: string | null = null;
-      if (mode === "move") {
-        let s = Math.max(0, orig.start + dx);
-        if (snap) {
-          const sEnd = s + orig.duration;
-          const snappedStart = snapTo(s, pts, pps);
-          const snappedEnd = snapTo(sEnd, pts, pps);
-          if (snappedStart !== s) s = snappedStart;
-          else if (snappedEnd !== sEnd) s = snappedEnd - orig.duration;
-        }
-        const under = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => n instanceof HTMLElement && n.dataset.trackId) as HTMLElement | undefined;
-        if (under && under.dataset.trackId !== track.id) {
-          const kind = under.dataset.kind;
-          const ok = clip.kind === "text" ? kind === "text" : clip.kind === "video" ? kind === "video" : kind === "audio";
-          if (ok) targetTrack = under.dataset.trackId!;
-        }
-        last = { start: s, duration: orig.duration, dy, targetTrack, mode };
-      } else if (mode === "trim-left") {
-        let s = orig.start + dx;
-        if (snap) s = snapTo(s, pts, pps);
-        s = Math.min(Math.max(s, Math.max(0, minStart)), orig.start + orig.duration - 0.04);
-        last = { start: s, duration: orig.start + orig.duration - s, dy: 0, targetTrack: null, mode };
-      } else {
-        let end = orig.start + orig.duration + dx;
-        if (snap) end = snapTo(end, pts, pps);
-        end = Math.max(orig.start + 0.04, Math.min(end, maxEnd));
-        last = { start: orig.start, duration: end - orig.start, dy: 0, targetTrack: null, mode };
-      }
-      setGhost(last);
-    };
-    const up = async () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-      setBusy(false);
-      const g = last;
-      setGhost(null);
-      if (!g || !moved) return;
-      if (mode === "move") await rpc("timeline.moveClip", { clipId: clip.id, start: g.start, trackId: g.targetTrack || undefined });
-      else if (mode === "trim-left") await rpc("timeline.trimClip", { clipId: clip.id, start: g.start });
-      else await rpc("timeline.trimClip", { clipId: clip.id, end: g.start + g.duration });
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  };
-
-  const visFrom = Math.max(start, view.left - 1);
-  const visTo = Math.min(start + duration, view.right + 1);
-  const visible = visTo > visFrom;
-  const fps = project.fps;
-  const hasAudio = !!media?.hasAudio && clip.kind === "video";
-  const title = `${clip.name}\n${fmtTime(clip.start, fps)} – ${fmtTime(clip.start + clip.duration, fps)}${clip.speed !== 1 ? `\nspeed ${clip.speed}×` : ""}`;
-
-  if (clip.kind === "text") {
-    return (
-      <div className={`clip text ${selected ? "selected" : ""} ${ghost ? "dragging" : ""} ${ghost?.targetTrack ? "retarget" : ""} ${sizeClass}`} data-clip-id={clip.id} style={{ left, width, transform: ghost && ghost.dy ? `translateY(${ghost.dy}px)` : undefined }} onPointerDown={onPointerDown} onDoubleClick={() => seek(clip.start)} title={title}>
-        <span className="t">T</span>
-        <span className="nm" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-          {clip.text?.content || clip.name}
-        </span>
-        <div className="handle l" />
-        <div className="handle r" />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`clip ${clip.kind} ${media?.kind === "image" ? "still" : media?.kind === "motion" ? "motion" : ""} ${hasAudio ? "has-audio" : ""} ${selected ? "selected" : ""} ${ghost ? "dragging" : ""} ${ghost?.targetTrack ? "retarget" : ""} ${sizeClass}`}
-      data-clip-id={clip.id}
-      style={{ left, width, transform: ghost && ghost.dy ? `translateY(${ghost.dy}px)` : undefined }}
-      onPointerDown={onPointerDown}
-      onDoubleClick={() => seek(clip.start)}
-      title={title}
+    <section
+      className="timeline tl"
+      data-tool={tool}
+      data-agent={status.active || undefined}
+      data-mini={mini || undefined}
+      aria-label={m("toolbar")}
+      onKeyDown={(e) => {
+        // keys typed inside the timeline's menus never reach the global single-key shortcuts
+        if ((e.target as HTMLElement).closest?.(".g-menu")) e.stopPropagation();
+      }}
     >
-      {visible && clip.kind === "video" && media && analysis?.filmstrip && width >= 60 && <Filmstrip clip={clip} strip={analysis.filmstrip} pps={pps} visFrom={visFrom} visTo={visTo} start={start} />}
-      {visible && media?.kind === "image" && analysis?.thumbnail && <div className="stillstrip" style={{ backgroundImage: `url("${window.gargona.mediaUrl(analysis.thumbnail)}")` }} />}
-      {visible && media?.hasAudio && analysis?.waveform && <Waveform clip={clip} analysis={analysis} pps={pps} visFrom={visFrom} visTo={visTo} start={start} height={clip.kind === "video" ? 10 : height - 8 - 14} bottom={clip.kind === "video"} />}
-      {visible && analysis?.silences && clip.kind === "audio" && <Silences clip={clip} silences={analysis.silences} pps={pps} visFrom={visFrom} visTo={visTo} />}
-      {visible && analysis?.transcript && pps >= 12 && width >= 48 && <WordsBand clip={clip} transcript={analysis.transcript} pps={pps} visFrom={visFrom} visTo={visTo} start={start} />}
-      <div className="clip-label">
-        {media?.kind === "motion" ? <Ic.motion size={12} className="kind-ic" /> : media?.kind === "image" ? <Ic.image size={12} className="kind-ic" /> : null}
-        <span className="nm">{clip.name}</span>
-        {clip.speed !== 1 ? <span className="badge">{clip.speed}×</span> : null}
-        {clip.effects.length ? <span className="badge">fx{clip.effects.length}</span> : null}
-        {clip.volume !== 1 ? <span className="badge">{Math.round(clip.volume * 100)}%</span> : null}
-        {width >= 140 && media && media.kind !== "image" && <span className="src-tc">{fmtTime(clip.inPoint, fps)}</span>}
-      </div>
-      {clip.fadeIn > 0 && <div className="fade in" style={{ width: clip.fadeIn * pps }} />}
-      {clip.fadeOut > 0 && <div className="fade out" style={{ width: clip.fadeOut * pps }} />}
-      <div className="handle l" />
-      <div className="handle r" />
-      {ghost && ghost.mode !== "move" && (
-        <div className="tl-tag" style={{ left: ghost.mode === "trim-left" ? 4 : "auto", right: ghost.mode === "trim-right" ? 4 : "auto", top: 2 }}>
-          {ghost.mode === "trim-left" ? fmtTime(ghost.start, fps) : fmtTime(ghost.start + ghost.duration, fps)}
-        </div>
+      {mini ? (
+        <div className="tl-mini-agent">{agentBar}</div>
+      ) : (
+        <TimelineToolbar project={project} pps={pps} empty={empty} onFit={() => fitZoom()} onZoom={(p) => zoomTo(p)} agent={agentBar} />
       )}
-    </div>
+      <div className="tl-scroll" ref={scrollRef} data-region="timeline" tabIndex={-1}>
+        <div className="tl-content" style={{ width: contentW, height: totalH, "--pps": pps, "--tl-major": major, "--head-w": `${HEAD_W}px` } as React.CSSProperties}>
+          <Ruler project={project} pps={pps} view={view} duration={duration} beats={beats} looks={looks} toTime={toTime} />
+          {rows.map((t, i) => (
+            <TrackRow
+              key={t.id}
+              track={t}
+              project={project}
+              rowKind={kinds[i]}
+              pps={pps}
+              view={view}
+              height={heights[i]}
+              index={i}
+              claudeClips={claudeClips}
+              dropHint={dropHint?.trackId === t.id ? dropHint : null}
+              jobs={jobsByTrack.get(t.id) ?? NO_JOBS}
+              empty={empty && t === firstVideo}
+              blade={blade?.trackId === t.id ? blade.time : null}
+              onDragOver={onLaneDragOver}
+              onDragLeave={onLaneDragLeave}
+              onDrop={onLaneDrop}
+              onMenu={onClipMenu}
+              onRipple={armRipple}
+              onRemove={onRemoveTrack}
+              onBladeMove={onBladeMove}
+              mini={mini}
+            />
+          ))}
+          {!mini && <AddTrackRow />}
+          {project.markers.map((mk) => (
+            <i key={`l${mk.id}`} className="tl-marker-line" data-claude={/claude/i.test(mk.color) || undefined} style={{ transform: `translateX(${HEAD_W + mk.time * pps}px)` }} aria-hidden="true" />
+          ))}
+          {guide !== null && (
+            <i className="tl-guide" style={{ transform: `translateX(${HEAD_W + guide * pps}px)` }} aria-hidden="true">
+              <b />
+            </i>
+          )}
+          <PlayheadLine headW={HEAD_W} />
+        </div>
+      </div>
+      <PlaybackFollow scrollRef={scrollRef} pps={pps} />
+      <Menu open={!!menu && menuItems.length > 0} onClose={() => setMenu(null)} items={menuItems} anchor={menu ? { x: menu.x, y: menu.y } : null} label={menu ? m("clip.menu", { name: findClip(project, menu.clipId)?.clip.name ?? "" }) : undefined} minWidth={248} />
+      <Menu open={!!replacing && replaceItems.length > 0} onClose={() => setReplacing(null)} items={replaceItems} anchor={replacing ? { x: replacing.x, y: replacing.y } : null} label={m("replace.title")} minWidth={248} />
+      <Dialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        title={removing ? m("track.removeQ", { name: removing.name }) : ""}
+        closeLabel={m("cancel")}
+        onSubmit={() => {
+          if (removing) void rpc("timeline.removeTrack", { trackId: removing.id });
+          setRemoving(null);
+        }}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRemoving(null)}>
+              {m("cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (removing) void rpc("timeline.removeTrack", { trackId: removing.id });
+                setRemoving(null);
+              }}
+            >
+              {m("track.removeOk")}
+            </Button>
+          </>
+        }
+      >
+        {removing && <p className="tl-dialog-text">{m("track.removeBody", { n: removing.clips.length })}</p>}
+      </Dialog>
+    </section>
   );
-});
-
-function Silences({ clip, silences, pps, visFrom, visTo }: { clip: Clip; silences: { start: number; end: number }[]; pps: number; visFrom: number; visTo: number }) {
-  const out: React.ReactElement[] = [];
-  const srcFrom = clip.inPoint + (visFrom - clip.start) * clip.speed;
-  const srcTo = clip.inPoint + (visTo - clip.start) * clip.speed;
-  for (const s of silences) {
-    if (s.end < srcFrom || s.start > srcTo) continue;
-    const a = Math.max(s.start, clip.inPoint);
-    const b = Math.min(s.end, clip.inPoint + clip.duration * clip.speed);
-    if (b <= a) continue;
-    const x = ((a - clip.inPoint) / clip.speed) * pps;
-    const w = ((b - a) / clip.speed) * pps;
-    out.push(<div key={s.start} className="sil" style={{ left: x, width: w }} />);
-  }
-  return <>{out}</>;
 }
 
-/** Words at their true time positions inside a clip, with zoom-dependent level of detail. */
-function WordsBand({ clip, transcript, pps, visFrom, visTo, start }: { clip: Clip; transcript: NonNullable<MediaAnalysis["transcript"]>; pps: number; visFrom: number; visTo: number; start: number }) {
-  const srcFrom = clip.inPoint + (visFrom - start) * clip.speed;
-  const srcTo = clip.inPoint + (visTo - start) * clip.speed;
-  const fillers = fillerSet();
-  const out: React.ReactElement[] = [];
-  // Flatten words so each one knows where the next begins (available width).
-  const all: { start: number; end: number; word: string }[] = [];
-  for (const seg of transcript.segments) {
-    if (seg.end < srcFrom - 2 || seg.start > srcTo + 2) continue;
-    all.push(...(seg.words.length ? seg.words : [{ start: seg.start, end: seg.end, word: seg.text }]));
-  }
-  for (let i = 0; i < all.length; i++) {
-    const w = all[i];
-    if (w.end < srcFrom || w.start > srcTo) continue;
-    const x = ((w.start - clip.inPoint) / clip.speed) * pps;
-    const next = all[i + 1];
-    const avail = next ? ((next.start - w.start) / clip.speed) * pps - 3 : 60;
-    const need = Math.min(60, 8 + w.word.length * 6.5);
-    const filler = fillers.has(w.word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""));
-    if (avail >= Math.min(need, 22)) out.push(<span key={i} className={`w ${filler ? "filler" : ""}`} style={{ left: x, maxWidth: Math.max(18, avail) }} title={w.word}>{w.word}</span>);
-    else if (filler) out.push(<span key={i} className="w filler" style={{ left: x, width: Math.max(4, avail + 2), padding: 0 }} title={w.word} />);
-    else out.push(<i key={i} className="w tick" style={{ left: x }} />);
-  }
-  return <div className="words-band">{out}</div>;
+/** The playhead line through the lanes (its cap and time tag live in the ruler band). */
+function PlayheadLine({ headW }: { headW: number }) {
+  const playhead = useStore((s) => s.playhead);
+  return <div className="tl-playhead" data-playhead="" style={{ "--ph": playhead, "--tl-head": `${headW}px` } as React.CSSProperties} aria-hidden="true" />;
 }
 
-function Filmstrip({ clip, strip, pps, visFrom, visTo, start }: { clip: Clip; strip: NonNullable<MediaAnalysis["filmstrip"]>; pps: number; visFrom: number; visTo: number; start: number }) {
-  const imgW = (strip.step / clip.speed) * pps;
-  const skip = Math.max(1, Math.ceil(36 / imgW));
-  const srcFrom = clip.inPoint + (visFrom - start) * clip.speed;
-  const srcTo = clip.inPoint + (visTo - start) * clip.speed;
-  let i0 = Math.floor(srcFrom / strip.step);
-  i0 -= i0 % skip;
-  const i1 = Math.min(strip.count - 1, Math.ceil(srcTo / strip.step));
-  const imgs: React.ReactElement[] = [];
-  for (let i = Math.max(0, i0); i <= i1; i += skip) {
-    const leftPx = ((i * strip.step - clip.inPoint) / clip.speed) * pps;
-    const file = `${strip.dir}/${String(i + 1).padStart(4, "0")}.${strip.ext}`;
-    imgs.push(<img key={i} src={window.gargona.mediaUrl(file)} style={{ left: leftPx, width: imgW * skip + 0.5 }} draggable={false} alt="" loading="lazy" decoding="async" />);
-  }
-  return <div className="filmstrip">{imgs}</div>;
-}
-
-/** Display gain so the loudest part of a file reaches ~90% of the lane (normalized waveform view). */
-const gainCache = new WeakMap<number[], number>();
-function waveGain(peaks: number[]): number {
-  let g = gainCache.get(peaks);
-  if (g === undefined) {
-    let max = 0;
-    for (let i = 0; i < peaks.length; i++) if (peaks[i] > max) max = peaks[i];
-    g = max > 0.01 ? Math.min(8, 0.9 / max) : 1;
-    gainCache.set(peaks, g);
-  }
-  return g;
-}
-
-function Waveform({ clip, analysis, pps, visFrom, visTo, start, height, bottom }: { clip: Clip; analysis: MediaAnalysis; pps: number; visFrom: number; visTo: number; start: number; height: number; bottom: boolean }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const leftPx = (visFrom - start) * pps;
-  const widthPx = Math.max(1, Math.min(8000, (visTo - visFrom) * pps));
-  const peaks = analysis.waveform!;
-  const rate = analysis.waveformRate || 50;
-  const h = Math.max(4, height);
-  const gain = waveGain(peaks);
+/** Keep the playhead in view while playing (re-renders only this, not the timeline). */
+function PlaybackFollow({ scrollRef, pps }: { scrollRef: React.RefObject<HTMLDivElement | null>; pps: number }) {
+  const playhead = useStore((s) => s.playhead);
+  const playing = useStore((s) => s.playing);
   useEffect(() => {
-    const cv = ref.current;
-    if (!cv) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    cv.width = Math.floor(widthPx * dpr);
-    cv.height = Math.floor(h * dpr);
-    const ctx = cv.getContext("2d")!;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, widthPx, h);
-    ctx.fillStyle = "#ffffff";
-    const srcPerPx = clip.speed / pps;
-    const srcStart = clip.inPoint + (visFrom - start) * clip.speed;
-    const mid = h / 2;
-    for (let x = 0; x < widthPx; x++) {
-      const s0 = srcStart + x * srcPerPx;
-      const i0 = Math.floor(s0 * rate);
-      const i1 = Math.max(i0 + 1, Math.floor((s0 + srcPerPx) * rate));
-      let pk = 0;
-      for (let i = i0; i < i1 && i < peaks.length; i++) if (peaks[i] > pk) pk = peaks[i];
-      const hh = Math.max(0.5, Math.min(1, pk * gain) * Math.min(1, clip.volume) * mid);
-      ctx.fillRect(x, mid - hh, 1, hh * 2);
+    const el = scrollRef.current;
+    if (!el || !playing) return;
+    const x = playhead * pps;
+    const visW = el.clientWidth - HEAD_W;
+    if (x < el.scrollLeft || x > el.scrollLeft + visW - 40) el.scrollLeft = Math.max(0, x - 80);
+  }, [playhead, playing, pps, scrollRef]);
+  return null;
+}
+
+/** Beat times on the timeline from music clips whose media has a beat analysis. */
+function beatTimes(p: Project, analysis: Record<string, MediaAnalysis>): number[] {
+  const out: number[] = [];
+  for (const t of p.tracks) {
+    if (t.kind !== "audio" || t.muted) continue;
+    for (const c of t.clips) {
+      const beats = c.mediaId ? analysis[c.mediaId]?.beats?.beats : undefined;
+      if (!beats) continue;
+      for (const b of beats) {
+        const tt = c.start + (b - c.inPoint) / c.speed;
+        if (tt >= c.start && tt <= c.start + c.duration) out.push(tt);
+      }
     }
-  }, [widthPx, h, peaks, rate, clip.inPoint, clip.speed, clip.volume, pps, visFrom, start]);
-  return <canvas ref={ref} className={`waveform ${bottom ? "bottom" : ""}`} style={{ left: leftPx, width: widthPx, height: h, top: bottom ? undefined : 14 }} />;
+  }
+  return out.sort((a, b) => a - b);
 }

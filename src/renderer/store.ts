@@ -24,6 +24,17 @@ export interface Toast {
 
 export type VoicesTab = "brain" | "board" | "transcript" | "heads";
 
+/** Workspace layout presets (DESIGN §5.5): Монтаж, Создание, Ревью, Моушн. */
+export type Layout = "edit" | "create" | "review" | "motion";
+export const LAYOUTS: readonly Layout[] = ["edit", "create", "review", "motion"];
+
+/** Sizes the creator dragged, per layout (px). Absent = the preset size from DESIGN §5.5. */
+export interface LayoutSizes {
+  claudeW?: number;
+  sideW?: number;
+  tlH?: number;
+}
+
 export interface HeadInfo {
   id: string;
   label: string;
@@ -56,7 +67,16 @@ export interface Prefs {
   /** Time display (ws/time.ts): human 0:12,3 or pro HH:MM:SS:FF. */
   timecode: "human" | "pro";
   /** Workspace layout (DESIGN §5.5): Монтаж, Создание, Ревью, Моушн. */
-  layout: "edit" | "create" | "review" | "motion";
+  layout: Layout;
+  /**
+   * Island sizes the creator dragged (ws/shell-layout.ts), per layout and per project: keyed by the
+   * layout (the default for projects without their own) and by `${projectId}:${layout}`.
+   */
+  layoutSizes: Partial<Record<string, LayoutSizes>>;
+  /** Layout remembered per project id (DESIGN §5.5: layouts are stored per project). */
+  layoutByProject: Record<string, Layout>;
+  /** «Свет в зале при просмотре»: dim the Claude and side islands while footage plays (DESIGN §5.5). */
+  lightsDown: boolean;
   /** Claude's presence on the canvas (DESIGN §6, Settings › Claude). "auto" = snake, highlights under reduced motion. */
   presence: "auto" | "snake" | "cursor" | "highlights" | "off";
   presenceTempo: "calm" | "normal" | "fast";
@@ -87,16 +107,36 @@ export const DEFAULT_PREFS: Prefs = {
   autonomy: "studio",
   timecode: "human",
   layout: "edit",
+  layoutSizes: {},
+  layoutByProject: {},
+  lightsDown: true,
   presence: "auto",
   presenceTempo: "normal",
   agentMode: "do",
 };
 
+/** Settings › Внешний вид keeps «Свет в зале» in its own local key (ws/settings-sections LOCAL_KEYS). */
+const LIGHTS_KEY = "gargona.lightsDown";
+
 function loadPrefs(): Prefs {
+  const p = loadStoredPrefs();
+  try {
+    const l = localStorage.getItem(LIGHTS_KEY);
+    if (l === "0" || l === "1") p.lightsDown = l === "1";
+  } catch {
+    /* ignore */
+  }
+  return p;
+}
+
+function loadStoredPrefs(): Prefs {
   try {
     const raw = localStorage.getItem("fc.prefs");
     if (raw) {
-      const p = { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+      const p = { ...DEFAULT_PREFS, ...JSON.parse(raw) } as Prefs;
+      if (!LAYOUTS.includes(p.layout)) p.layout = "edit";
+      if (!p.layoutSizes || typeof p.layoutSizes !== "object") p.layoutSizes = {};
+      if (!p.layoutByProject || typeof p.layoutByProject !== "object") p.layoutByProject = {};
       // Users who never edited the list get the new (Uzbek-aware) defaults.
       if (p.fillers === OLD_DEFAULT_FILLERS) p.fillers = DEFAULT_FILLERS;
       return p;
@@ -135,6 +175,16 @@ export interface State {
   noteMode: boolean;
   /** Text pushed into the Brain composer from elsewhere (Create menu, Board). */
   composerDraft: { text: string; nonce: number } | null;
+  /** Stage mode (F / Ctrl+.): the viewer fills the window, islands slide out (DESIGN §5.5). */
+  stageMode: boolean;
+  /** Stage mode: the timeline peeks in from the bottom (T). */
+  stagePeek: boolean;
+  /** The keyboard map sheet («?»). */
+  showShortcuts: boolean;
+  /** A manual save is being written. */
+  saving: boolean;
+  /** Narrow windows: an island collapsed by the breakpoint opens as an overlay drawer (DESIGN §3.6). */
+  drawer: "claude" | "side" | null;
 }
 
 let state: State = {
@@ -163,6 +213,11 @@ let state: State = {
   motionProgress: null,
   noteMode: false,
   composerDraft: null,
+  stageMode: false,
+  stagePeek: false,
+  showShortcuts: false,
+  saving: false,
+  drawer: null,
 };
 
 const listeners = new Set<() => void>();
@@ -362,7 +417,7 @@ export async function connect() {
   window.gargona.on("activity", (e: ActivityEntry) => {
     setState((s) => ({ activity: [...s.activity.slice(-300), e] }));
     if (e.method === "project.save" && e.ok) setState((s) => ({ savedAt: s.project?.modifiedAt || Date.now() }));
-    if (e.method === "project.open" && e.ok) setState((s) => ({ savedAt: s.project?.modifiedAt || Date.now() }));
+    if ((e.method === "project.open" || e.method === "projects.create") && e.ok) setState((s) => ({ savedAt: s.project?.modifiedAt || Date.now() }));
   });
   window.gargona.on("playback", (pb: { time: number; playing?: boolean; seek?: boolean; play?: boolean }) => {
     setState(
@@ -388,6 +443,8 @@ export async function connect() {
     }),
   );
   window.gargona.on("selection", (sel: string[]) => setState({ selection: sel }));
+  // Autosave (engine/projects.ts) writes the file a few seconds after an edit: the toolbar shows «Сохранено».
+  window.gargona.on("saved", (sv: { path?: string; modifiedAt?: number }) => setState((s) => ({ savedAt: sv?.modifiedAt || s.project?.modifiedAt || Date.now(), saving: false })));
   window.gargona.on("clients", (clients: ClientSession[]) => setState({ clients }));
   window.gargona.on("warn", (w: string) => toast(w, "error"));
   window.gargona.on("heads", (heads: HeadInfo[]) => setState({ heads }));
@@ -400,8 +457,36 @@ export async function connect() {
   rpc<HeadInfo[]>("heads.get", {}, { silent: true }).then((heads) => heads && setState({ heads }));
 }
 
+/**
+ * Show a tab of the Claude island. When a narrow window collapsed the island to a rail (DESIGN §3.6),
+ * it opens as a drawer instead of fighting the breakpoint.
+ */
+export function openClaudeTab(tab: VoicesTab) {
+  const narrow = typeof document !== "undefined" && document.querySelector(".app")?.getAttribute("data-claude-island") === "auto-rail";
+  setPrefs({ voicesTab: tab, ...(narrow ? {} : { voicesCollapsed: false }) });
+  if (narrow) setState({ drawer: "claude" });
+}
+
+/** «Свет в зале при просмотре» on/off, shared with Settings (its local key and same-window event). */
+export function setLightsDown(on: boolean) {
+  setPrefs({ lightsDown: on });
+  try {
+    localStorage.setItem(LIGHTS_KEY, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent("gargona:local-pref", { detail: { key: LIGHTS_KEY, value: on ? "1" : "0", from: "shell" } }));
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("gargona:local-pref", (e: Event) => {
+    const d = (e as CustomEvent<{ key?: string; value?: string; from?: string }>).detail;
+    if (d?.key === LIGHTS_KEY && d.from !== "shell" && (d.value === "0" || d.value === "1")) setPrefs({ lightsDown: d.value === "1" });
+  });
+}
+
 /** Put text into the Brain composer (and open it). */
 export function draftToBrain(text: string) {
-  setPrefs({ voicesCollapsed: false, voicesTab: "brain" });
+  openClaudeTab("brain");
   setState((s) => ({ composerDraft: { text, nonce: (s.composerDraft?.nonce || 0) + 1 } }));
 }

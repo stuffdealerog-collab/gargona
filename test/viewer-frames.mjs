@@ -73,6 +73,9 @@ const HELPERS = `(() => {
   };
   const phFrame = (fps = 30) => Math.round(+document.querySelector(".tl-playhead").style.getPropertyValue("--ph") * fps);
   window.__vf = { sleep, key, press, frame, project, seek, v1, rtOf, shownOf, tcFrame, phFrame };
+  // frame checks read the transport timecode in Pro mode (HH:MM:SS:FF): a click on it switches the mode
+  const tc = document.querySelector(".transport .tc");
+  if (tc && !/\\d+:\\d+:\\d+:\\d+/.test(tc.textContent)) tc.click();
   return JSON.stringify("ok");
 })()`;
 

@@ -11,7 +11,10 @@
 // project_new call is running), the conversation follows it. When the creator (or another client)
 // switches, the new project's own thread is shown and the running turn keeps going in its project.
 import { useSyncExternalStore } from "react";
-import { findClip, fmtTime, getState as getStore, projectDuration, rpc, setState as setStore, toast } from "./store";
+import { toast as gToast } from "../renderer-next";
+import { findClip, fmtTime, getState as getStore, projectDuration, rpc, setPrefs, setState as setStore } from "./store";
+import { bm } from "./ws/brain.messages";
+import { busyKindOf, headLabel as stepHeadLabel, stepLabel } from "./ws/brain-steps";
 
 export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
 export type ErrorKind = "auth" | "too_long" | "rate_limit" | "overloaded" | "network" | "cli" | "busy" | "other";
@@ -28,6 +31,8 @@ export interface ToolItem {
   images?: string[];
   /** Why a call was not allowed. */
   note?: string;
+  /** A ready-made label (actions another client logged, shown as steps). */
+  label?: string;
 }
 export interface TextItem {
   type: "text";
@@ -68,6 +73,10 @@ export interface BrainMessage {
   /** User message: still being handed to Claude / could not be sent. */
   pending?: boolean;
   failed?: boolean;
+  /** User message sent in «План» mode (Claude proposes steps and changes nothing yet). */
+  plan?: boolean;
+  /** User message: attached files and the skill, shown above the bubble (this session only). */
+  chips?: string[];
 }
 
 export interface ModelInfo {
@@ -83,6 +92,9 @@ export interface QueuedMessage {
   id: string;
   text: string;
   context?: string;
+  plan?: boolean;
+  extra?: Record<string, any>;
+  chips?: string[];
 }
 
 export interface RateLimit {
@@ -121,6 +133,8 @@ export interface BrainState {
   /** When the thread was last cleared (desktop turns before it are hidden). */
   resetAt: number;
   turnId: string | null;
+  /** The main process answered a status request at least once (cliPath is known). */
+  checked: boolean;
 }
 
 let state: BrainState = {
@@ -145,6 +159,7 @@ let state: BrainState = {
   announce: "",
   resetAt: 0,
   turnId: null,
+  checked: false,
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<BrainState> | ((s: BrainState) => Partial<BrainState>)) {
@@ -183,6 +198,63 @@ function setNewMark(projectId: string, at: number | null) {
   } catch {
     /* storage unavailable: the thread just is not hidden after a reload */
   }
+}
+
+// ------------------------------------------------------------------ studio instructions (§5.6 ⋯ menu)
+
+/** Persistent preferences sent with every request (Settings › Claude edits the same key). */
+export const STUDIO_INSTRUCTIONS_KEY = "gargona.studioInstructions";
+export const STUDIO_INSTRUCTIONS_MAX = 2000;
+const instructionListeners = new Set<() => void>();
+
+export function getStudioInstructions(): string {
+  try {
+    return (localStorage.getItem(STUDIO_INSTRUCTIONS_KEY) || "").slice(0, STUDIO_INSTRUCTIONS_MAX);
+  } catch {
+    return "";
+  }
+}
+
+export function setStudioInstructions(text: string) {
+  const v = text.replace(/\s+$/, "").slice(0, STUDIO_INSTRUCTIONS_MAX);
+  try {
+    if (v.trim()) localStorage.setItem(STUDIO_INSTRUCTIONS_KEY, v);
+    else localStorage.removeItem(STUDIO_INSTRUCTIONS_KEY);
+  } catch {
+    /* storage unavailable: kept for this session only through the listeners */
+  }
+  instructionListeners.forEach((l) => l());
+}
+
+function subscribeInstructions(l: () => void) {
+  instructionListeners.add(l);
+  const onStorage = (e: StorageEvent) => e.key === STUDIO_INSTRUCTIONS_KEY && l();
+  window.addEventListener("storage", onStorage);
+  return () => {
+    instructionListeners.delete(l);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useStudioInstructions(): string {
+  return useSyncExternalStore(subscribeInstructions, getStudioInstructions, getStudioInstructions);
+}
+
+// ------------------------------------------------------------------ «План» mode (§5.6)
+
+/**
+ * Prefix of a message sent in «План» mode: Claude proposes numbered steps and changes nothing until
+ * the creator says «Запускай». The thread never shows it (stripPlanPrefix).
+ */
+export const PLAN_PREFIX =
+  "[Plan mode] Do not change the project, media or files yet: looking and reading are fine. Reply with a short numbered plan (one line per step: what you will change and why), then wait until I say «Запускай» / “Go ahead”.\n\n";
+/** The prefix above, and the Russian one the Home screen used before. */
+const PLAN_RE = /^(?:\[Plan mode\][^\n]*|Режим «План»:[^\n]*)\n\n/;
+
+/** The creator's words without a plan prefix, and whether it was there. */
+export function stripPlanPrefix(text: string): { text: string; plan: boolean } {
+  const m = text.match(PLAN_RE);
+  return m ? { text: text.slice(m[0].length), plan: true } : { text, plan: false };
 }
 
 // ------------------------------------------------------------------ status copy
@@ -250,6 +322,14 @@ function claudeSwitchingProject(): boolean {
 
 function closeTools(items: TurnItem[], status: ToolStatus, at: number): TurnItem[] {
   return items.map((i) => (i.type === "tool" && i.status === "running" ? { ...i, status, endedAt: i.endedAt || at } : i.type === "text" && i.streaming ? { ...i, streaming: false } : i));
+}
+
+/** One line for screen readers per finished turn (never every token). */
+function announceDone(e: any, tools: number): string {
+  if (e.stopped) return bm.t("ann.stopped");
+  if (!e.ok) return bm.t("ann.failed", { text: String(e.error || "error").replace(/\.$/, "") });
+  const base = e.summary ? bm.t("ann.doneSummary", { text: String(e.summary).replace(/\.$/, "") }) : bm.t("ann.done");
+  return tools ? `${base} (${bm.t("steps.count", { n: tools })}).` : `${base}.`;
 }
 
 export function handleBrainEvent(e: any) {
@@ -326,12 +406,12 @@ export function handleBrainEvent(e: any) {
         return { ...m, at: e.at || m.at, items, done: true, stopped: !!e.stopped, auth, error: e.ok || e.stopped ? undefined : auth ? undefined : e.error || m.error, errorKind: e.errorKind, detail: e.detail, retryPrompt: e.retryPrompt, endedAt: at, costUsd: e.costUsd, durationMs: e.durationMs, model: e.model, usage: e.usage, summary: e.summary };
       });
       const tools = state.messages.find((m) => m.turnId === e.turnId)?.items.filter((i) => i.type === "tool").length || 0;
-      set({ running: false, turnId: null, status: "", phase: "", lastTool: null, runningTools: [], announce: e.stopped ? "Claude stopped." : e.ok ? `Claude finished${e.summary ? `: ${e.summary}` : ""}${tools ? ` (${tools} tool${tools > 1 ? "s" : ""})` : ""}.` : `Claude could not finish: ${e.error || "error"}.` });
+      set({ running: false, turnId: null, status: "", phase: "", lastTool: null, runningTools: [], announce: announceDone(e, tools) });
       // Messages typed while Claude worked go out now, one at a time.
       if (state.queue.length && !e.stopped && e.errorKind !== "auth") {
         const [next, ...rest] = state.queue;
         set({ queue: rest });
-        setTimeout(() => void brainSend(next.text, { context: next.context }), 150);
+        setTimeout(() => void brainSend(next.text, { context: next.context, plan: next.plan, extra: next.extra, chips: next.chips }), 150);
       }
       break;
     }
@@ -359,8 +439,9 @@ function applyStatus(st: any) {
     models: Array.isArray(st.models) && st.models.length ? st.models : state.models,
     warm: !!st.warm,
     rateLimit: st.rateLimit ?? state.rateLimit,
+    checked: true,
   });
-  if (wasOut && st.loggedIn === true) set({ announce: "Signed in to Claude." });
+  if (wasOut && st.loggedIn === true) set({ announce: bm.t("ann.signedIn") });
   // Live MCP statuses come with each session start: refresh the Heads tab now and then.
   if (Date.now() - headsAt > 15000) {
     headsAt = Date.now();
@@ -388,7 +469,33 @@ export function editorContext(extra?: string, opts: { selection?: boolean; playh
   const open = (p?.notes || []).filter((n) => n && n.status === "open").length;
   if (open) ctx.openNotes = open;
   if (extra && extra.trim()) ctx.note = extra.trim();
+  const instructions = getStudioInstructions().trim();
+  if (instructions) ctx.studioInstructions = instructions;
+  ctx.replyStyle = REPLY_STYLE;
   return ctx;
+}
+
+/**
+ * How the Brain panel shows a reply (verification footer, answer chips). Short on purpose: it rides
+ * along with every message.
+ */
+const REPLY_STYLE =
+  "After work, optional last lines in the creator's language: '✓ <what you verified>', '~ <assumption you made>', '✕ <what did not work>'. To let the creator choose, end with the question followed by a short list of 2–5 options (mark your default with (recommended) in their language).";
+
+/** Status of the Brain in one word (header, toolbar pill, agent bar). */
+export type BrainStatusKind = "offline" | "ready" | "starting" | "thinking" | "writing" | "editing" | "looking" | "listening" | "reading" | "creating" | "stopping" | "waiting";
+
+export function brainStatusKind(s: BrainState = state): BrainStatusKind {
+  if (s.running) {
+    if (s.phase === "stopping") return "stopping";
+    if (s.phase === "starting") return "starting";
+    const last = s.runningTools[s.runningTools.length - 1];
+    if (last) return busyKindOf(last);
+    return s.phase === "writing" ? "writing" : "thinking";
+  }
+  if (s.checked && !s.cliPath) return "offline";
+  if (s.loggedIn === false || s.authError) return "waiting";
+  return "ready";
 }
 
 // ------------------------------------------------------------------ actions
@@ -401,6 +508,12 @@ export interface SendOptions {
   context?: string;
   /** Leave the selection or playhead out of the context. */
   include?: { selection?: boolean; playhead?: boolean };
+  /** «План» mode for this message (default: the creator's mode, or a plan prefix in the text). */
+  plan?: boolean;
+  /** More keys for the editor context (attachments, mentions, a skill to follow). */
+  extra?: Record<string, any>;
+  /** Labels shown above the creator's bubble (attached files, skill), this session only. */
+  chips?: string[];
 }
 
 /**
@@ -430,18 +543,22 @@ function projectRoots(): string[] {
 
 /** Send a message (or queue it while Claude works). Context goes to Claude but is not shown. */
 export async function brainSend(prompt: string, opts: SendOptions = {}): Promise<{ ok: boolean; message?: string; queued?: boolean; errorKind?: ErrorKind }> {
-  const p = prompt.trim();
+  const stripped = stripPlanPrefix(prompt.trim());
+  const p = stripped.text.trim();
   if (!p) return { ok: false };
+  const store = getStore();
+  const prefs = store.prefs;
+  const plan = opts.plan ?? (stripped.plan || prefs.agentMode === "plan");
   if (state.running) {
-    set((s) => ({ queue: [...s.queue, { id: nid(), text: p, context: opts.context }] }));
+    set((s) => ({ queue: [...s.queue, { id: nid(), text: p, context: opts.context, plan, extra: opts.extra, chips: opts.chips }] }));
     return { ok: true, queued: true };
   }
   if (state.sending) return { ok: false, message: "Already sending." };
-  const store = getStore();
-  const prefs = store.prefs;
   const projectId = store.project?.id || state.projectId || "default";
   if (!state.projectId) set({ projectId });
   const ctx = editorContext(opts.context, opts.include);
+  if (opts.extra) for (const [k, v] of Object.entries(opts.extra)) if (v !== undefined && !k.startsWith("_")) ctx[k] = v;
+  if (plan) ctx.mode = "plan";
   const mark = newMarks()[projectId];
   if (mark) {
     ctx._thread = "new";
@@ -451,12 +568,14 @@ export async function brainSend(prompt: string, opts: SendOptions = {}): Promise
   if (from) ctx._from = from;
   const roots = projectRoots();
   if (roots.length) ctx._roots = roots;
-  const userMsg: BrainMessage = { id: nid(), role: "user", at: Date.now(), text: p, items: [], pending: true };
+  const userMsg: BrainMessage = { id: nid(), role: "user", at: Date.now(), text: p, items: [], pending: true, plan: plan || undefined, chips: opts.chips?.length ? opts.chips : undefined };
   set((s) => ({ sending: true, messages: [...s.messages, userMsg] }));
   let r: { ok: boolean; message?: string; turnId?: string; errorKind?: ErrorKind; moved?: boolean };
   try {
     // "<" is escaped inside the block, so nothing in it can look like the block's own tags.
-    r = await window.gargona.brain.send(`${p}\n\n<editor_context>${JSON.stringify(ctx).replace(/</g, "\\u003c")}</editor_context>`, { model: opts.model ?? prefs.model ?? "", effort: opts.effort ?? prefs.effort ?? "", autonomy: opts.autonomy ?? prefs.autonomy ?? "studio" });
+    const outgoing = `${plan ? PLAN_PREFIX : ""}${p}\n\n<editor_context>${JSON.stringify(ctx).replace(/</g, "\\u003c")}</editor_context>`;
+    const how = { model: opts.model ?? prefs.model ?? "", effort: opts.effort ?? prefs.effort ?? "", autonomy: opts.autonomy ?? prefs.autonomy ?? "studio" };
+    r = interceptSend ? await interceptSend(outgoing, how) : await window.gargona.brain.send(outgoing, how);
   } catch (e: any) {
     r = { ok: false, message: String(e?.message || e) };
   }
@@ -467,7 +586,7 @@ export async function brainSend(prompt: string, opts: SendOptions = {}): Promise
     set((s) => ({ sending: false, messages: s.messages.map((m) => (m.id === userMsg.id ? { ...m, pending: false, turnId: r.turnId } : m)) }));
     if (from && r.moved === false && state.projectId === projectId) {
       // This project has a conversation of its own: it continues there (nothing was archived).
-      toast("This project has its own conversation: continuing there");
+      gToast({ text: bm.t("moved"), tone: "agent" });
       void loadThread(projectId);
     }
   } else {
@@ -477,12 +596,23 @@ export async function brainSend(prompt: string, opts: SendOptions = {}): Promise
   return r;
 }
 
+/** Tests only (window.__gargonaBrain.intercept): see what would be sent, without sending it. */
+let interceptSend: ((text: string, how: { model: string; effort: string; autonomy: string }) => Promise<any>) | null = null;
+
 /** Send a failed or stopped request again. */
 export function brainRetry(m: BrainMessage) {
   const text = m.role === "user" ? m.text : m.retryPrompt;
   if (!text) return;
   if (m.role === "user" && m.failed) set((s) => ({ messages: s.messages.filter((x) => x.id !== m.id) }));
-  return brainSend(text);
+  // A retried request keeps its own mode (the prefix in retryPrompt, or the user message's flag).
+  const stripped = stripPlanPrefix(text);
+  return brainSend(stripped.text, { plan: m.role === "user" ? !!m.plan : stripped.plan });
+}
+
+/** «Запустить» on a plan card: switch to «Делать» and tell Claude to go ahead. */
+export function brainRunPlan() {
+  setPrefs({ agentMode: "do" });
+  return brainSend(bm.t("plan.go"), { plan: false });
 }
 
 export function brainUnqueue(id: string) {
@@ -526,6 +656,13 @@ export function brainUndoReset(): boolean {
   return true;
 }
 
+/** Ask the main process for Claude Code's state again (banner «Проверить»). True when it answers. */
+export async function brainCheck(): Promise<boolean> {
+  const st: any = await window.gargona.brain.status().catch(() => null);
+  if (st) applyStatus(st);
+  return !!st?.cliPath;
+}
+
 export async function brainLogin() {
   const r = await window.gargona.brain.login();
   if (r.ok) set({ signingIn: true });
@@ -545,7 +682,8 @@ function threadMessages(hist: any[], projectId: string): { messages: BrainMessag
     if (typeof h.threadResetAt === "number" && h.threadResetAt > resetAt) resetAt = h.threadResetAt;
     if (mark && h.at < mark) continue;
     if (h.role === "user") {
-      out.push({ id: nid(), role: "user", at: h.at, text: String(h.text || "").replace(/\n\n\[context: [^\n]*\]$/, ""), items: [], done: true, turnId: h.turnId });
+      const u = stripPlanPrefix(String(h.text || "").replace(/\n\n\[context: [^\n]*\]$/, ""));
+      out.push({ id: nid(), role: "user", at: h.at, text: u.text, items: [], done: true, turnId: h.turnId, plan: u.plan || undefined });
       continue;
     }
     const endedAt = h.endedAt || h.at;
@@ -670,18 +808,26 @@ export async function brainInit() {
     for (const e of evs) handleBrainEvent(e);
   }
   // A debugging hook for tests (the renderer has no other way in).
-  (window as any).__gargonaBrain = { handle: handleBrainEvent, get: getBrain, moved: () => movedFrom, shown: () => shownSource, roots: projectRoots };
+  (window as any).__gargonaBrain = { handle: handleBrainEvent, get: getBrain, moved: () => movedFrom, shown: () => shownSource, roots: projectRoots, put: (patch: Partial<BrainState>) => set(patch), intercept: (fn: typeof interceptSend) => (interceptSend = fn) };
 }
 
 // ------------------------------------------------------------------ labels
+
+/**
+ * Human label of a tool call in the UI language (ws/brain-steps.ts): present tense while it runs,
+ * past tense once done («Режу talk.mp4» → «Разрезал talk.mp4 на 0:12,3»).
+ */
+export function toolLabel(t: Pick<ToolItem, "name" | "input"> & Partial<Pick<ToolItem, "status" | "result" | "id">>): string {
+  return stepLabel({ id: t.id || "", name: t.name, input: t.input, status: t.status || "running", result: t.result });
+}
 
 function tc(sec: any): string {
   const fps = getStore().project?.fps || 30;
   return typeof sec === "number" && isFinite(sec) ? fmtTime(sec, fps) : "";
 }
 
-/** Human-readable label for a tool call chip. */
-export function toolLabel(t: Pick<ToolItem, "name" | "input">): string {
+/** The old English label (kept for callers that log in English; the UI uses toolLabel). */
+export function toolLabelEn(t: Pick<ToolItem, "name" | "input">): string {
   const n = t.name.replace(/^mcp__gargona__/, "");
   const i = t.input || {};
   switch (n) {
@@ -862,18 +1008,7 @@ export function toolLabel(t: Pick<ToolItem, "name" | "input">): string {
 }
 
 /** Display name of a head from its tool prefix (mcp__<server>). */
-export function headLabel(server: string): string {
-  const heads = getStore().heads || [];
-  const h = heads.find((x) => x.tools === `mcp__${server}`);
-  if (h) return h.label;
-  if (/image/i.test(server)) return "GPT Image";
-  if (/elevenlabs/i.test(server)) return "ElevenLabs";
-  if (/tripo/i.test(server)) return "Tripo 3D";
-  if (/blender/i.test(server)) return "Blender";
-  if (/higgsfield/i.test(server)) return "Higgsfield";
-  if (/fl[-_]?studio/i.test(server)) return "FL Studio";
-  return server.replace(/^claude_ai_/, "").replace(/[-_]+/g, " ");
-}
+export const headLabel = stepHeadLabel;
 
 /** Calls to other heads (MCP servers other than Gargona). */
 function foreignToolLabel(name: string): string | null {

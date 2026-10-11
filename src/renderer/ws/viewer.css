@@ -1,0 +1,670 @@
+/* Viewer island «Взгляд» (DESIGN §5.5, §5.14, §3.8, §3.9, §4.13). Tokens only — no raw colours.
+   The island keeps the old class names tests query (.preview, .viewer-head, .preview-stage,
+   .preview-box, .transport, .tc, .note-box, .note-capture, .note-form); every rule here is scoped to
+   .preview.v-island so the frozen Folio rules (styles.css, studio.css) never win.
+
+   Layers inside the stage (isolation: isolate, so nothing here can paint over a modal):
+     frame box [data-frame]  — the engine's surfaces, text layers, then .v-frame-ui (zones, notes, ink)
+     .v-float                — capture, composer, note card, ink ask box   (z --z-hud, before the HUD)
+     .transport.v-hud        — glass transport pill                          (z --z-hud)
+     .v-drop                 — drag-over frame                               (z --z-hud, last) */
+
+/* The shell's island section (.ws-viewer: g-island, bg-1, r-l) hosts this root; the root fills it.
+   The ambient glow is portaled into the workspace grid (.app) at z-index −1, behind every island:
+   the grid has to be a stacking context so the void's own background is painted under it
+   (zero specificity: the shell may own this rule). */
+:where(.app:has(> .v-glow)) { isolation: isolate; }
+
+/* ───────────────────────── root ───────────────────────── */
+.preview.v-island {
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--viewer-head-h) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--sp-2) var(--sp-2);
+  overflow: hidden;
+  /* the old rule made the island a size container */
+  container-type: normal;
+  background: transparent;
+  color: var(--text-1);
+  anchor-name: --gargona-viewer;
+}
+
+/* ───────────────────────── ambient frame glow ───────────────────────── */
+.app > .v-glow {
+  position: absolute;
+  position-anchor: --gargona-viewer;
+  left: calc(anchor(left) - 32px);
+  top: calc(anchor(top) - 32px);
+  /* a canvas is a replaced element: left + right would not stretch it */
+  width: calc(anchor-size(width) + 64px);
+  height: calc(anchor-size(height) + 64px);
+  /* behind every island (the grid is isolated, see above) */
+  z-index: calc(-1 * var(--z-stage));
+  display: block;
+  pointer-events: none;
+  border-radius: var(--r-2xl);
+  filter: blur(48px) saturate(1.3);
+  opacity: 0;
+  transition: opacity var(--dur-scene) var(--ease-out);
+}
+.app > .v-glow[data-on] { opacity: .22; }
+:root[data-theme="light"] .app > .v-glow,
+:root[data-contrast="high"] .app > .v-glow,
+:root[data-contrast="focus"] .app > .v-glow,
+.app[data-stage-mode] > .v-glow { display: none; }
+@supports not (anchor-name: --a) { .app > .v-glow { display: none; } }
+
+/* ───────────────────────── head row ───────────────────────── */
+.preview.v-island .v-head {
+  container: v-head / inline-size;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--viewer-head-h);
+  min-width: 0;
+  padding: 0 0 0 var(--sp-2);
+  border: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font: var(--t-caption);
+  font-feature-settings: "cv11", "ss01", var(--num);
+  color: var(--text-3);
+}
+.v-head .v-format {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v-head .v-format > b { font-weight: 600; color: var(--text-2); }
+.v-head .v-format-more { display: inline-flex; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.v-head .v-motion { flex: 0 1 auto; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.v-head .v-eye {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-s);
+  color: var(--text-4);
+  transition: color var(--dur-base) var(--ease-out);
+}
+.preview.v-island .v-eye .g-slit-eye { color: inherit; }
+.preview.v-island .v-eye .g-slit-eye-pupil { transform-box: fill-box; transform-origin: center; transition: transform var(--dur-base) var(--spring-pop); }
+.preview.v-island[data-gaze] .v-eye,
+.preview.v-island .v-eye.on { color: var(--agent); }
+.preview.v-island[data-gaze] .v-eye .g-slit-eye-pupil { transform: scaleX(2.2); }
+.v-head .v-spacer { flex: 1; min-width: 4px; }
+.v-head .v-head-btn { flex: none; color: var(--text-2); }
+.v-head .v-head-btn > .g-icon { color: var(--text-3); }
+.v-head .v-head-btn:hover > .g-icon { color: var(--text-1); }
+.v-head .v-head-btn[data-on] { background: var(--bg-4); color: var(--text-1); }
+.v-head .v-head-btn[data-on] > .g-icon { color: var(--text-1); }
+.v-head .v-zoom { font-feature-settings: "cv11", "ss01", var(--num); }
+.v-head .v-zoom > .g-icon { width: 14px; height: 14px; margin-right: -2px; }
+.v-head .v-notes-btn > .g-icon { color: var(--note); }
+.v-head .v-notes-btn[data-on] { background: var(--note-soft); color: var(--note); }
+.v-head .v-notes-btn .g-count { margin-right: -2px; }
+/* the old Folio rule (styles.css `:focus-visible { outline … offset 2px }`) would draw a second,
+   clipped ring around every control here: the island uses the «Взгляд» ring only */
+.preview.v-island :focus-visible { outline: none; }
+/* the 24 px controls sit in a 28 px row at the island's edge: an inset ring is never clipped */
+.preview.v-island .v-head :is(.g-btn, .g-iconbtn, .v-format, .v-eye):focus-visible { box-shadow: inset 0 0 0 1.5px var(--focus); }
+:root[data-contrast="high"] .preview.v-island .v-head :is(.g-btn, .g-iconbtn, .v-format, .v-eye):focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.v-tip-2 { display: grid; gap: 2px; }
+.v-tip-2 > span + span { color: var(--text-3); }
+
+@container v-head (max-width: 600px) { .v-format-more { display: none !important; } }
+@container v-head (max-width: 470px) { .v-head .v-head-label { display: none; } .v-head .v-motion { max-width: 120px; } }
+@container v-head (max-width: 360px) { .v-head .v-eye, .v-head .v-motion { display: none; } }
+
+/* ───────────────────────── stage (dark room in both themes) ───────────────────────── */
+.preview.v-island .v-stage {
+  container: v-stage / size;
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--stage);
+  border-radius: var(--r-s);
+  /* .on-stage gives the dark-room text, lines, glass and bg-3…5; the panels drawn here need the
+     raised surfaces and the Claude/note tints dark too, also in the light theme (UI-1) */
+  --bg-1: color-mix(in srgb, var(--bg-3) 52%, var(--stage));
+  --bg-2: color-mix(in srgb, var(--bg-3) 74%, var(--stage));
+  --hi: inset 0 1px 0 color-mix(in srgb, var(--text-1) 5%, transparent);
+  --note: var(--note-fill);
+  --note-soft: color-mix(in srgb, var(--note-fill) 16%, transparent);
+  --agent-soft: color-mix(in srgb, var(--agent) 12%, transparent);
+  --agent-line: color-mix(in srgb, var(--agent) 55%, transparent);
+  --agent-core: color-mix(in srgb, var(--agent) 72%, var(--agent-deep));
+  --e-2: 0 12px 32px -8px color-mix(in srgb, var(--stage) 72%, transparent), 0 0 0 1px var(--line-2), var(--hi);
+  color: var(--text-1);
+}
+.preview.v-island[data-zoomed]:not([data-noting]) .v-stage { cursor: grab; }
+.preview.v-island[data-zoomed]:not([data-noting]) .v-stage:active { cursor: grabbing; }
+
+/* the frame box: the engine's picture; no frame border (the stage is the letterbox) */
+.preview.v-island .preview-box {
+  position: absolute;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--stage);
+  outline: 0;
+}
+.preview.v-island .preview-box[data-loading]::after { content: none; display: none; }
+
+/* overlays drawn over the picture: above the text layers (inline z 100) inside the isolated frame */
+.preview.v-island .v-frame-ui {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-stage) * 100);
+  pointer-events: none;
+}
+
+/* loading: a 2 px slit along the top edge after 400 ms (no spinners, §3.9) */
+.v-frame-ui .v-loading { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.v-frame-ui .v-loading > i { position: absolute; left: 0; top: 0; width: 34%; height: 100%; border-radius: var(--r-pill); background: var(--text-1); opacity: .75; animation: g-slit 1.2s var(--ease-in-out) infinite; animation-play-state: paused; }
+.preview.v-island .preview-box[data-loading] .v-loading { opacity: 1; }
+.preview.v-island .preview-box[data-loading] .v-loading > i { animation-play-state: running; }
+
+/* Claude looked at the frame: four lilac viewfinder corners settle and fade */
+.v-frame-ui .v-seen { position: absolute; inset: 0; opacity: 0; }
+.v-frame-ui .v-seen > i { position: absolute; width: 14px; height: 14px; border: 0 solid var(--agent); }
+.v-frame-ui .v-seen > i[data-c="tl"] { left: 8px; top: 8px; border-width: 1.5px 0 0 1.5px; border-top-left-radius: 3px; }
+.v-frame-ui .v-seen > i[data-c="tr"] { right: 8px; top: 8px; border-width: 1.5px 1.5px 0 0; border-top-right-radius: 3px; }
+.v-frame-ui .v-seen > i[data-c="bl"] { left: 8px; bottom: 8px; border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 3px; }
+.v-frame-ui .v-seen > i[data-c="br"] { right: 8px; bottom: 8px; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 3px; }
+.preview.v-island .preview-box[data-seen] .v-seen { animation: v-seen 680ms var(--spring-soft) both; }
+@keyframes v-seen {
+  0% { opacity: 0; transform: scale(1.04); }
+  30% { opacity: 1; transform: scale(1); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+/* ───────────────────────── zones (Shorts / Reels / TikTok / safe areas) ───────────────────────── */
+.v-frame-ui .v-zones { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; color: var(--text-1); }
+.v-zones .v-zone-line { fill: none; stroke: currentColor; stroke-opacity: .32; stroke-width: 1; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.v-zones .v-zone-line[data-strong] { stroke-opacity: .62; }
+.v-zones .v-zone-cross { fill: none; stroke: currentColor; stroke-opacity: .5; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.v-zones .v-zone-dim { fill: var(--stage); fill-opacity: .3; }
+.v-zones .v-zone-ui { fill: currentColor; fill-opacity: .4; }
+
+/* ───────────────────────── notes on the frame (§5.5, §5.14) ───────────────────────── */
+.preview.v-island .note-box.v-note {
+  position: absolute;
+  z-index: auto;
+  border: 2px solid var(--note-fill);
+  border-radius: var(--r-xs);
+  background: transparent;
+  /* a dark hairline on both sides keeps the vermilion legible over bright footage */
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage) 45%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--stage) 30%, transparent);
+  pointer-events: none;
+  animation: v-note-in var(--dur-base) var(--ease-out) both;
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+@keyframes v-note-in { from { opacity: 0; transform: scale(.98); } }
+.v-note-tag {
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 4px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* --tag-max: the room the frame leaves (viewer-notes.tsx); the frame box clips */
+  max-width: min(280px, var(--tag-max, 280px));
+  height: 22px;
+  padding: 0 8px 0 3px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: var(--note-fill);
+  color: var(--on-note);
+  font: var(--t-caption);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--stage) 70%, transparent);
+  transition: transform var(--dur-instant) var(--ease-out), filter var(--dur-fast) var(--ease-out);
+}
+.v-note-tag:hover { filter: brightness(1.06); }
+.v-note-tag:active { transform: scale(.98); }
+.v-note-tag:focus-visible { box-shadow: var(--focus-ring); }
+.v-note-tag > b {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--on-note) 16%, transparent);
+  font: var(--t-micro);
+  font-feature-settings: var(--num);
+}
+.v-note-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Claude replied but there is no room for the chip: a small coil in the tag (the card has the reply) */
+.v-note-tag > .v-tag-replied { flex: none; margin: 0 -2px 0 -2px; opacity: .85; }
+.v-note[data-tag-in] > .v-note-tag { bottom: auto; top: 4px; left: 4px; }
+/* near the right edge of a narrow frame the tag hangs off the region's right edge instead */
+.v-note[data-tag-right] > .v-note-tag { left: auto; right: -2px; }
+.v-note[data-tag-in][data-tag-right] > .v-note-tag { left: auto; right: 4px; }
+
+/* Claude's reply: a lilac thread line ending in a reply chip */
+.v-note-thread { position: absolute; right: -2px; top: 100%; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }
+.v-note-thread[data-up] { top: auto; bottom: 100%; flex-direction: column-reverse; }
+.v-note-thread[data-left] { right: auto; left: -2px; align-items: flex-start; }
+/* rising from a region near the bottom: the chip sits above the tag (22 px + 4 px gap) */
+.v-note-thread[data-stacked] { bottom: calc(100% + 26px); }
+.v-note-thread[data-stacked] > .v-thread-line { height: 10px; }
+.v-thread-line { display: block; width: 2px; height: 16px; margin: 0 14px; border-radius: 1px; background: var(--agent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage) 45%, transparent); }
+.v-reply {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(260px, var(--reply-max, 260px));
+  height: 24px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--bg-3);
+  color: var(--agent);
+  font: var(--t-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: inset 0 0 0 1px var(--agent), 0 4px 12px -4px color-mix(in srgb, var(--stage) 70%, transparent);
+}
+.v-reply > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-1); }
+.v-reply:hover { background: var(--bg-4); }
+.v-reply:focus-visible { box-shadow: inset 0 0 0 1px var(--agent), var(--focus-ring); }
+/* no room next to the other notes: only the coil (the card still shows the whole reply) */
+.v-reply[data-compact] { width: 24px; padding: 0; justify-content: center; }
+.v-reply[data-compact] > span { display: none; }
+
+/* notes without a region (whole frame) and resolved pins */
+.v-note-stack { position: absolute; left: 10px; top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: calc(100% - 20px); }
+.v-note-whole { position: relative; display: flex; align-items: center; min-width: 0; max-width: 100%; }
+.v-note-whole > .v-note-tag { position: static; max-width: 100%; }
+.v-note-whole > .v-note-thread { position: static; flex-direction: row; align-items: center; min-width: 0; }
+.v-note-whole .v-thread-line { width: 12px; height: 1.5px; margin: 0; }
+.v-note-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -7px 0 0 -7px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-4);
+  color: var(--text-2);
+  box-shadow: 0 0 0 1px var(--line-2), 0 2px 8px -2px color-mix(in srgb, var(--stage) 70%, transparent);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.v-note-stack > .v-note-pin { position: static; margin: 0; }
+.v-note-pin:hover { background: var(--bg-5); color: var(--text-1); }
+.v-note-pin:focus-visible { box-shadow: var(--focus-ring); }
+
+/* ───────────────────────── float layer: capture, composer, note card, ask box ───────────────────────── */
+.preview.v-island .v-float { position: absolute; z-index: var(--z-hud); pointer-events: none; }
+.preview.v-island .note-capture.v-capture {
+  position: absolute;
+  inset: 0;
+  z-index: auto;
+  cursor: crosshair;
+  pointer-events: auto;
+  outline: 0;
+  background: color-mix(in srgb, var(--note-fill) 4%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--note-fill) 72%, transparent);
+  animation: v-fade var(--dur-fast) var(--ease-out);
+}
+.v-note-draw { position: absolute; border: 2px dashed var(--note-fill); border-radius: var(--r-xs); background: var(--note-soft); pointer-events: none; }
+.v-note-draw[data-fixed] { border-style: solid; }
+.v-note-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  height: 30px;
+  padding: 0 14px 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--e-2);
+  color: var(--text-1);
+  font: var(--t-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.v-note-hint > .g-icon { color: var(--note); }
+
+.preview.v-island .note-form {
+  position: absolute;
+  display: grid;
+  gap: 8px;
+  width: 344px;
+  padding: 10px 12px 12px;
+  border-radius: var(--r-l);
+  background: var(--bg-3);
+  color: var(--text-1);
+  box-shadow: var(--e-2);
+  font: var(--t-body);
+  cursor: default;
+  pointer-events: auto;
+  animation: v-pop var(--dur-base) var(--ease-out);
+}
+@keyframes v-pop { from { opacity: 0; transform: translateY(4px) scale(.985); } }
+@keyframes v-fade { from { opacity: 0; } }
+.note-form .v-composer-head { display: flex; align-items: center; gap: 8px; min-width: 0; margin: -2px -4px 0 0; color: var(--text-2); font: var(--t-caption); }
+.note-form .v-composer-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-feature-settings: "cv11", "ss01", var(--num); }
+.v-note-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--note-fill); box-shadow: 0 0 0 3px var(--note-soft); }
+.v-ink-glyph { color: var(--note); }
+.preview.v-island .note-form textarea.v-composer-text {
+  width: 100%;
+  min-height: 60px;
+  max-height: 152px;
+  padding: 8px 10px;
+  resize: none;
+  font: var(--t-read);
+  line-height: 22px;
+}
+.note-form .v-composer-choice { display: flex; width: 100%; }
+.note-form .v-composer-choice > .g-seg-item { flex: 1 1 0; min-width: 0; padding: 0 8px; }
+.note-form .v-composer-choice > .g-seg-item[data-value="claude"] > .g-icon { color: var(--agent); }
+.note-form .v-composer-choice > .g-seg-item[data-value="note"] > .g-icon { color: var(--note); }
+.note-form .v-composer-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.note-form .v-composer-keys { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 3px; overflow: hidden; white-space: nowrap; color: var(--text-3); font: var(--t-caption); }
+.note-form .v-composer-keys .g-kbd { height: 16px; min-width: 16px; padding: 0 4px; background: var(--bg-5); }
+.note-form .v-spacer, .v-note-card .v-spacer { flex: 1; }
+
+/* expanded note */
+.v-note-card {
+  position: absolute;
+  display: grid;
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+  border-radius: var(--r-l);
+  background: var(--bg-3);
+  color: var(--text-1);
+  box-shadow: var(--e-2);
+  font: var(--t-body);
+  pointer-events: auto;
+  animation: v-pop var(--dur-base) var(--ease-out);
+}
+.v-note-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font: var(--t-caption); font-feature-settings: "cv11", "ss01", var(--num); }
+.v-note-card-time { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-note-num { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: var(--r-xs); background: var(--note-fill); color: var(--on-note); font: var(--t-micro); font-feature-settings: var(--num); }
+.v-note-num[data-status="resolved"] { background: var(--bg-5); color: var(--text-2); }
+.v-note-card-text { margin: 0; max-height: 132px; overflow: auto; font: var(--t-read); color: var(--text-1); overflow-wrap: anywhere; }
+.v-note-card-reply { padding: 2px 0 2px 10px; border-left: 2px solid var(--agent-line); }
+.v-note-card-who { display: inline-flex; align-items: center; gap: 6px; color: var(--agent); font: var(--t-caption); font-weight: 600; }
+.v-note-card-reply > p { margin: 4px 0 0; max-height: 88px; overflow: auto; color: var(--text-2); font: var(--t-body); overflow-wrap: anywhere; }
+.v-note-card-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.v-note-card .v-to-claude > .g-icon,
+.v-empty .v-ask-claude > .g-icon { color: var(--agent); }
+
+/* ───────────────────────── ink loop («обведи и скажи») ───────────────────────── */
+.v-frame-ui .v-ink { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.v-ink .v-ink-fill { fill: color-mix(in srgb, var(--note-fill) 10%, transparent); stroke: none; animation: v-fade var(--dur-base) var(--ease-out); }
+.v-ink .v-ink-under { fill: none; stroke: color-mix(in srgb, var(--stage) 55%, transparent); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+.v-ink .v-ink-line { fill: none; stroke: var(--note-fill); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ───────────────────────── transport HUD (glass, .on-stage) ───────────────────────── */
+.preview.v-island .transport.v-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: var(--z-hud);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--h-xl);
+  max-width: calc(100% - 24px);
+  padding: 0 6px;
+  transform: translateX(-50%);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--e-2);
+  color: var(--text-1);
+  white-space: nowrap;
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.v-hud .v-hud-nav, .v-hud .v-hud-tools { display: flex; align-items: center; gap: 2px; flex: none; }
+.v-hud .v-hud-sep { flex: none; width: 1px; height: 20px; margin: 0 6px; background: var(--line-2); }
+.v-hud .g-iconbtn { color: var(--text-2); }
+.v-hud .g-iconbtn:not(:disabled):hover { background: color-mix(in srgb, var(--text-1) 10%, transparent); color: var(--text-1); }
+.v-hud .g-iconbtn[aria-pressed="true"] { background: color-mix(in srgb, var(--text-1) 14%, transparent); color: var(--text-1); }
+.v-hud .v-hud-opt { display: inline-flex; }
+
+.preview.v-island .v-hud .v-play {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.preview.v-island .v-hud .v-play:hover { background: var(--accent-hover); }
+.preview.v-island .v-hud .v-play:active { transform: scale(.94); }
+.preview.v-island .v-hud .v-play:focus-visible { box-shadow: var(--focus-ring); }
+/* ▶ ↔ ‖ morph: both glyphs stacked, cross-scaled over --dur-fast (140 ms) */
+.preview.v-island .v-hud .v-play > .v-play-i {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.preview.v-island .v-hud .v-play > .v-play-i[data-icon="play"] { margin-left: 2px; }
+.preview.v-island .v-hud .v-play > .v-play-i:not([data-on]) { opacity: 0; transform: scale(.55) rotate(-90deg); }
+
+/* timecode: «0:12,3 / 0:48»; click toggles Human / Pro, double-click types a time */
+.preview.v-island .v-hud .v-tc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-1);
+  font: var(--t-tc-l);
+  font-feature-settings: var(--num);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.preview.v-island .v-hud button.v-tc:hover { background: color-mix(in srgb, var(--text-1) 8%, transparent); }
+.preview.v-island .v-hud .v-tc:focus-visible { box-shadow: var(--focus-ring); }
+.preview.v-island .v-hud .v-tc .tc {
+  display: inline-block;
+  min-width: calc(var(--chars, 6) * 1ch);
+  text-align: right;
+  font: inherit;
+  color: var(--text-1);
+  transform-origin: right center;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+/* grows to 18/22 while scrubbing (a transform: nothing else moves) */
+.preview.v-island .v-hud .v-tc[data-scrubbing] .tc { transform: scale(1.125); }
+.preview.v-island .v-hud .v-tc .tc .ff { color: var(--text-3); }
+.preview.v-island .v-hud .v-tc .dur { font: inherit; color: var(--text-3); }
+.preview.v-island .v-hud .v-tc[data-editing] { cursor: default; padding: 0 6px; }
+.preview.v-island .v-hud .v-tc-input {
+  width: calc(var(--chars, 8) * 1ch + 18px);
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-3);
+  border-radius: var(--r-s);
+  background: var(--bg-2);
+  color: var(--text-1);
+  font: inherit;
+  font-feature-settings: var(--num);
+  outline: 0;
+}
+.preview.v-island .v-hud .v-tc-input:focus { border-color: var(--text-2); box-shadow: var(--focus-ring); }
+.preview.v-island .v-hud .v-tc-input[aria-invalid="true"] { border-color: var(--danger); }
+
+/* volume: the slider rises in a small glass well on hover or keyboard focus */
+.v-hud .v-vol { position: relative; display: inline-flex; }
+.v-hud .v-vol-pop {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 36px;
+  height: 120px;
+  padding-bottom: 8px;
+  transform: translate(-50%, 4px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.v-hud .v-vol-pop::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--e-2);
+}
+.v-hud .v-vol:hover > .v-vol-pop,
+.v-hud .v-vol:focus-within > .v-vol-pop { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+.v-hud .v-vol-slider {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  width: 88px;
+  transform: translate(-50%, -50%) rotate(-90deg);
+}
+.v-hud .v-vol-slider::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--text-1) 0 var(--val), var(--bg-5) var(--val) 100%); }
+
+/* narrow stages: the total time goes first, then the skip buttons, loop and volume */
+@container v-stage (max-width: 640px) { .v-hud .v-tc[data-mode="pro"] .dur { display: none; } }
+@container v-stage (max-width: 520px) { .v-hud .v-tc .dur { display: none; } }
+@container v-stage (max-width: 450px) { .v-hud .v-hud-skip, .v-hud .v-hud-opt { display: none; } .v-hud .v-hud-sep { margin: 0 3px; } }
+@container v-stage (max-width: 330px) { .v-hud .v-hud-sep { display: none; } .v-hud .v-tc { padding: 0 6px; } }
+
+/* ───────────────────────── empty stage, drop ───────────────────────── */
+.preview.v-island .preview-empty.v-empty { position: absolute; inset: 0 0 56px; display: grid; place-items: center; padding: 0 16px; pointer-events: none; }
+.v-empty .g-empty { pointer-events: auto; max-width: 440px; padding: 16px 8px; }
+.v-empty .g-empty > .g-icon { color: var(--text-3); }
+.v-empty .v-empty-links { display: flex; align-items: center; gap: 10px; margin-top: 4px; color: var(--text-3); font: var(--t-caption); }
+.v-empty .v-empty-links .g-link { padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; }
+.v-empty .v-empty-links .g-link:hover { color: var(--text-1); }
+@container v-stage (max-height: 330px) {
+  .v-empty .g-empty { gap: 4px; padding: 4px; }
+  .v-empty .g-empty > .g-icon, .v-empty .v-empty-links, .v-empty .g-empty-text { display: none; }
+}
+
+.preview.v-island .v-drop {
+  position: absolute;
+  inset: 10px;
+  z-index: var(--z-hud);
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--line-3);
+  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--stage) 74%, transparent);
+  pointer-events: none;
+  animation: v-fade var(--dur-fast) var(--ease-out);
+}
+.v-drop .v-drop-card { display: grid; justify-items: center; gap: 6px; max-width: 320px; padding: 0 16px; text-align: center; }
+.v-drop .v-drop-card > .g-icon { color: var(--text-2); margin-bottom: 2px; }
+.v-drop .v-drop-card > b { font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); }
+.v-drop .v-drop-card > span { font: var(--t-caption); color: var(--text-3); }
+
+
+/* ───────────────────────── stage mode (.app[data-stage-mode]) and full screen ───────────────────────── */
+.preview.v-island[data-immersive] { grid-template-rows: minmax(0, 1fr); padding: 0; background: var(--stage); box-shadow: none; }
+.preview.v-island[data-immersive] > .v-stage { border-radius: inherit; }
+/* the head row becomes a glass pill at the top of the stage */
+.preview.v-island[data-immersive] > .v-head {
+  container-type: normal;
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  z-index: var(--z-hud);
+  width: auto;
+  max-width: calc(100% - 24px);
+  height: 36px;
+  padding: 0 4px 0 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--e-2);
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+.preview.v-island[data-immersive] > .v-head .v-spacer { flex: 0 0 12px; }
+/* auto-hide after 2 s without input (unless the keyboard is in there) */
+.preview.v-island[data-immersive][data-idle] > .v-head:not(:focus-within),
+.preview.v-island[data-immersive][data-idle] .transport.v-hud:not(:focus-within) { opacity: 0; pointer-events: none; }
+.preview.v-island[data-immersive][data-idle] .preview-box .v-frame-ui { opacity: 0; transition: opacity var(--dur-slow) var(--ease-out); }
+.preview.v-island[data-immersive][data-idle] .v-stage { cursor: none; }
+/* notes in stage mode: a quiet solid tag with a vermilion number. Not glass: the head pill, the HUD
+   and the shell's stage bar already use the three glass layers §3.8 allows over moving footage. */
+.preview.v-island[data-immersive] .v-note-tag {
+  background: var(--bg-3);
+  color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--e-2);
+}
+.preview.v-island[data-immersive] .v-note-tag > b { background: var(--note-fill); color: var(--on-note); }
+
+/* modals, sheets and the palette: stage overlays hide and the HUD fades (§3.8) */
+body:has(.modal-backdrop, .strip-backdrop, .g-scrim, [aria-modal="true"]) .preview.v-island :is(.v-frame-ui, .v-float, .transport.v-hud) {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* ───────────────────────── reduced motion (§3.9 rule 6) ───────────────────────── */
+:root[data-motion="reduce"] .preview.v-island :is(.note-box.v-note, .note-form, .v-note-card, .v-drop, .note-capture, .v-ink-fill) { animation: none; }
+:root[data-motion="reduce"] .preview.v-island .preview-box[data-seen] .v-seen { animation: v-seen-reduced 600ms linear both; }
+@keyframes v-seen-reduced { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+:root[data-motion="reduce"] .preview.v-island .v-loading > i { animation: none; left: 33%; }
+:root[data-motion="reduce"] .preview.v-island .v-play:active,
+:root[data-motion="reduce"] .preview.v-island .v-note-tag:active { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .preview.v-island .v-loading > i { animation: none; left: 33%; }
+}

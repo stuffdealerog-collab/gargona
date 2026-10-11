@@ -2,6 +2,7 @@
 // the affected clips get a one-shot lilac stroke and a persistent dot, the ruler shows an ink
 // band over the affected range, and the viewer eye lights when Claude looks. No DOM of its own
 // except the ruler band; everything else is a class/attribute toggle on existing elements.
+// (The creator's own ink — Alt+drag «обведи и скажи» on the frame — lives in ws/viewer-ink.tsx.)
 import { useEffect, useRef } from "react";
 import type { ActivityEntry } from "../../shared/types";
 import { useBrain } from "../brain";
@@ -53,22 +54,36 @@ export function hideInk() {
   document.querySelector<HTMLElement>(".tl-ink")?.remove();
 }
 
+let gazeTimer = 0;
+
+/**
+ * Claude looked at a frame (timeline_look, editor_screenshot, media_frames): the viewer's slit eye
+ * lights lilac for 1.2 s and a lilac ring passes over the frame (ws/viewer.css: [data-gaze],
+ * [data-seen]). The snake's viewfinder brackets (presence) are drawn on top of this when it is on.
+ */
 export function lightEye() {
-  const eye = document.querySelector<HTMLElement>(".eye");
-  const box = document.querySelector<HTMLElement>(".preview-box");
-  if (eye) {
-    eye.classList.add("on");
-    window.setTimeout(() => eye.classList.remove("on"), 1200);
-  }
+  const island = document.querySelector<HTMLElement>(".v-island") ?? document.querySelector<HTMLElement>('[data-region="viewer"]');
+  const eye = document.querySelector<HTMLElement>(".v-eye, .eye");
+  const box = document.querySelector<HTMLElement>('[data-region="viewer"] [data-frame], .preview-box');
+  if (eye) eye.classList.add("on");
+  island?.setAttribute("data-gaze", "");
+  window.clearTimeout(gazeTimer);
+  gazeTimer = window.setTimeout(() => {
+    eye?.classList.remove("on");
+    island?.removeAttribute("data-gaze");
+  }, 1200);
   if (box) {
-    box.classList.remove("seen");
+    // restart the ring: drop the attribute, force a style flush, set it again
+    box.removeAttribute("data-seen");
     void box.offsetWidth;
-    box.classList.add("seen");
+    box.setAttribute("data-seen", "");
+    const ring = box.querySelector<HTMLElement>(".v-seen");
     const done = () => {
-      box.classList.remove("seen");
-      box.removeEventListener("animationend", done);
+      box.removeAttribute("data-seen");
+      ring?.removeEventListener("animationend", done);
     };
-    box.addEventListener("animationend", done);
+    if (ring) ring.addEventListener("animationend", done);
+    else window.setTimeout(done, 700);
   }
 }
 

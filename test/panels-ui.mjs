@@ -143,14 +143,23 @@ try {
   await sleep(400);
   const grid = () => ev(`[...document.querySelectorAll('.inspector .grid2 dd')].map(d => d.textContent).join(' / ')`);
   check("UI-9 human time by default", (await grid()) === "0:03,0 / 0:06,0 / 0:03,0", await grid());
-  await ev(`document.querySelector('.project-name').click(); true`);
+  await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true })); true`);
   await sleep(400);
-  await ev(`(() => { [...document.querySelectorAll('.modal [aria-label="Time display"] button')][1].click(); [...document.querySelectorAll('.modal .btn-text')].find(x => x.textContent.trim() === 'Cancel').click(); return true; })()`);
+  // Settings › Editing › Time (changes apply live; the sheet closes with ✕)
+  await ev(`(() => { document.querySelector('.set-nav [data-section="editing"]').click(); return true; })()`);
+  await sleep(250);
+  await ev(`(() => { [...document.querySelectorAll('.set [aria-label="Time display"] [role="radio"]')][1].click(); return true; })()`);
+  await sleep(150);
+  await ev(`(() => { document.querySelector('.set [aria-label="Close"]').click(); return true; })()`);
   await sleep(300);
   check("UI-9 Pro timecode from Settings", (await grid()) === "00:00:03:00 / 00:00:06:00 / 00:00:03:00", await grid());
-  await ev(`document.querySelector('.project-name').click(); true`);
+  await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true })); true`);
   await sleep(300);
-  await ev(`(() => { [...document.querySelectorAll('.modal [aria-label="Time display"] button')][0].click(); [...document.querySelectorAll('.modal .btn-text')].find(x => x.textContent.trim() === 'Cancel').click(); return true; })()`);
+  await ev(`(() => { document.querySelector('.set-nav [data-section="editing"]').click(); return true; })()`);
+  await sleep(250);
+  await ev(`(() => { [...document.querySelectorAll('.set [aria-label="Time display"] [role="radio"]')][0].click(); return true; })()`);
+  await sleep(150);
+  await ev(`(() => { document.querySelector('.set [aria-label="Close"]').click(); return true; })()`);
   await sleep(300);
 
   // ---------------- CB-9 ----------------
@@ -184,7 +193,11 @@ try {
     const speechBefore = (await project()).tracks.flatMap((t) => t.clips).filter((c) => c.mediaId === speech.id).reduce((s, c) => s + c.duration, 0);
     await rpc("selection.set", { clipIds: [(await v1())[0].id] });
     await sleep(300);
+    // Del marks the words (hatch + strikethrough, DESIGN §5.9); «Apply» ripples the cut.
     await ev(`(() => { __down(__w(1)); __enter(__w(3)); __up(); __key(document.querySelector('.transcript-body'), 'Delete'); return true; })()`);
+    await sleep(300);
+    check("CB-9 Del marks the selected words for removal", (await ev(`document.querySelectorAll('.transcript .w[data-del]').length`)) === 3);
+    await ev(`(() => { [...document.querySelectorAll('.transcript button')].find(b => b.textContent.trim() === 'Apply').click(); return true; })()`);
     await sleep(900);
     const p = await project();
     const speechAfter = p.tracks.flatMap((t) => t.clips).filter((c) => c.mediaId === speech.id).reduce((s, c) => s + c.duration, 0);
@@ -207,7 +220,7 @@ try {
     await ev(`(() => { __key(document.querySelector('.transcript-body'), 'c', { ctrlKey: true }); return true; })()`);
     await sleep(200);
     const viaKey = await ev(`window.__copied`);
-    await ev(`(() => { window.__copied = null; [...document.querySelectorAll('.range-tools button')].find(b => b.textContent.trim() === 'Copy').click(); return true; })()`);
+    await ev(`(() => { window.__copied = null; [...document.querySelectorAll('.range-tools button')].find(b => b.textContent.trim() === 'Copy' || b.getAttribute('aria-label') === 'Copy').click(); return true; })()`);
     await sleep(200);
     check("CB-9 selected words can be copied (Ctrl+C and Copy)", viaKey === picked && (await ev(`window.__copied`)) === picked, `${viaKey} / ${await ev(`window.__copied`)}`);
     await rpc("history.undo");
@@ -220,13 +233,16 @@ try {
   await rpc("storyboard.set", { brief: "Test", format: "16:9 YouTube", shots: [{ title: "Hook", kind: "motion", duration: 3 }] });
   await rpc("refs.add", { items: [{ path: png, role: "style" }] });
   await sleep(500);
+  // blur() in a window without OS focus (another window in front) dispatches no focus events in
+  // Chromium; a real person leaving the field always does: send the focusout ourselves then.
+  await ev(`window.__blur = (el) => { el.blur(); if (!document.hasFocus()) el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); }; true`);
   await ev(`(() => { const i = document.querySelector('.shot-dur'); i.focus(); for (const v of ['', '1', '1,', '1,5']) __setVal(i, v); return true; })()`);
   await sleep(400);
   check("CB-24 typing a shot length sends nothing", (await project()).storyboard.shots[0].duration === 3);
   await ev(`(() => { __key(document.querySelector('.shot-dur'), 'Enter'); return true; })()`);
   await sleep(400);
   check("CB-24 Enter commits the length", (await project()).storyboard.shots[0].duration === 1.5);
-  await ev(`(() => { const i = document.querySelector('.shot-dur'); i.focus(); __setVal(i, ''); i.blur(); return true; })()`);
+  await ev(`(() => { const i = document.querySelector('.shot-dur'); i.focus(); __setVal(i, ''); __blur(i); return true; })()`);
   await sleep(300);
   check("CB-24 an empty length reverts", (await project()).storyboard.shots[0].duration === 1.5 && (await ev(`document.querySelector('.shot-dur').value`)) === "1.5");
   const shotId = (await project()).storyboard.shots[0].id;
@@ -234,34 +250,40 @@ try {
   await rpc("storyboard.updateShot", { shotId, duration: 7 });
   await sleep(400);
   const durShown = await ev(`document.querySelector('.shot-dur').value`);
-  await ev(`(() => { document.querySelector('.shot-dur').blur(); return true; })()`);
+  await ev(`(() => { __blur(document.querySelector('.shot-dur')); return true; })()`);
   await sleep(400);
   check("CB-24 untouched focused length shows and keeps Claude's change", durShown === "7" && (await project()).storyboard.shots[0].duration === 7, `shown ${durShown}, engine ${(await project()).storyboard.shots[0].duration}`);
-  await ev(`(() => { __setVal(document.querySelector('select[aria-label="Format"]'), ''); return true; })()`);
+  // Format and reference role are menus (DESIGN §4.6): open, then pick «No format» / «No role».
+  const pickMenu = async (trigger, item) => {
+    await ev(`(() => { document.querySelector(${JSON.stringify(trigger)}).click(); return true; })()`);
+    await sleep(300);
+    await ev(`(() => { [...document.querySelectorAll('.g-menu [role^="menuitem"]')].find(x => x.textContent.trim() === ${JSON.stringify(item)}).click(); return true; })()`);
+  };
+  await pickMenu('.vo-board [aria-label="Format"]', "No format");
   await sleep(400);
   check("CB-24 format can be cleared", !(await project()).storyboard.format);
-  await ev(`(() => { __setVal(document.querySelector('.ref select'), ''); return true; })()`);
+  await pickMenu('.vo-ref [aria-label="What this reference is for"]', "No role");
   await sleep(400);
   check("CB-24 reference role can be cleared", !(await project()).references[0].role);
 
   // ---------------- UI-28 ----------------
-  const type = (v) => ev(`(() => { __setVal(document.querySelector('.strip-input input'), ${JSON.stringify(v)}); return true; })()`);
+  const type = (v) => ev(`(() => { __setVal(document.querySelector('.cmdk-input input'), ${JSON.stringify(v)}); return true; })()`);
   await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })); true`);
   await sleep(400);
-  check("UI-28 palette has a scrim", (await ev(`getComputedStyle(document.querySelector('.strip-backdrop')).backgroundColor`)) !== "rgba(0, 0, 0, 0)");
+  check("UI-28 palette has a scrim", (await ev(`getComputedStyle(document.querySelector('.cmdk-scrim')).backgroundColor`)) !== "rgba(0, 0, 0, 0)");
   await type("bars");
   await sleep(200);
-  const items = await ev(`[...document.querySelectorAll('.strip-item')].map(b => b.textContent)`);
+  const items = await ev(`[...document.querySelectorAll('.cmdk-row')].map(b => b.textContent)`);
   check("UI-28 media and clip results", items.some((t) => t.includes("Add “bars_noaudio.mp4” at the playhead")) && items.some((t) => t.includes("Go to “bars_noaudio.mp4”")));
   check("UI-28 Ask Claude is the last row", /^Ask Claude/.test(items[items.length - 1].trim()));
-  check("UI-28 a typed name runs Go to (changes nothing), not Add", /^Go to/.test((await ev(`document.querySelector('.strip-item.active')?.textContent`)) || ""));
+  check("UI-28 a typed name runs Go to (changes nothing), not Add", /^Go to/.test((await ev(`document.querySelector('.cmdk-row[aria-selected="true"]')?.textContent`)) || ""));
   // Adding media at the playhead never replaces footage: it goes on a free (or new) track.
   const tl = async () => JSON.stringify((await project()).tracks.map((t) => [t.name, t.clips.map((c) => [c.id, c.start, c.duration])]));
   const v1Before = JSON.stringify((await v1()).map((c) => [c.id, c.start, c.duration]));
   await rpc("playback.seek", { time: 4 });
   await sleep(200);
   const tracksBefore = (await project()).tracks.length;
-  await ev(`(() => { [...document.querySelectorAll('.strip-item')].find(b => b.textContent.includes('Add “bars_noaudio.mp4”')).click(); return true; })()`);
+  await ev(`(() => { [...document.querySelectorAll('.cmdk-row')].find(b => b.textContent.includes('Add “bars_noaudio.mp4”')).click(); return true; })()`);
   await sleep(800);
   const added = (await project()).tracks.flatMap((t) => t.clips.map((c) => ({ t: t.name, c }))).filter((x) => x.c.mediaId === bars.id && x.t !== "V1");
   check("UI-28 Add at the playhead keeps V1 intact", JSON.stringify((await v1()).map((c) => [c.id, c.start, c.duration])) === v1Before && added.length === 1 && Math.abs(added[0].c.start - 4) < 1e-6, added.map((x) => `${x.t}@${x.c.start}`).join(","));
@@ -271,21 +293,34 @@ try {
   await sleep(300);
   await type("bars");
   await sleep(200);
-  await ev(`(() => { __key(document.querySelector('.strip-input input'), 'Escape'); return true; })()`);
+  await ev(`(() => { __key(document.querySelector('.cmdk-input input'), 'Escape'); return true; })()`);
   await sleep(150);
-  check("UI-28 first Esc clears the query", (await ev(`document.querySelector('.strip-input input')?.value`)) === "");
-  await ev(`(() => { __key(document.querySelector('.strip-input input'), 'Escape'); return true; })()`);
+  check("UI-28 first Esc clears the query", (await ev(`document.querySelector('.cmdk-input input')?.value`)) === "");
+  await ev(`(() => { __key(document.querySelector('.cmdk-input input'), 'Escape'); return true; })()`);
   await sleep(150);
-  check("UI-28 second Esc closes", (await ev(`!!document.querySelector('.strip')`)) === false);
+  check("UI-28 second Esc closes", (await ev(`!!document.querySelector('.cmdk')`)) === false);
+  // Arrow keys before typing never leave the selection on «Ask Claude»: the best match is selected.
+  await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })); true`);
+  await sleep(300);
+  await ev(`(() => { const i = document.querySelector('.cmdk-input input'); __key(i, 'ArrowDown'); __key(i, 'ArrowDown'); return true; })()`);
+  await sleep(100);
+  await type("split");
+  await sleep(200);
+  const picked = (await ev(`document.querySelector('.cmdk-row[aria-selected="true"]')?.textContent`)) || "";
+  check("UI-28 typing after ↓↓ selects the command, not Ask Claude", /^Split at playhead/.test(picked), picked);
+  await ev(`(() => { const i = document.querySelector('.cmdk-input input'); __key(i, 'Escape'); __key(i, 'Escape'); return true; })()`);
+  await sleep(200);
 
   // ---------------- CB-11 ----------------
   const out = path.join(home, "out", "panels.mp4");
   const jobs0 = (await rpc("export.status")).length;
-  await ev(`document.querySelector('.toolbar .btn-primary').click(); true`);
+  // «Проверить кадры» (on by default when Claude is connected) would hand the export to Claude: off here.
+  await ev(`localStorage.setItem('gargona.export.check', '0'); true`);
+  await ev(`document.querySelector('.toolbar [data-region="export"]').click(); true`);
   await sleep(400);
-  await ev(`(() => { __setVal(document.querySelector('.modal input[aria-label="Output file"]'), ${JSON.stringify(out)}); return true; })()`);
+  await ev(`(() => { __setVal(document.querySelector('.xp input[aria-label="Output file"]'), ${JSON.stringify(out)}); return true; })()`);
   await sleep(200);
-  await ev(`(() => { const b = [...document.querySelectorAll('.modal .btn-primary')].pop(); b.click(); b.click(); b.click(); return true; })()`);
+  await ev(`(() => { const b = document.querySelector('.xp [data-export-start]'); b.click(); b.click(); b.click(); return true; })()`);
   let started = [];
   for (let i = 0; i < 30; i++) {
     await sleep(300);
@@ -293,17 +328,18 @@ try {
     if (started.some((j) => j.status !== "running" || j.progress > 0.02)) break;
   }
   check("CB-11 a triple click starts one export", started.length === 1, `${started.length} jobs`);
-  const btn = await ev(`(() => { const b = [...document.querySelectorAll('.modal .btn-primary')].pop(); return b.disabled + ' ' + b.textContent; })()`);
+  // While the file renders the dialog shows its progress: no enabled start for that file.
+  const btn = await ev(`(() => { const b = document.querySelector('.xp [data-export-start]'); return b ? b.disabled + ' ' + b.textContent : 'true (progress view)'; })()`);
   if (started[0]?.status === "running") {
     check("CB-11 Start is disabled while the file renders", btn.startsWith("true"), btn);
-    await ev(`(() => { [...document.querySelectorAll('.modal .job button')].find(x => x.textContent.includes('Cancel'))?.click(); return true; })()`);
+    await ev(`(() => { document.querySelector('.xp [data-export-cancel]')?.click(); return true; })()`);
     await sleep(1200);
     check("CB-11 cancel from the dialog", (await rpc("export.status")).slice(jobs0)[0].status === "cancelled");
   }
-  await ev(`(() => { [...document.querySelectorAll('.modal .btn-text')].find(x => x.textContent.trim() === 'Close')?.click(); return true; })()`);
+  await ev(`(() => { document.querySelector('.xp [aria-label="Close"]')?.click(); return true; })()`);
 
   // ---------------- UI-8 ----------------
-  await ev(`document.querySelector('.voices-head .btn-icon[title="Activity log"]').click(); true`);
+  await ev(`document.querySelector('[data-island="claude"] .ws-claude-head [aria-label="Activity log"]').click(); true`);
   await sleep(400);
   const feed = await ev(`[...document.querySelectorAll('.act .what')].map(x => x.textContent).join('\\n')`);
   check("UI-8 activity feed has no raw ids", !/\b[0-9a-f]{12}\b/.test(feed), feed.split("\n").find((l) => /\b[0-9a-f]{12}\b/.test(l)) || "");

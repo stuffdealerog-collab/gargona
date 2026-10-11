@@ -1,8 +1,20 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Clip, MediaItem, Project, ReviewNote, Track } from "../../shared/types";
-import { importMedia } from "../App";
-import { Ic } from "./Icons";
-import { dismissToast, draftToBrain, fmtTime, fmtTimeParts, getState, lastFrameTime, projectDuration, rpc, seek, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "../store";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Clip, MediaItem, Project, Track } from "../../shared/types";
+import { focusComposer, importMedia } from "../App";
+import { Button, Icon, useT } from "../../renderer-next";
+import { getState, lastFrameTime, projectDuration, rpc, setPlaying, setPrefs, setState, toast, useStore } from "../store";
+import { ViewerHead, type Zoom } from "../ws/viewer-head";
+import { TransportHud } from "../ws/viewer-hud";
+import { NotesLayer, type FrameGeom } from "../ws/viewer-notes";
+import { InkLasso } from "../ws/viewer-ink";
+import { ZonesOverlay, PLATFORM_ZONES, type ZoneMode } from "../ws/viewer-zones";
+import { FrameGlow } from "../ws/viewer-glow";
+import { useToastBridge } from "../ws/viewer-toasts";
+import { onFullscreenChange, onStageModeOff, toggleFullscreen, toggleStageMode } from "../ws/viewer-actions";
+import { defaultSpeechLanguage } from "../ws/settings-sections";
+import { setTranscribing } from "../ws/side-state";
+import { vm } from "../ws/viewer.messages";
+import "../ws/viewer.css";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
@@ -1204,139 +1216,213 @@ function TextLayers({ vw, scale }: { vw: Viewer; scale: number }) {
   );
 }
 
-/** Creator's review notes: red boxes near the playhead, and drawing a new one in note mode. */
-function NotesLayer({ boxW, boxH }: { boxW: number; boxH: number }) {
-  const notes = useStore((s) => s.project?.notes);
-  const playhead = useStore((s) => s.playhead);
-  const noteMode = useStore((s) => s.noteMode);
-  const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
-  const [draft, setDraft] = useState<{ region?: { x: number; y: number; w: number; h: number }; time: number } | null>(null);
-  const [text, setText] = useState("");
-  const near = (notes || []).filter((n) => n.status === "open" && Math.abs(n.time - playhead) < 0.75);
-  const pos = (e: React.PointerEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    return { x: clamp((e.clientX - r.left) / r.width, 0, 1), y: clamp((e.clientY - r.top) / r.height, 0, 1) };
-  };
-  const submit = async () => {
-    if (!draft || !text.trim()) return;
-    const n = await rpc<ReviewNote>("notes.add", { time: draft.time, region: draft.region, text: text.trim() });
-    if (n) toast("Note pinned. Claude will see it in editor_status and notes_list.", "claude");
-    setDraft(null);
-    setText("");
-  };
-  return (
-    <>
-      {near.map((n) =>
-        n.region ? (
-          <div key={n.id} className="note-box" style={{ left: n.region.x * boxW, top: n.region.y * boxH, width: n.region.w * boxW, height: n.region.h * boxH }}>
-            <span className="note-tag">{n.text}</span>
-          </div>
-        ) : (
-          <div key={n.id} className="note-pin">
-            <Ic.pin size={12} /> {n.text}
-          </div>
-        ),
-      )}
-      {noteMode && (
-        <div
-          className="note-capture"
-          onPointerDown={(e) => {
-            if (draft) return;
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-            const p = pos(e);
-            setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
-          }}
-          onPointerMove={(e) => drag && setDrag({ ...drag, ...((p) => ({ x1: p.x, y1: p.y }))(pos(e)) })}
-          onPointerUp={() => {
-            if (!drag) return;
-            const w = Math.abs(drag.x1 - drag.x0);
-            const h = Math.abs(drag.y1 - drag.y0);
-            const region = w > 0.01 && h > 0.01 ? { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w, h } : undefined;
-            setDraft({ region, time: getState().playhead });
-            setDrag(null);
-          }}
-        >
-          {drag && <div className="note-box drawing" style={{ left: Math.min(drag.x0, drag.x1) * boxW, top: Math.min(drag.y0, drag.y1) * boxH, width: Math.abs(drag.x1 - drag.x0) * boxW, height: Math.abs(drag.y1 - drag.y0) * boxH }} />}
-          {draft?.region && <div className="note-box drawing" style={{ left: draft.region.x * boxW, top: draft.region.y * boxH, width: draft.region.w * boxW, height: draft.region.h * boxH }} />}
-          {!drag && !draft && <div className="note-hint">Drag a box over what should change (or click), then describe it</div>}
-          {draft && (
-            <form
-              className="note-form"
-              style={{ left: clamp((draft.region ? draft.region.x : 0.3) * boxW, 8, Math.max(8, boxW - 348)), top: clamp((draft.region ? draft.region.y + draft.region.h : 0.4) * boxH + 8, 8, Math.max(8, boxH - 150)) }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onSubmit={(e) => {
-                e.preventDefault();
-                submit();
-              }}
-            >
-              <textarea
-                autoFocus
-                rows={3}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={`Note at ${fmtTime(draft.time, getState().project?.fps)} — e.g. "make this bigger"`}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    submit();
-                    return;
-                  }
-                  if (e.key !== "Escape") return;
-                  // Esc here only cancels the draft (not note mode, not Claude)
-                  e.stopPropagation();
-                  setDraft(null);
-                  setText("");
-                }}
-              />
-              <div className="note-keys">Enter — pin · Shift+Enter — new line · Esc — cancel</div>
-              <div className="row">
-                <button type="button" className="btn-text s20" onClick={() => (setDraft(null), setText(""))}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary" disabled={!text.trim()}>
-                  Pin note
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      )}
-    </>
-  );
+// ───────────────────────────── the viewer island (DESIGN §5.5) ─────────────────────────────
+// Chrome only: everything below arranges the frame box, the head row, the transport HUD and the
+// overlays around the engine above. The engine decides what is on screen; nothing here does.
+
+const PREFS_KEY = "gargona.viewer";
+/** Stage mode / full screen: HUD, notes and the head pill hide after this long without input. */
+const IDLE_MS = 2000;
+/** The transport HUD: 44 px pill, 12 px above the bottom of the stage, plus 4 px of air. */
+const HUD_RESERVE = 60;
+
+function loadViewerPrefs(): { zones: ZoneMode; volume: number } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+    const zones: ZoneMode = ["off", "safe", "shorts", "reels", "tiktok"].includes(raw.zones) ? raw.zones : "off";
+    const volume = typeof raw.volume === "number" && raw.volume >= 0 && raw.volume <= 1 ? raw.volume : 1;
+    return { zones, volume };
+  } catch {
+    return { zones: "off", volume: 1 };
+  }
+}
+function saveViewerPrefs(p: { zones: ZoneMode; volume: number }) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
 }
 
-/** Transport timecode: whole frames of the playhead (re-renders on its own). */
-function Timecode({ fps, duration }: { fps: number; duration: number }) {
-  const playhead = useStore((s) => s.playhead);
-  const [tcMain, tcFrames] = fmtTimeParts(playhead, fps);
+/** `.app[data-stage-mode]` (the shell's Stage mode, F / Ctrl+.). */
+function useStageMode(island: HTMLElement | null): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const app = island?.closest(".app");
+    if (!app) return;
+    const read = () => setOn(app.hasAttribute("data-stage-mode"));
+    read();
+    const mo = new MutationObserver(read);
+    mo.observe(app, { attributes: true, attributeFilter: ["data-stage-mode"] });
+    return () => mo.disconnect();
+  }, [island]);
+  return on;
+}
+
+/** The document is full screen (viewer-actions toggleFullscreen: whole window + stage mode). */
+function useFullscreen(): boolean {
+  const [on, setOn] = useState(() => !!document.fullscreenElement);
+  useEffect(() => {
+    const read = () => {
+      setOn(!!document.fullscreenElement);
+      onFullscreenChange();
+    };
+    read();
+    document.addEventListener("fullscreenchange", read);
+    return () => document.removeEventListener("fullscreenchange", read);
+  }, []);
+  return on;
+}
+
+/** `data-idle` on the island after IDLE_MS without pointer or key input (CSS hides stage HUDs). */
+function useIdle(island: HTMLElement | null) {
+  useEffect(() => {
+    if (!island) return;
+    let last = performance.now();
+    let timer = 0;
+    let idle = false;
+    const check = () => {
+      timer = 0;
+      const d = performance.now() - last;
+      if (d >= IDLE_MS) {
+        idle = true;
+        island.setAttribute("data-idle", "");
+      } else timer = window.setTimeout(check, IDLE_MS - d + 16);
+    };
+    const poke = () => {
+      last = performance.now();
+      if (idle) {
+        idle = false;
+        island.removeAttribute("data-idle");
+      }
+      if (!timer) timer = window.setTimeout(check, IDLE_MS);
+    };
+    const opts = { passive: true, capture: true } as const;
+    window.addEventListener("pointermove", poke, opts);
+    window.addEventListener("pointerdown", poke, opts);
+    window.addEventListener("keydown", poke, opts);
+    window.addEventListener("wheel", poke, opts);
+    poke();
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", poke, opts);
+      window.removeEventListener("pointerdown", poke, opts);
+      window.removeEventListener("keydown", poke, opts);
+      window.removeEventListener("wheel", poke, opts);
+      island.removeAttribute("data-idle");
+    };
+  }, [island]);
+}
+
+const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types || []).includes("Files");
+
+/** Drop on the viewer: import, put it on an empty timeline, transcribe footage with speech. */
+async function dropFiles(files: FileList) {
+  const paths: string[] = [];
+  for (const f of Array.from(files)) {
+    const p = window.gargona.pathForFile(f);
+    if (p) paths.push(p);
+  }
+  if (!paths.length) return;
+  const wasEmpty = projectDuration(getState().project) === 0;
+  const added = ((await importMedia(paths)) || []) as MediaItem[];
+  if (!added.length) return;
+  toast(vm.t("drop.done", { n: added.length }));
+  if (wasEmpty) for (const m of added) await rpc("timeline.addClip", { mediaId: m.id }, { silent: true });
+  const speech = added.filter((m) => m.kind !== "image" && m.kind !== "motion" && m.hasVideo && m.hasAudio);
+  if (!speech.length) return;
+  toast(vm.t("drop.stt"), "claude");
+  // the creator's speech language (project, else Settings): Uzbek has its own model and is never
+  // auto-detected right; the Media tile shows «Расшифровываю…» meanwhile
+  const language = getState().project?.speechLanguage || defaultSpeechLanguage();
+  void (async () => {
+    for (const m of speech) {
+      setTranscribing(m.id, true);
+      try {
+        await rpc("media.transcribe", { mediaId: m.id, ...(language ? { language } : {}) }, { silent: true });
+      } finally {
+        setTranscribing(m.id, false);
+      }
+    }
+  })();
+}
+
+function EmptyStage() {
+  const tm = vm.useT();
   return (
-    <div className="left">
-      <span className="tc">
-        {tcMain}
-        <span className="ff">{tcFrames}</span>
-      </span>
-      <span className="dur">/ {fmtTime(duration, fps)}</span>
+    <div className="preview-empty v-empty">
+      <div className="g-empty">
+        <Icon name="film" size={32} />
+        <h3 className="g-empty-title">{tm("empty.title")}</h3>
+        <p className="g-empty-text">{tm("empty.text")}</p>
+        <div className="g-empty-actions">
+          <Button variant="primary" icon="download" kbd="Ctrl+I" onClick={() => void importMedia()}>
+            {tm("empty.import")}
+          </Button>
+          <Button icon="coil" className="v-ask-claude" onClick={() => focusComposer()}>
+            {tm("empty.ask")}
+          </Button>
+        </div>
+        <div className="v-empty-links">
+          <button
+            type="button"
+            className="g-link"
+            onClick={async () => {
+              const p = await window.gargona.dialog.openProject();
+              if (p) window.gargona.rpc("project.open", { path: p });
+            }}
+          >
+            {tm("empty.open")}
+          </button>
+          <span aria-hidden="true">·</span>
+          <button type="button" className="g-link" onClick={() => setPrefs({ voicesTab: "board", voicesCollapsed: false })}>
+            {tm("empty.board")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 export default function Preview() {
+  const t = useT();
+  const tm = vm.useT();
   const project = useStore((s) => s.project);
-  const playing = useStore((s) => s.playing);
-  const toasts = useStore((s) => s.toasts);
   const noteMode = useStore((s) => s.noteMode);
-  const motionProgress = useStore((s) => s.motionProgress);
   const vwRef = useRef<Viewer | null>(null);
   if (!vwRef.current) vwRef.current = new Viewer();
   const vw = vwRef.current;
-  const [volume, setVolume] = useState(1);
+  const saved = useMemo(loadViewerPrefs, []);
+  const [volume, setVolume] = useState(saved.volume);
   const [loop, setLoop] = useState(false);
-  const [safe, setSafe] = useState(false);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const [zones, setZones] = useState<ZoneMode>(saved.zones);
+  const [zoom, setZoomState] = useState<Zoom>("fit");
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragOver, setDragOver] = useState(false);
+  const [island, setIsland] = useState<HTMLDivElement | null>(null);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
+  const [frameEl, setFrameEl] = useState<HTMLDivElement | null>(null);
+  const [marks, setMarks] = useState<HTMLDivElement | null>(null);
+  const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const [stage, setStage] = useState({ w: 640, h: 360 });
+  const stageMode = useStageMode(island);
+  // the workspace grid hosts the glow; the shell's island section carries data-region / data-island
+  const host = useMemo(() => (island?.closest(".app") as HTMLElement | null) ?? null, [island]);
+  useEffect(() => {
+    if (!island || island.parentElement?.closest('[data-region="viewer"]')) return;
+    island.setAttribute("data-region", "viewer");
+    island.setAttribute("data-island", "viewer");
+  }, [island]);
+  const fullscreen = useFullscreen();
+  // full screen always runs in stage mode, so stage mode alone sets the dark-room look
+  const immersive = stageMode;
+  useEffect(() => {
+    if (!stageMode) onStageModeOff();
+  }, [stageMode]);
   vw.volume = volume;
   vw.loop = loop;
+  useToastBridge();
+  useIdle(immersive ? island : null);
 
   useEffect(() => {
     vw.start();
@@ -1344,162 +1430,190 @@ export default function Preview() {
     return () => vw.stop();
   }, [vw]);
 
+  useEffect(() => saveViewerPrefs({ zones, volume }), [zones, volume]);
+
   useEffect(() => {
-    const el = stageRef.current;
+    const el = stageEl;
     if (!el) return;
-    const measure = () => setStage({ w: Math.max(1, el.clientWidth - 48), h: Math.max(1, el.clientHeight - 48) });
+    const measure = () => setStage({ w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight) });
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     measure();
     return () => ro.disconnect();
-  }, []);
+  }, [stageEl]);
+
+  const setFrameRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      vw.setBox(el);
+      setFrameEl(el);
+    },
+    [vw],
+  );
+  const setZoom = (z: Zoom) => {
+    setZoomState(z);
+    setPan({ x: 0, y: 0 });
+  };
 
   const W = project?.width || 1920;
   const H = project?.height || 1080;
-  const boxW = Math.floor(Math.min(stage.w, (stage.h * W) / H));
-  const boxH = Math.floor((boxW * H) / W);
+  // frame box: Fit leaves room for the HUD when the stage is tall enough; stage mode uses it all
+  const pads = immersive ? { t: 16, s: 16, b: 16 } : { t: 12, s: 16, b: stage.h >= 260 ? HUD_RESERVE : clamp((stage.h - 140) * 0.5, 12, HUD_RESERVE) };
+  const availW = Math.max(1, stage.w - pads.s * 2);
+  const availH = Math.max(1, stage.h - pads.t - pads.b);
+  let boxW: number;
+  let boxH: number;
+  if (zoom === "fit") {
+    boxW = Math.max(1, Math.floor(Math.min(availW, (availH * W) / H)));
+    boxH = Math.max(1, Math.floor((boxW * H) / W));
+  } else {
+    const dpr = window.devicePixelRatio || 1;
+    boxW = Math.max(1, Math.round((W * zoom) / dpr));
+    boxH = Math.max(1, Math.round((H * zoom) / dpr));
+  }
+  const maxPan = { x: Math.max(0, (boxW - stage.w) / 2 + 32), y: Math.max(0, (boxH - stage.h) / 2 + 32) };
+  const px = zoom === "fit" ? 0 : clamp(pan.x, -maxPan.x, maxPan.x);
+  const py = zoom === "fit" ? 0 : clamp(pan.y, -maxPan.y, maxPan.y);
+  const left = Math.round((stage.w - boxW) / 2 + px);
+  const top = Math.round(zoom === "fit" ? pads.t + (availH - boxH) / 2 : (stage.h - boxH) / 2 + py);
   const scale = boxW / W;
   vw.scale = scale;
   vw.box = { w: boxW, h: boxH };
   const duration = projectDuration(project);
   const fps = project?.fps || 30;
-  const mediaTracks = project?.tracks.filter((t) => t.kind !== "text") || [];
-  const openNotes = (project?.notes || []).filter((n) => n.status === "open").length;
+  const mediaTracks = project?.tracks.filter((tr) => tr.kind !== "text") || [];
+  const vertical = Math.abs(W / H - 9 / 16) < 0.02;
+  const zonesShown: ZoneMode = PLATFORM_ZONES.includes(zones) && !vertical ? "off" : zones;
+  // floating panels (composer, note card, ask box) stay clear of the HUD
+  const geom: FrameGeom = { left, top, w: boxW, h: boxH, sw: stage.w, sh: Math.max(160, stage.h - (immersive ? 8 : HUD_RESERVE)) };
+
+  // pan a zoomed frame: drag (left or middle button) or the wheel
+  const panning = useRef<{ x0: number; y0: number; px: number; py: number } | null>(null);
+  const limits = useRef(maxPan);
+  limits.current = maxPan;
+  const clampPan = (x: number, y: number) => ({ x: clamp(x, -limits.current.x, limits.current.x), y: clamp(y, -limits.current.y, limits.current.y) });
+  useEffect(() => {
+    const el = stageEl;
+    if (!el || zoom === "fit") return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      e.preventDefault();
+      const dx = e.shiftKey ? e.deltaY : e.deltaX;
+      const dy = e.shiftKey ? 0 : e.deltaY;
+      setPan((p) => clampPan(p.x - dx, p.y - dy));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [stageEl, zoom]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onStageDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoom === "fit" || noteMode || e.altKey || (e.button !== 0 && e.button !== 1)) return;
+    if ((e.target as Element).closest(".v-hud, .note-form, .v-note-card, button, input, textarea, a, [role='menu']")) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic pointer */
+    }
+    panning.current = { x0: e.clientX, y0: e.clientY, px, py };
+  };
+  const onStageMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = panning.current;
+    if (p) setPan(clampPan(p.px + e.clientX - p.x0, p.py + e.clientY - p.y0));
+  };
+  const onStageUp = () => {
+    panning.current = null;
+  };
 
   return (
-    <div className="preview">
-      <div className="viewer-head">
-        <span>
-          {W}×{H} · {fps} fps
-        </span>
-        {motionProgress && motionProgress.done < motionProgress.total && (
-          <span className="motion-progress" title={motionProgress.label}>
-            <Ic.motion size={12} /> rendering motion {Math.round((motionProgress.done / Math.max(1, motionProgress.total)) * 100)}%
-          </span>
-        )}
-        <span className="spacer" />
-        {openNotes > 0 && (
-          <button className="btn-text s20 notes-count" onClick={() => draftToBrain("Apply my open review notes: go through notes_list, fix each one, verify with timeline_look and resolve it with a short reply.")} title="Ask Claude to apply the open notes">
-            <Ic.pin size={12} /> {openNotes} open · fix with Claude
-          </button>
-        )}
-        <button className={`btn-icon s20 ${noteMode ? "on" : ""}`} onClick={() => setState({ noteMode: !noteMode, playing: false })} title="Pin a review note on this frame  N">
-          <Ic.pin size={12} />
-        </button>
-        <button className={`btn-icon s20 ${safe ? "on" : ""}`} onClick={() => setSafe(!safe)} title="Title / action safe areas">
-          <Ic.fit size={12} />
-        </button>
-        <span className="eye" title="Claude sees this: lights when Claude looks at a frame, the viewer or the screen">
-          <Ic.eye size={14} />
-        </span>
-      </div>
-      <div className="preview-stage" ref={stageRef}>
-        <div ref={vw.setBox} className={`preview-box ${noteMode ? "noting" : ""}`} style={{ width: boxW, height: boxH }}>
-          {mediaTracks.map((t, i) =>
-            t.kind === "video" ? (
-              <div key={t.id} className="layer-set" style={{ zIndex: i + 1 }}>
+    <div
+      ref={setIsland}
+      className="preview v-island"
+      data-immersive={immersive || undefined}
+      data-zoomed={zoom !== "fit" || undefined}
+      data-noting={noteMode || undefined}
+      onDragEnter={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!island?.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setDragOver(false);
+        void dropFiles(e.dataTransfer.files);
+      }}
+    >
+      <FrameGlow frame={frameEl} host={host} />
+      <ViewerHead zones={zones} setZones={setZones} zoom={zoom} setZoom={setZoom} onStage={toggleStageMode} onFullscreen={toggleFullscreen} immersive={immersive} />
+      <div
+        ref={setStageEl}
+        className="preview-stage v-stage on-stage"
+        data-stage=""
+        onPointerDown={onStageDown}
+        onPointerMove={onStageMove}
+        onPointerUp={onStageUp}
+        onPointerCancel={onStageUp}
+      >
+        <div ref={setFrameRef} className="preview-box" data-frame="" style={{ left, top, width: boxW, height: boxH }}>
+          {mediaTracks.map((tr, i) =>
+            tr.kind === "video" ? (
+              <div key={tr.id} className="layer-set" style={{ zIndex: i + 1 }}>
                 {Array.from({ length: VIDEO_SLOTS }, (_, n) => (
-                  <video key={`v${n}`} ref={vw.ref(t.id, "video", n)} className="layer" style={STAGED} preload="auto" playsInline crossOrigin="anonymous" />
+                  <video key={`v${n}`} ref={vw.ref(tr.id, "video", n)} className="layer" style={STAGED} preload="auto" playsInline crossOrigin="anonymous" />
                 ))}
                 {Array.from({ length: STILL_SLOTS }, (_, n) => (
-                  <img key={`i${n}`} ref={vw.ref(t.id, "image", n)} className="layer still" style={STAGED_STILL} alt="" draggable={false} />
+                  <img key={`i${n}`} ref={vw.ref(tr.id, "image", n)} className="layer still" style={STAGED_STILL} alt="" draggable={false} />
                 ))}
                 {Array.from({ length: MOTION_SLOTS }, (_, n) => (
-                  <iframe key={`f${n}`} ref={vw.ref(t.id, "motion", n)} className="layer motion" style={STAGED} title="motion" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
+                  <iframe key={`f${n}`} ref={vw.ref(tr.id, "motion", n)} className="layer motion" style={STAGED} title="motion" tabIndex={-1} sandbox="allow-scripts allow-same-origin" />
                 ))}
               </div>
             ) : (
-              <div key={t.id} className="audio-set">
+              <div key={tr.id} className="audio-set">
                 {Array.from({ length: AUDIO_SLOTS }, (_, n) => (
-                  <audio key={`a${n}`} ref={vw.ref(t.id, "audio", n)} preload="auto" crossOrigin="anonymous" />
+                  <audio key={`a${n}`} ref={vw.ref(tr.id, "audio", n)} preload="auto" crossOrigin="anonymous" />
                 ))}
               </div>
             ),
           )}
           <TextLayers vw={vw} scale={scale} />
-          {safe && (
-            <>
-              <div style={{ position: "absolute", inset: "5%", border: "1px dashed var(--hair-ghost)", pointerEvents: "none", zIndex: 200 }} />
-              <div style={{ position: "absolute", inset: "10%", border: "1px dashed var(--hair-ghost)", pointerEvents: "none", zIndex: 200 }} />
-            </>
-          )}
-          <NotesLayer boxW={boxW} boxH={boxH} />
+          <div ref={setMarks} className="v-frame-ui">
+            <ZonesOverlay mode={zonesShown} />
+            <div className="v-seen" aria-hidden="true">
+              <i data-c="tl" />
+              <i data-c="tr" />
+              <i data-c="bl" />
+              <i data-c="br" />
+            </div>
+            <div className="v-loading" role="status" aria-label={tm("loading")}>
+              <i />
+            </div>
+          </div>
         </div>
-        {!duration && (
-          <div className="preview-empty">
-            <div className="stage-empty" style={{ width: boxW, height: boxH }}>
-              <h2>Drop footage, photos and music here — or describe the video.</h2>
-              <div className="links">
-                <button className="btn-text" onClick={() => importMedia()}>
-                  Import
-                </button>
-                ·
-                <button className="btn-text" onClick={async () => { const p = await window.gargona.dialog.openProject(); if (p) window.gargona.rpc("project.open", { path: p }); }}>
-                  Open project
-                </button>
-                ·
-                <button className="btn-text" onClick={() => { setPrefs({ voicesTab: "board", voicesCollapsed: false }); }}>
-                  Plan on the Board
-                </button>
-                ·
-                <button className="btn-text" onClick={() => { setPrefs({ voicesTab: "brain", voicesCollapsed: false }); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }}>
-                  Ask Claude
-                </button>
-              </div>
+        {!duration && <EmptyStage />}
+        <div ref={setFloat} className="v-float" style={{ left, top, width: boxW, height: boxH }} />
+        <TransportHud fps={fps} duration={duration} loop={loop} setLoop={setLoop} volume={volume} setVolume={setVolume} fullscreen={fullscreen} onFullscreen={toggleFullscreen} />
+        {dragOver && (
+          <div className="v-drop" aria-hidden="true">
+            <div className="v-drop-card">
+              <Icon name="download" size={20} />
+              <b>{t("viewer.drop")}</b>
+              <span>{tm("drop.sub")}</span>
             </div>
           </div>
         )}
-        <div className="toasts">
-          {toasts.map((t) => (
-            <div key={t.id} className={`toast ${t.kind}`}>
-              <span className={`dot ${t.kind === "error" ? "live" : t.kind === "claude" ? "claude" : ""}`} />
-              <span>{t.text}</span>
-              {t.undo && (
-                <button
-                  className="btn-text s20 toast-undo"
-                  onClick={() => {
-                    rpc("history.undo");
-                    dismissToast(t.id);
-                  }}
-                >
-                  Undo
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
       </div>
-      <div className="transport">
-        <Timecode fps={fps} duration={duration} />
-        <div className="center">
-          <button className="btn-icon s32" onClick={() => seek(0)} title="Go to start  Home">
-            <Ic.skipStart />
-          </button>
-          <button className="btn-icon s32" onClick={() => stepFrames(-1)} title="Previous frame  ←">
-            <Ic.stepBack />
-          </button>
-          <button className="btn-icon s32 play" onClick={() => setPlaying(!playing)} title="Play / Pause  Space">
-            {playing ? <Ic.pause size={20} /> : <Ic.play size={20} />}
-          </button>
-          <button className="btn-icon s32" onClick={() => stepFrames(1)} title="Next frame  →">
-            <Ic.stepFwd />
-          </button>
-          <button className="btn-icon s32" onClick={() => seek(lastFrameTime(getState().project))} title="Go to end  End">
-            <Ic.skipEnd />
-          </button>
-        </div>
-        <div className="right">
-          <button className={`btn-icon ${loop ? "on" : ""}`} onClick={() => setLoop(!loop)} title="Loop">
-            <Ic.loop />
-          </button>
-          <span className="vol">
-            <button className="btn-icon" onClick={() => setVolume(volume ? 0 : 1)} title="Mute / unmute">
-              <Ic.speaker />
-            </button>
-            <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} aria-label="Volume" />
-          </span>
-        </div>
-      </div>
+      <NotesLayer g={geom} marks={marks} float={float} />
+      <InkLasso stage={stageEl} frame={frameEl} g={geom} marks={marks} float={float} />
     </div>
   );
 }

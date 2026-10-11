@@ -1,116 +1,127 @@
-import { useState } from "react";
-import { rpc, setPrefs, setState, useStore, type Prefs } from "../store";
+// Settings (DESIGN §5.12): an 880×640 sheet with a 200 px left nav (32 px rows). Changes apply live;
+// there is no Save button. Project-specific settings (name, size, frame rate, speech language) live in
+// their own «Проект» section, shown while a project is open in the workspace.
+//   openSettings("project")   — open on a section (toolbar project name, Export › frame rate, palette)
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Dialog, Icon, useT } from "../../renderer-next";
+import { setState, useStore } from "../store";
+import { useScreen } from "../shell/nav";
+import { sm } from "../ws/dialogs.messages";
+import {
+  AboutSection,
+  AppearanceSection,
+  ClaudeSection,
+  EditingSection,
+  GeneralSection,
+  HeadsSection,
+  ProjectSection,
+  SECTION_ICON,
+  ShortcutsSection,
+  SubscriptionSection,
+  type SettingsSection,
+} from "../ws/settings-sections";
+import "../ws/dialogs.css";
 
-import { fmtHuman, fmtPro, setTimeMode, timeMode } from "../ws/time";
+// Shared time formatting lives in ws/time.ts; these re-exports keep older imports working.
 export { fmtHuman, fmtPro, fmtClock, fmtSeconds, timeMode, setTimeMode, useClock, type TimeMode } from "../ws/time";
+export type { SettingsSection } from "../ws/settings-sections";
 
-const SIZES = [
-  { label: "1920×1080 (16:9)", w: 1920, h: 1080 },
-  { label: "1080×1920 (9:16 vertical)", w: 1080, h: 1920 },
-  { label: "3840×2160 (4K)", w: 3840, h: 2160 },
-  { label: "1280×720 (720p)", w: 1280, h: 720 },
-  { label: "1080×1080 (square)", w: 1080, h: 1080 },
-];
-const FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+let pending: SettingsSection | null = null;
+let last: SettingsSection = "general";
 
-function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { v: T; l: string; title?: string }[]; onChange: (v: T) => void }) {
-  return (
-    <div className="field" style={{ marginBottom: 0 }}>
-      <span className="cap">{label}</span>
-      <div className="seg-ctl" style={{ alignSelf: "flex-start" }} role="radiogroup" aria-label={label}>
-        {options.map((o) => (
-          <button key={o.v} role="radio" aria-checked={value === o.v} className={value === o.v ? "on" : ""} onClick={() => onChange(o.v)} title={o.title} style={{ width: "auto", padding: "0 10px" }}>
-            {o.l}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+/** Open Settings, optionally on a section. */
+export function openSettings(section?: SettingsSection) {
+  if (section) pending = section;
+  setState({ showSettings: true });
 }
 
+const ORDER: readonly SettingsSection[] = ["general", "appearance", "claude", "editing", "project", "heads", "shortcuts", "subscription", "about"];
+
 export default function SettingsDialog() {
-  const project = useStore((s) => s.project)!;
-  const prefs = useStore((s) => s.prefs);
-  const [name, setName] = useState(project.name);
-  const [size, setSize] = useState(`${project.width}x${project.height}`);
-  const [fps, setFps] = useState(String(project.fps));
-  const [fillers, setFillers] = useState(prefs.fillers);
-  const apply = async () => {
-    const [w, h] = size.split("x").map(Number);
-    const patch: any = {};
-    if (name.trim() && name.trim() !== project.name) patch.name = name.trim();
-    if (w !== project.width || h !== project.height) {
-      patch.width = w;
-      patch.height = h;
+  const t = useT();
+  const ts = sm.useT();
+  const open = useStore((s) => s.showSettings);
+  const project = useStore((s) => s.project);
+  const screen = useScreen();
+  const hasProject = !!project && screen === "workspace";
+  const sections = ORDER.filter((s) => s !== "project" || hasProject);
+  const [section, setSection] = useState<SettingsSection>(() => {
+    const s = pending ?? last;
+    pending = null;
+    return s === "project" && !hasProject ? "general" : s;
+  });
+  const panel = useRef<HTMLDivElement | null>(null);
+
+  // A later openSettings("…") while the sheet is already open switches the section.
+  useEffect(() => {
+    if (open && pending) {
+      const s = pending;
+      pending = null;
+      if (sections.includes(s)) setSection(s);
     }
-    if (Number(fps) !== project.fps) patch.fps = Number(fps);
-    if (Object.keys(patch).length) await rpc("project.settings", patch);
-    if (fillers !== prefs.fillers) setPrefs({ fillers });
-    setState({ showSettings: false });
+  });
+  useEffect(() => {
+    last = section;
+    panel.current?.scrollTo({ top: 0 });
+  }, [section]);
+
+  const close = () => setState({ showSettings: false });
+
+  const onNavKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    let i = sections.indexOf(section);
+    if (e.key === "Home") i = 0;
+    else if (e.key === "End") i = sections.length - 1;
+    else i = (i + (e.key === "ArrowDown" ? 1 : -1) + sections.length) % sections.length;
+    const next = sections[i];
+    setSection(next);
+    e.currentTarget.querySelector<HTMLElement>(`[data-section="${next}"]`)?.focus();
   };
-  const custom = !SIZES.some((s) => `${s.w}x${s.h}` === size);
-  const set = (p: Partial<Prefs>) => setPrefs(p);
-  const mode = timeMode(prefs);
+
+  const label = (s: SettingsSection) => ts(`nav.${s}`);
+
   return (
-    <div className="modal-backdrop" onClick={() => setState({ showSettings: false })}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-title">Project & appearance</div>
-        <div className="field">
-          <span className="cap">Name</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <div className="appearance">
-          <div className="field">
-            <span className="cap">Resolution</span>
-            <select value={custom ? "custom" : size} onChange={(e) => e.target.value !== "custom" && setSize(e.target.value)}>
-              {SIZES.map((s) => (
-                <option key={s.label} value={`${s.w}x${s.h}`}>
-                  {s.label}
-                </option>
-              ))}
-              {custom && <option value="custom">{size.replace("x", "×")} (custom)</option>}
-            </select>
-          </div>
-          <div className="field">
-            <span className="cap">Frame rate</span>
-            <select value={fps} onChange={(e) => setFps(e.target.value)}>
-              {FPS.map((f) => (
-                <option key={f} value={String(f)}>
-                  {f}
-                </option>
-              ))}
-              {!FPS.includes(Number(fps)) && <option value={fps}>{fps}</option>}
-            </select>
+    <Dialog open={open} onClose={close} size="xl" className="set" title={t("common.settings")} closeLabel={t("common.close")} initialFocus=".set-nav [aria-selected='true']">
+      <div className="set-layout">
+        <div className="set-side">
+          <div className="set-nav" role="tablist" aria-orientation="vertical" aria-label={ts("nav.aria")} onKeyDown={onNavKey}>
+            {sections.map((s) => {
+              const on = s === section;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  role="tab"
+                  id={`set-tab-${s}`}
+                  aria-selected={on}
+                  aria-controls="set-panel"
+                  tabIndex={on ? 0 : -1}
+                  className="set-nav-item"
+                  data-section={s}
+                  data-sep={s === "heads" || s === "subscription" ? "" : undefined}
+                  onClick={() => setSection(s)}
+                >
+                  <Icon name={SECTION_ICON[s]} size={16} active={on} />
+                  <span>{label(s)}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
-        <div className="appearance" style={{ marginTop: 8 }}>
-          <Choice label="Hairlines" value={prefs.hair} options={[{ v: "strong", l: "Strong" }, { v: "subtle", l: "Subtle" }]} onChange={(v) => set({ hair: v })} />
-          <Choice label="Track tints" value={prefs.tints} options={[{ v: "off", l: "Off" }, { v: "on", l: "On" }]} onChange={(v) => set({ tints: v })} />
-          <Choice label="Density" value={prefs.density} options={[{ v: "s", l: "S" }, { v: "m", l: "M" }, { v: "l", l: "L" }]} onChange={(v) => set({ density: v })} />
-          <Choice label="Theme" value={prefs.theme} options={[{ v: "dark", l: "Dark" }, { v: "light", l: "Light" }]} onChange={(v) => set({ theme: v })} />
-          <Choice
-            label="Time display"
-            value={mode}
-            options={[
-              { v: "human", l: `Simple · ${fmtHuman(12.3)}`, title: "Minutes, seconds and tenths" },
-              { v: "pro", l: `Timecode · ${fmtPro(12 + 8 / project.fps, project.fps)}`, title: "Hours:minutes:seconds:frames, for frame-accurate editing" },
-            ]}
-            onChange={setTimeMode}
-          />
-        </div>
-        <div className="field" style={{ marginTop: 14 }}>
-          <span className="cap">Filler words (comma-separated)</span>
-          <input value={fillers} onChange={(e) => setFillers(e.target.value)} />
-        </div>
-        <div className="modal-actions">
-          <button className="btn-text" onClick={() => setState({ showSettings: false })}>
-            Cancel
-          </button>
-          <button className="btn-primary" onClick={apply} disabled={!name.trim()}>
-            Apply
-          </button>
+        <div ref={panel} id="set-panel" role="tabpanel" aria-labelledby={`set-tab-${section}`} className="set-panel" data-section={section} tabIndex={-1}>
+          {section === "general" && <GeneralSection />}
+          {section === "appearance" && <AppearanceSection />}
+          {section === "claude" && <ClaudeSection />}
+          {section === "editing" && <EditingSection />}
+          {section === "project" && <ProjectSection />}
+          {section === "heads" && <HeadsSection onLeave={close} />}
+          {section === "shortcuts" && <ShortcutsSection />}
+          {section === "subscription" && <SubscriptionSection onLeave={close} />}
+          {section === "about" && <AboutSection onLeave={close} />}
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

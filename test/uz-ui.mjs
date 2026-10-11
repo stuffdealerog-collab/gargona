@@ -61,22 +61,22 @@ try {
   await rpc("editor.reload");
   await sleep(2500);
   ok(await evalJs(`!!document.querySelector('.speech-lang')`), "language picker in the Transcript panel");
-  console.log("  languages:", await evalJs(`[...document.querySelectorAll('.speech-lang option')].map(o => o.textContent).join(' / ')`));
+  console.log("  language picker:", await evalJs(`document.querySelector('.speech-lang [aria-label="Speech language"]')?.textContent || ''`));
   // 1. Auto-detect (default small model) → Uzbek is mistaken for a neighbour language
-  await evalJs(`[...document.querySelectorAll('.transcript .btn-claude')].find(b => b.textContent.trim() === 'Transcribe')?.click()`);
+  await evalJs(`[...document.querySelectorAll('.transcript button')].find(b => b.textContent.trim() === 'Transcribe')?.click()`);
   ok(await waitFor(`!!document.querySelector('.transcript .w')`), "auto transcript arrived");
   const st = await rpc("project.get");
   void st;
   const hint = await evalJs(`document.querySelector('.stt-hint')?.textContent || ''`);
   console.log("  hint:", hint);
-  ok(/Если речь узбекская/.test(hint) || /uz/.test(hint) || hint === "", `lookalike hint shown when auto-detect says az/tr/kk/tk (${hint ? "shown" : "auto-detect returned another language"})`);
+  ok(/Если речь узбекская/.test(hint) || /uz|Uzbek|Oʻzbekcha/.test(hint) || hint === "",`lookalike hint shown when auto-detect says az/tr/kk/tk (${hint ? "shown" : "auto-detect returned another language"})`);
   await shot("uz-01-auto-detect-hint");
   // 2. Pick O‘zbekcha and re-transcribe (button in the hint, or the picker + ↻)
-  if (hint) await evalJs(`[...document.querySelectorAll('.stt-hint .btn-text')].find(b => /O‘zbekcha/.test(b.textContent))?.click()`);
+  if (hint) await evalJs(`[...document.querySelectorAll('.stt-hint button')].find(b => /Oʻzbekcha|O‘zbekcha/.test(b.textContent))?.click()`);
   else {
     await rpc("project.settings", { speechLanguage: "uz" });
     await sleep(300);
-    await evalJs(`document.querySelector('.transcript-head .btn-icon[title^="Transcribe again"]')?.click()`);
+    await evalJs(`document.querySelector('.transcript [aria-label="Transcribe again"]')?.click()`);
   }
   await sleep(1500);
   await shot("uz-02-transcribing-uzbek");

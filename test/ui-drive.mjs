@@ -54,9 +54,9 @@ await shot("transcript");
 // 2. Command palette
 await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`);
 await sleep(400);
-await evalJs(setReactValue(".strip-input input", "close"));
+await evalJs(setReactValue(".cmdk-input input", "close"));
 await sleep(300);
-console.log("palette rows:", await evalJs(`[...document.querySelectorAll('.strip-item')].map(b => b.textContent.trim()).slice(0, 4)`));
+console.log("palette rows:", await evalJs(`[...document.querySelectorAll('.cmdk-row')].map(b => b.textContent.trim()).slice(0, 4)`));
 await shot("palette");
 await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(300);
@@ -66,9 +66,9 @@ await evalJs(`document.querySelectorAll('.vtab')[0].click()`);
 await sleep(300);
 await evalJs(setReactValue(".composer textarea", "Cut every filler word and add a title with the project name"));
 await sleep(200);
-await evalJs(`document.querySelector('.send')?.click()`);
+await evalJs(`document.querySelector('.composer .gb-send')?.click()`);
 await sleep(6000);
-const thread = await evalJs(`[...document.querySelectorAll('.turn')].map(t => t.className + ' :: ' + t.textContent.trim().slice(0, 80))`);
+const thread = await evalJs(`[...document.querySelectorAll('.gb-turn, .gb-user')].map(t => t.className + ' :: ' + t.textContent.trim().slice(0, 80))`);
 console.log("thread turns:", thread);
 await shot("brain-turn");
 

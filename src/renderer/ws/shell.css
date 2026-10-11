@@ -1,0 +1,601 @@
+/* Workspace shell «Взгляд» (DESIGN §5.5, §3.6, §3.8, §4.3, §4.6, §4.13): the island grid, the
+   toolbar, the Claude and side island containers, rails and drawers, splitters, Stage mode, lights
+   down, the keyboard map and the review notes rail. Tokens only. Selectors carry .ws-app so they win
+   over the frozen Folio rules (styles.css) that still load before this file. */
+
+/* ───────────────────────── the grid (§5.5) ───────────────────────── */
+.app.ws-app {
+  position: relative;
+  display: grid;
+  height: 100vh;
+  height: 100dvh;
+  width: auto;
+  min-width: 0;
+  overflow: hidden;
+  gap: var(--gutter);
+  padding: 0 var(--gutter) var(--gutter);
+  background: var(--bg-0);
+  color: var(--text-1);
+  font: var(--t-body);
+  grid-template-rows: var(--toolbar-h) minmax(0, 1fr) var(--tl-h);
+  grid-template-columns: var(--claude-w) minmax(0, 1fr) var(--side-w);
+  grid-template-areas: "bar bar bar" "claude viewer side" "tl tl tl";
+  transition: none;
+}
+.app.ws-app[data-layout="create"] { grid-template-areas: "bar bar bar" "claude viewer side" "claude tl tl"; }
+.app.ws-app[data-layout="motion"] { grid-template-areas: "bar bar bar" "claude viewer side" "tl tl side"; }
+
+.ws-boot { height: 100vh; background: var(--bg-0); }
+
+.ws-app > .ws-island {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  /* lights down restores within 140 ms (§5.5); Stage mode slides the islands (--dur-slow) */
+  transition: box-shadow var(--dur-base) var(--ease-out), opacity 140ms var(--ease-out), transform var(--dur-slow) var(--ease-out), visibility 0s;
+}
+/* islands are flat on the void (§3.8); this beats the Folio .side / .timeline / .preview fills */
+.ws-app > .ws-island.g-island { background: var(--bg-1); border: 0; border-radius: var(--r-l); overflow: hidden; }
+.ws-app > .ws-claude { grid-area: claude; container-type: inline-size; container-name: claude; }
+.ws-app > .ws-viewer { grid-area: viewer; }
+.ws-app > .ws-side { grid-area: side; container-type: inline-size; }
+.ws-app > .ws-tl { grid-area: tl; }
+
+/* the islands host other streams' roots: they fill the island */
+.ws-viewer > *, .ws-tl > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.ws-tl > .timeline { border-top: 0; }
+
+.ws-island-main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ws-flex { flex: 1 1 auto; min-width: 0; }
+
+.ws-island-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  padding: 0 8px 0 8px;
+  border-bottom: 1px solid var(--line-1);
+  min-width: 0;
+}
+.ws-island-title { margin: 0; padding: 0 4px 0 6px; font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); white-space: nowrap; }
+
+/* ───────────────────────── toolbar (§5.5) ───────────────────────── */
+.ws-app > .toolbar.ws-bar {
+  grid-area: bar;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  height: var(--toolbar-h);
+  min-width: 0;
+  padding: 0 2px 0 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+  container-type: inline-size;
+  container-name: bar;
+}
+/* the switcher stays centred while both sides fit; a long status pill may push it left */
+.ws-app > .toolbar.ws-bar { grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr); }
+@container bar (max-width: 1400px) { .ws-pill-step { display: none; } }
+/* frameless window: Windows draws its controls over the right 146 px of the top bar. The space is
+   kept inside the right column, so the layout switcher stays centred on the window. */
+html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
+  padding-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 146px)) - var(--gutter) + 8px));
+}
+.ws-bar :is(button, input, select, textarea, a, [role="button"], [role="radiogroup"], [role="menu"], [role="status"], .create, .create-pop, .menu) { -webkit-app-region: no-drag; }
+.ws-bar-left, .ws-bar-right { display: flex; align-items: center; min-width: 0; }
+.ws-bar-left { gap: 2px; }
+.ws-bar-right { justify-content: flex-end; gap: 8px; }
+.ws-bar-mid { display: flex; justify-content: center; min-width: 0; }
+.ws-bar-sep { flex: none; width: 1px; height: 16px; margin: 0 8px 0 6px; background: var(--line-2); }
+
+/* the nest: the mark with its crown (§3.10) — Home */
+.ws-nest {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
+}
+.ws-nest:hover { background: var(--bg-2); color: var(--text-1); }
+.ws-nest:active { transform: scale(.96); }
+.ws-nest .g-mark[data-tone="muted"] { color: inherit; }
+.ws-nest .g-mark[data-tone="agent"] { color: var(--agent); }
+
+/* the heads popover on the nest (§5.5): in the tooltip layer, so it lives outside .ws-app */
+.g-tooltip:has(> span > .ws-crown-tip) { padding: 8px 10px 9px; max-width: 300px; }
+.ws-crown-tip { display: grid; gap: 2px; min-width: 200px; }
+.ws-crown-tip-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ws-crown-tip-title { font-weight: 600; color: var(--text-1); }
+.ws-crown-tip-sub { color: var(--text-2); }
+.ws-crown-tip-list { display: grid; gap: 1px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
+.ws-crown-tip-head { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 20px; }
+.ws-crown-tip-head > i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.ws-crown-tip-head[data-state="working"] > i { background: var(--agent); box-shadow: 0 0 0 2px var(--agent-soft); }
+.ws-crown-tip-head[data-state="signin"] > i { background: var(--warn); }
+.ws-crown-tip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.ws-crown-tip-state { color: var(--text-3); white-space: nowrap; }
+.ws-crown-tip-head[data-state="working"] > .ws-crown-tip-state { color: var(--agent); }
+.ws-crown-tip-head[data-state="signin"] > .ws-crown-tip-state { color: var(--warn); }
+.ws-crown-tip-more { color: var(--text-3); }
+
+/* the project name ▾ and the save state */
+.ws-project-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
+.ws-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 300px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: var(--text-1);
+  font: var(--t-title);
+  letter-spacing: var(--tr-title);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.ws-project:hover, .ws-project[aria-expanded="true"] { background: var(--bg-2); }
+.ws-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-project > .g-icon { flex: none; color: var(--text-3); transition: transform var(--dur-base) var(--ease-out); }
+.ws-project[aria-expanded="true"] > .g-icon { transform: rotate(180deg); }
+.ws-bar .ws-project-input { width: 240px; height: 32px; font: var(--t-title); letter-spacing: var(--tr-title); }
+
+.ws-save {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--r-s);
+  font: var(--t-caption);
+  color: var(--text-3);
+  white-space: nowrap;
+  outline: none;
+}
+.ws-save > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: .75; }
+.ws-save[data-state="saving"] { color: var(--text-2); }
+.ws-save[data-state="saving"] > i { background: var(--text-2); opacity: 1; animation: ws-blink 1.2s ease-in-out infinite; }
+.ws-save[data-state="unsaved"] > i { background: var(--warn); opacity: 1; }
+@keyframes ws-blink { 50% { opacity: .3; } }
+
+.ws-bar .g-iconbtn { flex: none; }
+.ws-create { flex: none; display: inline-flex; margin-left: 4px; }
+
+/* layout switcher: 32 px segmented (§4.3) */
+.ws-layouts { flex: none; }
+.ws-layouts .g-seg-item { min-width: 40px; }
+
+/* Claude status pill (§5.5): 28 px, --agent-soft, only while Claude is active */
+.ws-status { display: inline-flex; justify-content: flex-end; min-width: 0; flex: 0 1 auto; }
+.ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--agent-soft);
+  color: var(--agent);
+  font: var(--t-caption);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: ws-pill-in var(--dur-base) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.ws-pill > .g-icon { flex: none; width: 14px; height: 14px; }
+.ws-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-feature-settings: "cv11", "ss01", var(--num); }
+.ws-pill:hover { background: color-mix(in srgb, var(--agent) 20%, transparent); }
+.ws-pill[data-live] > .g-icon { animation: ws-breathe 1.6s ease-in-out infinite; }
+.ws-pill[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); }
+.ws-pill[data-tone="warn"]:hover { background: color-mix(in srgb, var(--warn) 20%, transparent); }
+.ws-pill[data-tone="done"] { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2); animation: ws-pill-in var(--dur-base) var(--ease-out), ws-fade-out var(--dur-slow) var(--ease-in) 3.6s forwards; }
+.ws-pill[data-tone="done"] > .g-icon { color: var(--ok); }
+.ws-pill[data-tone="done"]:hover { background: var(--bg-3); }
+.ws-pill-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); }
+.ws-pill:focus-visible { box-shadow: var(--focus-ring); }
+@keyframes ws-pill-in { from { opacity: 0; transform: translateY(-2px); } }
+@keyframes ws-breathe { 50% { opacity: .45; } }
+@keyframes ws-fade-out { to { opacity: 0; } }
+@keyframes ws-fade-in { from { opacity: 0; } }
+
+/* Экспорт: primary L; while exporting a 2 px bar runs along the bottom */
+.ws-bar .ws-export { position: relative; overflow: hidden; flex: none; }
+.ws-export-label { font-feature-settings: "cv11", "ss01", var(--num); }
+.ws-export-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--on-accent); opacity: .55; transform-origin: left center; transition: transform var(--dur-base) var(--ease-out); }
+
+/* ───────────────────────── Claude island (§5.5, §5.6) ───────────────────────── */
+.ws-claude-head { padding: 0 6px 0 8px; gap: 2px; }
+.ws-tabs { flex: 0 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 2px; margin: -2px; }
+.ws-tabs::-webkit-scrollbar { display: none; }
+.ws-tabs > .ws-tab.vtab {
+  flex: none;
+  height: var(--h-m);
+  margin: 0;
+  padding: 0 10px;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-3);
+  font: 550 13px/18px var(--font-ui);
+}
+.ws-tabs > .ws-tab.vtab:hover { color: var(--text-2); }
+.ws-tabs > .ws-tab.vtab[aria-selected="true"] { color: var(--text-1); }
+.ws-tabs > .ws-tab.vtab:focus-visible { box-shadow: var(--focus-ring); }
+.ws-tabs > .ws-tab > .g-count { margin-right: -4px; }
+.ws-claude-head .g-iconbtn { flex: none; }
+@container claude (max-width: 372px) {
+  .ws-tabs > .ws-tab.vtab { padding: 0 7px; gap: 4px; }
+  .ws-claude-head { padding: 0 4px 0 6px; }
+  .ws-claude-head > .g-iconbtn { --ib: var(--h-s); }
+}
+/* tabs that do not fit (IslandTabs sets data-dense): counts become 6 px dots — the number stays in the
+   tab's accessible name — and the tabs pack tighter */
+.ws-tabs[data-dense] > .ws-tab.vtab { padding: 0 6px; gap: 4px; }
+.ws-tabs[data-dense] > .ws-tab > .g-count {
+  width: 6px;
+  min-width: 6px;
+  height: 6px;
+  margin: 0 0 8px -1px;
+  padding: 0;
+  overflow: hidden;
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
+}
+.ws-tabs[data-dense] > .ws-tab > .g-count:not([data-tone]) { background: var(--text-3); }
+/* still cut: the edge fades, so a clipped tab is never silent */
+.ws-tabs[data-overflow] {
+  -webkit-mask-image: linear-gradient(to right, var(--text-1) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, var(--text-1) calc(100% - 28px), transparent);
+}
+
+.ws-watching {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line-1);
+  font: var(--t-caption);
+  color: var(--text-2);
+}
+.ws-watching > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); }
+.ws-watching > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-claude-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ws-claude-body > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+
+/* rails (§3.6): 48 px, the island's parts as icon buttons with counts */
+.ws-rail { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0 8px; min-height: 0; }
+.ws-rail > .g-iconbtn { --ib: 36px; border-radius: var(--r-m); }
+.ws-rail > .g-iconbtn > .g-count { top: 1px; right: 1px; }
+.ws-rail-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); }
+.ws-rail-dot[data-tone="note"] { background: var(--note-fill); }
+
+/* ───────────────────────── side island (§5.5) ───────────────────────── */
+.ws-side .ws-island-main { position: relative; }
+.ws-side-part { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.ws-side-part > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.ws-side-media { flex: 0 0 var(--media-h); }
+.ws-side-media[data-folded] { flex: none; }
+.ws-side-media[data-folded] > * { flex: none; }
+.ws-side-media[data-max] { flex: 1 1 0; }
+.ws-side-insp { flex: 1 1 0; }
+.ws-side-insp[data-folded] { flex: none; }
+.ws-side-insp[data-folded] > * { flex: none; }
+.ws-side[data-content="inspector"] .ws-side-insp { flex: 1 1 auto; }
+.ws-side-rule { position: relative; flex: none; height: 1px; background: var(--line-1); }
+.ws-side-split { position: absolute; left: 0; right: 0; top: -4px; height: 9px; z-index: var(--z-island-ui); cursor: row-resize; touch-action: none; outline: none; }
+.ws-side-split::after { content: ""; position: absolute; left: 50%; top: 3.5px; width: 32px; height: 2px; margin-left: -16px; border-radius: var(--r-pill); background: var(--line-3); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.ws-side-split:hover::after, .ws-side-split[data-dragging]::after, .ws-side-split:focus-visible::after { opacity: 1; }
+.ws-side-split:focus-visible { box-shadow: none; }
+.ws-side-split:focus-visible::after { background: var(--focus); width: 48px; margin-left: -24px; }
+.ws-drawer-head { flex: none; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line-1); font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+
+/* ───────────────────────── drawers (§3.6: islands folded by a narrow window) ───────────────────────── */
+.ws-app > .ws-island[data-open-drawer] {
+  position: fixed;
+  z-index: var(--z-popover);
+  top: calc(var(--toolbar-h) + var(--gutter));
+  box-shadow: var(--e-2);
+  background: var(--bg-1);
+}
+.ws-app > .ws-claude[data-open-drawer] { left: var(--gutter); bottom: var(--gutter); width: min(360px, calc(100vw - 2 * var(--gutter))); animation: ws-drawer-left var(--dur-slow) var(--ease-out); }
+.ws-app > .ws-side[data-open-drawer] { right: var(--gutter); bottom: calc(var(--tl-h) + 2 * var(--gutter)); width: min(340px, calc(100vw - 2 * var(--gutter))); animation: ws-drawer-right var(--dur-slow) var(--ease-out); }
+.ws-app[data-layout="motion"] > .ws-side[data-open-drawer] { bottom: var(--gutter); }
+.ws-app > .ws-island[data-driving] { box-shadow: var(--e-agent); }
+@keyframes ws-drawer-left { from { opacity: 0; transform: translateX(-12px); } }
+@keyframes ws-drawer-right { from { opacity: 0; transform: translateX(12px); } }
+
+/* ───────────────────────── splitters (§4.13) ───────────────────────── */
+.ws-split { position: absolute; z-index: var(--z-island-ui); touch-action: none; outline: none; -webkit-app-region: no-drag; }
+.ws-split[data-axis="x"] { width: 8px; top: calc(var(--toolbar-h) + 10px); cursor: col-resize; }
+.ws-split[data-axis="y"] { height: 8px; cursor: row-resize; }
+.ws-split::after { content: ""; position: absolute; border-radius: var(--r-pill); background: var(--line-3); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.ws-split[data-axis="x"]::after { left: 3px; top: 50%; width: 2px; height: 32px; margin-top: -16px; }
+.ws-split[data-axis="y"]::after { top: 3px; left: 50%; width: 32px; height: 2px; margin-left: -16px; }
+.ws-split:hover::after, .ws-split[data-dragging]::after { opacity: 1; }
+.ws-split:focus-visible { box-shadow: none; }
+.ws-split:focus-visible::after { opacity: 1; background: var(--focus); }
+.ws-split[data-axis="x"]:focus-visible::after { height: 48px; margin-top: -24px; }
+.ws-split[data-axis="y"]:focus-visible::after { width: 48px; margin-left: -24px; }
+.ws-split-claude { left: calc(var(--gutter) + var(--claude-w) + var(--gutter) / 2 - 4px); bottom: calc(var(--tl-h) + 2 * var(--gutter) + 10px); }
+.ws-app[data-layout="create"] > .ws-split-claude { bottom: calc(var(--gutter) + 10px); }
+.ws-split-side { right: calc(var(--gutter) + var(--side-w) + var(--gutter) / 2 - 4px); bottom: calc(var(--tl-h) + 2 * var(--gutter) + 10px); }
+.ws-app[data-layout="motion"] > .ws-split-side { bottom: calc(var(--gutter) + 10px); }
+.ws-split-tl { bottom: calc(var(--gutter) + var(--tl-h) + var(--gutter) / 2 - 4px); left: calc(var(--gutter) + 16px); right: calc(var(--gutter) + 16px); }
+.ws-app[data-layout="create"] > .ws-split-tl { left: calc(2 * var(--gutter) + var(--claude-w) + 16px); }
+.ws-app[data-layout="motion"] > .ws-split-tl { right: calc(2 * var(--gutter) + var(--side-w) + 16px); }
+.ws-split-readout {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-4);
+  color: var(--text-1);
+  box-shadow: var(--e-2);
+  font: var(--t-micro);
+  font-feature-settings: var(--num);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ───────────────────────── Claude driving an island (§5.5) ───────────────────────── */
+.ws-app > .ws-island[data-driving]:not([data-driving=""])::after {
+  content: attr(data-driving);
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: var(--z-island-ui);
+  max-width: min(260px, 70%);
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--t-micro);
+  line-height: 22px;
+  letter-spacing: var(--tr-micro);
+  color: var(--agent);
+  background: color-mix(in srgb, var(--agent) 14%, var(--bg-1));
+  box-shadow: inset 0 0 0 1px var(--agent-line);
+  pointer-events: none;
+  animation: ws-fade-in var(--dur-base) var(--ease-out);
+}
+/* The Claude island («Claude · Монтирует» in its own status line) and the timeline (its agent bar) say
+   it themselves: no corner badge over the composer, the Board's controls or the scrollbar. They render
+   a screen-reader badge ([data-presence-badge].ws-sr), so PresenceHost floats none either. */
+.ws-app > :is(.ws-claude, .ws-tl)[data-driving]:not([data-driving=""])::after { content: none; }
+/* the side island keeps a strip for the badge, so it never covers the Inspector's controls */
+.ws-app > .ws-side[data-driving]:not([data-driving=""]) > .ws-island-main { padding-bottom: 34px; }
+/* a folded island (48 px rail) shows a dot instead of a cut label */
+.ws-app > .ws-island[data-mode]:not([data-mode="open"]):not([data-open-drawer])[data-driving]:not([data-driving=""])::after {
+  content: " ";
+  left: 50%;
+  right: auto;
+  bottom: 10px;
+  width: 8px;
+  height: 8px;
+  max-width: none;
+  margin-left: -4px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--agent);
+  box-shadow: 0 0 0 3px var(--agent-soft);
+}
+/* screen-reader-only badge */
+.ws-app .gph-badge.ws-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  pointer-events: none;
+}
+
+/* ───────────────────────── Inspector drawer over the viewer (§3.6: e-2, scrim) ───────────────────────── */
+.ws-viewer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-hud);
+  background: var(--scrim);
+  opacity: .5;
+  pointer-events: none;
+  animation: ws-scrim-in var(--dur-base) var(--ease-out);
+}
+@keyframes ws-scrim-in { from { opacity: 0; } }
+
+/* ───────────────────────── Моушн: the Inspector alone with nothing selected (§4.13) ───────────────────────── */
+.ws-app > .ws-side[data-content="inspector"] > .ws-island-main > .ws-side-insp { flex: 1 1 auto; }
+.ws-app > .ws-side[data-content="inspector"] .sd-insp[data-empty] { justify-content: center; }
+.ws-app > .ws-side[data-content="inspector"] .sd-insp[data-empty] > .sd-iempty { margin-block: auto; gap: 20px; padding: 24px 12px; }
+.ws-app > .ws-side[data-content="inspector"] .sd-insp[data-empty] .sd-iempty-head { flex-direction: column; gap: 10px; text-align: center; max-width: 28ch; align-self: center; }
+.ws-app > .ws-side[data-content="inspector"] .sd-insp[data-empty] .sd-iempty-head > .g-icon { width: 20px; height: 20px; }
+
+/* ───────────────────────── lights down (§5.5) ───────────────────────── */
+.ws-app[data-lights-down] > :is(.ws-claude, .ws-side) {
+  opacity: .5;
+  transition: box-shadow var(--dur-base) var(--ease-out), opacity var(--dur-scene) var(--ease-in-out), transform var(--dur-slow) var(--ease-out), visibility 0s;
+}
+/* the timeline dims only in Ревью and Stage mode; the playhead and the current clip stay bright */
+.ws-app[data-lights-down]:is([data-layout="review"], [data-stage-mode]) > .ws-tl :is(.tl-bar, .tl-trackhead, .tl-ticks, .tl-marker, .tl-clip:not(.is-current)) {
+  opacity: .5;
+  transition: opacity var(--dur-scene) var(--ease-in-out);
+}
+
+/* ───────────────────────── Stage mode (§5.5) ───────────────────────── */
+.ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out), visibility 0s linear var(--dur-slow);
+}
+.ws-app[data-stage-mode] > .ws-claude { transform: translateX(calc(-100% - 32px)); }
+.ws-app[data-stage-mode] > .ws-side { transform: translateX(calc(100% + 32px)); }
+.ws-app[data-stage-mode] > .ws-tl { transform: translateY(calc(100% + 32px)); }
+.ws-app[data-stage-mode] > .ws-viewer {
+  position: fixed;
+  z-index: var(--z-island-ui);
+  top: var(--toolbar-h);
+  left: 24px;
+  right: 24px;
+  bottom: 24px;
+}
+/* the toolbar's controls leave for real (Toolbar.tsx also makes the bar inert): nothing invisible can
+   take the focus; the bar stays the window's drag region */
+.ws-app[data-stage-mode] > .ws-bar > * {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-base) var(--ease-out), visibility 0s linear var(--dur-base);
+}
+.ws-app[data-stage-mode][data-stage-peek] > .ws-tl {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  z-index: var(--z-hud);
+  box-shadow: var(--e-2);
+  transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-base) var(--ease-out), visibility 0s;
+}
+.ws-stagebar {
+  position: fixed;
+  z-index: var(--z-hud);
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--e-2);
+  color: var(--text-2);
+  font: var(--t-caption);
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  animation: ws-pill-in var(--dur-base) var(--ease-out);
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+.ws-stagebar-title { display: inline-flex; align-items: center; gap: 6px; color: var(--text-1); font-weight: 600; }
+.ws-stagebar-sep { width: 1px; height: 14px; background: var(--line-2); }
+.ws-stagebar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: var(--t-caption);
+  font-weight: 550;
+  cursor: pointer;
+}
+.ws-stagebar-btn:hover, .ws-stagebar-btn[aria-pressed="true"] { background: var(--bg-4); color: var(--text-1); }
+.ws-stagebar-btn .g-kbd { height: 16px; min-width: 16px; background: var(--bg-5); }
+.ws-app[data-idle] .ws-stagebar:not(:focus-within):not(:hover) { opacity: 0; }
+
+/* ───────────────────────── review notes rail (§5.14) ───────────────────────── */
+.ws-notes { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ws-notes > .ws-island-head { gap: 6px; padding-right: 6px; }
+.ws-notes > .ws-island-head .g-btn .g-kbd { height: 16px; min-width: 16px; margin-left: 2px; }
+.ws-notes-list { flex: 1 1 auto; min-height: 0; overflow: hidden auto; margin: 0; padding: 6px; list-style: none; display: grid; align-content: start; gap: 2px; }
+.ws-note {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px 9px 8px;
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: var(--text-1);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.ws-note:hover { background: var(--bg-3); }
+.ws-note[aria-current="true"] { background: var(--bg-2); box-shadow: inset 2px 0 0 var(--note-fill); }
+.ws-note-pin { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--note-soft); color: var(--note); }
+.ws-note[data-status="resolved"] .ws-note-pin { background: var(--bg-3); color: var(--text-3); }
+.ws-note-body { display: grid; gap: 3px; min-width: 0; }
+.ws-note-meta { display: flex; align-items: center; gap: 6px; font: var(--t-caption); color: var(--text-3); min-width: 0; }
+.ws-note-done { margin-left: auto; color: var(--ok); }
+.ws-note-text { font: var(--t-body); color: var(--text-1); overflow-wrap: anywhere; }
+.ws-note[data-status="resolved"] .ws-note-text { color: var(--text-2); }
+.ws-note-reply { display: flex; gap: 6px; align-items: flex-start; font: var(--t-caption); color: var(--text-2); }
+.ws-note-reply > .g-icon { flex: none; margin-top: 2px; color: var(--agent); }
+.ws-notes-empty { margin: auto 0; }
+.ws-notes-empty .g-empty-text { font: var(--t-caption); }
+.ws-notes-foot { flex: none; padding: 6px 8px 8px; border-top: 1px solid var(--line-1); }
+
+/* ───────────────────────── keyboard map sheet («?») ───────────────────────── */
+.ws-keys .g-dialog-body { padding-top: 4px; }
+.ws-keys-search { position: sticky; top: 0; z-index: var(--z-island-ui); padding: 0 0 12px; background: var(--bg-1); }
+.ws-keys-groups { columns: 2 260px; column-gap: 28px; }
+.ws-keys-group { break-inside: avoid; margin: 0 0 18px; }
+.ws-keys-title { margin: 0 0 6px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.ws-keys-group dl { margin: 0; display: grid; }
+.ws-keys-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; border-bottom: 1px solid var(--line-1); }
+.ws-keys-row:last-child { border-bottom: 0; }
+.ws-keys-row dt { min-width: 0; font: var(--t-body); color: var(--text-1); }
+.ws-keys-row dd { flex: none; margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.ws-keys-alt { display: inline-flex; align-items: center; gap: 4px; }
+.ws-keys-or { font: var(--t-caption); color: var(--text-3); }
+.ws-dialog-text { margin: 0; font: var(--t-body); color: var(--text-2); }
+
+/* ───────────────────────── reduced motion / transparency (§3.9, §3.8) ───────────────────────── */
+:root[data-motion="reduce"] :is(.ws-save > i, .ws-pill > .g-icon) { animation: none; }
+:root[data-motion="reduce"] .ws-pill { animation: ws-fade-in 120ms linear; }
+:root[data-motion="reduce"] .ws-pill[data-tone="done"] { animation: ws-fade-in 120ms linear, ws-fade-out 120ms linear 3.8s forwards; }
+:root[data-motion="reduce"] .ws-app > .ws-island[data-open-drawer] { animation: ws-fade-in 120ms linear; }
+:root[data-motion="reduce"] .ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) { transform: none; }
+:root[data-motion="reduce"] .ws-project > .g-icon { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) :is(.ws-save > i, .ws-pill > .g-icon) { animation: none; }
+  :root:not([data-motion="full"]) .ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) { transform: none; }
+}
+:root[data-contrast="high"] .ws-pill[data-tone="agent"] { box-shadow: inset 0 0 0 1px var(--agent-line); }
+:root[data-contrast="high"] .ws-app > .ws-island[data-open-drawer] { box-shadow: var(--e-2), 0 0 0 1px var(--line-3); }

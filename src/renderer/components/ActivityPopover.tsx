@@ -1,12 +1,15 @@
-// Activity log. The readable feed shows what happened in words a creator uses: names instead of
-// ids, no lookups (selection, seeks, list/get calls) and no parameter dumps (audit UI-8).
-// "Details" shows the raw engine log; "Copy log" always copies it raw.
+// Activity log. The readable feed shows what happened in words a creator uses (RU / UZ / EN): names
+// instead of ids, no lookups (selection, seeks, list/get calls) and no parameter dumps (audit UI-8).
+// «Подробно» shows the raw engine log; «Скопировать журнал» always copies it raw. Styles: ws/brain.css.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EFFECT_CATALOG, type ActivityEntry, type EffectType, type Project } from "../../shared/types";
-import { Ic } from "./Icons";
-import { fmtHuman } from "./SettingsDialog";
-import { setState, toast, useStore } from "../store";
+import { Button, IconButton, Segmented, getLang, toast, useLang, type Lang } from "../../renderer-next";
+import type { ActivityEntry, Project } from "../../shared/types";
+import { setState, useStore } from "../store";
 import { SPEECH_LANGUAGES } from "../../shared/stt";
+import { fmtHuman } from "../ws/time";
+import { am, bm, sm } from "../ws/brain.messages";
+import { stepLabel, tr } from "../ws/brain-steps";
+import "../ws/brain.css";
 
 /**
  * Reads, looks and UI echoes: kept in the raw log, hidden from the feed unless they failed.
@@ -26,86 +29,99 @@ export function isLookup(method: string): boolean {
  */
 const ID_RE = /(?<![\w\\/.:-])[0-9a-f]{12}(?![\w\\/-]|\.\w)/g;
 
-const PATCH_WORDS: Record<string, string> = { speed: "speed", volume: "volume", fadeIn: "fade in", fadeOut: "fade out", name: "name", style: "title style", text: "text", content: "text" };
+const PATCH_WORDS: Record<string, string> = { speed: "speed", volume: "volume", fadeIn: "fadeIn", fadeOut: "fadeOut", name: "name", style: "style", text: "text", content: "text" };
 
 type Names = Map<string, string>;
+
+const quote = (s: string, lang: Lang = getLang()) => (lang === "en" ? `“${s}”` : `«${s}»`);
+
+function effectName(type: string): string {
+  const k = `fx.${type}`;
+  const s = tr(sm, k);
+  return s === k ? type : s;
+}
 
 function namesOf(p: Project | null): { names: Names; effects: Map<string, { label: string; clip: string }> } {
   const names: Names = new Map();
   const effects = new Map<string, { label: string; clip: string }>();
   if (!p) return { names, effects };
-  for (const m of p.media) names.set(m.id, `“${m.name}”`);
+  for (const m of p.media) names.set(m.id, quote(m.name));
   for (const t of p.tracks) {
     names.set(t.id, t.name);
     for (const c of t.clips) {
-      names.set(c.id, `“${c.name}”`);
-      for (const e of c.effects) effects.set(e.id, { label: EFFECT_CATALOG[e.type as EffectType]?.label || e.type, clip: `“${c.name}”` });
+      names.set(c.id, quote(c.name));
+      for (const e of c.effects) effects.set(e.id, { label: effectName(e.type), clip: quote(c.name) });
     }
   }
-  for (const m of p.markers) names.set(m.id, `marker “${m.label}”`);
-  for (const s of p.storyboard?.shots || []) names.set(s.id, `shot “${s.title}”`);
+  for (const m of p.markers) names.set(m.id, am.t("marker", { name: m.label }));
+  for (const s of p.storyboard?.shots || []) names.set(s.id, am.t("shotName", { name: s.title }));
   return { names, effects };
 }
 
 const fileOf = (s: string) => s.split(/[\\/]/).pop() || s;
-const lang = (code: string) => SPEECH_LANGUAGES.find((l) => l.code === code)?.label || code;
+const langName = (code: string) => SPEECH_LANGUAGES.find((l) => l.code === code)?.label || code;
+/** «timeline.splitClip» → «timeline_split_clip» (the Brain's step labels). */
+const toolOfMethod = (method: string) => method.replace(".", "_").replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
 /** An activity entry in a creator's words, resolved against the current project (for the Brain feed too). */
 export function humanActivity(e: ActivityEntry, p: Project | null): string {
   const { names, effects } = namesOf(p);
-  return describe(e, names, effects);
+  return describe(e, names, effects, p);
 }
 
-/** One log line in a creator's words. */
-export function describe(e: ActivityEntry, names: Names, effects: Map<string, { label: string; clip: string }>): string {
-  const name = (id?: string, fallback = "a clip") => (id && names.get(id)) || fallback;
+/** One log line in a creator's words, in the UI language. */
+export function describe(e: ActivityEntry, names: Names, effects: Map<string, { label: string; clip: string }>, project: Project | null = null): string {
+  const name = (id?: string, fallback = sm.t("name.clip")) => (id && names.get(id)) || fallback;
   const s = e.summary;
   let m: RegExpMatchArray | null;
   if (e.method === "export.finished") {
-    if ((m = s.match(/^Export finished:\s*(.+)$/))) return `Export finished: ${fileOf(m[1])}`;
-    return /cancelled/.test(s) ? "Export cancelled" : "Export failed";
+    if ((m = s.match(/^Export finished:\s*(.+)$/))) return am.t("exportDone", { name: fileOf(m[1]) });
+    return /cancelled/.test(s) ? am.t("exportCancelled") : am.t("exportFailed");
   }
   if (!e.ok) {
     const msg = clean(s.replace(/^[\w.]+ failed:\s*/, ""), names, effects);
-    return `Failed: ${msg.length > 160 ? msg.slice(0, 157) + "…" : msg}`;
+    return am.t("failed", { text: msg.length > 160 ? msg.slice(0, 157) + "…" : msg });
   }
   switch (e.method) {
     case "timeline.setClip": {
-      const keys = [...new Set([...s.matchAll(/"(\w+)":/g)].map((x) => PATCH_WORDS[x[1]]).filter(Boolean))];
-      return `Changed ${keys.length ? keys.join(", ") : "settings"} of ${name(e.target?.clipId)}`;
+      const keys = [...new Set([...s.matchAll(/"(\w+)":/g)].map((x) => PATCH_WORDS[x[1]]).filter(Boolean))].map((k) => tr(sm, `prop.${k}`));
+      return am.t("changed", { text: keys.length ? keys.join(", ") : sm.t("prop.settings"), name: name(e.target?.clipId) });
     }
     case "timeline.addEffect":
-      if ((m = s.match(/^Added effect (\S+) to/))) return `Added ${EFFECT_CATALOG[m[1] as EffectType]?.label || m[1]} to ${name(e.target?.clipId)}`;
+      if ((m = s.match(/^Added effect (\S+) to/))) return am.t("addedFx", { text: effectName(m[1]), name: name(e.target?.clipId) });
       break;
     case "timeline.setEffect":
     case "timeline.removeEffect": {
       const id = [...s.matchAll(ID_RE)][0]?.[0];
       const fx = id ? effects.get(id) : undefined;
-      const verb = e.method === "timeline.setEffect" ? "Adjusted" : "Removed";
-      return fx ? `${verb} ${fx.label} on ${fx.clip}` : `${verb} an effect on ${name(e.target?.clipId)}`;
+      const key = e.method === "timeline.setEffect" ? "adjustedFx" : "removedFx";
+      return am.t(key, { text: fx ? fx.label : sm.t("fx.any"), name: fx ? fx.clip : name(e.target?.clipId) });
     }
     case "media.transcribe":
-      if ((m = s.match(/: (\d+) segments \((\w+)/))) return `Transcribed ${name(e.target?.mediaId, "a file")} (${lang(m[2])})`;
+      if ((m = s.match(/: (\d+) segments \((\w+)/))) return am.t("transcribed", { name: name(e.target?.mediaId, sm.t("name.file")), text: langName(m[2]) });
       break;
     case "project.settings":
-      return "Changed project settings";
+      return am.t("settings");
     case "project.save":
-      return `Saved ${fileOf(s.replace(/^Saved\s+/, ""))}`;
+      return am.t("saved", { name: fileOf(s.replace(/^Saved\s+/, "")) });
     case "project.open":
-      return `Opened ${fileOf(s.replace(/^Opened\s+/, ""))}`;
+      return am.t("opened", { name: fileOf(s.replace(/^Opened\s+/, "")) });
     case "export.start":
-      if ((m = s.match(/→\s*(.+?)\s*\(job/))) return `Export started: ${fileOf(m[1])}`;
+      if ((m = s.match(/→\s*(.+?)\s*\(job/))) return am.t("exportStarted", { name: fileOf(m[1]) });
       break;
     case "export.cancel":
-      return "Export cancelled";
+      return am.t("exportCancelled");
     case "motion.export":
-      return `Exported a motion graphic: ${fileOf(s.replace(/^Motion exported:\s*/, ""))}`;
+      return am.t("motionExported", { name: fileOf(s.replace(/^Motion exported:\s*/, "")) });
     case "tools.ffmpeg":
-      return `Ran FFmpeg${/exit 0\b/.test(s) ? "" : " (it failed)"}`;
+      return /exit 0\b/.test(s) ? am.t("ffmpeg") : am.t("ffmpegFailed");
     case "storyboard.updateShot":
-      if ((m = s.match(/^Shot "(.*)" → (\w+)$/))) return `Updated shot “${m[1]}”`;
+      if ((m = s.match(/^Shot "(.*)" → (\w+)$/))) return am.t("shot", { name: m[1] });
       break;
   }
+  // Every other edit reads like the Brain's steps («Разрезал talk.mp4»), never with ids.
+  const tool = toolOfMethod(e.method);
+  if (tr(sm, tool) !== tool) return stepLabel({ id: e.id, name: `mcp__gargona__${tool}`, input: { ...(e.target || {}) }, status: "done" }, "done", project);
   return clean(s, names, effects);
 }
 
@@ -116,7 +132,7 @@ function clean(s: string, names: Names, effects: Map<string, { label: string; cl
     .replace(/:\s*[[{].*$/, "")
     .replace(/,\s*(cuda|cpu)\)/g, ")")
     .replace(/https?:\/\/(?:www\.)?([^/\s,]+)[^\s,]*/g, "$1")
-    .replace(ID_RE, (id) => effects.get(id)?.label || names.get(id) || "a deleted item")
+    .replace(ID_RE, (id) => effects.get(id)?.label || names.get(id) || am.t("deleted"))
     .replace(/\b(\d+:)?\d+:\d{2}\.\d{2}\b/g, (t) => {
       const parts = t.split(":").map(Number);
       const sec = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
@@ -127,10 +143,12 @@ function clean(s: string, names: Names, effects: Map<string, { label: string; cl
 export default function ActivityPopover() {
   const activity = useStore((s) => s.activity);
   const project = useStore((s) => s.project);
+  const lang = useLang();
   const [filter, setFilter] = useState<"all" | "claude" | "ui">("all");
   const [details, setDetails] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const { names, effects } = useMemo(() => namesOf(project), [project]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const { names, effects } = useMemo(() => namesOf(project), [project, lang]);
   // A cancelled export is logged twice (the request and the job ending): the feed keeps the request.
   const echo = (a: ActivityEntry) => a.method === "export.finished" && /cancelled/.test(a.summary);
   const rows = activity.filter((a) => (filter === "all" ? true : a.source === filter) && (details || ((!a.ok || !isLookup(a.method)) && !echo(a))));
@@ -142,40 +160,48 @@ export default function ActivityPopover() {
 
   const copy = async () => {
     const text = activity.map((a) => `${new Date(a.at).toISOString()}\t${a.source}\t${a.client || ""}\t${a.method}\t${a.summary}`).join("\n");
-    await navigator.clipboard.writeText(text);
-    toast("Log copied");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ text: am.t("copied"), tone: "ok" });
+    } catch {
+      toast({ text: bm.t("step.copyFail"), tone: "error" });
+    }
   };
+  const close = () => setState({ showActivity: false });
 
   return (
-    <div className="activity-pop" role="dialog" aria-label="Activity">
-      <div className="head">
-        <div className="seg-ctl">
-          {(["all", "claude", "ui"] as const).map((f) => (
-            <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)} style={{ width: "auto", padding: "0 8px" }}>
-              {f === "all" ? "All" : f === "claude" ? "Claude" : "You"}
-            </button>
-          ))}
-        </div>
-        <button className={`pill-toggle ${details ? "on" : ""}`} onClick={() => setDetails(!details)} title="Show every engine call with its raw text">
-          Details
-        </button>
-        <span className="spacer" />
-        <button className="btn-text" onClick={copy} title="Copy the full raw log">
-          Copy log
-        </button>
-        <button className="btn-icon" onClick={() => setState({ showActivity: false })} aria-label="Close">
-          <Ic.close size={14} />
-        </button>
+    <div className="activity-pop gb-actpop" role="dialog" aria-label={am.t("title")}>
+      <div className="gb-actpop-head">
+        <span className="gb-actpop-title">{am.t("title")}</span>
+        <span className="gb-actpop-spacer" />
+        <IconButton icon="copy" size="s" label={am.t("copy")} onClick={() => void copy()} />
+        <IconButton icon="close" size="s" label={am.t("close")} onClick={close} />
       </div>
-      <div className="activity" ref={listRef}>
+      <div className="gb-actpop-bar">
+        <Segmented<"all" | "claude" | "ui">
+          label={am.t("filter")}
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: am.t("all") },
+            { value: "claude", label: am.t("claude") },
+            { value: "ui", label: am.t("you") },
+          ]}
+        />
+        <span className="gb-actpop-spacer" />
+        <Button size="s" variant="ghost" icon="list" aria-pressed={details} className="gb-actpop-details" title={am.t("detailsHint")} onClick={() => setDetails(!details)}>
+          {am.t("details")}
+        </Button>
+      </div>
+      <div className="activity gb-actpop-list" ref={listRef}>
         {rows.map((e) => (
-          <div key={e.id} className="act" title={details ? `${e.method}\n${e.summary}` : undefined}>
-            <span className={`dot ${!e.ok ? "live" : e.source === "claude" ? "claude" : e.source === "ui" ? "you" : ""}`} />
-            <span className="when">{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-            <span className="what">{details ? e.summary : describe(e, names, effects)}</span>
+          <div key={e.id} className="act gb-act" data-source={e.source} data-ok={e.ok || undefined} title={details ? `${e.method}\n${e.summary}` : undefined}>
+            <span className="gb-act-dot" aria-hidden="true" />
+            <span className="when gb-act-when">{new Date(e.at).toLocaleTimeString(lang === "en" ? "en-GB" : "ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+            <span className="what gb-act-what">{details ? e.summary : describe(e, names, effects, project)}</span>
           </div>
         ))}
-        {!rows.length && <div className="muted" style={{ padding: 8 }}>Nothing yet.</div>}
+        {!rows.length && <p className="gb-act-empty">{am.t("empty")}</p>}
       </div>
     </div>
   );

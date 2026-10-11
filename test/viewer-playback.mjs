@@ -109,6 +109,9 @@ const HELPERS = `(() => {
     return false;
   };
   window.__vt = { sleep, key, space, mon, v1, tcFrame, project: () => project };
+  // frame checks read the transport timecode in Pro mode (HH:MM:SS:FF): a click on it switches the mode
+  const tc = document.querySelector(".transport .tc");
+  if (tc && !/\\d+:\\d+:\\d+:\\d+/.test(tc.textContent)) tc.click();
   return JSON.stringify("ok");
 })()`;
 
@@ -334,11 +337,11 @@ try {
     key("e", { ctrlKey: true }, document.body); await sleep(300);
     out.noteUnderExport = noteOnTop() === false;
     key("Escape", {}, document.body); await sleep(200);
-    out.escClosesExport = !document.querySelector(".modal-backdrop");
+    out.escClosesExport = !document.querySelector('.g-scrim[data-state="open"] .xp');
     key("k", { ctrlKey: true }, document.body); await sleep(300);
     out.noteUnderPalette = noteOnTop() === false;
     key("Escape", {}, document.body); await sleep(200);
-    out.escClosesPalette = !document.querySelector(".strip-backdrop");
+    out.escClosesPalette = !document.querySelector(".cmdk-scrim");
     await rpc("notes.resolve", { noteId: note.id, reply: "ok" }).catch(() => {});
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     await sleep(350);
@@ -423,7 +426,7 @@ try {
     }
     // collapsed rails
     key("j", { ctrlKey: true }, document.body); key("\\\\", { ctrlKey: true }, document.body); await sleep(500);
-    const cols = getComputedStyle(document.querySelector(".main")).gridTemplateColumns.split(" ").map(parseFloat);
+    const cols = getComputedStyle(document.querySelector(".ws-app")).gridTemplateColumns.split(" ").map(parseFloat);
     out.collapsedRails = cols[0] <= 48 && cols[2] <= 48;
     key("j", { ctrlKey: true }, document.body); key("\\\\", { ctrlKey: true }, document.body); await sleep(500);
     // narrow windows: viewer stays in its column
@@ -431,7 +434,7 @@ try {
     for (const w of [1280, 1100]) {
       app.style.width = w + "px"; await sleep(500);
       const pv = document.querySelector(".preview").getBoundingClientRect();
-      const side = document.querySelector(".side").getBoundingClientRect();
+      const side = document.querySelector('[data-island="side"]').getBoundingClientRect();
       const tr = document.querySelector(".transport");
       out["noOverlapAt" + w] = pv.right <= side.left + 0.5 && tr.scrollWidth <= tr.clientWidth + 1 && [".viewer-head", ".preview-stage", ".transport"].every((s) => document.querySelector(s).getBoundingClientRect().width <= pv.width + 0.5);
     }

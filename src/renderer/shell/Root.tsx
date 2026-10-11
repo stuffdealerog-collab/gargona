@@ -53,6 +53,15 @@ async function checkClaude(): Promise<ClaudeStatus> {
   return { code, desktop };
 }
 
+/** Reopen the most recent project (recent list, newest first); false when there is none. */
+async function reopenLast(): Promise<boolean> {
+  const list = await call<{ projects?: { path: string; current?: boolean }[] }>("projects.list");
+  const last = list?.projects?.[0];
+  if (!last?.path) return false;
+  if (last.current) return true;
+  return (await call("project.open", { path: last.path })) !== null;
+}
+
 /** «Режим План» (§5.6): Claude describes the plan first and changes nothing until the creator agrees. */
 const PLAN_PREFIX = "Режим «План»: сначала коротко опиши план по шагам и ничего не меняй в проекте, пока я не скажу «Запускай».\n\n";
 
@@ -131,9 +140,12 @@ export default function Root() {
       setUser(u ? { name: u.name } : null);
       setClaudeReady(!!st?.cliPath);
       const forced = startScreen();
-      const next: Screen = forced ?? (lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home");
+      let next: Screen = forced ?? (lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home");
+      // Settings › Общие › «При запуске»: «Последний проект» reopens it instead of Home (§5).
+      if (!forced && next === "home" && flag(FLAGS.startScreen) === "last" && (await reopenLast())) next = "workspace";
+      if (!live) return;
       setScreen(next);
-      if (forced === "workspace") setHeld(false);
+      if (forced === "workspace" || next === "workspace") setHeld(false);
     })();
     const offLic = window.gargona.on("license", (s: LicenseStatus) => setLicence(s));
     const offHeads = window.gargona.on("heads", (h: HeadLite[]) => setHeads(h));
@@ -169,8 +181,15 @@ export default function Root() {
   }, [activity, screen]);
 
   const onOpened = useCallback((r: OpenedProject) => {
-    setScreen("workspace");
     const intent = r.intent;
+    // A new project opens in the layout its start mode asks for (§5.5: «Создание» for an idea or a
+    // reference, «Монтаж» for footage); a reopened project gets the layout it was left in (App.tsx).
+    if (intent?.layout) {
+      const p = getState().prefs;
+      const id = r.project?.id;
+      setPrefs({ layout: intent.layout, ...(id ? { layoutByProject: { ...p.layoutByProject, [id]: intent.layout } } : {}) });
+    }
+    setScreen("workspace");
     if (!intent) return;
     const parts: string[] = [];
     if (intent.references?.length && intent.study) parts.push(studyPrompt(intent.references));

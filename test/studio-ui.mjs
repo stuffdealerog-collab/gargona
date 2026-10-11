@@ -90,13 +90,13 @@ try {
   await evalJs(`document.querySelector('.create-btn')?.click()`);
 
   // Brain tab with model picker, photo with Ken Burns in viewer
-  await evalJs(`[...document.querySelectorAll('.vtab')].find(b => b.textContent.trim().startsWith('Brain'))?.click()`);
+  await evalJs(`[...document.querySelectorAll('.vtab')].find(b => b.textContent.trim().startsWith('Claude'))?.click()`);
   await rpc("playback.seek", { time: 8.5 });
   await sleep(2500);
   await shot("05-brain-lower-third-kenburns");
 
   // Note mode
-  await evalJs(`document.querySelector('.viewer-head .btn-icon[title^="Pin a review note"]')?.click()`);
+  await evalJs(`document.querySelector('.viewer-head .v-notes-btn')?.click()`);
   await sleep(500);
   await shot("06-note-mode");
   await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

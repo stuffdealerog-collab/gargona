@@ -1,13 +1,19 @@
-// Claude's replies as safe Markdown: headings, lists, tables, quotes, code blocks with Copy, links that
-// open in the browser (through the main process's window-open handler), and timecodes that seek.
+// Claude's replies as safe Markdown (DESIGN §4.11): headings, lists with lilac bullets, tables,
+// quotes, code blocks with Copy (blocks longer than 6 lines start collapsed), links that open in the
+// browser (through the main process's window-open handler), and timecodes that seek.
 // Raw HTML in a reply is shown as text, remote images are shown as links, and everything passes
-// through DOMPurify before it reaches the DOM.
+// through DOMPurify before it reaches the DOM. Styles: ws/brain.css (.gb-md).
 import { memo, useMemo } from "react";
 import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
-import { getState, seek, toast } from "../store";
+import { toast, useLang } from "../../renderer-next";
+import { getState, seek } from "../store";
+import { bm } from "../ws/brain.messages";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Code blocks longer than this start collapsed. */
+const CODE_FOLD_LINES = 6;
 
 const md = new Marked({
   gfm: true,
@@ -19,7 +25,10 @@ const md = new Marked({
     },
     code({ text, lang }: Tokens.Code) {
       const l = (lang || "").trim().split(/\s+/)[0] || "";
-      return `<div class="md-code"><div class="md-code-bar"><span>${esc(l || "code")}</span><button type="button" class="md-copy" data-copy="1">Copy</button></div><pre><code${l ? ` class="language-${esc(l)}"` : ""}>${esc(text)}</code></pre></div>`;
+      const n = text.split("\n").length;
+      const fold = n > CODE_FOLD_LINES;
+      const toggle = fold ? `<button type="button" class="gb-code-toggle" data-toggle="1" aria-expanded="false">${esc(bm.t("md.showCode", { n }))}</button>` : "";
+      return `<div class="gb-code"${fold ? ' data-collapsed="1"' : ""} data-lines="${n}"><div class="gb-code-bar"><span>${esc(l || bm.t("md.code"))}</span>${toggle}<button type="button" class="gb-copy" data-copy="1">${esc(bm.t("md.copy"))}</button></div><pre><code${l ? ` class="language-${esc(l)}"` : ""}>${esc(text)}</code></pre></div>`;
     },
     image({ href, text }: Tokens.Image) {
       // No remote loads from a reply: show the address as a link.
@@ -35,7 +44,7 @@ const PURIFY = {
 };
 
 /** m:ss(.d), h:mm:ss, and the editor's mm:ss:ff / hh:mm:ss:ff. */
-const TC_RE = /(?<![\w:.])(\d{1,2}):([0-5]\d)(?::(\d{2}))?(?::(\d{2}))?(?:\.(\d{1,3}))?(?![\w:])/g;
+const TC_RE = /(?<![\w:.])(\d{1,2}):([0-5]\d)(?::(\d{2}))?(?::(\d{2}))?(?:[.,](\d{1,3}))?(?![\w:])/g;
 
 function tcSeconds(m: RegExpExecArray, fps: number): number | null {
   const a = Number(m[1]);
@@ -63,16 +72,17 @@ function enhance(root: DocumentFragment, fps: number, streaming: boolean) {
     let last = 0;
     const frag = document.createDocumentFragment();
     while ((m = TC_RE.exec(s))) {
-      // Aspect ratios and clock times are not timecodes.
-      if (m[0] === "9:16" || /^\s?(am|pm)(?![a-z])/i.test(s.slice(m.index + m[0].length)) || /(ratio|aspect)\s*$/i.test(s.slice(0, m.index))) continue;
+      // Aspect ratios and clock times are not timecodes; «0:12,3» keeps its comma only as a decimal.
+      if (m[0] === "9:16" || /^\s?(am|pm)(?![a-z])/i.test(s.slice(m.index + m[0].length)) || /(ratio|aspect|формат|соотношени)\s*$/i.test(s.slice(0, m.index))) continue;
+      if (m[5] && /,/.test(m[0]) && /^\d/.test(s.slice(m.index + m[0].length))) continue;
       const sec = tcSeconds(m, fps);
       if (sec === null || !isFinite(sec)) continue;
       frag.append(s.slice(last, m.index));
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "tc";
+      b.className = "gb-tc";
       b.dataset.t = String(Number(sec.toFixed(3)));
-      b.title = "Go to this moment";
+      b.title = bm.t("md.seek");
       b.textContent = m[0];
       frag.append(b);
       last = m.index + m[0].length;
@@ -83,7 +93,7 @@ function enhance(root: DocumentFragment, fps: number, streaming: boolean) {
   }
   for (const table of Array.from(root.querySelectorAll("table"))) {
     const wrap = document.createElement("div");
-    wrap.className = "md-table";
+    wrap.className = "gb-table";
     table.replaceWith(wrap);
     wrap.append(table);
   }
@@ -97,8 +107,9 @@ function enhance(root: DocumentFragment, fps: number, streaming: boolean) {
     let el: Element | null = root.lastElementChild;
     while (el && el.lastElementChild && !/^(PRE|TABLE|DIV)$/.test(el.tagName)) el = el.lastElementChild;
     const caret = document.createElement("span");
-    caret.className = "caret";
-    if (el && !/^(PRE|TABLE|HR|BR)$/.test(el.tagName)) el.append(caret);
+    caret.className = "gb-caret";
+    caret.setAttribute("aria-hidden", "true");
+    if (el && !/^(PRE|TABLE|HR|BR|DIV)$/.test(el.tagName)) el.append(caret);
     else root.append(caret);
   }
 }
@@ -119,31 +130,43 @@ function onClick(e: React.MouseEvent<HTMLDivElement>) {
     e.preventDefault();
     const href = a.getAttribute("href") || "";
     if (/^https?:\/\//i.test(href)) window.open(href, "_blank", "noopener"); // opened by the system browser
-    else if (href) toast(`Not opened: ${href.slice(0, 80)}`, "error");
+    else if (href) toast({ text: bm.t("md.notOpened", { url: href.slice(0, 80) }), tone: "error" });
     return;
   }
-  const tc = el.closest<HTMLElement>("button.tc");
+  const tc = el.closest<HTMLElement>("button.gb-tc");
   if (tc) {
     const t = Number(tc.dataset.t);
     if (isFinite(t)) seek(t);
     return;
   }
-  const copy = el.closest<HTMLElement>("button.md-copy");
+  const toggle = el.closest<HTMLElement>("button.gb-code-toggle");
+  if (toggle) {
+    const box = toggle.closest<HTMLElement>(".gb-code");
+    if (!box) return;
+    const open = box.dataset.collapsed === "1";
+    if (open) delete box.dataset.collapsed;
+    else box.dataset.collapsed = "1";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? bm.t("md.hideCode") : bm.t("md.showCode", { n: Number(box.dataset.lines) || 0 });
+    return;
+  }
+  const copy = el.closest<HTMLElement>("button.gb-copy");
   if (copy) {
-    const code = copy.closest(".md-code")?.querySelector("code")?.textContent || "";
+    const code = copy.closest(".gb-code")?.querySelector("code")?.textContent || "";
     navigator.clipboard.writeText(code).then(
       () => {
-        copy.textContent = "Copied";
-        setTimeout(() => (copy.textContent = "Copy"), 1200);
+        copy.textContent = bm.t("md.copied");
+        setTimeout(() => (copy.textContent = bm.t("md.copy")), 1200);
       },
-      () => toast("Could not copy", "error"),
+      () => toast({ text: bm.t("md.copyFail"), tone: "error" }),
     );
   }
 }
 
 function MarkdownImpl({ text, streaming = false, className = "" }: { text: string; streaming?: boolean; className?: string }) {
-  const html = useMemo(() => renderMarkdown(text, streaming), [text, streaming]);
-  return <div className={`md prose-md ${className}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  const lang = useLang();
+  const html = useMemo(() => renderMarkdown(text, streaming), [text, streaming, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className={`gb-md ${className}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 const Markdown = memo(MarkdownImpl);

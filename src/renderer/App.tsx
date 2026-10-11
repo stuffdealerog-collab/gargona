@@ -1,21 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+// The project workspace (DESIGN §5.5): islands on the void. Toolbar on top; the Claude island
+// (Claude · Доска · Текст · Головы), the viewer and the side island (Медиа over the Inspector) in the
+// middle row; the timeline below. Four layouts (Ctrl+1…4) move the islands with a FLIP; narrow windows
+// fold the side and Claude islands into rails that open as drawers; Stage mode (F) leaves only the
+// frame; lights go down while footage plays. App also owns the global keyboard and the Esc chain.
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import Toolbar from "./components/Toolbar";
-import MediaBin from "./components/MediaBin";
 import Preview from "./components/Preview";
 import Timeline from "./components/Timeline";
-import Inspector from "./components/Inspector";
 import ExportDialog from "./components/ExportDialog";
 import SettingsDialog from "./components/SettingsDialog";
-import BrainPanel from "./components/BrainPanel";
-import Transcript, { timelineFillerCount } from "./components/Transcript";
-import Board from "./components/Board";
-import Heads from "./components/Heads";
 import InkLayer from "./components/InkLayer";
 import CommandStrip from "./components/CommandStrip";
 import ActivityPopover from "./components/ActivityPopover";
-import { Ic } from "./components/Icons";
+import PresenceHost from "./ws/presence-host";
+import { PresenceDrivingBadge } from "./ws/presence-ui";
+import ShortcutSheet from "./ws/ShortcutSheet";
+import { openProjectDialog } from "./ws/ProjectMenu";
 import { brainInit, brainStop, getBrain } from "./brain";
-import { findClip, fmtTime, getState, lastFrameTime, rpc, seek, select, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "./store";
+import { goHome } from "./shell/nav";
+import { findClip, getState, lastFrameTime, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "./store";
+import { BP_CLAUDE, playFlip, setLayout, solve, toggleClaude, toggleSide, toggleStage } from "./ws/shell-layout";
+import { ClaudeIsland, SideIsland, Splitters, StageBar, openTab } from "./ws/shell-islands";
+import { fmtClock, timeMode } from "./ws/time";
+import { m } from "./ws/shell.messages";
+import "./ws/shell.css";
 
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -28,23 +36,39 @@ function isEditable(el: EventTarget | null): boolean {
 }
 
 const SLIDER_KEYS = new Set(["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown", "delete", "backspace"]);
+const NAV_KEYS = new Set(["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"]);
+/** Widgets that move focus or value with the arrows themselves (tabs, segmented, menus, splitters). */
+const ROVING_ROLES = new Set(["radio", "tab", "menuitem", "menuitemcheckbox", "option", "slider", "separator", "spinbutton"]);
 
 /** The focused control uses this key itself (text fields: all keys; sliders: arrows, Home/End...). */
 function ownsKey(el: EventTarget | null, k: string): boolean {
   if (isEditable(el)) return true;
+  if (el instanceof HTMLElement && NAV_KEYS.has(k) && ROVING_ROLES.has(el.getAttribute("role") || "")) return true;
   if (!(el instanceof HTMLInputElement)) return false;
   if (el.type === "range") return SLIDER_KEYS.has(k);
   if (el.type === "radio") return k.startsWith("arrow");
   return false;
 }
 
+/** Shortcuts by key position on non-Latin layouts: Ctrl+K and S work on the Russian keyboard too. */
+function keyOf(e: KeyboardEvent): string {
+  const k = e.key.toLowerCase();
+  if (k.length === 1 && /[^\x20-\x7e]/.test(k) && /^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+  return k;
+}
+
 /**
  * Popovers, menus and dialogs that close themselves on Esc and on a press outside: while one is open it
  * owns the keyboard (single-key shortcuts must not fire, Esc is theirs). Timeline menus use useDismiss.
+ * A «Взгляд» menu that also carries the old `.menu` class (the media bin's) keeps the stray-menu rules:
+ * any key closes it and still does its job (Space plays).
  */
-const SELF_CLOSING = '.create-pop, .activity-pop, .modal-backdrop, .strip-backdrop, .menu-wrap > .menu, [role="dialog"], [aria-modal="true"]';
-/** Any other open menu (a context menu that only closes on a click in its own panel). */
-const STRAY_MENUS = '.menu, [role="menu"], [role="listbox"]';
+const SELF_CLOSING = '.create-pop, .activity-pop, .modal-backdrop, .strip-backdrop, .menu-wrap > .menu, .g-menu:not(.menu), .g-scrim, [role="dialog"], [aria-modal="true"]';
+/**
+ * Any other open menu (a context menu that only closes on a click in its own panel). Listboxes are not
+ * menus: the media grid and the timeline lanes are persistent role="listbox" widgets.
+ */
+const STRAY_MENUS = '.menu, [role="menu"]';
 
 function visible(sel: string): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(sel)].filter((el) => el.getClientRects().length > 0);
@@ -93,11 +117,11 @@ export async function splitAtPlayhead() {
   const under = clipsUnderPlayhead();
   const fromSelection = s.selection.filter((id) => under.includes(id));
   const targets = fromSelection.length ? fromSelection : under;
-  if (!targets.length) return toast("Nothing to split at the playhead");
+  if (!targets.length) return toast(m.t("nothingToSplit"));
   if (targets.length === under.length) {
     const r = await rpc("timeline.splitAll", { time: s.playhead });
     // a multi-clip edit gets a visible receipt with Undo
-    if (r !== undefined && targets.length > 1) toast(`Split ${targets.length} clips at ${fmtTime(s.playhead, s.project.fps)}`, "info", { undo: true });
+    if (r !== undefined && targets.length > 1) toast(m.t("splitN", { n: targets.length, t: fmtClock(s.playhead, s.project.fps, timeMode(s.prefs)) }), "info", { undo: true });
   } else for (const id of targets) await rpc("timeline.splitClip", { clipId: id, time: s.playhead }, { silent: true });
 }
 
@@ -126,7 +150,25 @@ export async function saveProject() {
   let path = s.project.path;
   if (!path) path = (await window.gargona.dialog.saveProject()) || undefined;
   if (!path) return;
-  await rpc("project.save", { path });
+  setState({ saving: true });
+  try {
+    await rpc("project.save", { path });
+  } finally {
+    setState({ saving: false });
+  }
+}
+
+/** Save under a new file name (the project continues from the new file). */
+export async function saveProjectAs() {
+  if (!getState().project) return;
+  const path = await window.gargona.dialog.saveProject();
+  if (!path) return;
+  setState({ saving: true });
+  try {
+    await rpc("project.save", { path });
+  } finally {
+    setState({ saving: false });
+  }
 }
 
 const MEDIA_EXT = /\.(mp4|m4v|mov|mkv|webm|avi|mts|m2ts|ts|wmv|flv|mp3|wav|m4a|aac|flac|ogg|opus|aiff?|png|jpe?g|webp|bmp|tiff?|gif|avif|html?)$/i;
@@ -136,43 +178,31 @@ export async function importMedia(paths?: string[]) {
   if (!files.length) return [];
   const skipped = files.filter((f) => !MEDIA_EXT.test(f));
   files = files.filter((f) => MEDIA_EXT.test(f));
-  if (skipped.length) toast(`Skipped ${skipped.length} non-media file(s)`, "error");
+  if (skipped.length) toast(m.t("skipped", { n: skipped.length }), "error");
   if (!files.length) return [];
   return (await rpc("media.import", { paths: files })) || [];
 }
 
 export function focusComposer() {
-  setPrefs({ voicesCollapsed: false, voicesTab: "brain" });
+  const narrow = document.querySelector(".ws-app")?.getAttribute("data-claude-island") === "auto-rail";
+  setPrefs({ voicesTab: "brain", ...(narrow ? {} : { voicesCollapsed: false }) });
+  if (narrow) setState({ drawer: "claude" });
   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
 }
 
-/** 6px drag handle that writes a CSS size into prefs; sets data-busy while dragging. */
-function Resizer({ dir, onDrag, onEnd }: { dir: "v" | "h"; onDrag: (dx: number, dy: number) => void; onEnd: () => void }) {
-  const [active, setActive] = useState(false);
-  const onDown = (e: React.PointerEvent) => {
-    e.preventDefault();
-    const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
-    setActive(true);
-    document.querySelector(".app")?.setAttribute("data-busy", "1");
-    let lx = e.clientX;
-    let ly = e.clientY;
-    const move = (ev: PointerEvent) => {
-      onDrag(ev.clientX - lx, ev.clientY - ly);
-      lx = ev.clientX;
-      ly = ev.clientY;
-    };
-    const up = () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      document.querySelector(".app")?.removeAttribute("data-busy");
-      setActive(false);
-      onEnd();
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-  };
-  return <div className={`resizer ${dir} ${active ? "active" : ""}`} onPointerDown={onDown} />;
+/** Shift+Z: the whole sequence fits the timeline. */
+function fitTimeline() {
+  const s = getState();
+  const dur = projectDuration(s.project);
+  const tl = document.querySelector<HTMLElement>('.ws-tl');
+  if (!dur || !tl) return;
+  const head = parseFloat(getComputedStyle(tl).getPropertyValue("--head-w")) || 160;
+  const w = tl.clientWidth - head - 48;
+  if (w > 40) setState({ pps: Math.max(2, Math.min(600, w / dur)) });
+}
+
+function readBox(el: HTMLElement | null) {
+  return { w: Math.round(el?.clientWidth || window.innerWidth), h: Math.round(el?.clientHeight || window.innerHeight) };
 }
 
 export default function App() {
@@ -181,8 +211,17 @@ export default function App() {
   const showSettings = useStore((s) => s.showSettings);
   const showActivity = useStore((s) => s.showActivity);
   const prefs = useStore((s) => s.prefs);
+  const portrait = useStore((s) => !!s.project && s.project.height > s.project.width);
+  const projectId = useStore((s) => s.project?.id);
+  const stage = useStore((s) => s.stageMode);
+  const peek = useStore((s) => s.stagePeek);
+  const drawer = useStore((s) => s.drawer);
+  const playing = useStore((s) => s.playing);
+  const hasSelection = useStore((s) => s.selection.length > 0);
   const [strip, setStrip] = useState(false);
-  const sizes = useRef({ voicesW: prefs.voicesW, sideW: prefs.sideW, tlH: prefs.tlH, mediaH: prefs.mediaH });
+  const appRef = useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = useState(() => readBox(null));
+  const tm = m.useT();
 
   useEffect(() => {
     brainInit().catch(() => {});
@@ -195,19 +234,165 @@ export default function App() {
     };
   }, []);
 
+  // The grid follows the workspace box (not only the window: a test or a side panel can narrow it).
+  useLayoutEffect(() => {
+    const el = appRef.current;
+    if (!el) return;
+    setBox(readBox(el));
+    const ro = new ResizeObserver(() => setBox((b) => {
+      const n = readBox(el);
+      return n.w === b.w && n.h === b.h ? b : n;
+    }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ready]);
+
+  const solved = solve(prefs, box.w, box.h, portrait, projectId);
+  const compact = box.w < BP_CLAUDE;
+
+  // FLIP: islands that moved since flip() animate from their old rects (layouts, collapse, stage).
+  useLayoutEffect(() => playFlip(appRef.current));
+
+  // The window title names the project (taskbar, Alt+Tab).
+  const projectName = useStore((s) => s.project?.name);
+  useEffect(() => {
+    document.title = projectName ? `${projectName} — Gargona` : "Gargona";
+    return () => {
+      document.title = "Gargona";
+    };
+  }, [projectName]);
+
+  // Layouts are remembered per project (DESIGN §5.5).
+  useEffect(() => {
+    if (!projectId) return;
+    const p = getState().prefs;
+    const saved = p.layoutByProject?.[projectId];
+    if (saved && saved !== p.layout) setPrefs({ layout: saved });
+    else if (!saved) setPrefs({ layoutByProject: { ...p.layoutByProject, [projectId]: p.layout } });
+  }, [projectId]);
+
+  // Below 1440 px the Inspector opens as a drawer when a clip gets selected, and leaves with the
+  // selection (§3.6: 1100–1279 keeps the 1280–1439 behaviour; the one `drawer` slot never stacks it on
+  // an open Claude drawer).
+  const autoDrawer = useRef(false);
+  const sideAuto = solved.side === "auto-rail" && prefs.layout !== "review";
+  useEffect(() => {
+    const s = getState();
+    if (hasSelection && sideAuto && !s.drawer && !s.stageMode) {
+      autoDrawer.current = true;
+      setState({ drawer: "side" });
+    } else if (!hasSelection && autoDrawer.current && s.drawer === "side") {
+      autoDrawer.current = false;
+      setState({ drawer: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasSelection]);
+  // A drawer belongs to a rail: once the island is open again (wider window), the drawer is gone.
+  useEffect(() => {
+    if (drawer === "claude" && solved.claude !== "auto-rail") setState({ drawer: null });
+    if (drawer === "side" && solved.side !== "auto-rail") setState({ drawer: null });
+    if (!drawer) autoDrawer.current = false;
+  }, [drawer, solved.claude, solved.side]);
+  // Keyboard: an opened drawer takes the focus (its active tab, or its close button); closing gives it back.
+  const drawerFrom = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!drawer) {
+      const back = drawerFrom.current;
+      drawerFrom.current = null;
+      if (back?.isConnected && (!document.activeElement || document.activeElement === document.body)) back.focus({ preventScroll: true });
+      return;
+    }
+    if (autoDrawer.current) return; // the Inspector drawer follows a clip pick: the focus stays on the timeline
+    drawerFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = requestAnimationFrame(() => {
+      const isl = document.querySelector<HTMLElement>(`[data-island="${drawer}"]`);
+      const target = isl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], .ws-drawer-head .g-iconbtn');
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [drawer]);
+  // ...and closes on a press outside it (the timeline keeps the Inspector drawer: it selects clips).
+  useEffect(() => {
+    if (!drawer) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t || !(t instanceof Element)) return;
+      if (t.closest(`[data-island="${drawer}"], [data-drawer-toggle], .g-menu, .g-scrim, .g-tooltip, [role="dialog"], .menu, .create-pop, .activity-pop, .strip-backdrop`)) return;
+      if (drawer === "side" && t.closest('[data-island="timeline"]')) return;
+      setState({ drawer: null });
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [drawer]);
+
+  // Lights down (§5.5): after 1,2 s of playback without the pointer, the Claude and side islands dim;
+  // any pointer movement or key brings them back within 140 ms.
+  useEffect(() => {
+    const el = appRef.current;
+    if (!el) return;
+    if (!prefs.lightsDown || !playing) {
+      el.removeAttribute("data-lights-down");
+      return;
+    }
+    let timer = 0;
+    const arm = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => el.setAttribute("data-lights-down", ""), 1200);
+    };
+    const wake = () => {
+      if (el.hasAttribute("data-lights-down")) el.removeAttribute("data-lights-down");
+      arm();
+    };
+    arm();
+    const opts = { passive: true, capture: true } as const;
+    window.addEventListener("pointermove", wake, opts);
+    window.addEventListener("pointerdown", wake, opts);
+    window.addEventListener("keydown", wake, opts);
+    window.addEventListener("wheel", wake, opts);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", wake, opts);
+      window.removeEventListener("pointerdown", wake, opts);
+      window.removeEventListener("keydown", wake, opts);
+      window.removeEventListener("wheel", wake, opts);
+      el.removeAttribute("data-lights-down");
+    };
+  }, [playing, prefs.lightsDown, ready]);
+
+  // Stage mode: HUDs and the exit hint hide after 2 s without the pointer ([data-idle] on .app).
+  useEffect(() => {
+    const el = appRef.current;
+    if (!el || !stage) return;
+    let timer = 0;
+    const wake = () => {
+      el.removeAttribute("data-idle");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => el.setAttribute("data-idle", ""), 2000);
+    };
+    wake();
+    window.addEventListener("pointermove", wake, { passive: true });
+    window.addEventListener("keydown", wake, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("keydown", wake);
+      el.removeAttribute("data-idle");
+    };
+  }, [stage]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = getState();
       const ctrl = e.ctrlKey || e.metaKey;
-      const k = e.key.toLowerCase();
-      if (ctrl && k === "k") {
+      const k = keyOf(e);
+      if (ctrl && !e.shiftKey && !e.altKey && k === "k") {
         e.preventDefault();
         setStrip((v) => !v);
         return;
       }
       if (ctrl && k === "j" && !e.shiftKey) {
         e.preventDefault();
-        setPrefs({ voicesCollapsed: !s.prefs.voicesCollapsed });
+        toggleClaude();
         return;
       }
       if (ctrl && k === "j" && e.shiftKey) {
@@ -215,21 +400,36 @@ export default function App() {
         focusComposer();
         return;
       }
-      if (ctrl && k === "\\") {
+      if (ctrl && (k === "\\" || e.code === "Backslash")) {
         e.preventDefault();
-        setPrefs({ sideCollapsed: !s.prefs.sideCollapsed });
+        toggleSide();
         return;
       }
       if (ctrl && e.shiftKey && k === "t") {
         e.preventDefault();
-        setPrefs({ voicesCollapsed: false, voicesTab: "transcript" });
+        openTab("transcript");
+        return;
+      }
+      if (ctrl && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code)) {
+        e.preventDefault();
+        setLayout((["edit", "create", "review", "motion"] as const)[Number(e.code.slice(5)) - 1]);
+        return;
+      }
+      if (ctrl && !e.shiftKey && (e.code === "Comma" || k === ",")) {
+        e.preventDefault();
+        setState({ showSettings: true, showExport: false, showShortcuts: false });
+        return;
+      }
+      if (ctrl && e.shiftKey && k === "h") {
+        e.preventDefault();
+        void goHome();
         return;
       }
       if (k === "escape") {
         // Esc closes the innermost thing first; stopping Claude is the explicit last resort.
         if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-        if (s.showExport || s.showSettings || s.showActivity || strip) {
-          setState({ showExport: false, showSettings: false, showActivity: false });
+        if (s.showExport || s.showSettings || s.showActivity || s.showShortcuts || strip) {
+          setState({ showExport: false, showSettings: false, showActivity: false, showShortcuts: false });
           setStrip(false);
           return;
         }
@@ -241,48 +441,78 @@ export default function App() {
           setState({ noteMode: false });
           return;
         }
+        if (s.stagePeek) {
+          setState({ stagePeek: false });
+          return;
+        }
+        if (s.stageMode) {
+          toggleStage(false);
+          return;
+        }
         const inComposer = !!target?.closest(".composer");
         if (isEditable(target) && !inComposer) return; // a field: Esc belongs to it
-        if (getBrain().running) {
+        const running = getBrain().running;
+        // An open drawer is innermost: it closes before Claude is ever stopped. Esc in the composer
+        // while Claude works stays the explicit stop.
+        if (s.drawer && !(inComposer && running)) {
+          escArmedAt = 0;
+          setState({ drawer: null });
+          return;
+        }
+        if (running) {
           const now = performance.now();
           if (inComposer || now - escArmedAt < 1500) {
             escArmedAt = 0;
             brainStop();
           } else {
             escArmedAt = now;
-            toast("Press Esc again to stop Claude", "claude");
+            toast(m.t("escAgain"), "claude");
           }
           return;
         }
         if (s.selection.length) select([]);
         return;
       }
-      if (s.showExport || s.showSettings || strip) return;
+      if (s.showExport || s.showSettings || s.showShortcuts || strip) return;
       if (ownsKey(e.target, k)) return;
       const plain = !ctrl && !e.altKey;
       // a context menu without its own key handling closes when the keyboard is used for anything else
       if (!["shift", "control", "alt", "meta"].includes(k)) closeStrayMenus();
-      // Single-key shortcuts (S, T, M, N, Delete, Space, +/-) never fire while a popover/menu is
-      // open or right after the window got focus.
-      if (plain && (overlayOpen() || performance.now() - focusedAt < 300) && /^(s|t|m|n|=|\+|-| |delete|backspace)$/.test(k)) return;
-      if (k === " ") {
+      // Single-key shortcuts never fire while a popover/menu is open or right after the window got focus.
+      if (plain && (overlayOpen() || performance.now() - focusedAt < 300) && /^(s|t|m|n|f|j|k|l|z|=|\+|-| |delete|backspace|\?)$/.test(k)) return;
+      if (e.key === "?" || (e.code === "Slash" && e.shiftKey && !ctrl)) {
+        e.preventDefault();
+        setState({ showShortcuts: true });
+      } else if (k === " ") {
         e.preventDefault();
         if (!e.repeat) setPlaying(!s.playing);
+      } else if (ctrl && e.shiftKey && k === "s") {
+        e.preventDefault();
+        void saveProjectAs();
       } else if (ctrl && k === "s") {
         e.preventDefault();
-        saveProject();
-      } else if (plain && k === "s" && !e.repeat) {
+        void saveProject();
+      } else if (ctrl && k === "o") {
         e.preventDefault();
-        splitAtPlayhead();
+        void openProjectDialog();
+      } else if (plain && !e.shiftKey && k === "s" && !e.repeat) {
+        e.preventDefault();
+        void splitAtPlayhead();
       } else if ((k === "delete" || k === "backspace") && !e.repeat) {
         e.preventDefault();
-        deleteSelection(e.shiftKey);
+        void deleteSelection(e.shiftKey);
       } else if (ctrl && k === "z" && !e.shiftKey) {
         e.preventDefault();
-        rpc("history.undo");
+        void rpc("history.undo");
       } else if ((ctrl && k === "y") || (ctrl && k === "z" && e.shiftKey)) {
         e.preventDefault();
-        rpc("history.redo");
+        void rpc("history.redo");
+      } else if (ctrl && k === "enter") {
+        e.preventDefault();
+        focusComposer();
+      } else if ((plain && !e.shiftKey && e.code === "KeyF" && !e.repeat) || (ctrl && (e.code === "Period" || k === "."))) {
+        e.preventDefault();
+        toggleStage();
       } else if (k === "home") {
         e.preventDefault();
         seek(0);
@@ -294,15 +524,25 @@ export default function App() {
         e.preventDefault();
         const fps = Math.round(s.project?.fps || 30);
         stepFrames((k === "arrowleft" ? -1 : 1) * (e.shiftKey ? fps : 1));
+      } else if (plain && !e.shiftKey && k === "j") {
+        seek(Math.max(0, s.playhead - 5));
+      } else if (plain && !e.shiftKey && k === "k") {
+        if (s.playing) setPlaying(false);
+      } else if (plain && !e.shiftKey && k === "l") {
+        if (!s.playing) setPlaying(true);
+      } else if (plain && e.shiftKey && k === "z") {
+        e.preventDefault();
+        fitTimeline();
       } else if (plain && k === "m" && !e.repeat) {
-        rpc("markers.add", { time: s.playhead, label: `Marker ${(s.project?.markers.length || 0) + 1}` });
+        void rpc("markers.add", { time: s.playhead, label: m.t("marker", { n: (s.project?.markers.length || 0) + 1 }) });
       } else if (plain && k === "n" && !e.repeat) {
         setState({ noteMode: !s.noteMode, playing: false });
       } else if (plain && k === "t" && !e.repeat) {
-        rpc("timeline.addText", { content: "Title", start: s.playhead, duration: 4 });
+        if (s.stageMode) setState({ stagePeek: !s.stagePeek });
+        else void rpc("timeline.addText", { content: m.t("title"), start: s.playhead, duration: 4 });
       } else if (ctrl && k === "i") {
         e.preventDefault();
-        importMedia();
+        void importMedia();
       } else if (ctrl && k === "e") {
         e.preventDefault();
         setState({ showExport: true });
@@ -327,182 +567,56 @@ export default function App() {
     };
   }, [strip]);
 
-  if (!ready)
-    return (
-      <div className="boot">
-        <div className="wordmark">Gargona</div>
-      </div>
-    );
+  if (!ready) return <div className="ws-boot" />;
 
-  // Collapsed columns take the rail width (an inline px value would override the rail rule).
+  // Collapse is computed here, never left to a stale inline width (DESIGN §3.6).
   const style = {
-    "--voices-w": prefs.voicesCollapsed ? "var(--rail-w)" : `${prefs.voicesW}px`,
-    "--side-w": prefs.sideCollapsed ? "var(--side-rail-w)" : `${prefs.sideW}px`,
-    "--tl-h": `${prefs.tlH}px`,
+    "--claude-w": `${solved.claudeW}px`,
+    "--side-w": `${solved.sideW}px`,
+    "--tl-h": solved.tl,
     "--media-h": `${prefs.mediaH}%`,
-  } as React.CSSProperties;
+  } as CSSProperties;
 
   return (
-    <div className="app" style={style} data-hair={prefs.hair} data-tints={prefs.tints} data-density={prefs.density} data-theme={prefs.theme} data-voices={prefs.voicesCollapsed ? "rail" : "open"} data-side={prefs.sideCollapsed ? "rail" : "open"}>
-      <Toolbar />
-      <div className="main">
-        <VoicesColumn />
+    <div
+      ref={appRef}
+      className="app ws-app"
+      style={style}
+      data-layout={prefs.layout}
+      data-claude-island={solved.claude}
+      data-side-island={solved.side}
+      data-aspect={portrait ? "portrait" : "landscape"}
+      data-stage-mode={stage || undefined}
+      data-stage-peek={(stage && peek) || undefined}
+      data-drawer={drawer || undefined}
+      data-compact={compact || undefined}
+      data-hair={prefs.hair}
+      data-tints={prefs.tints}
+      data-density={prefs.density}
+      data-theme={prefs.theme}
+    >
+      <Toolbar compact={compact} />
+      <ClaudeIsland mode={solved.claude} drawer={drawer === "claude"} />
+      <section className="g-island ws-island ws-viewer" data-island="viewer" data-region="viewer" aria-label={tm("viewer")}>
         <Preview />
-        <SideColumn />
-        {!prefs.voicesCollapsed && (
-          <div style={{ position: "absolute", left: `calc(var(--voices-w) - 3px)`, top: "var(--header-h)", bottom: "var(--tl-h)" }}>
-            <Resizer
-              dir="v"
-              onDrag={(dx) => {
-                sizes.current.voicesW = Math.min(600, Math.max(320, sizes.current.voicesW + dx));
-                document.querySelector<HTMLElement>(".app")?.style.setProperty("--voices-w", `${sizes.current.voicesW}px`);
-              }}
-              onEnd={() => setPrefs({ voicesW: sizes.current.voicesW })}
-            />
-          </div>
-        )}
-        {!prefs.sideCollapsed && (
-          <div style={{ position: "absolute", right: `calc(var(--side-w) - 3px)`, top: "var(--header-h)", bottom: "var(--tl-h)" }}>
-            <Resizer
-              dir="v"
-              onDrag={(dx) => {
-                sizes.current.sideW = Math.min(480, Math.max(240, sizes.current.sideW - dx));
-                document.querySelector<HTMLElement>(".app")?.style.setProperty("--side-w", `${sizes.current.sideW}px`);
-              }}
-              onEnd={() => setPrefs({ sideW: sizes.current.sideW })}
-            />
-          </div>
-        )}
-      </div>
-      <div style={{ position: "absolute", left: 0, right: 0, bottom: `calc(var(--tl-h) - 3px)` }}>
-        <Resizer
-          dir="h"
-          onDrag={(_dx, dy) => {
-            sizes.current.tlH = Math.min(window.innerHeight * 0.55, Math.max(180, sizes.current.tlH - dy));
-            document.querySelector<HTMLElement>(".app")?.style.setProperty("--tl-h", `${sizes.current.tlH}px`);
-          }}
-          onEnd={() => setPrefs({ tlH: sizes.current.tlH })}
-        />
-      </div>
-      <Timeline />
+        {/* §3.6: the Inspector drawer overlays the viewer (scrim); the timeline stays bright for picking clips */}
+        {drawer === "side" && <span className="ws-viewer-scrim" aria-hidden="true" />}
+      </section>
+      <SideIsland mode={solved.side} drawer={drawer === "side"} layout={prefs.layout} />
+      <section className="g-island ws-island ws-tl" data-island="timeline" data-region="timeline" aria-label={tm("timeline")}>
+        <Timeline />
+        {/* the timeline's agent bar says what Claude does there: no corner badge over its scrollbar */}
+        <PresenceDrivingBadge region="timeline" className="ws-sr" />
+      </section>
+      {!stage && <Splitters solved={solved} appRef={appRef} />}
+      {stage && <StageBar />}
       <InkLayer />
+      <PresenceHost />
       {strip && <CommandStrip onClose={() => setStrip(false)} />}
       {showActivity && <ActivityPopover />}
       {showExport && <ExportDialog />}
       {showSettings && <SettingsDialog />}
-    </div>
-  );
-}
-
-function VoicesColumn() {
-  const prefs = useStore((s) => s.prefs);
-  const clients = useStore((s) => s.clients);
-  const transcriptNew = useStore((s) => s.transcriptNew);
-  const analysis = useStore((s) => s.analysis);
-  const project = useStore((s) => s.project);
-  const external = clients.filter((c) => c.name !== "Gargona Brain");
-  // Only words of clips on the timeline, within their trimmed ranges (audit UI-25); prefs re-render this.
-  const fillerCount = timelineFillerCount(project, analysis as any);
-  const hasTranscript = !!project && project.media.some((m) => analysis[m.id]?.transcript);
-  const tab = prefs.voicesTab;
-  const openNotes = (project?.notes || []).filter((n) => n.status === "open").length;
-  const shots = project?.storyboard?.shots.length || 0;
-  const pick = (t: "brain" | "board" | "transcript" | "heads") => {
-    setPrefs({ voicesTab: t, voicesCollapsed: false });
-    if (t === "transcript") setState({ transcriptNew: false });
-  };
-  return (
-    <div className="voices">
-      <div className="voices-rail">
-        <button className="btn-icon serif-b" onClick={() => pick("brain")} title="Brain  Ctrl J">
-          B
-        </button>
-        <span className={`dot ${external.length ? "claude" : ""}`} />
-        <button className="btn-icon" onClick={() => pick("board")} title="Board: brief, shots, references, notes">
-          <Ic.board />
-        </button>
-        <button className="btn-icon" onClick={() => pick("transcript")} title="Transcript  Ctrl Shift T">
-          <Ic.quote />
-        </button>
-        <button className="btn-icon" onClick={() => pick("heads")} title="Heads: connected generators">
-          <Ic.heads />
-        </button>
-        <span className="spacer" />
-        <button className="btn-icon" onClick={() => setState({ showActivity: !getState().showActivity })} title="Activity log">
-          <Ic.list />
-        </button>
-      </div>
-      <div className="voices-head">
-        <button className={`vtab ${tab === "brain" ? "active" : ""}`} onClick={() => pick("brain")}>
-          <span className={`dot ${external.length ? "claude" : ""}`} />
-          Brain
-        </button>
-        <button className={`vtab ${tab === "board" ? "active" : ""}`} onClick={() => pick("board")}>
-          Board
-          {openNotes > 0 ? <span className="pill notes">{openNotes}</span> : shots > 0 ? <span className="pill">{shots}</span> : null}
-        </button>
-        <button className={`vtab ${tab === "transcript" ? "active" : ""}`} onClick={() => pick("transcript")}>
-          Transcript
-          {hasTranscript && fillerCount > 0 && <span className="pill">{fillerCount}</span>}
-          {transcriptNew && tab !== "transcript" && <span className="new" />}
-        </button>
-        <button className={`vtab ${tab === "heads" ? "active" : ""}`} onClick={() => pick("heads")} title="Heads: built-in and connected generators">
-          Heads
-        </button>
-        <span className="spacer" />
-        <button className="btn-icon" onClick={() => setState({ showActivity: !getState().showActivity })} title="Activity log">
-          <Ic.list />
-        </button>
-        <button className="btn-icon" onClick={() => setPrefs({ voicesCollapsed: true })} title="Collapse  Ctrl J">
-          <Ic.chevronLeft />
-        </button>
-      </div>
-      <div className="voices-body">
-        {external.length > 0 && (
-          <div className="desktop-banner">
-            <span className="dot claude" />
-            {external[0].name} is connected · watching
-          </div>
-        )}
-        {tab === "brain" ? <BrainPanel /> : tab === "board" ? <Board /> : tab === "heads" ? <Heads /> : <Transcript />}
-      </div>
-    </div>
-  );
-}
-
-function SideColumn() {
-  const prefs = useStore((s) => s.prefs);
-  const [mediaMin, setMediaMin] = useState(false);
-  const [inspMin, setInspMin] = useState(false);
-  const sizeRef = useRef(prefs.mediaH);
-  const project = useStore((s) => s.project);
-  return (
-    <div className="side" data-media={mediaMin ? "min" : undefined} data-inspector={inspMin ? "min" : undefined}>
-      <div className="side-rail">
-        <button className="btn-icon" onClick={() => setPrefs({ sideCollapsed: false })} title={`Media (${project?.media.length || 0})  Ctrl \\`}>
-          <Ic.film />
-        </button>
-        <button className="btn-icon" onClick={() => setPrefs({ sideCollapsed: false })} title="Inspector">
-          <Ic.sliders />
-        </button>
-      </div>
-      <MediaBin collapsed={mediaMin} onToggle={() => setMediaMin(!mediaMin)} />
-      <div className="rule">
-        {!mediaMin && !inspMin && (
-          <Resizer
-            dir="h"
-            onDrag={(_dx, dy) => {
-              const side = document.querySelector<HTMLElement>(".side");
-              if (!side) return;
-              const pct = Math.min(75, Math.max(15, sizeRef.current + (dy / side.clientHeight) * 100));
-              sizeRef.current = pct;
-              document.querySelector<HTMLElement>(".app")?.style.setProperty("--media-h", `${pct}%`);
-            }}
-            onEnd={() => setPrefs({ mediaH: sizeRef.current })}
-          />
-        )}
-      </div>
-      <Inspector collapsed={inspMin} onToggle={() => setInspMin(!inspMin)} />
+      <ShortcutSheet />
     </div>
   );
 }
