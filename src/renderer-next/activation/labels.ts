@@ -1,6 +1,6 @@
 // Human labels for a licence view in the current language: plan names, the Home chip text, the
 // member-card lines. One place, so the chip, the card, Settings and the banner never disagree.
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { OuroborosTone } from "../brand";
 import { useI18n, type Lang, type TFunction } from "../i18n";
 import { am, longDate } from "./messages";
@@ -25,8 +25,12 @@ export interface LicenseLabels {
   activated(view: LicenseView): string;
   /** ouroboros tone for the view */
   tone(view: LicenseView): OuroborosTone;
-  /** data for <MemberCard>, or null without a holder */
-  card(view: LicenseView): MemberCardData | null;
+  /**
+   * data for <MemberCard>. Without a holder (the device API does not send one yet) a licensed view
+   * still gets a card: `fallbackName` (the OS user) and no member number (the card hides «№»).
+   * null when there is nothing to show (no licence, device limit, or no name at all).
+   */
+  card(view: LicenseView, fallbackName?: string): MemberCardData | null;
 }
 
 export function licenseLabels(t: TFunction, tm: AmT, lang: Lang): LicenseLabels {
@@ -67,13 +71,40 @@ export function licenseLabels(t: TFunction, tm: AmT, lang: Lang): LicenseLabels 
     chipAction: (v) =>
       v.state === "expired" ? (v.readOnlyReason === "offline" ? tm("checkAgain") : t("plan.renew")) : v.state === "none" ? tm("chip.activate") : v.state === "devices" ? tm("openAccount") : t("plan.manage"),
     activated: (v) => (v.plan === "trial" ? tm("ok.trial", { date: until(v) }) : t("act.ok", { date: until(v) })),
-    card: (v) => {
+    card: (v, fallbackName) => {
       const h = v.status.holder;
-      if (!h) return null;
+      const cardTone: OuroborosTone = v.state === "expired" ? "danger" : v.state === "expiring" ? "warn" : "primary";
       // the ring already shows the days left; the card line carries only the date
-      return { name: h.name, memberNo: h.memberNo, memberSince: h.memberSince, planLabel: planName(v.status), planDetail: v.until ? tm("until", { date: until(v) }) : "", share: v.share, tone: v.state === "expired" ? "danger" : v.state === "expiring" ? "warn" : "primary" };
+      const planDetail = v.until ? tm("until", { date: until(v) }) : "";
+      if (h) return { name: h.name, memberNo: h.memberNo, memberSince: h.memberSince, planLabel: planName(v.status), planDetail, share: v.share, tone: cardTone };
+      const name = (fallbackName || "").trim();
+      if (!name || v.state === "none" || v.state === "devices") return null;
+      return { name, memberNo: "", memberSince: v.status.periodStart ?? Date.now(), planLabel: planName(v.status), planDetail, share: v.share, tone: cardTone };
     },
   };
+}
+
+let sysName: string | null = null;
+let sysAsk: Promise<string> | null = null;
+
+/** The OS user's name (window.gargona.systemUser) for a card without a holder; "" outside the app. */
+export function useFallbackHolderName(): string {
+  const [name, setName] = useState(sysName ?? "");
+  useEffect(() => {
+    if (sysName !== null) return;
+    const api = (globalThis as { gargona?: { systemUser?: () => Promise<{ name?: string } | null> } }).gargona;
+    if (!api?.systemUser) return;
+    sysAsk ??= api
+      .systemUser()
+      .then((u) => (sysName = u?.name || ""))
+      .catch(() => (sysName = ""));
+    let live = true;
+    void sysAsk.then((n) => live && setName(n));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return name;
 }
 
 /** Labels bound to the current language. */

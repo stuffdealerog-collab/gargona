@@ -1,6 +1,10 @@
 // Toasts (§4.8): top-right under the toolbar, up to 3, 360 px, glass, --r-l. Icon, text, optional
 // Ghost S action («Вернуть (Ctrl+Z)»), ✕. Auto-dismiss after 4 s; errors stay; hover pauses.
 // Announced politely (errors assertively).
+// Placement: "auto" (default) is top-right, and moves to bottom-centre by itself while a right-hand
+// drawer is open (any element with data-drawer="side", see ui.css), so toasts never cover the
+// drawer's head. The shell can force it: <Toaster placement="bottom-center" | "top-right">, or
+// document.documentElement.dataset.toasts = "bottom" (until removed).
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Icon, type IconName } from "../icons";
 import { Button, IconButton } from "./Button";
@@ -106,11 +110,13 @@ function ToastView({ item, closeLabel }: { item: ToastItem; closeLabel: string }
   );
 }
 
+export type ToastPlacement = "auto" | "top-right" | "bottom-center";
+
 /** Mount once near the root. */
-export function Toaster({ closeLabel = "Close", label = "Notifications" }: { closeLabel?: string; label?: string }) {
+export function Toaster({ closeLabel = "Close", label = "Notifications", placement = "auto" }: { closeLabel?: string; label?: string; placement?: ToastPlacement }) {
   const list = useSyncExternalStore(subscribe, snapshot, snapshot);
   return (
-    <section className="g-toasts" aria-label={label}>
+    <section className="g-toasts" aria-label={label} data-placement={placement === "auto" ? undefined : placement}>
       {list.map((t) => (
         <ToastView key={t.id} item={t} closeLabel={closeLabel} />
       ))}

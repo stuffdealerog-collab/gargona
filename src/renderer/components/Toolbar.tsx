@@ -12,6 +12,7 @@ import ProjectMenu from "../ws/ProjectMenu";
 import { setLayout, toggleClaude, toggleSide, toggleStage } from "../ws/shell-layout";
 import { useClaudeStatus, useCrown, type ClaudeStatus } from "../ws/shell-status";
 import CreateMenu from "./CreateMenu";
+import { openSettings } from "./SettingsDialog";
 
 const LAYOUT_ICON = { edit: "layoutEdit", create: "layoutCreate", review: "layoutReview", motion: "layoutMotion" } as const;
 
@@ -88,7 +89,7 @@ export default function Toolbar({ compact }: { compact?: boolean }) {
     { id: "side", label: tm("sidePanel"), icon: "panelRight", kbd: "Ctrl+\\", checked: sideOpen, onSelect: () => toggleSide() },
     { id: "lights", label: tm("lightsDown"), icon: "moon", checked: lightsDown, onSelect: () => setLightsDown(!lightsDown) },
     { type: "separator" },
-    { id: "settings", label: tm("settings"), icon: "settings", kbd: "Ctrl+,", onSelect: () => setState({ showSettings: true }) },
+    { id: "settings", label: tm("settings"), icon: "settings", kbd: "Ctrl+,", onSelect: () => openSettings() },
     { id: "keys", label: tm("shortcuts"), icon: "keyboard", kbd: "?", onSelect: () => setState({ showShortcuts: true }) },
     {
       id: "help",

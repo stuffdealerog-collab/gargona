@@ -12,7 +12,7 @@ import { Icon } from "../icons";
 import { isReducedMotion } from "../theme";
 import { Button } from "../ui";
 import { ActivationAside, KeyPanel } from "./KeyPanel";
-import { useLicenseLabels } from "./labels";
+import { useFallbackHolderName, useLicenseLabels } from "./labels";
 import { LicenseNotice } from "./LicenseNotice";
 import { am } from "./messages";
 import { deriveLicenseView, emptyStatus, isLicensed } from "./model";
@@ -101,7 +101,7 @@ export function Welcome({ status, onDone, onShare, compact, doneLabel }: { statu
   const { t } = useI18n();
   const labels = useLicenseLabels();
   const v = deriveLicenseView(status);
-  const card = labels.card(v);
+  const card = labels.card(v, useFallbackHolderName());
   return (
     <section className="act-stage act-welcome" data-compact={compact || undefined} aria-live="polite">
       {card && <MemberCard {...card} flipIn />}

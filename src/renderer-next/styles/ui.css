@@ -51,6 +51,8 @@ img, svg, video, canvas { display: block; }
 .g-island[data-driving] { box-shadow: var(--e-agent); }
 .g-glass { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--e-2); border: 1px solid var(--glass-edge); }
 .g-sep { height: 1px; background: var(--line-1); border: 0; margin: 0; }
+/* pushes what follows to the far end of a flex row (dialog footers, card actions, toolbars) */
+.g-spacer { flex: 1 1 auto; min-width: 0; }
 .g-sep[data-vertical] { width: 1px; height: auto; align-self: stretch; }
 
 /* ───────────────────────── icons (§3.10) ───────────────────────── */
@@ -129,6 +131,7 @@ img, svg, video, canvas { display: block; }
 .g-iconbtn:not(:disabled):active { transform: scale(.94); }
 .g-iconbtn[aria-pressed="true"], .g-iconbtn[aria-expanded="true"], .g-iconbtn[data-on] { background: var(--bg-4); color: var(--text-1); }
 .g-iconbtn[data-size="s"] { --ib: var(--h-s); }
+.g-iconbtn[data-size="s"] > .g-icon { width: 14px; height: 14px; }
 .g-iconbtn[data-size="l"] { --ib: var(--h-l); border-radius: var(--r-m); }
 .g-iconbtn[data-tone="agent"] { color: var(--agent); }
 .g-iconbtn[data-tone="note"] { color: var(--note); }
@@ -274,14 +277,18 @@ img, svg, video, canvas { display: block; }
 .g-switch:not(:disabled):hover::before { background: var(--text-1); }
 .g-switch:checked:not(:disabled):hover::before { background: var(--on-accent); }
 
-/* slider: 4 px track, --text-2 fill, 12 px --text-1 thumb (set --val: 0–100%) */
-.g-slider { --val: 50%; appearance: none; -webkit-appearance: none; margin: 0; width: 100%; height: 16px; background: transparent; cursor: pointer; }
-.g-slider::-webkit-slider-runnable-track { height: 4px; border-radius: var(--r-pill); background: linear-gradient(90deg, var(--text-2) 0 var(--val), var(--bg-5) var(--val) 100%); }
-.g-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--text-1); box-shadow: var(--e-1), 0 1px 3px var(--scrim); transition: transform var(--dur-instant) var(--ease-out); }
-.g-slider:active::-webkit-slider-thumb { transform: scale(1.15); }
-.g-slider:focus-visible { box-shadow: none; }
-.g-slider:focus-visible::-webkit-slider-thumb { box-shadow: var(--focus-ring); }
-.g-slider[data-tone="agent"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--agent) 0 var(--val), var(--bg-5) var(--val) 100%); }
+/* slider: 4 px track, --text-2 fill, 12 px --text-1 thumb (set --val: 0–100%).
+   `.g-slider[type="range"]` (0,2,0) so a page-wide `input[type="range"]` rule (0,1,1) or its
+   `:hover::-webkit-slider-thumb` (0,2,2) never restyles the kit slider; a component's own
+   `.x .g-slider` rule (0,2,0), loaded later, still can. */
+.g-slider[type="range"] { --val: 50%; appearance: none; -webkit-appearance: none; margin: 0; padding: 0; border: 0; width: 100%; height: 16px; background: transparent; cursor: pointer; }
+.g-slider[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: var(--r-pill); background: linear-gradient(90deg, var(--text-2) 0 var(--val), var(--bg-5) var(--val) 100%); }
+.g-slider[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--text-1); box-shadow: var(--e-1), 0 1px 3px var(--scrim); transform: none; transition: transform var(--dur-instant) var(--ease-out); }
+.g-slider[type="range"]:hover::-webkit-slider-thumb { transform: none; }
+.g-slider[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
+.g-slider[type="range"]:focus-visible { outline: none; box-shadow: none; }
+.g-slider[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: var(--focus-ring); }
+.g-slider[type="range"][data-tone="agent"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--agent) 0 var(--val), var(--bg-5) var(--val) 100%); }
 .g-slider-wrap { position: relative; display: flex; align-items: center; gap: 10px; }
 .g-slider-wrap > .g-tooltip { position: absolute; bottom: calc(100% + 4px); transform: translateX(-50%); pointer-events: none; }
 
@@ -377,6 +384,13 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-menu, .g-popover { z-index: var(--z-popover); background: var(--bg-3); border-radius: var(--r-m); box-shadow: var(--e-2); color: var(--text-1); }
 .g-menu { min-width: 200px; max-width: 340px; padding: 4px; max-height: min(480px, calc(100vh - 32px)); overflow-y: auto; outline: none; }
 .g-popover { padding: 12px; border-radius: var(--r-l); }
+/* the menu itself takes focus (aria-activedescendant): keep its elevation, never a page focus ring
+   or outline around the whole list (the active row shows where the keyboard is) */
+.g-menu:focus-visible, .g-popover:focus-visible { outline: none; box-shadow: var(--e-2); }
+/* opened from a dialog or sheet: above its scrim (§3.8). data-layer is set by Menu / Tooltip from
+   the trigger; the sibling rule covers layers portalled after an open scrim by other code. */
+:is(.g-menu, .g-popover, .g-tooltip)[data-layer="modal"],
+.g-scrim ~ :is(.g-menu, .g-popover, .g-tooltip) { z-index: var(--z-modal-popover); }
 .g-menu[data-state="open"], .g-popover[data-state="open"] { animation: g-pop-in var(--dur-base) var(--ease-out); }
 .g-menu[data-side="top"][data-state="open"], .g-popover[data-side="top"][data-state="open"] { animation-name: g-pop-in-up; }
 .g-menu[data-state="closed"], .g-popover[data-state="closed"] { animation: g-pop-out calc(var(--dur-base) * .7) var(--ease-in) forwards; pointer-events: none; }
@@ -401,7 +415,8 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-menu-group { padding: 8px 10px 4px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
 
 /* ───────────────────────── dialogs and sheets (§4.7) ───────────────────────── */
-.g-scrim { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 24px; background: var(--scrim); animation: g-fade-in var(--dur-base) var(--ease-out); }
+.g-scrim { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 24px; background: var(--scrim); animation: g-fade-in var(--dur-base) var(--ease-out);
+  -webkit-app-region: no-drag; /* a frameless window's drag strip must not swallow clicks on the scrim or dialog */ }
 .g-scrim[data-state="closed"] { animation: g-fade-out calc(var(--dur-slow) * .7) var(--ease-in) forwards; }
 .g-dialog { --dialog-w: 480px; position: relative; display: flex; flex-direction: column; width: min(var(--dialog-w), 100%); max-height: calc(100vh - 48px);
   background: var(--bg-1); color: var(--text-1); border-radius: var(--r-xl); box-shadow: var(--e-3); outline: none;
@@ -424,12 +439,24 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-dialog-foot > .g-spacer { flex: 1; }
 
 /* ───────────────────────── toasts, tooltips (§4.8) ───────────────────────── */
-.g-toasts { position: fixed; top: calc(var(--toolbar-h) + 8px); right: 12px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
+.g-toasts { position: fixed; top: calc(var(--toolbar-h) + 8px); right: 12px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none;
+  -webkit-app-region: no-drag; }
+/* bottom-centre: <Toaster placement="bottom-center">, <html data-toasts="bottom">, or automatically
+   while a right-hand drawer is open (an ancestor carries data-drawer="side"), so a toast never
+   covers the drawer's head and ✕. placement="top-right" opts out of the automatic move. */
+/* the workspace: below the islands' heads (the side island's tabs, the viewer's «Заметки»), not over them */
+:root:has(.ws-app) .g-toasts:not([data-placement]) { top: calc(var(--toolbar-h) + var(--gutter) + 48px); }
+.g-toasts[data-placement="bottom-center"],
+:root[data-toasts="bottom"] .g-toasts:not([data-placement="top-right"]),
+:root:has([data-drawer="side"]) .g-toasts:not([data-placement="top-right"]) {
+  top: auto; right: auto; bottom: 16px; left: 50%; transform: translateX(-50%);
+  --toast-from: 6px; /* enter from below */
+}
 .g-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; border-radius: var(--r-l);
   background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--e-2); border: 1px solid var(--glass-edge);
   color: var(--text-1); font: var(--t-body); animation: g-toast-in var(--dur-base) var(--ease-out); }
 .g-toast[data-state="closed"] { animation: g-fade-out var(--dur-fast) var(--ease-in) forwards; }
-@keyframes g-toast-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes g-toast-in { from { opacity: 0; transform: translateY(var(--toast-from, -6px)); } }
 .g-toast > .g-icon { width: 16px; height: 16px; margin-top: 1px; color: var(--text-2); }
 .g-toast[data-tone="ok"] > .g-icon { color: var(--ok); }
 .g-toast[data-tone="warn"] > .g-icon { color: var(--warn); }

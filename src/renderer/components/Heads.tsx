@@ -148,7 +148,7 @@ function Guide({ h }: { h: HeadView }) {
   );
 }
 
-function HeadCard({ h, jobs }: { h: HeadView; jobs: HeadJob[] }) {
+function HeadCard({ h, jobs, onAsk }: { h: HeadView; jobs: HeadJob[]; onAsk: (text: string) => void }) {
   const t = vm.useT();
   const lang = useLang();
   const [guide, setGuide] = useState(false);
@@ -202,7 +202,7 @@ function HeadCard({ h, jobs }: { h: HeadView; jobs: HeadJob[] }) {
           </Button>
         ) : (
           <>
-            <Button size="s" variant="ghost" icon="coil" className="vo-ask" onClick={() => draftToBrain(tryPrompt(t, h))}>
+            <Button size="s" variant="ghost" icon="coil" className="vo-ask" onClick={() => onAsk(tryPrompt(t, h))}>
               {t("head.try")}
             </Button>
             {working && (
@@ -220,7 +220,8 @@ function HeadCard({ h, jobs }: { h: HeadView; jobs: HeadJob[] }) {
   );
 }
 
-export default function Heads() {
+/** `onAsk`: where «Попробовать» puts its prompt (default: the Brain composer; Home › Головы: the Home prompt). */
+export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string) => void } = {}) {
   const t = vm.useT();
   const [root, width] = useWidth<HTMLDivElement>();
   const compact = width > 0 && width < 380;
@@ -245,7 +246,7 @@ export default function Heads() {
   const grid = (list: HeadView[]) => (
     <div className="vo-head-grid">
       {list.map((h) => (
-        <HeadCard key={h.id} h={h} jobs={jobs.get(h.id) || []} />
+        <HeadCard key={h.id} h={h} jobs={jobs.get(h.id) || []} onAsk={onAsk} />
       ))}
     </div>
   );
@@ -271,7 +272,7 @@ export default function Heads() {
       </header>
       <div className="vo-heads-lede">
         <p>{t("heads.lede")}</p>
-        <Button size="s" variant="ghost" icon="coil" className="vo-ask" onClick={() => draftToBrain(t("p.heads"))}>
+        <Button size="s" variant="ghost" icon="coil" className="vo-ask" onClick={() => onAsk(t("p.heads"))}>
           {t("heads.ideas")}
         </Button>
       </div>

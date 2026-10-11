@@ -47,7 +47,8 @@ export interface OnboardingHead {
 }
 
 export interface MemberPlan {
-  kind: "trial" | "pro";
+  /** "none": no licence on this device (licence not required, or not activated yet) */
+  kind: "trial" | "pro" | "none";
   daysLeft: number;
   /** share of the period left, 0…1 (the ouroboros ring) */
   share: number;

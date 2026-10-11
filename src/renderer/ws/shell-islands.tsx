@@ -14,6 +14,7 @@ import { Count, Icon, IconButton, Kbd, isReducedMotion, type IconName } from "..
 import { getState, setPrefs, setState, useStore, type Layout, type VoicesTab } from "../store";
 import { TL_MIN, flip, setLayoutSize, toggleClaude, toggleSide, toggleStage, type IslandMode, type Solved } from "./shell-layout";
 import { useCrown } from "./shell-status";
+import { setSideUi } from "./side-state";
 import { m } from "./shell.messages";
 
 /** Show a tab of the Claude island (as a drawer when the window keeps the island a rail). */
@@ -230,6 +231,23 @@ export function SideIsland({ mode, drawer, layout }: { mode: IslandMode; drawer:
   useEffect(() => {
     if (!hasSelection) setKeepMedia(false);
   }, [hasSelection]);
+  // §5.5: Создание opens the gallery; back in Монтаж the bin shows the media again, even when the way
+  // back went through Ревью or Моушн (they unmount the bin, so the rule lives here). A tab the
+  // creator picked by hand in Монтаж stays.
+  const fromCreate = useRef(false);
+  const lastLayout = useRef<Layout | null>(null);
+  useEffect(() => {
+    if (lastLayout.current === layout) return;
+    // the first layout counts too: a project that opens in Создание shows the gallery
+    lastLayout.current = layout;
+    if (layout === "create") {
+      fromCreate.current = true;
+      setSideUi({ tab: "create" });
+    } else if (layout === "edit" && fromCreate.current) {
+      fromCreate.current = false;
+      setSideUi({ tab: "media" });
+    }
+  }, [layout]);
   const autoMin = hasSelection && !keepMedia && !inspMin && layout !== "create";
   const mediaFolded = mediaMin || autoMin;
   const rail = mode !== "open" && !drawer;

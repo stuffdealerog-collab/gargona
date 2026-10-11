@@ -135,6 +135,9 @@ export function createOverlay(container: HTMLElement): OverlayDom {
 
   const announcer = document.createElement("div");
   announcer.className = "g-sr gp-announcer";
+  // .g-sr is absolutely positioned: pinned to the top-left it never adds to the page's scroll size
+  announcer.style.top = "0";
+  announcer.style.left = "0";
   announcer.setAttribute("aria-live", "polite");
   announcer.setAttribute("role", "status");
 

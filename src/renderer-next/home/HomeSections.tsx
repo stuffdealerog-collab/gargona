@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Mark } from "../brand";
 import { fmt, useI18n } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { Button, Dialog, IconButton, Shortcut, cx } from "../ui";
+import { Button, Dialog, EmptyState, IconButton, Shortcut, cx } from "../ui";
 import { mediaUrl } from "./api";
 import { formatSpec, FORMATS, sizeText } from "./formats";
 import { hm } from "./messages";
@@ -229,7 +229,7 @@ export function Checklist({ onStep }: { onStep: (s: ChecklistStep) => void }) {
           const isDone = done.includes(c);
           const isNext = c === next;
           return (
-            <li key={c} className="gh-check-step" data-done={isDone || undefined} data-next={isNext || undefined}>
+            <li key={c} className="gh-check-step" data-done={isDone || undefined} data-next={isNext || undefined} title={label[c]}>
               <span className="gh-check-dot">{isDone ? <Icon name="check" size={12} strokeWidth={2.4} /> : i + 1}</span>
               <span className="gh-check-label">{label[c]}</span>
               {isNext && STEP_KBD[c] && <Shortcut combo={STEP_KBD[c]!} />}
@@ -302,7 +302,7 @@ export function TemplatesRow({ items, onPick, onAll }: { items: TemplateItem[]; 
           const f = formatSpec(tpl.format);
           return (
             <article key={tpl.id} className="gh-card gh-tpl" role="listitem" onClick={cardClick(() => onPick(tpl))}>
-              <Poster src={mediaUrl(tpl.poster)} aspect={f.ratio} loop={mediaUrl(tpl.loop)} hoverMotion="drift">
+              <Poster src={mediaUrl(tpl.poster)} aspect={tpl.posterAspect ?? f.ratio} loop={mediaUrl(tpl.loop)} hoverMotion="drift">
                 {tpl.badge && (
                   <span className="gh-card-tl on-footage">
                     <span className="gh-glass-pill">{tpl.badge === "new" ? t("common.new") : t("common.popular")}</span>
@@ -396,6 +396,30 @@ export function ValuesCard() {
         ))}
       </ul>
     </section>
+  );
+}
+
+/** Home › Референсы without an open project (§5.3): dossiers appear once Claude studies a channel. */
+export function ReferencesPage({ onStudy }: { onStudy: () => void }) {
+  const { t } = useI18n();
+  const tm = hm.useT();
+  return (
+    <div className="gh-inner gh-inner-page">
+      <header className="gh-page-head">
+        <h1>{t("nav.references")}</h1>
+      </header>
+      <EmptyState
+        icon="references"
+        className="gh-refs-empty"
+        title={tm("refs.empty.title")}
+        text={tm("refs.empty.text")}
+        actions={
+          <Button size="l" icon="dossier" onClick={onStudy}>
+            {tm("refs.study")}
+          </Button>
+        }
+      />
+    </div>
   );
 }
 

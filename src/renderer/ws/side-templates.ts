@@ -39,6 +39,12 @@ export function loadTemplates(): Promise<Tpl[]> {
   return loading;
 }
 
+/** The template list if it is loaded already (menus built outside React), else null. */
+export function templatesNow(): Tpl[] | null {
+  if (!cache) void loadTemplates();
+  return cache;
+}
+
 /** The template list (null while loading). */
 export function useTemplates(): Tpl[] | null {
   const [list, setList] = useState<Tpl[] | null>(cache);
@@ -79,6 +85,27 @@ export function templateName(t: { id: string; name: string }): string {
   return KNOWN.has(t.id) ? m.t(`tpl.${t.id}` as "tpl.kinetic-title") : t.name;
 }
 
+/**
+ * A media item's name as the creator should read it: motion made from a known template that kept the
+ * engine's (English) template name shows the localized one («Kinetic title» → «Кинетический титр»).
+ * A name the creator or Claude gave stays as it is.
+ */
+export function mediaName(x: { name: string; kind?: string; motion?: { template?: string } }, tpls: readonly Tpl[] | null): string {
+  const id = x.kind === "motion" ? x.motion?.template : undefined;
+  if (!id || !KNOWN.has(id)) return x.name;
+  const t = tpls?.find((y) => y.id === id);
+  return t && x.name === t.name ? templateName(t) : x.name;
+}
+
+/**
+ * A clip's name as the creator should read it: a clip that still carries its media's name shows the
+ * media's localized name (a template clip Claude made over MCP is «Kinetic title» in the engine and
+ * «Кинетический титр» here). A clip the creator renamed keeps its own name. The engine is never renamed.
+ */
+export function clipDisplayName(clip: { name: string }, media: { name: string; kind?: string; motion?: { template?: string } } | null | undefined, tpls: readonly Tpl[] | null): string {
+  return media && clip.name === media.name ? mediaName(media, tpls) : clip.name;
+}
+
 /** What a template is for, in the creator's language (the engine's own description is English). */
 export function templateHint(t: { id: string; description?: string }): string | undefined {
   if (KNOWN.has(t.id)) return m.t(`tpl.${t.id}.desc` as "tpl.kinetic-title.desc");
@@ -107,9 +134,9 @@ export async function generateCaptions(): Promise<boolean> {
 }
 
 // ───────────── drag a template card onto the timeline ─────────────
-// The timeline accepts media drags (application/x-gargona-media). A template is not media yet, so the
-// card also carries "template:<id>" there: the timeline shows its drop ghost and ignores the unknown
-// id on drop, and this capture listener turns the drop into motion.fromTemplate at the drop time.
+// The card carries TEMPLATE_MIME plus "template:<id>" as media (so the lanes show their drop ghost).
+// A drop on a lane is the timeline's own (Timeline.onLaneDrop: snapped, on that track); this capture
+// listener only catches drops elsewhere on the timeline island or on the viewer (at the playhead).
 
 export const TEMPLATE_MIME = "application/x-gargona-template";
 let dragging: Tpl | null = null;
@@ -122,17 +149,10 @@ function onDropCapture(e: DragEvent) {
   const lane = e.target.closest<HTMLElement>(".tl-lane[data-track-id], [data-region='timeline'] [data-lane][data-track-id]");
   const inTimeline = e.target.closest(".timeline, [data-region='timeline']");
   const inViewer = e.target.closest("[data-region='viewer'], .preview");
-  if (!lane && !inTimeline && !inViewer) return;
+  if (lane || (!inTimeline && !inViewer)) return;
   e.preventDefault();
   e.stopPropagation();
-  // the timeline never saw this drop: clear its drop ghost
-  if (lane) lane.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
-  if (lane) {
-    const pps = getState().pps || 40;
-    const start = Math.max(0, (e.clientX - lane.getBoundingClientRect().left) / pps);
-    const trackId = lane.dataset.kind === "video" ? lane.dataset.trackId : undefined;
-    void insertTemplate(t, { start, trackId });
-  } else void insertTemplate(t);
+  void insertTemplate(t);
 }
 
 export function startTemplateDrag(e: React.DragEvent, t: Tpl) {

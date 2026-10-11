@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CrownState } from "../../renderer-next";
 import { getBrain, useBrain, type BrainMessage, type ToolItem } from "../brain";
 import { useStore, type HeadInfo } from "../store";
+import { usePresenceState } from "./presence-state";
 
 export type StatusKind = "thinking" | "editing" | "looking" | "studying" | "waiting" | "done" | "failed" | "signin" | "external";
 
@@ -47,6 +48,22 @@ function doneSteps(m: BrainMessage | undefined): number {
   return tools(m).filter((t) => t.status === "done" && !READ.test(strip(t.name))).length;
 }
 
+/** The running turn's step number: the toolbar pill and the timeline's agent bar say the same «шаг N». */
+export function runningStep(messages: BrainMessage[]): number {
+  return doneSteps(lastAssistant(messages)) + 1;
+}
+
+/**
+ * Claude answered a «План» request and waits for «Запустить» (the newest message is that finished
+ * reply): «Ждёт вашего одобрения» until the creator runs, revises or asks something else (§5.5, §5.6).
+ */
+function planWaiting(messages: BrainMessage[]): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant" || !last.done || last.error || last.stopped || last.auth) return false;
+  for (let i = messages.length - 2; i >= 0; i--) if (messages[i].role === "user") return !!messages[i].plan;
+  return false;
+}
+
 export function useClaudeStatus(): ClaudeStatus | null {
   const running = useBrain((s) => s.running);
   const phase = useBrain((s) => s.phase);
@@ -54,7 +71,13 @@ export function useClaudeStatus(): ClaudeStatus | null {
   // primitives only: the toolbar must not re-render on every streamed token
   const curTool = useBrain((s) => s.runningTools[s.runningTools.length - 1]?.name || "");
   const steps = useBrain((s) => doneSteps(lastAssistant(s.messages)));
+  const waitingPlan = useBrain((s) => !s.running && planWaiting(s.messages));
   const clients = useStore((s) => s.clients);
+  // the snake's own count, so an outside Claude's run ends with «Готово · N правок» as well
+  // (an in-app turn that just ended has its own «Готово» from the Brain: the snake's would repeat it)
+  const ps = usePresenceState();
+  const inAppEnded = useBrain((s) => lastAssistant(s.messages)?.endedAt || 0);
+  const extDone = !!ps && ps.mode !== "off" && ps.done && ps.edits > 0 && Date.now() - inAppEnded > 15_000 ? ps.edits : 0;
   const [after, setAfter] = useState<ClaudeStatus | null>(null);
   const [, tick] = useState(0);
   const wasRunning = useRef(running);
@@ -97,12 +120,14 @@ export function useClaudeStatus(): ClaudeStatus | null {
     }
     return { kind: "thinking" };
   }
+  if (waitingPlan) return { kind: "waiting" };
   if (ext.length) {
     const c = ext[0];
     if (c.lastMethod && LOOK_METHOD.test(c.lastMethod)) return { kind: "looking" };
     return /claude/i.test(c.name) ? { kind: "editing" } : { kind: "external", name: c.name };
   }
-  return after;
+  if (after) return after;
+  return extDone ? { kind: "done", n: extDone } : null;
 }
 
 /** Heads that count for the crown: creative heads that are connected or need a sign-in. */
@@ -138,8 +163,10 @@ export interface Crown {
 export function useCrown(): Crown {
   const heads = useStore((s) => s.heads);
   const runningTools = useBrain((s) => s.runningTools);
+  // heads the snake's forks run on (an outside Claude generating with a head counts too)
+  const forking = usePresenceState()?.workingHeads;
   const list = crownHeads(heads);
-  const ticks: CrownState[] = list.map((h) => (headWorking(h, runningTools) ? "working" : h.status === "needs-auth" ? "signin" : "idle"));
+  const ticks: CrownState[] = list.map((h) => (headWorking(h, runningTools) || !!forking?.includes(h.id) ? "working" : h.status === "needs-auth" ? "signin" : "idle"));
   return {
     ticks,
     connected: list.filter((h) => h.status !== "needs-auth").length,

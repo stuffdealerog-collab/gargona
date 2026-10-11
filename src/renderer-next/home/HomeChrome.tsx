@@ -14,6 +14,16 @@ import type { HeadLite, HomeLink, LicenceInfo, ProjectCard } from "./types";
 
 export type HomeSection = "home" | "projects" | "references" | "templates" | "heads" | "learn";
 
+/** A head that counts as «подключена»: built-in, or a connected creative head (the Heads panel's rule, §5.8). */
+export function isCreativeHead(h: HeadLite): boolean {
+  return h.source === "built-in" || (h.source !== "suggested" && h.creative !== false);
+}
+const headOk = (h: HeadLite) => h.status === "ready" || h.status === "connected" || h.status === "configured";
+/** Connected creative heads: the number on the rail and in Heads («10 подключено») is the same. */
+export function connectedHeads(heads: readonly HeadLite[] | null | undefined): number {
+  return heads?.filter((h) => isCreativeHead(h) && headOk(h)).length ?? 0;
+}
+
 // ── top bar ──
 
 export function HomeTopBar({ crown, user, onSearch, onLink, inset }: { crown: CrownState[]; user?: { name: string }; onSearch: () => void; onLink: (l: HomeLink) => void; inset: number }) {
@@ -70,8 +80,8 @@ export function HomeRail({
 }) {
   const { t } = useI18n();
   const tm = hm.useT();
-  const connected = heads?.filter((h) => h.status === "ready" || h.status === "connected" || h.status === "configured").length ?? 0;
-  const working = heads?.filter((h) => h.working).length ?? 0;
+  const connected = connectedHeads(heads);
+  const working = heads?.filter((h) => h.working && isCreativeHead(h)).length ?? 0;
   const items: RailItem[] = [
     { id: "home", icon: "home", label: t("nav.home") },
     { id: "projects", icon: "projects", label: t("nav.projects") },

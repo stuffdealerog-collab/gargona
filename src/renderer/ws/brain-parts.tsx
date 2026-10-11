@@ -11,6 +11,7 @@ import { affectedRange, hideInk, showInk } from "../components/InkLayer";
 import { getState, select, seek, setPrefs, useStore } from "../store";
 import { bm, sm } from "./brain.messages";
 import { parseReply, type VerifyKind } from "./brain-reply";
+import { presencePoint } from "./presence-state";
 import { UNDOABLE_METHODS, areaOf, clock, gazeFrames, humanError, iconOf, isService, mutates, rawError, repeatKey, seconds, stepLabel, stepTarget, tr, type Area } from "./brain-steps";
 
 // ─────────────────────────────────────────────────────────── helpers
@@ -84,6 +85,11 @@ const StepRow = memo(function StepRow({ group, live }: { group: ToolItem[]; live
   const onMain = () => {
     if (target?.clipId) select([target.clipId]);
     if (target?.time !== undefined) seek(target.time);
+    // the snake points at what the step touched (§6: a Brain step row was clicked)
+    const media = typeof t.input?.mediaId === "string" ? t.input.mediaId : undefined;
+    if (target?.clipId) presencePoint({ clipId: target.clipId }, label);
+    else if (media) presencePoint({ mediaId: media }, label);
+    else if (target?.time !== undefined || areaOf(t) === "look") presencePoint({ region: "viewer" }, label);
     setOpen((o) => !o);
   };
   const reason = failed ? humanError(t, project) : "";
@@ -208,13 +214,23 @@ function collapse(tools: ToolItem[]): ToolItem[][] {
   return out;
 }
 
-/** The area that names a card: the most frequent area among its visible steps. */
+/** Areas that work on the project itself: a card mixing them is «Проект», not whichever came first. */
+const PROJECT_WORK = new Set<Area>(["edit", "board", "media", "motion", "project"]);
+
+/**
+ * The area that names a card: the one that holds most of its visible steps. A mixed batch of project
+ * work (created the project, imported, placed clips, a storyboard, notes) without a majority is «Проект».
+ */
 function dominantArea(tools: ToolItem[]): Area {
   const counts = new Map<Area, number>();
   for (const t of tools) counts.set(areaOf(t), (counts.get(areaOf(t)) || 0) + 1);
   let best: Area = "service";
   let n = 0;
   for (const [a, c] of counts) if (c > n || (c === n && best === "service")) [best, n] = [a, c];
+  if (counts.size > 1 && n * 2 <= tools.length) {
+    const work = [...counts].filter(([a]) => PROJECT_WORK.has(a)).reduce((s, [, c]) => s + c, 0);
+    if (work * 2 > tools.length) return "project";
+  }
   return best;
 }
 
@@ -286,15 +302,20 @@ export function StepCard({ tools, live, header }: { tools: ToolItem[]; live: boo
 /** When this renderer started: activity before it came from the engine's own log (getState). */
 const RENDERER_START = Date.now() - performance.now();
 
-/** How many engine undo steps lead back to `at`, and whether the log covers that far. */
+/**
+ * How many engine undo steps lead back to `at`, and whether the log covers that far. The engine marks
+ * every entry that put a step on the undo stack (ActivityEntry.undoable); a log without that mark
+ * (an older engine) falls back to the list of undoable methods.
+ */
 export function revertPlan(at: number, activity: readonly ActivityEntry[]): { count: number; yours: number; available: boolean } {
   let count = 0;
   let yours = 0;
+  const marked = activity.some((e) => e.undoable !== undefined);
   for (const e of activity) {
     if (e.at < at || !e.ok) continue;
     if (e.method === "history.undo") count--;
     else if (e.method === "history.redo") count++;
-    else if (UNDOABLE_METHODS.has(e.method)) {
+    else if (marked ? e.undoable === true : UNDOABLE_METHODS.has(e.method)) {
       count++;
       if (e.source !== "claude") yours++;
     }
@@ -872,6 +893,18 @@ function desktopRow(e: ActivityEntry, project: Project | null): ToolItem {
     case "timeline.setEffect":
     case "timeline.removeEffect":
       if ((m = s.match(ENGINE_ID))) input.effectId = m[0];
+      break;
+    case "timeline.removeRanges":
+      if (times.length) input.removedSeconds = times[times.length - 1];
+      break;
+    case "project.duplicate":
+      if ((m = s.match(/as "(.*)"$/))) input.name = m[1];
+      break;
+    case "projects.create":
+      if ((m = s.match(/^Created project "(.*)"/))) input.name = m[1];
+      break;
+    case "media.transcriptEdit":
+      if ((m = s.match(/→ "(.*)"$/))) input.text = m[1];
       break;
   }
   const known = tr(sm, tool) !== tool;

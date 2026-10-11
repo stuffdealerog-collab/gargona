@@ -304,6 +304,10 @@ T("project_new", "Create a new empty project.", { name: z.string().optional(), w
 T("project_settings", "Change project name, resolution or fps, and the spoken language of the footage used for transcription (speechLanguage: 'uz', 'ru', 'en', or '' for auto-detect). Width and height are rounded to even numbers (H.264 needs them); the result says so when it adjusts them.", { name: z.string().optional(), width: z.number().int().optional(), height: z.number().int().optional(), fps: z.number().optional(), speechLanguage: z.string().optional() }, async (a) => text(await rpc("project.settings", a)));
 T("project_open", "Open a .gargona project file.", { path: z.string() }, async (a) => text(await rpc("project.open", a)));
 T("project_save", "Save the project (to its current path, or to `path`).", { path: z.string().optional() }, async (a) => text(await rpc("project.save", a)));
+T("project_duplicate", "Copy the open project (with its generated assets) into the creator's library under a new name and open the copy; the original stays as it was. Use it before risky experiments when the creator wants to keep the current cut.", { name: z.string().optional().describe("Default: the current name + 2") }, async (a) => {
+  const r = await rpc("project.duplicate", a);
+  return text({ name: r.name, path: r.path, id: r.id, duplicatedFrom: r.duplicatedFrom, copiedFiles: r.copiedFiles, sharedFiles: r.sharedFiles });
+});
 
 // ---------- media ----------
 T("media_import", "Import media files into the project: video, audio, still images (png/jpg/webp...; placed as stills of any length) and .html motion compositions. Returns media ids, durations and stream info, plus any files that could not be imported.", { paths: z.array(z.string()).min(1).describe("Absolute file paths") }, async (a) => text(await rpc("media.import", { ...a, report: true })));
@@ -325,6 +329,7 @@ T(
 );
 T("media_find_text", "Find where a word or phrase is said in a media file (source-time seconds). Requires media_transcribe.", { mediaId: z.string(), query: z.string() }, async (a) => text(await rpc("media.findText", a)));
 T("timeline_transcript", "What is said WHEN on the timeline: transcript segments mapped to timeline times with clip ids. Use it to cut by content. words=true adds per-word timeline times.", { trackId: z.string().optional(), words: z.boolean().optional() }, async (a) => text(await rpc("timeline.transcript", a)));
+T("media_transcript_edit", "Correct a misheard word in a media file's transcript (the text only: the audio is not touched) before captions or cutting by content. Address the word by `time` (source seconds, e.g. from media_find_text) or by segment and word indexes. Not undoable with history_undo: the result has `previous`; call again with that text to put it back.", { mediaId: z.string(), text: z.string().describe("The corrected word"), time: z.number().optional().describe("Source seconds inside (or within 0.5 s of) the word"), segment: z.number().int().min(0).optional(), word: z.number().int().min(0).optional() }, async (a) => text(await rpc("media.transcriptEdit", a)));
 T("timeline_remove_words", `Cut filler words (um, uh, like; Russian 'эм', 'ну'; Uzbek 'ee', 'haligi', 'xullas', 'ya'ni', 'anuv') or any listed words out of the timeline with ripple. Apostrophes and case are ignored when matching. Requires media_transcribe. ${RIPPLE_MODEL}`, { words: z.array(z.string()).min(1), mediaId: z.string().optional(), padding: z.number().optional(), rippleTracks: z.enum(["all", "speech"]).optional() }, async (a) => text(await rpc("timeline.removeWords", a)));
 
 // ---------- timeline ----------
@@ -334,7 +339,7 @@ T("timeline_look", "SEE the timeline: render the composed frame at a timeline ti
 });
 T("timeline_add_track", "Add a track.", { kind: z.enum(["video", "audio", "text"]), name: z.string().optional() }, async (a) => text(await rpc("timeline.addTrack", a)));
 T("timeline_set_track", "Mute/unmute, lock or rename a track; duck=true makes an audio track (music, ambience) automatically dip under everything else (voice) on export.", { trackId: z.string(), muted: z.boolean().optional(), locked: z.boolean().optional(), name: z.string().optional(), duck: z.boolean().optional() }, async (a) => text(await rpc("timeline.setTrack", a)));
-T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at the end of the track; omit `trackId` for the first suitable track (transparent motion overlays go on the first overlay track that is free at that time, or a new one, so they never overwrite other graphics). `inPoint`/`duration` select a portion of the source (seconds). Placing over existing clips on a given track trims them: the result lists them under `displaced`.", {
+T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at the end of the track; omit `trackId` for the first suitable track (transparent motion overlays go on the first overlay track that is free at that time, or a new one, so they never overwrite other graphics). `inPoint`/`duration` select a portion of the source (seconds). volume, fades and effects can be set in the same step (one undo). Placing over existing clips on a given track trims them: the result lists them under `displaced`.", {
   mediaId: z.string(),
   trackId: z.string().optional(),
   start: z.number().optional(),
@@ -342,6 +347,10 @@ T("timeline_add_clip", "Place media on the timeline. Omit `start` to append at t
   duration: z.number().optional(),
   speed: z.number().optional(),
   name: z.string().optional(),
+  volume: z.number().optional().describe("0..4, default 1"),
+  fadeIn: z.number().optional(),
+  fadeOut: z.number().optional(),
+  effects: z.array(z.object({ type: z.enum(Object.keys(EFFECT_CATALOG) as [string, ...string[]]), params: z.record(z.string(), z.number()).optional() })).optional(),
 }, async (a) => text(await rpc("timeline.addClip", a)));
 T("timeline_add_text", "Add a text/title overlay. Style: fontSize(px at project res), color '#rrggbb', x/y 0..1 (0.5 = centered), box (background), boxColor '#rrggbbaa'.", {
   content: z.string(),
@@ -354,10 +363,12 @@ T("timeline_split_clip", "Split one clip at a timeline time into two clips.", { 
 T("timeline_split_all", "Split every clip on every track at a timeline time.", { time: z.number().optional() }, async (a) => text(await rpc("timeline.splitAll", a)));
 T("timeline_remove_clip", "Delete clips. ripple=true closes the gap by shifting later clips left.", { clipIds: z.array(z.string()).min(1), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeClip", a)));
 T("timeline_remove_range", "Cut a time range out of the timeline (all unlocked tracks including music, or one track). ripple defaults to true (later content shifts left; without trackId markers and review notes move with it).", { start: z.number(), end: z.number(), trackId: z.string().optional(), ripple: z.boolean().optional() }, async (a) => text(await rpc("timeline.removeRange", a)));
+T("timeline_remove_ranges", `Cut several time ranges out of the program in ONE undo step (e.g. the sentences to drop after reading timeline_transcript). Ranges are timeline seconds; overlapping ones are merged. The speech tracks are the ones holding transcribed clips (or trackIds); without transcripts every picture and sound track is cut. ${RIPPLE_MODEL}`, { ranges: z.array(z.object({ start: z.number(), end: z.number() })).min(1), trackIds: z.array(z.string()).optional().describe("Speech tracks to cut (default: tracks with transcribed clips)"), rippleTracks: z.enum(["all", "speech"]).optional() }, async (a) => text(await rpc("timeline.removeRanges", a)));
 T("timeline_move_clip", "Move a clip to a new start time and/or another track.", { clipId: z.string(), start: z.number(), trackId: z.string().optional() }, async (a) => text(await rpc("timeline.moveClip", a)));
 T("timeline_trim_clip", "Trim clip edges: set a new `start` (keeps the source aligned, like dragging the left edge) and/or a new `end` or `duration`.", { clipId: z.string(), start: z.number().optional(), end: z.number().optional(), duration: z.number().optional() }, async (a) => text(await rpc("timeline.trimClip", a)));
-T("timeline_set_clip", "Change clip properties: speed (0.1..20; changes duration; a slower clip pushes the clips after it on its track instead of overwriting them), volume (0..4), fadeIn/fadeOut seconds (titles fade in the export too), name, and for text clips `text`/`style`.", {
+T("timeline_set_clip", "Change clip properties: speed (0.1..20; changes duration; a slower clip pushes the clips after it on its track instead of overwriting them), volume (0..4), fadeIn/fadeOut seconds (titles fade in the export too), name, for text clips `text`/`style`, and mediaId to replace the clip's media in place (keeps position, length, effects and fades; not for text clips).", {
   clipId: z.string(),
+  mediaId: z.string().optional().describe("Replace the media under the clip"),
   speed: z.number().optional(),
   volume: z.number().optional(),
   fadeIn: z.number().optional(),

@@ -1,12 +1,14 @@
 // The project name in the toolbar (DESIGN §5.5): «Интро канала ▾» opens the project menu —
-// Настройки проекта, Переименовать, Сохранить, Сохранить как…, Новый проект, Открыть…, Импорт медиа,
+// Настройки проекта, Переименовать, Сохранить, Сохранить как…, Дублировать, Новый проект, Открыть…, Импорт медиа,
 // Показать в папке, На главную — followed by the save state «● Сохранено / Сохраняю… / Не сохранено».
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Icon, Menu, Tooltip, useT, type MenuEntry } from "../../renderer-next";
 import { importMedia, saveProject, saveProjectAs } from "../App";
-import * as Settings from "../components/SettingsDialog";
+import { openSettings } from "../components/SettingsDialog";
 import { goHome } from "../shell/nav";
-import { getState, rpc, seek, select, setState, toast, useStore } from "../store";
+import { getState, rpc, seek, select, toast, useStore } from "../store";
+import { defaultSpeechLanguage } from "./local-prefs";
+import { projectTitle } from "../../renderer-next/home/formats";
 import { m } from "./shell.messages";
 
 /** «Сохранено» · «Сохраняю…» · «Не сохранено» (autosave writes the file 2,5 s after an edit). */
@@ -59,18 +61,38 @@ export async function newProjectInPlace(confirmed = false): Promise<"asked" | "d
   const unsaved = !!p && !p.path && p.tracks.some((t) => t.clips.length);
   if (unsaved && !confirmed) return "asked";
   await rpc("projects.saveNow", {}, { silent: true });
-  const made = await rpc("projects.create", { name: m.t("untitled"), ...(p ? { width: p.width, height: p.height, fps: p.fps } : {}) });
+  // Settings › Монтаж › «Язык речи по умолчанию» rides along (an engine that knows it stores it; the
+  // transcription falls back to it anyway while the project has none).
+  const speech = defaultSpeechLanguage();
+  const made = await rpc("projects.create", { name: m.t("untitled"), ...(p ? { width: p.width, height: p.height, fps: p.fps } : {}), ...(speech ? { speechLanguage: speech } : {}) });
   if (!made) return "done";
   select([]);
   seek(0);
   return "done";
 }
 
-/** Settings on its «Проект» section when the Settings sheet offers sections (§5.12), else Settings. */
+/** Settings on its «Проект» section (§5.12). */
 export function openProjectSettings() {
-  const open = (Settings as unknown as Record<string, unknown>).openSettings;
-  if (typeof open === "function") (open as (section?: string) => void)("project");
-  else setState({ showSettings: true });
+  openSettings("project");
+}
+
+/**
+ * «Дублировать»: a true copy in the library (engine project.duplicate: assets copied, the creator's
+ * own footage shared), opened right away; the original stays on disk as it was. Unsaved edits of the
+ * original are written first, so the copy and the original start equal.
+ */
+export async function duplicateProject(): Promise<boolean> {
+  if (!getState().project) return false;
+  await rpc("projects.saveNow", {}, { silent: true });
+  const p = await rpc<{ name: string }>("project.duplicate", {}, { silent: true });
+  if (!p) {
+    toast(m.t("duplicateFail"), "error");
+    return false;
+  }
+  select([]);
+  seek(0);
+  toast(m.t("duplicated", { name: projectTitle(p.name, m.t("untitled")) }));
+  return true;
 }
 
 export async function openProjectDialog() {
@@ -94,7 +116,7 @@ export async function showProjectInFolder() {
 
 export default function ProjectMenu({ compact }: { compact?: boolean }) {
   const tm = m.useT();
-  const name = useStore((s) => s.project?.name) || tm("untitled");
+  const name = projectTitle(useStore((s) => s.project?.name), tm("untitled"));
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
@@ -124,7 +146,8 @@ export default function ProjectMenu({ compact }: { compact?: boolean }) {
     { id: "rename", label: tm("rename"), icon: "type", kbd: "F2", onSelect: () => setRenaming(true) },
     { type: "separator" },
     { id: "save", label: tm("save"), icon: "download", kbd: "Ctrl+S", onSelect: () => void saveProject() },
-    { id: "saveas", label: tm("saveAs"), icon: "duplicate", kbd: "Ctrl+Shift+S", onSelect: () => void saveProjectAs() },
+    { id: "saveas", label: tm("saveAs"), icon: "file", kbd: "Ctrl+Shift+S", onSelect: () => void saveProjectAs() },
+    { id: "duplicate", label: tm("duplicate"), icon: "duplicate", onSelect: () => void duplicateProject() },
     { id: "new", label: tm("newProject"), icon: "filePlus", onSelect: () => void newProjectInPlace().then((r) => r === "asked" && setConfirmNew(true)) },
     { id: "open", label: tm("openProject"), icon: "folder", kbd: "Ctrl+O", onSelect: () => void openProjectDialog() },
     { id: "import", label: tm("importMedia"), icon: "upload", kbd: "Ctrl+I", onSelect: () => void importMedia() },

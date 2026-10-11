@@ -2,7 +2,7 @@
 // or 4:5 poster sits centred on a blurred, darkened copy of itself. Hover scrub: pointer x picks
 // one of N frames from a horizontal sprite; without a sprite the poster drifts with the pointer
 // (placeholder) and a thin bar shows the position. Anything on the poster is "dark room" (.on-footage).
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Mark } from "../brand";
 import { cx } from "../ui";
 import type { FormatId } from "./types";
@@ -29,6 +29,10 @@ export interface PosterProps {
 
 export function Poster({ src, aspect, scrub, frames = 10, onScrub, loop, hoverMotion = "scrub", className, children, style }: PosterProps) {
   const [share, setShare] = useState<number | null>(null);
+  // a poster that fails to load (not rendered yet, file gone) shows the quiet placeholder, never a broken image
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  if (broken) src = undefined;
   const box = useRef<HTMLDivElement | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
   const wide = aspect >= 16 / 9 - 0.01;
@@ -51,8 +55,9 @@ export function Poster({ src, aspect, scrub, frames = 10, onScrub, loop, hoverMo
   return (
     <div
       ref={box}
-      className={cx("gh-poster on-footage", className)}
+      className={cx("gh-poster", src ? "on-footage" : undefined, className)}
       data-wide={wide || undefined}
+      data-empty={src ? undefined : ""}
       data-hover={share !== null || undefined}
       data-motion={hoverMotion}
       style={st}
@@ -72,7 +77,7 @@ export function Poster({ src, aspect, scrub, frames = 10, onScrub, loop, hoverMo
     >
       {src && !wide && <img className="gh-poster-fill" src={src} alt="" aria-hidden="true" draggable={false} />}
       <div className="gh-poster-frame">
-        {src ? <img className="gh-poster-img" src={src} alt="" draggable={false} /> : <EmptyPoster />}
+        {src ? <img className="gh-poster-img" src={src} alt="" draggable={false} onError={() => setBroken(true)} /> : <EmptyPoster />}
         {scrub && scrubbing && (
           <div
             className="gh-poster-sprite"
@@ -92,10 +97,10 @@ export function Poster({ src, aspect, scrub, frames = 10, onScrub, loop, hoverMo
   );
 }
 
-/** A project without a picture yet: the dark stage with a quiet mark. */
+/** No picture yet: a quiet mark on the island's own surface (light in the light theme, not a black slab). */
 function EmptyPoster() {
   return (
-    <div className="gh-poster-empty on-stage" aria-hidden="true">
+    <div className="gh-poster-empty" aria-hidden="true">
       <Mark size={28} />
     </div>
   );

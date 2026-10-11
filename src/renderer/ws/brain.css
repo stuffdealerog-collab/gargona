@@ -1,7 +1,7 @@
 /* Brain island «Взгляд» (DESIGN §4.11, §5.6). Tokens only: no raw colours.
    Root: .gb (BrainPanel). Dialogs render in portals, so their classes are not scoped under .gb.
-   Old Folio rules still target .composer / .composer-row / .activity-pop / .act: the selectors
-   here are one step more specific so the new look wins until those rules are deleted. */
+   The old names .composer / .composer-row / .activity-pop / .act stay on the markup as hooks
+   (App focuses the composer, Esc closes the activity popover, tests). */
 
 /* ───────────────────────── island root ───────────────────────── */
 .gb {
@@ -10,7 +10,6 @@
   color: var(--text-1); font: var(--t-body);
   container: gb / inline-size;
 }
-.gb :focus-visible { outline: none; }
 
 /* ───────────────────────── header ───────────────────────── */
 .gb-head {

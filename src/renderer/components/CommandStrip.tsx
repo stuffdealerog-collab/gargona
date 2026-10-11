@@ -1,18 +1,23 @@
 // Ctrl+K command palette (DESIGN §4.12): run editor actions by name, jump to clips, add media at the
 // playhead, open recent projects, or send the line to Claude. 640 px, top at 18vh, solid --bg-2,
-// grouped results (Недавние · Действия · Клипы · Медиа · Проекты), the last row is always
+// grouped results (Недавние · Действия · Навыки · Клипы · Медиа · Проекты), the last row is always
 // «Спросить Claude: “…”» (Tab jumps to it), a footer with the keys and a tip for the last command.
 // Esc clears the query, then closes. Keys typed here never reach the editor's shortcuts.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { deleteSelection, focusComposer, importMedia, saveProject, saveProjectAs, splitAtPlayhead } from "../App";
+import { deleteSelection, fitTimeline, focusComposer, importMedia, saveProject, saveProjectAs, splitAtPlayhead } from "../App";
 import { brainSend, brainStop, getBrain } from "../brain";
-import { Icon, Kbd, Shortcut, fmt, getLang, getResolvedTheme, setUiPrefs, useT, withThemeReveal, type IconName } from "../../renderer-next";
-import type { TrackKind } from "../../shared/types";
-import { draftToBrain, getState, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, toast } from "../store";
+import { Icon, Kbd, Shortcut, fmt, getLang, getResolvedTheme, getUiPrefs, setUiPrefs, useT, withThemeReveal, type IconName } from "../../renderer-next";
+import type { Track, TrackKind } from "../../shared/types";
+import { draftToBrain, getState, lastFrameTime, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, toast } from "../store";
 import { goHome } from "../shell/nav";
+import { bm } from "../ws/brain.messages";
+import { SKILLS, skillHint } from "../ws/brain-composer";
+import { skillName } from "../ws/brain-steps";
 import { pm } from "../ws/dialogs.messages";
-import { defaultSpeechLanguage, silenceMinSeconds } from "../ws/settings-sections";
+import { defaultSpeechLanguage, silenceMinSeconds } from "../ws/local-prefs";
+import { openTab } from "../ws/shell-islands";
+import { setLayout, toggleClaude, toggleSide, toggleStage } from "../ws/shell-layout";
 import { setTimeMode, timeMode } from "../ws/time";
 import { openSettings } from "./SettingsDialog";
 import "../ws/dialogs.css";
@@ -46,14 +51,31 @@ export async function placeAtPlayhead(mediaId: string) {
   const p = s.project;
   const m = p?.media.find((x) => x.id === mediaId);
   if (!p || !m) return;
-  const start = s.playhead;
+  const frame = 1 / (p.fps || 30);
+  const total = projectDuration(p);
+  // End puts the playhead on the last frame (the end itself shows nothing): «add at the playhead» from
+  // there appends after the sequence instead of overlapping its last frame.
+  const start = total > 0 && s.playhead >= lastFrameTime(p) - 1e-6 ? total : s.playhead;
   const kind: TrackKind = m.hasVideo ? "video" : "audio";
-  const end = start + Math.max(0.05, m.kind === "image" ? 4 : m.duration);
+  const len = Math.max(0.05, m.kind === "image" ? 4 : m.duration);
   const sameKind = p.tracks.filter((t) => t.kind === kind);
   const overlayOnly = m.kind === "motion" && m.motion?.transparent !== false;
-  const free = (overlayOnly ? sameKind.slice(1) : sameKind).find((t) => !t.locked && t.clips.every((c) => c.start + c.duration <= start + 1e-6 || c.start >= end - 1e-6));
+  /** Where the clip can start on this track, or null when it is busy there. A clip that ends less than a frame after the playhead is not in the way: the new one starts right after it. */
+  const spotOn = (t: Track): number | null => {
+    let at = start;
+    for (const c of t.clips) {
+      const e = c.start + c.duration;
+      if (c.start < at - 1e-6 && e > at + 1e-6 && e - at <= frame + 1e-6) at = e;
+    }
+    const end = at + len;
+    return t.clips.every((c) => c.start + c.duration <= at + 1e-6 || c.start >= end - 1e-6) ? at : null;
+  };
   setState({ selectedMedia: m.id });
-  if (free) return rpc("timeline.addClip", { mediaId: m.id, trackId: free.id, start });
+  for (const t of overlayOnly ? sameKind.slice(1) : sameKind) {
+    if (t.locked) continue;
+    const at = spotOn(t);
+    if (at !== null) return rpc("timeline.addClip", { mediaId: m.id, trackId: t.id, start: at });
+  }
   // Every track is busy here: a new track and the clip in one undo step.
   const before = new Set(p.tracks.map((t) => t.id));
   const c = await rpc("timeline.addClip", { mediaId: m.id, newTrack: true, start });
@@ -62,7 +84,7 @@ export async function placeAtPlayhead(mediaId: string) {
   return c;
 }
 
-type Group = "recent" | "actions" | "clips" | "media" | "projects" | "claude";
+type Group = "recent" | "actions" | "skills" | "clips" | "media" | "projects" | "claude";
 type CmdKey = Parameters<typeof pm.t>[0];
 
 interface Cmd {
@@ -142,11 +164,13 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
   const dark = getResolvedTheme().theme === "dark";
   const silence = silenceMinSeconds();
   const c = (id: string, label: CmdKey, icon: IconName, run: Cmd["run"], extra: Partial<Cmd> = {}, params?: Record<string, string | number>): Cmd => ({ id, label: L(label, params), alias: lang === "en" ? undefined : en(label, params), icon, run, ...extra });
-  const density = (d: "s" | "m" | "l") => () => {
-    setUiPrefs({ density: d });
-    setPrefs({ density: d });
-  };
-  const layouts = (["edit", "create", "review", "motion"] as const).filter((l) => l !== s.prefs.layout);
+  const density = (d: "s" | "m" | "l") => () => setUiPrefs({ density: d });
+  const curDensity = getUiPrefs().density;
+  const layouts = (["edit", "create", "review", "motion"] as const).filter((l) => l !== s.prefs.layout || s.stageMode);
+  // the islands as the grid shows them (narrow windows keep them rails that open as drawers)
+  const app = document.querySelector(".ws-app");
+  const claudeShown = app?.getAttribute("data-claude-island") === "auto-rail" ? s.drawer === "claude" : !s.prefs.voicesCollapsed;
+  const sideShown = app?.getAttribute("data-side-island") === "auto-rail" ? s.drawer === "side" : !s.prefs.sideCollapsed;
   const layoutIcon: Record<string, IconName> = { edit: "layoutEdit", create: "layoutCreate", review: "layoutReview", motion: "layoutMotion" };
   const list: Cmd[] = [
     c("play", s.playing ? "cmd.pause" : "cmd.play", s.playing ? "pause" : "play", () => setPlaying(!getState().playing), { keys: "Space" }),
@@ -165,19 +189,21 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
       "cmd.transcribe",
       "quote",
       async () => {
-        setPrefs({ voicesTab: "transcript", voicesCollapsed: false });
+        openTab("transcript");
         const language = getState().project?.speechLanguage || defaultSpeechLanguage();
         for (const id of withAudio()) await rpc("media.transcribe", { mediaId: id, ...(language ? { language } : {}) });
       },
       { hint: L("cmd.transcribe.hint") },
     ),
     c("import", "cmd.import", "download", () => importMedia(), { keys: "Ctrl+I" }),
-    c("transcript", "cmd.transcript", "text", () => setPrefs({ voicesTab: "transcript", voicesCollapsed: false }), { keys: "Ctrl+Shift+T" }),
+    c("transcript", "cmd.transcript", "text", () => openTab("transcript"), { keys: "Ctrl+Shift+T" }),
     c("brain", "cmd.brain", "coil", () => focusComposer(), { keys: "Ctrl+Shift+J" }),
-    c("board", "cmd.board", "board", () => setPrefs({ voicesTab: "board", voicesCollapsed: false }), { hint: L("cmd.board.hint") }),
-    c("heads", "cmd.heads", "heads", () => setPrefs({ voicesTab: "heads", voicesCollapsed: false }), { hint: L("cmd.heads.hint") }),
-    c("voices", s.prefs.voicesCollapsed ? "cmd.voices.show" : "cmd.voices.hide", "panelLeft", () => setPrefs({ voicesCollapsed: !getState().prefs.voicesCollapsed }), { keys: "Ctrl+J" }),
-    c("side", s.prefs.sideCollapsed ? "cmd.side.show" : "cmd.side.hide", "panelRight", () => setPrefs({ sideCollapsed: !getState().prefs.sideCollapsed }), { keys: "Ctrl+\\" }),
+    c("board", "cmd.board", "board", () => openTab("board"), { hint: L("cmd.board.hint") }),
+    c("heads", "cmd.heads", "heads", () => openTab("heads"), { hint: L("cmd.heads.hint") }),
+    // through the shell (FLIP, and drawers where the breakpoint keeps an island a rail)
+    c("voices", claudeShown ? "cmd.voices.hide" : "cmd.voices.show", "panelLeft", () => toggleClaude(), { keys: "Ctrl+J" }),
+    c("side", sideShown ? "cmd.side.hide" : "cmd.side.show", "panelRight", () => toggleSide(), { keys: "Ctrl+\\" }),
+    c("stage", s.stageMode ? "cmd.stage.exit" : "cmd.stage", "fullscreen", () => toggleStage(), { keys: s.stageMode ? "Esc" : "F" }),
     c("undo", "cmd.undo", "undo", () => rpc("history.undo"), { keys: "Ctrl+Z" }),
     c("redo", "cmd.redo", "redo", () => rpc("history.redo"), { keys: "Ctrl+Y" }),
     c("start", "cmd.start", "skipStart", () => seek(0), { keys: "Home" }),
@@ -187,10 +213,10 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
     c("zoomin", "cmd.zoomin", "zoomIn", () => setState({ pps: Math.min(600, getState().pps * 1.25) }), { keys: "+" }),
     c("zoomout", "cmd.zoomout", "zoomOut", () => setState({ pps: Math.max(2, getState().pps / 1.25) }), { keys: "−" }),
     c("fit", "cmd.fit", "fit", fitTimeline, { keys: "Shift+Z" }),
-    ...layouts.map((l) => c(`layout-${l}`, "cmd.layout", layoutIcon[l], () => setPrefs({ layout: l }), { keys: `Ctrl+${["edit", "create", "review", "motion"].indexOf(l) + 1}` }, { l: t(`layout.${l}`) })),
+    ...layouts.map((l) => c(`layout-${l}`, "cmd.layout", layoutIcon[l], () => setLayout(l), { keys: `Ctrl+${["edit", "create", "review", "motion"].indexOf(l) + 1}` }, { l: t(`layout.${l}`) })),
     c("mode", s.prefs.agentMode === "plan" ? "cmd.mode.do" : "cmd.mode.plan", s.prefs.agentMode === "plan" ? "doMode" : "plan", () => setPrefs({ agentMode: getState().prefs.agentMode === "plan" ? "do" : "plan" })),
     ...(getBrain().running ? [c("stop", "cmd.stopClaude", "stop", () => brainStop(), { hint: L("cmd.stopClaude.keys") })] : []),
-    ...(["s", "m", "l"] as const).filter((d) => d !== s.prefs.density).map((d) => c(`density-${d}`, "cmd.density", "rowHeight", density(d), {}, { d: t(`density.${d}`) })),
+    ...(["s", "m", "l"] as const).filter((d) => d !== curDensity).map((d) => c(`density-${d}`, "cmd.density", "rowHeight", density(d), {}, { d: t(`density.${d}`) })),
     c("theme", dark ? "cmd.theme.light" : "cmd.theme.dark", dark ? "sun" : "moon", () => withThemeReveal(() => setUiPrefs({ theme: dark ? "light" : "dark" }))),
     c("timecode", pro ? "cmd.time.human" : "cmd.time.pro", "clock", () => setTimeMode(pro ? "human" : "pro")),
     c("save", "cmd.save", "check", saveProject, { keys: "Ctrl+S" }),
@@ -209,14 +235,27 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
   return list;
 }
 
-/** Shift+Z (the editor's own formula): the whole sequence fits the timeline. */
-function fitTimeline() {
-  const dur = projectDuration(getState().project);
-  if (!dur) return;
-  const tl = document.querySelector<HTMLElement>(".ws-tl");
-  const head = (tl && parseFloat(getComputedStyle(tl).getPropertyValue("--head-w"))) || 160;
-  const w = (tl?.clientWidth || window.innerWidth - 220) - head - 48;
-  if (w > 40) setState({ pps: Math.max(2, Math.min(600, w / dur)) });
+/**
+ * «Навыки» (§4.12): the Brain's skills (gargona_guide topics). The bubble asks in the creator's words;
+ * the guide to read travels in the hidden context, as from the Brain's ⋯ menu and «/».
+ */
+function skills(): Cmd[] {
+  if (!getBrain().cliPath) return [];
+  const lang = getLang();
+  return SKILLS.map((topic) => ({
+    id: `skill:${topic}`,
+    label: skillName(topic),
+    alias: lang === "en" ? undefined : topic.replace(/-/g, " "),
+    hint: skillHint(topic),
+    icon: "learn" as IconName,
+    run: () => {
+      focusComposer();
+      return brainSend(bm.t("skill.ask", { name: skillName(topic) }), {
+        extra: { skill: { topic, rule: `Read gargona_guide("${topic}") and follow it for this request.` } },
+        chips: [bm.t("skill.chip", { name: skillName(topic) })],
+      });
+    },
+  }));
 }
 
 const WORD_SPLIT = /[\s:·/()“”"«»„-]+/;
@@ -254,6 +293,7 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
   const prevFocus = useRef<HTMLElement | null>(null);
   const listId = useId();
   const all = useMemo(() => commands(t), [t]);
+  const skillCmds = useMemo(skills, [t]); // eslint-disable-line react-hooks/exhaustive-deps
   const recent = useMemo(loadRecent, []);
   const tip = useMemo(() => {
     const id = lastTipId();
@@ -297,16 +337,21 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
     });
     if (!askMode) {
       if (!query) {
-        const rec = recent.map((id) => all.find((c) => c.id === id)).filter(Boolean) as Cmd[];
+        const rec = recent.map((id) => all.find((c) => c.id === id) ?? skillCmds.find((c) => c.id === id)).filter(Boolean) as Cmd[];
         for (const c of rec) out.push(cmdRow(c, "recent"));
         for (const c of all) if (!rec.includes(c)) out.push(cmdRow(c, "actions"));
+        for (const c of skillCmds) if (!rec.includes(c)) out.push(cmdRow(c, "skills"));
         for (const p of projects.filter((x) => x.path !== current).slice(0, 4)) out.push(projectRow(p));
       } else {
+        const match = (c: Cmd) => Math.max(score(query, c.label), c.alias ? score(query, c.alias) - 0.5 : 0);
         all
-          .map((c) => ({ c, s: Math.max(score(query, c.label), c.alias ? score(query, c.alias) - 0.5 : 0) }))
+          .map((c) => ({ c, s: match(c) }))
           .filter((x) => x.s > 0)
           .sort((a, b) => b.s - a.s)
           .forEach((x) => out.push(cmdRow(x.c, "actions")));
+        // «/» lists the skills (as in the composer); otherwise they match by name like commands
+        const sk = query === "/" ? skillCmds : skillCmds.filter((c) => match(c) > 0);
+        for (const c of sk) out.push(cmdRow(c, "skills"));
         // Clips first: going to a clip changes nothing, so it is the safe Enter for a typed name.
         const clips = (s.project?.tracks || [])
           .flatMap((tr) => tr.clips.map((c) => ({ c, tr })))
@@ -356,9 +401,10 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
       }
     }
     // The key that reaches this row: Enter when it is the only/first choice, Tab (then Enter) otherwise.
-    if (text) out.push({ key: "ask", group: "claude", label: tp("ask", { text }), icon: "coil", keys: askMode || !out.length ? "Enter" : "Tab", ask: true, run: () => askClaude(text) });
+    // «/» alone only lists the skills; anything else can go to Claude as it is
+    if (text && text !== "/") out.push({ key: "ask", group: "claude", label: tp("ask", { text }), icon: "coil", keys: askMode || !out.length ? "Enter" : "Tab", ask: true, run: () => askClaude(text) });
     return out;
-  }, [all, recent, askMode, query, text, projects, tp]);
+  }, [all, skillCmds, recent, askMode, query, text, projects, tp]);
 
   useEffect(() => {
     if (blocked) {
@@ -425,6 +471,7 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
     actions: tp("group.actions"),
     clips: tp("group.clips"),
     media: tp("group.media"),
+    skills: tp("group.skills"),
     projects: tp("group.projects"),
     claude: tp("group.claude"),
   };

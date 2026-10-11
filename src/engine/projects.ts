@@ -2,6 +2,7 @@
 // (default ~/Documents/Gargona) with <Name>.gargona (JSON) and <Name>.assets/ (generated media,
 // motion compositions, renders). Recent projects, crash-safe atomic saves, autosave every few
 // seconds after an edit, recovery copies for never-saved projects, and dashboard thumbnails.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -63,6 +64,21 @@ function safeName(name: string): string {
     .replace(/[. ]+$/, "")
     .slice(0, 80);
   return n || "Без названия";
+}
+
+/** The folder generated files of a project live in (same rule as studio.assetDir). */
+function assetsDirOf(p: Project, cacheDir: string): string {
+  return p.path ? path.join(path.dirname(p.path), `${path.basename(p.path, path.extname(p.path))}.assets`) : path.join(path.dirname(cacheDir), "workspace", p.id);
+}
+
+function countFiles(dir: string): number {
+  let n = 0;
+  try {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) n += d.isDirectory() ? countFiles(path.join(dir, d.name)) : 1;
+  } catch {
+    /* unreadable */
+  }
+  return n;
 }
 
 function readJson<T>(file: string, fallback: T): T {
@@ -196,6 +212,77 @@ export class ProjectStore {
     writeAtomic(file, JSON.stringify(p, null, 2));
     this.touch(file);
     return p;
+  }
+
+  // ---------- duplicate ----------
+  /**
+   * A full copy of the open project as a new project in the library: <root>/<name>/<name>.gargona plus
+   * a copy of its asset folder (generated media, motion compositions, renders), with paths into that
+   * folder rewritten. The creator's own footage elsewhere on disk is shared, not copied. The copy gets
+   * a new id (its own Claude conversation, recovery file and workspace). Returns it without opening it.
+   */
+  duplicate(q: { name?: string } = {}): { project: Project; copiedFiles: number; sharedFiles: number } {
+    const src = this.engine.project;
+    if (src.path) {
+      try {
+        this.saveNow(); // the copy starts from what is on screen, and the original keeps it too
+      } catch {
+        /* the copy is made from memory anyway */
+      }
+    }
+    const fromAssets = assetsDirOf(src, this.engine.cacheDir);
+    const fromWorkspace = path.join(path.dirname(this.engine.cacheDir), "workspace", src.id);
+    // «Name» -> «Name 2», «Name 2» -> «Name 3» (a year like «Name 2026» is kept); an explicit name is
+    // used as is, made unique the same way.
+    const explicit = typeof q.name === "string" && q.name.trim() ? safeName(q.name) : "";
+    const numbered = explicit ? null : /^(.*\S)\s+(\d{1,2})$/.exec(safeName(src.name));
+    const base = explicit || (numbered ? numbered[1] : safeName(src.name));
+    let i = explicit ? 2 : numbered ? Number(numbered[2]) + 1 : 2;
+    fs.mkdirSync(this.root, { recursive: true });
+    let name = explicit || `${base} ${i++}`;
+    while (fs.existsSync(path.join(this.root, name))) name = `${base} ${i++}`;
+    const dir = path.join(this.root, name);
+    const file = path.join(dir, `${name}.gargona`);
+    const toAssets = path.join(dir, `${name}.assets`);
+    fs.mkdirSync(dir, { recursive: true });
+    const copy: Project = JSON.parse(JSON.stringify(src));
+    copy.id = crypto.randomBytes(6).toString("hex");
+    copy.name = name;
+    copy.path = file;
+    copy.modifiedAt = Date.now();
+    // Asset folders that belong to the original: its <name>.assets (or workspace/<id> while unsaved),
+    // plus workspace/<id> where Claude may have saved files before the first save.
+    const moves: { from: string; to: string }[] = [{ from: fromAssets, to: toAssets }];
+    if (path.resolve(fromWorkspace).toLowerCase() !== path.resolve(fromAssets).toLowerCase()) moves.push({ from: fromWorkspace, to: path.join(toAssets, "workspace") });
+    let copiedFiles = 0;
+    for (const mv of moves) {
+      if (!fs.existsSync(mv.from) || !fs.statSync(mv.from).isDirectory()) continue;
+      // The original's dashboard thumbnail is regenerated for the copy.
+      fs.cpSync(mv.from, mv.to, { recursive: true, filter: (s) => path.basename(s).toLowerCase() !== "thumb.jpg" || path.dirname(s) !== mv.from });
+      copiedFiles += countFiles(mv.to);
+    }
+    const rewrite = (v: string): string => {
+      for (const mv of moves) {
+        const rel = path.relative(mv.from, v);
+        if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return path.join(mv.to, rel);
+      }
+      return v;
+    };
+    const walk = (x: any): any => {
+      if (typeof x === "string") return path.isAbsolute(x) ? rewrite(x) : x;
+      if (Array.isArray(x)) return x.map(walk);
+      if (x && typeof x === "object") {
+        for (const k of Object.keys(x)) x[k] = walk(x[k]);
+        return x;
+      }
+      return x;
+    };
+    walk(copy);
+    copy.path = file;
+    const sharedFiles = copy.media.filter((m) => !path.resolve(m.path).toLowerCase().startsWith(path.resolve(toAssets).toLowerCase())).length;
+    writeAtomic(file, JSON.stringify(copy, null, 2));
+    this.touch(file);
+    return { project: copy, copiedFiles, sharedFiles };
   }
 
   // ---------- save / autosave ----------
@@ -340,6 +427,25 @@ export function registerProjects(engine: Engine, store: ProjectStore) {
       return p;
     },
     summary: (_q: any, r: any) => `Created project "${r.name}" (${r.width}x${r.height})`,
+  });
+  engine.registerCommand("project.duplicate", {
+    // The project ▾ menu «Дублировать»: copy the open project (with its asset folder) into the library
+    // under a new name and open the copy. The original stays on disk as it was.
+    mutates: true,
+    noUndo: true,
+    handler: (q: any) => {
+      store.flush();
+      const { project: p, copiedFiles, sharedFiles } = store.duplicate(q || {});
+      const from = engine.project.path || null;
+      engine.project = p;
+      (engine as any).undoStack = [];
+      (engine as any).redoStack = [];
+      engine.setSelection([]);
+      for (const m of p.media) engine.analyzeMedia(m).catch(() => {});
+      engine.report(p, { duplicatedFrom: from, copiedFiles, sharedFiles });
+      return p;
+    },
+    summary: (_q: any, r: any) => `Duplicated the project as "${r.name}"`,
   });
   engine.registerCommand("projects.forget", {
     mutates: false,

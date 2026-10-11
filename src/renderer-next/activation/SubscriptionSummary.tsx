@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Ouroboros } from "../brand";
 import { useI18n, fmt } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { useLicenseLabels } from "./labels";
+import { useFallbackHolderName, useLicenseLabels } from "./labels";
 import { MemberCard } from "../brand";
 import { am, longDate } from "./messages";
 import type { LicenseView } from "./model";
@@ -34,7 +34,7 @@ export function SubscriptionSummary({ view, flip, actions, layout = "row", class
   const tm = am.useT();
   const labels = useLicenseLabels();
   const s = view.status;
-  const card = labels.card(view);
+  const card = labels.card(view, useFallbackHolderName());
   const until = view.until ? longDate(lang, view.until) : "";
   const checked = s.connectivity.checkedAt ? fmt.formatRelative(lang, Date.parse(s.connectivity.checkedAt)) : null;
 

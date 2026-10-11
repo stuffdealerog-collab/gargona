@@ -11,7 +11,7 @@ import { ZonesOverlay, PLATFORM_ZONES, type ZoneMode } from "../ws/viewer-zones"
 import { FrameGlow } from "../ws/viewer-glow";
 import { useToastBridge } from "../ws/viewer-toasts";
 import { onFullscreenChange, onStageModeOff, toggleFullscreen, toggleStageMode } from "../ws/viewer-actions";
-import { defaultSpeechLanguage } from "../ws/settings-sections";
+import { defaultSpeechLanguage } from "../ws/local-prefs";
 import { setTranscribing } from "../ws/side-state";
 import { vm } from "../ws/viewer.messages";
 import "../ws/viewer.css";
@@ -84,6 +84,12 @@ interface Surf {
   seekedFor: number; // target of the last real seek (want can also be adopted from the frame on screen)
   hiddenAt: number; // when this surface last stopped being the shown one
   endHold: string; // id of the clip whose last frame this element holds (paused just before the out point)
+  /** Playing toward a cut: the out point in media time, the clip and one media frame. The element's own
+   *  frame callback pauses it on the clip's last frame, so a busy main thread never lets it present the
+   *  frame past the out point between two ticks. NaN / "" = no cut ahead. */
+  stopAt: number;
+  stopClip: string;
+  stopFrame: number;
   pendingSeek: boolean; // seek waits for metadata
   presSeq: number; // presented frames (rVFC) / completed seeks (audio)
   presMT: number; // media time of the last presented frame
@@ -383,7 +389,7 @@ class Viewer {
     const old = rt.surfs.find((s) => s.id === id);
     if (old && old.el === el) return;
     if (old) rt.surfs.splice(rt.surfs.indexOf(old), 1);
-    const s: Surf = { id, el, kind, key: "", used: 0, loadAt: 0, failed: false, want: NaN, wantSeq: 0, seekAt: 0, seekedFor: NaN, hiddenAt: -1e9, endHold: "", pendingSeek: false, presSeq: 0, presMT: NaN, syncNonce: -1, gain: null, gainTarget: NaN, rvfc: 0, decoded: "", readyKey: "", posted: NaN, shownWant: null };
+    const s: Surf = { id, el, kind, key: "", used: 0, loadAt: 0, failed: false, want: NaN, wantSeq: 0, seekAt: 0, seekedFor: NaN, hiddenAt: -1e9, endHold: "", stopAt: NaN, stopClip: "", stopFrame: 0, pendingSeek: false, presSeq: 0, presMT: NaN, syncNonce: -1, gain: null, gainTarget: NaN, rvfc: 0, decoded: "", readyKey: "", posted: NaN, shownWant: null };
     this.wire(s);
     rt.surfs.push(s);
   }
@@ -406,6 +412,12 @@ class Viewer {
       const loop = (now: number, md: VideoFrameCallbackMetadata) => {
         s.presSeq++;
         s.presMT = md.mediaTime;
+        // the clip's last frame is on screen and the next one would be past the out point: stop here, frame
+        // exact (the tick's own early pause below can come a frame late under load)
+        if (s.stopClip && !v.paused && !v.seeking && isFinite(s.stopAt) && md.mediaTime + s.stopFrame * 1.5 >= s.stopAt - 1e-4) {
+          v.pause();
+          s.endHold = s.stopClip;
+        }
         // how long a frame prepared now takes to reach the screen (drives the cut lead while playing)
         const lat = (md.expectedDisplayTime - now) / 1000;
         if (lat >= 0 && lat < 0.1) this.latency += (lat - this.latency) * 0.1;
@@ -741,6 +753,8 @@ class Viewer {
   private quiet(s: Surf) {
     const m = s.el as HTMLMediaElement;
     s.endHold = "";
+    s.stopClip = "";
+    s.stopAt = NaN;
     if (!m.paused) m.pause();
     if (!m.muted) m.muted = true;
   }
@@ -783,6 +797,8 @@ class Viewer {
     s.wantSeq = s.presSeq;
     s.seekedFor = NaN;
     s.endHold = "";
+    s.stopClip = "";
+    s.stopAt = NaN;
     s.pendingSeek = false;
     s.presMT = NaN;
     s.syncNonce = -1;
@@ -824,6 +840,8 @@ class Viewer {
     s.want = target;
     s.seekedFor = target;
     s.endHold = "";
+    s.stopClip = "";
+    s.stopAt = NaN;
     if (m.readyState < 1) {
       s.pendingSeek = true; // applied on loadedmetadata
       return;
@@ -1019,6 +1037,15 @@ class Viewer {
         m.pause();
         cand.endHold = w.clip.id;
       }
+    }
+    // Arm the frame-exact stop for this cut (rVFC, see wire()); a split of the same media plays through.
+    if (playing && !seamless && w.kind === "video" && cand === shown) {
+      cand.stopAt = w.clip.inPoint + w.clip.duration * w.clip.speed;
+      cand.stopClip = w.clip.id;
+      cand.stopFrame = 1 / (w.mf || 30);
+    } else if (cand.stopClip) {
+      cand.stopClip = "";
+      cand.stopAt = NaN;
     }
     const master: Master = { s: cand, clip: w.clip, mf: w.mf };
     if (cand !== shown) {

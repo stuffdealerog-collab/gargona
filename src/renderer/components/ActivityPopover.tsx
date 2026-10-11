@@ -9,6 +9,7 @@ import { SPEECH_LANGUAGES } from "../../shared/stt";
 import { fmtHuman } from "../ws/time";
 import { am, bm, sm } from "../ws/brain.messages";
 import { stepLabel, tr } from "../ws/brain-steps";
+import { projectTitle } from "../../renderer-next/home/formats";
 import "../ws/brain.css";
 
 /**
@@ -62,6 +63,23 @@ const fileOf = (s: string) => s.split(/[\\/]/).pop() || s;
 const langName = (code: string) => SPEECH_LANGUAGES.find((l) => l.code === code)?.label || code;
 /** «timeline.splitClip» → «timeline_split_clip» (the Brain's step labels). */
 const toolOfMethod = (method: string) => method.replace(".", "_").replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+
+/** «0:05.20» / «1:02:03.40» (engine summaries) → seconds. */
+function engineSeconds(s: string | undefined): number | undefined {
+  const m = s?.match(/^(?:(\d+):)?(\d+):(\d{2})\.(\d{2})$/);
+  return m ? (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 100 : undefined;
+}
+
+/** «Без названия» / «Nomsiz» / «Untitled» (the engine's default project name, in the UI language). */
+const untitledName = () => {
+  const s = sm.t("name.untitled");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+/** A step label for an engine method, with what the summary told (the Brain's own words). */
+function asStep(e: ActivityEntry, project: Project | null, input: Record<string, unknown>): string {
+  return stepLabel({ id: e.id, name: `mcp__gargona__${toolOfMethod(e.method)}`, input: { ...(e.target || {}), ...input }, status: "done" }, "done", project);
+}
 
 /** An activity entry in a creator's words, resolved against the current project (for the Brain feed too). */
 export function humanActivity(e: ActivityEntry, p: Project | null): string {
@@ -118,10 +136,43 @@ export function describe(e: ActivityEntry, names: Names, effects: Map<string, { 
     case "storyboard.updateShot":
       if ((m = s.match(/^Shot "(.*)" → (\w+)$/))) return am.t("shot", { name: m[1] });
       break;
+    // engine commands added in S4b: their summaries are English, the feed reads them like the Brain's steps
+    case "timeline.removeRanges":
+      return asStep(e, project, { removedSeconds: engineSeconds(s.match(/, ([\d:.]+) cut$/)?.[1]) });
+    case "project.duplicate":
+      return asStep(e, project, { name: projectTitle(s.match(/as "(.*)"$/)?.[1], untitledName()) });
+    case "projects.create":
+      return asStep(e, project, { name: projectTitle(s.match(/^Created project "(.*)"/)?.[1], untitledName()) });
+    case "media.transcriptEdit":
+      if ((m = s.match(/→ "(.*)"$/))) return asStep(e, project, { text: m[1] });
+      return asStep(e, project, {});
+    case "timeline.addClips":
+      return asStep(e, project, {});
+    case "media.import":
+      // «Imported a.mp4, b.png»: the files by name, like the Brain's step
+      if ((m = s.match(/^Imported (.+)$/))) return asStep(e, project, { paths: m[1].split(", ") });
+      break;
   }
-  // Every other edit reads like the Brain's steps («Разрезал talk.mp4»), never with ids.
+  // Every other edit reads like the Brain's steps («Разрезал talk.mp4»), never with ids. What the log
+  // entry knows goes along: its time (or the summary's), and the clip the summary names when the entry
+  // has no target (a deleted clip then reads «клип», never the tool's own name).
   const tool = toolOfMethod(e.method);
-  if (tr(sm, tool) !== tool) return stepLabel({ id: e.id, name: `mcp__gargona__${tool}`, input: { ...(e.target || {}) }, status: "done" }, "done", project);
+  if (tr(sm, tool) !== tool) {
+    const input: Record<string, unknown> = { ...(e.target || {}) };
+    if (!input.clipId && /clip/i.test(e.method)) {
+      const id = s.match(ID_RE)?.[0];
+      if (id) input.clipId = id;
+    }
+    const times = [...s.matchAll(/\b((?:\d+:)?\d+:\d{2}\.\d{2})\b/g)].map((x) => engineSeconds(x[1])).filter((x): x is number => x !== undefined);
+    const at = e.time ?? times[0];
+    if (at !== undefined) {
+      if (input.time === undefined) input.time = at;
+      if (input.start === undefined) input.start = at;
+    }
+    // a range («0:12.30–0:15.00»): its end too
+    if (times.length >= 2 && input.end === undefined) input.end = times[1];
+    return stepLabel({ id: e.id, name: `mcp__gargona__${tool}`, input, status: "done" }, "done", project);
+  }
   return clean(s, names, effects);
 }
 

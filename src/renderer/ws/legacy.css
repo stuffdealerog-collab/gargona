@@ -1,0 +1,20 @@
+/* Engine surfaces inside the viewer frame (components/Preview.tsx). This is the picture itself, not
+   chrome: the video, still and motion layers the engine composes, and the text clips drawn over them.
+   Everything else of the old Folio sheets (styles.css, studio.css) was removed after S4; the island
+   around these layers is styled in viewer.css. Tokens only. */
+
+/* the frame keeps its own stacking (titles z 100, zones and notes above): nothing in it can paint
+   over a modal, the palette or a popover */
+.preview-box { isolation: isolate; }
+
+/* one set per track, stacked by Preview (inline z-index); the creator never clicks a layer */
+.layer-set { position: absolute; inset: 0; pointer-events: none; }
+.preview-box .layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.preview-box .layer.still { object-fit: contain; will-change: transform; }
+/* a motion composition renders at its own size; Preview places and scales it inline */
+.preview-box iframe.layer.motion { inset: auto; left: 0; top: 0; border: 0; background: transparent; pointer-events: none; color-scheme: normal; }
+
+/* text clips: the export's text renderer (Arial) so the frame matches the file, positioned inline */
+.text-layer { position: absolute; white-space: pre-wrap; text-align: center; line-height: 1.15; pointer-events: none; font-family: Arial, "Segoe UI", sans-serif; }
+/* the stage is a dark room in both themes (.on-stage): --select is the paper ring there */
+.text-layer.selected { outline: 1px dashed var(--select); }

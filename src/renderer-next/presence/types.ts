@@ -175,6 +175,8 @@ export interface PresenceStats {
   frameMs: number;
   /** worst draw in the last second */
   drawMaxMs: number;
+  /** frames whose draw went over the 0.6 ms budget, since the engine started */
+  drawOverBudget: number;
   frames: number;
   /** the frame loop is running */
   running: boolean;

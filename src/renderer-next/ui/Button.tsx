@@ -68,7 +68,7 @@ export function IconButton({ icon, label, kbd, size = "m", pressed, tone, badge,
       aria-pressed={pressed}
       {...rest}
     >
-      <Icon name={icon} size={size === "l" ? 18 : 16} />
+      <Icon name={icon} size={size === "l" ? 18 : size === "s" ? 14 : 16} />
       {badge}
     </button>
   );

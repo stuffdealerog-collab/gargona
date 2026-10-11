@@ -819,7 +819,9 @@ export function Onboarding(props: OnboardingProps) {
               ? t("onb.claude.sub")
               : step === "ask"
                 ? tm("ask.sub")
-                : tm("done.sub");
+                : props.member.plan.kind === "none"
+                  ? tm("done.subNoPlan")
+                  : tm("done.sub");
 
 
   let body: ReactNode = null;
@@ -887,8 +889,13 @@ export function Onboarding(props: OnboardingProps) {
   else if (step === "ask") body = <AskBody tm={tm} phase={sample} lang={lang} />;
   else if (step === "done") {
     const plan = props.member.plan;
-    const planLabel = plan.kind === "trial" ? tm("card.trialName") : "Pro";
-    const planDetail = plan.kind === "pro" && plan.until ? tm("card.until", { date: fmt.formatDate(lang, plan.until, "long") }) : t("plan.left", { n: plan.daysLeft });
+    const none = plan.kind === "none";
+    const planLabel = none ? tm("card.none") : plan.kind === "trial" ? tm("card.trialName") : "Pro";
+    const planDetail = none
+      ? tm("card.noneDetail")
+      : plan.kind === "pro" && plan.until
+        ? tm("card.until", { date: fmt.formatDate(lang, plan.until, "long") })
+        : t("plan.left", { n: plan.daysLeft });
     body = (
       <div className="ob-done">
         <MemberCard
@@ -897,7 +904,8 @@ export function Onboarding(props: OnboardingProps) {
           memberSince={props.member.since}
           planLabel={planLabel}
           planDetail={planDetail}
-          share={plan.share}
+          share={none ? 0 : plan.share}
+          tone={none ? "muted" : "primary"}
           flipIn
           faceRef={cardFaceRef}
           onNameChange={(n) => {

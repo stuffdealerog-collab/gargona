@@ -1,6 +1,7 @@
 // The Transcript (DESIGN §5.9): the words of every clip on the timeline as readable paragraphs with
 // human timestamps. Click a word to seek; drag or Shift+click to select; Del marks the words for
-// removal (hatch + strikethrough), «Применить» ripples the cut and Ctrl+Z restores. Filler words get
+// removal (hatch + strikethrough, the timeline hatches the same ranges), «Применить» ripples the cut
+// in one step and Ctrl+Z restores; a double-click (or F2) corrects a word in place. Filler words get
 // a dotted underline, low-confidence words a dashed amber one. Uzbek uses its own speech model and
 // renders ʻ (U+02BB) properly.
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as RMouseEvent } from "react";
@@ -10,6 +11,7 @@ import { draftToBrain, fillerList, fillerSet, getState, rpc, seek, useStore } fr
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE } from "../../shared/stt";
 import { fmtHuman } from "../ws/time";
 import { askClaudeNow, dur, useWidth } from "../ws/voices-shared";
+import { defaultSpeechLanguage } from "../ws/local-prefs";
 import { vm, type VoicesT } from "../ws/voices.messages";
 import "../ws/voices.css";
 
@@ -55,6 +57,11 @@ interface Word {
   low: boolean;
   /** place in allWords */
   i: number;
+  /** where it lives in the media's transcript (media.transcriptEdit), when it is a real word */
+  src?: { mediaId: string; segment: number; word: number };
+  /** corrected by the creator or Claude; `heard` is what the speech model wrote */
+  edited?: boolean;
+  heard?: string;
 }
 interface Para {
   key: string;
@@ -102,7 +109,21 @@ function build(tracks: Track[], analysis: Record<string, { transcript?: Transcri
           const text = String(w.word || "").trim();
           // The id is the word's place in the source transcript, not among the visible words, so a
           // head trim or a new in-point never hands a selection over to other words (audit CB-9).
-          words.push({ id: `${c.id}:${si}.${wi}`, t: map(w.start), tEnd: map(w.end), text, disp: uz ? uzDisplay(text) : text, filler: fillers.has(normWord(text)), low: typeof (w as { p?: number }).p === "number" && (w as { p: number }).p < 0.45, i: 0 });
+          const real = seg.words.length > 0 && !!c.mediaId;
+          const tw = w as { p?: number; edited?: boolean; heard?: string };
+          words.push({
+            id: `${c.id}:${si}.${wi}`,
+            t: map(w.start),
+            tEnd: map(w.end),
+            text,
+            disp: uz ? uzDisplay(text) : text,
+            filler: fillers.has(normWord(text)),
+            low: !tw.edited && typeof tw.p === "number" && tw.p < 0.45,
+            i: 0,
+            src: real ? { mediaId: c.mediaId!, segment: si, word: wi } : undefined,
+            edited: tw.edited || undefined,
+            heard: tw.heard,
+          });
           prevEnd = w.end;
           prevText = text;
         });
@@ -168,6 +189,17 @@ export default function Transcript() {
   const anchor = useRef<string | null>(null);
   /** Word where a mouse drag started. */
   const drag = useRef<string | null>(null);
+  /**
+   * A word corrected in place (double-click or F2, §5.9): media.transcriptEdit writes the media's
+   * transcript (and its cache file), not the sound; the toast's «Вернуть» puts the heard word back.
+   */
+  const [editing, setEditingState] = useState<{ id: string; text: string } | null>(null);
+  const editingRef = useRef<{ id: string; text: string } | null>(null);
+  const setEditing = (v: { id: string; text: string } | null) => {
+    editingRef.current = v;
+    setEditingState(v);
+  };
+  const editCancel = useRef(false);
 
   /** Media another client is transcribing right now (Claude, an MCP client): from the speech events. */
   const [extBusy, setExtBusy] = useState<{ mediaId: string; at: number } | null>(null);
@@ -319,11 +351,13 @@ export default function Transcript() {
   const matchAt = matches.findIndex((w) => cur && w.id === cur.id);
 
   const speechLang = project?.speechLanguage || "";
+  /** The project's speech language, else Settings › Монтаж › «Язык речи по умолчанию» ("" = detect). */
+  const sttLang = speechLang || defaultSpeechLanguage();
   const transcribe = async (mediaId: string, force = false) => {
     setBusy(mediaId);
     setSttLine("starting…");
-    // The engine falls back to the project's speech language; Uzbek routes to the Uzbek model.
-    const r = await rpc("media.transcribe", { mediaId, ...(speechLang ? { language: speechLang } : {}), ...(force ? { force: true } : {}) });
+    // Uzbek routes to the Uzbek model (auto-detection takes it for az / tr / kk).
+    const r = await rpc("media.transcribe", { mediaId, ...(sttLang ? { language: sttLang } : {}), ...(force ? { force: true } : {}) });
     setBusy(null);
     setSttLine("");
     const name = getState().project?.media.find((m) => m.id === mediaId)?.name || "";
@@ -369,23 +403,16 @@ export default function Transcript() {
         if (last && r.start <= last.end + 0.01) last.end = Math.max(last.end, r.end);
         else merged.push({ ...r });
       }
-      // Every piece in one command (one undo step), like the filler cut; an engine without it gets
-      // one ripple cut per piece, from the end backwards so earlier pieces keep their times.
+      // Every piece in one command, like the filler cut: one undo step (Ctrl+Z or «Вернуть»). The
+      // speech tracks are the marked words' tracks; music beds are shortened, not chopped.
       const trackIds = [...new Set(spans.flatMap((s) => [trackOf.get(s.first.id), trackOf.get(s.last.id)]).filter(Boolean))];
-      if (await rpc("timeline.removeRanges", { ranges: merged, trackIds }, { silent: true })) steps = 1;
-      else for (const r of [...merged].reverse()) if (await rpc("timeline.removeRange", { start: r.start, end: r.end, ripple: true })) steps++;
+      if (await rpc("timeline.removeRanges", { ranges: merged, trackIds })) steps = 1;
     }
     if (steps)
       gToast({
-        // Several cuts are several undo steps: «Вернуть» undoes them all, Ctrl+Z only the last one.
-        text: steps > 1 ? t("tr.appliedN", { d: dur(lang, seconds, t("unit.s")) }) : t("tr.applied", { d: dur(lang, seconds, t("unit.s")) }),
+        text: t("tr.applied", { d: dur(lang, seconds, t("unit.s")) }),
         tone: "ok",
-        action: {
-          label: t("tr.undo"),
-          onClick: async () => {
-            for (let i = 0; i < steps; i++) await rpc("history.undo");
-          },
-        },
+        action: { label: t("tr.undo"), onClick: () => void rpc("history.undo") },
       });
   };
 
@@ -412,6 +439,35 @@ export default function Transcript() {
     const quote = words.length > 12 ? `${words.slice(0, 6).join(" ")} … ${words.slice(-4).join(" ")}` : words.join(" ");
     draftToBrain(t("p.words", { q: quote, a: fmtHuman(s.start), b: fmtHuman(s.end) }));
     setSel(null);
+  };
+
+  const startEdit = (w: Word | undefined) => {
+    if (!w?.src) return;
+    setSel(null);
+    setEditing({ id: w.id, text: w.disp });
+  };
+  const finishEdit = async () => {
+    const ed = editingRef.current;
+    const save = !editCancel.current;
+    editCancel.current = false;
+    setEditing(null);
+    bodyRef.current?.focus({ preventScroll: true });
+    if (!ed || !save) return;
+    const w = byId.get(ed.id);
+    const text = ed.text.replace(/\s+/g, " ").trim();
+    if (!w?.src || !text || text === w.disp || text === w.text) return;
+    const src = w.src;
+    const r = await rpc<{ previous: string; text: string; changed: boolean }>("media.transcriptEdit", { ...src, text });
+    if (!r?.changed) return;
+    // a word fix is not a timeline step (Ctrl+Z does not take it back): the toast stays as long as a
+    // checkpoint's, and the word itself keeps «Вернуть «…»» while it is selected
+    gToast({ text: t("tr.edited", { a: r.previous, b: r.text }), tone: "ok", duration: 8000, action: { label: t("tr.undo"), onClick: () => void rpc("media.transcriptEdit", { ...src, text: r.previous }) } });
+  };
+
+  /** One corrected word selected: put back what the speech model heard. */
+  const revertHeard = (w: Word) => {
+    if (!w.src || !w.heard) return;
+    void rpc("media.transcriptEdit", { ...w.src, text: w.heard });
   };
 
   const onWordDown = (w: Word, e: RMouseEvent) => {
@@ -461,6 +517,15 @@ export default function Transcript() {
       }
       suspend.current = performance.now() + 1500;
       bodyRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(w.id)}"]`)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "F2" && !mod && !e.altKey && allWords.length) {
+      // correct the selected word (or the one last clicked / under the playhead)
+      e.preventDefault();
+      e.stopPropagation();
+      const s = selRef.current;
+      const id = s && s.a === s.b ? s.a : anchor.current && byId.has(anchor.current) ? anchor.current : cur?.id;
+      startEdit(id ? byId.get(id) : undefined);
       return;
     }
     if (mod && k === "z" && !e.shiftKey && pendingRef.current.length) {
@@ -521,13 +586,15 @@ export default function Transcript() {
 
   if (!project) return null;
   // Media whose auto-detected language is a usual mistake for Uzbek: offer to re-run as Uzbek.
-  const lookalike = !speechLang
+  const lookalike = !sttLang
     ? project.media.filter((m) => {
         const tr = analysis[m.id]?.transcript;
         return tr && !tr.requestedLanguage && UZBEK_LOOKALIKES.includes(tr.language);
       })
     : [];
   const selCount = selSpan ? selSpan.last.i - selSpan.first.i + 1 : 0;
+  // exactly one corrected word is selected: the bar offers to put back what the model heard
+  const selEdited = selSpan && selSpan.first === selSpan.last && selSpan.first.edited && selSpan.first.heard && selSpan.first.src ? selSpan.first : null;
   const curSeg = (cur && segs.find((s) => s.words.includes(cur))) || segs[0];
   const langOptions = [
     { value: "", label: t("tr.lang.auto") },
@@ -691,19 +758,50 @@ export default function Transcript() {
                             {dur(lang, gap, t("unit.s"))}
                           </button>
                         )}
-                        <span
-                          className={cls}
-                          data-id={w.id}
-                          data-t={w.t}
-                          data-del={del || undefined}
-                          data-low={w.low || undefined}
-                          data-match={query && normWord(w.text).includes(query) ? "" : undefined}
-                          onMouseDown={(e) => onWordDown(w, e)}
-                          onMouseEnter={(e) => onWordEnter(w, e)}
-                          title={[t("tr.word", { t: fmtHuman(w.t) }), w.filler ? t("tr.filler") : "", w.low ? t("tr.lowconf") : ""].filter(Boolean).join(" · ")}
-                        >
-                          {w.disp}
-                        </span>{" "}
+                        {editing?.id === w.id ? (
+                          <input
+                            className="vo-tr-edit"
+                            data-id={w.id}
+                            value={editing.text}
+                            size={Math.max(2, editing.text.length + 1)}
+                            spellCheck={false}
+                            autoFocus
+                            aria-label={t("tr.edit.label", { w: w.disp })}
+                            title={t("tr.edit.hint")}
+                            onChange={(e) => setEditing({ id: w.id, text: e.target.value })}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                              // the transcript's own keys (←/→, Del, Ctrl+A…) must not see typing
+                              e.stopPropagation();
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                e.currentTarget.blur();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                editCancel.current = true;
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            onBlur={() => void finishEdit()}
+                          />
+                        ) : (
+                          <span
+                            className={cls}
+                            data-id={w.id}
+                            data-t={w.t}
+                            data-del={del || undefined}
+                            data-low={w.low || undefined}
+                            data-edited={w.edited || undefined}
+                            data-match={query && normWord(w.text).includes(query) ? "" : undefined}
+                            onMouseDown={(e) => onWordDown(w, e)}
+                            onMouseEnter={(e) => onWordEnter(w, e)}
+                            onDoubleClick={() => startEdit(w)}
+                            title={[t("tr.word", { t: fmtHuman(w.t) }), w.src ? t("tr.edit.tip") : "", w.edited && w.heard ? t("tr.edited.was", { w: w.heard }) : "", w.filler ? t("tr.filler") : "", w.low ? t("tr.lowconf") : ""].filter(Boolean).join(" · ")}
+                          >
+                            {w.disp}
+                          </span>
+                        )}{" "}
                       </Fragment>
                     );
                   })}
@@ -733,6 +831,14 @@ export default function Transcript() {
             <div className="vo-tr-bar range-tools" role="toolbar" aria-label={t("tr.selTools")}>
               <span className="vo-tr-bar-info g-num">{t("tr.sel", { n: selCount, d: dur(lang, selSpan.end - selSpan.start, t("unit.s")) })}</span>
               <span className="vo-spacer" />
+              {selEdited &&
+                (compact ? (
+                  <IconButton icon="undo" size="s" label={t("tr.revertHeard", { w: selEdited.heard || "" })} onClick={() => revertHeard(selEdited)} />
+                ) : (
+                  <Button size="s" variant="ghost" icon="undo" title={t("tr.revertHeard", { w: selEdited.heard || "" })} onClick={() => revertHeard(selEdited)}>
+                    {t("tr.undo")}
+                  </Button>
+                ))}
               {compact ? (
                 <>
                   <IconButton icon="cursor" size="s" label={t("tr.seek")} onClick={() => seek(selSpan.start)} />

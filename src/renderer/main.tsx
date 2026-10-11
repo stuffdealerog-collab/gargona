@@ -1,8 +1,9 @@
 import { createRoot } from "react-dom/client";
 import "../renderer-next/styles/index.css";
-// The editor workspace still uses the Folio styles until the S4 reskin replaces them.
-import "./styles.css";
-import "./studio.css";
+// The engine's layers inside the viewer frame (the rest of the workspace styles itself per island).
+import "./ws/legacy.css";
+// Cross-island pieces wired in S4b (removal hatch on the timeline, note focus, transcript corrections…).
+import "./ws/integ.css";
 import Root from "./shell/Root";
 import { setUiPrefs } from "../renderer-next";
 

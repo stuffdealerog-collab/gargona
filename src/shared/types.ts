@@ -57,6 +57,9 @@ export interface TranscriptWord {
   end: number;
   word: string;
   p?: number;
+  /** The creator (or Claude) corrected this word with media.transcriptEdit; `heard` is what the model wrote. */
+  edited?: boolean;
+  heard?: string;
 }
 
 export interface TranscriptSegment {
@@ -283,7 +286,33 @@ export interface ActivityEntry {
   method: string;
   summary: string;
   ok: boolean;
+  /**
+   * What the command acted on. For commands that create a clip (timeline.addClip, addText, motion.*,
+   * captions.generate...) clipId is the new clip; trackId is then the track it landed on.
+   */
   target?: { clipId?: string; trackId?: string; mediaId?: string };
+  /** True when the command put a step on the undo stack (history.undo reverts it). Absent otherwise. */
+  undoable?: boolean;
+  // DESIGN §6.4 (S5) presence fields. The engine fills clipIds, time, times and planStep when it knows
+  // them; the others are derived by the renderer's presentation layer.
+  verb?: "look" | "strike" | "move" | "trim" | "ink" | "remove" | "tune" | "fork" | "listen" | "read" | "wait" | "export" | "undo";
+  /** Every clip the command named or created (a split lists both halves). */
+  clipIds?: string[];
+  /** Seconds: cut point, look time, playhead target, marker or note time. */
+  time?: number;
+  /** Batched times (looked-at frames). */
+  times?: number[];
+  from?: { trackId: string; start: number; end: number };
+  to?: { trackId: string; start: number; end: number };
+  /** Inspector field key for "tune". */
+  field?: string;
+  /** Head id for "fork" / approval. */
+  head?: string;
+  jobId?: string;
+  progress?: number;
+  stepLabel?: string;
+  /** Step of a plan the caller is running (passed in the command params as planStep). */
+  planStep?: { index: number; total: number };
 }
 
 export interface PlaybackState {
@@ -324,11 +353,26 @@ export const EFFECT_CATALOG: Record<EffectType, { label: string; params: Record<
 
 export const EXPORT_PRESETS: ExportPreset[] = [
   { id: "youtube", label: "YouTube 1080p (H.264, high quality)", description: "libx264 crf 18, AAC 192k" },
-  { id: "fast", label: "Fast draft (H.264)", description: "libx264 ultrafast crf 24" },
+  { id: "fast", label: "Fast draft 720p (H.264)", description: "libx264 ultrafast crf 24, scaled down to 720p (short side)" },
   { id: "hevc", label: "HEVC (small file)", description: "libx265 crf 24" },
   { id: "nvenc", label: "NVIDIA GPU (H.264 NVENC)", description: "h264_nvenc, fastest on NVIDIA" },
   { id: "social", label: "Social vertical 1080x1920", description: "libx264 crf 20, scaled to 9:16" },
+  { id: "telegram", label: "Telegram (H.264, under 2 GB)", description: "libx264 crf 21 with a bitrate cap computed from the length, so the file stays under Telegram's 2 GB limit" },
 ];
+
+/** Telegram's upload limit for regular accounts. */
+export const TELEGRAM_MAX_BYTES = 2 * 1024 ** 3;
+
+/**
+ * Video bitrate cap (kbit/s) that keeps an export of `durationSec` under `maxBytes` with AAC at
+ * `audioKbps` and a 5 % container margin. Never above 12 Mbit/s (plenty for 1080p at crf 21), never
+ * below 300 kbit/s.
+ */
+export function cappedVideoKbps(durationSec: number, maxBytes = TELEGRAM_MAX_BYTES, audioKbps = 192): number {
+  const d = typeof durationSec === "number" && isFinite(durationSec) && durationSec > 0 ? durationSec : 1;
+  const budget = Math.floor((maxBytes * 8 * 0.95) / d / 1000) - audioKbps;
+  return Math.max(300, Math.min(12000, budget));
+}
 
 export const DEFAULT_TEXT_STYLE: TextStyle = {
   fontSize: 72,

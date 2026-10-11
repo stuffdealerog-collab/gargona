@@ -1,7 +1,6 @@
 /* Workspace shell «Взгляд» (DESIGN §5.5, §3.6, §3.8, §4.3, §4.6, §4.13): the island grid, the
    toolbar, the Claude and side island containers, rails and drawers, splitters, Stage mode, lights
-   down, the keyboard map and the review notes rail. Tokens only. Selectors carry .ws-app so they win
-   over the frozen Folio rules (styles.css) that still load before this file. */
+   down, the keyboard map and the review notes rail. Tokens only. */
 
 /* ───────────────────────── the grid (§5.5) ───────────────────────── */
 .app.ws-app {
@@ -20,6 +19,9 @@
   grid-template-rows: var(--toolbar-h) minmax(0, 1fr) var(--tl-h);
   grid-template-columns: var(--claude-w) minmax(0, 1fr) var(--side-w);
   grid-template-areas: "bar bar bar" "claude viewer side" "tl tl tl";
+  /* a stacking context: the viewer's ambient glow sits at z −1 behind the islands (viewer.css), and
+     menus and tooltips portaled to <body> stay above anything inside the workspace */
+  isolation: isolate;
   transition: none;
 }
 .app.ws-app[data-layout="create"] { grid-template-areas: "bar bar bar" "claude viewer side" "claude tl tl"; }
@@ -36,7 +38,7 @@
   /* lights down restores within 140 ms (§5.5); Stage mode slides the islands (--dur-slow) */
   transition: box-shadow var(--dur-base) var(--ease-out), opacity 140ms var(--ease-out), transform var(--dur-slow) var(--ease-out), visibility 0s;
 }
-/* islands are flat on the void (§3.8); this beats the Folio .side / .timeline / .preview fills */
+/* islands are flat on the void (§3.8) */
 .ws-app > .ws-island.g-island { background: var(--bg-1); border: 0; border-radius: var(--r-l); overflow: hidden; }
 .ws-app > .ws-claude { grid-area: claude; container-type: inline-size; container-name: claude; }
 .ws-app > .ws-viewer { grid-area: viewer; }

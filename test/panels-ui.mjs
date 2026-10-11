@@ -142,7 +142,9 @@ try {
   await rpc("selection.set", { clipIds: [(await v1())[1].id] });
   await sleep(400);
   const grid = () => ev(`[...document.querySelectorAll('.inspector .grid2 dd')].map(d => d.textContent).join(' / ')`);
-  check("UI-9 human time by default", (await grid()) === "0:03,0 / 0:06,0 / 0:03,0", await grid());
+  // DESIGN §3.5: the decimal sign follows the UI language (EN «0:03.0», RU/UZ «0:03,0»).
+  const dec = env.GARGONA_LANG === "en" ? "." : ",";
+  check("UI-9 human time by default", (await grid()) === ["0:03", "0:06", "0:03"].map((t) => `${t}${dec}0`).join(" / "), await grid());
   await ev(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true })); true`);
   await sleep(400);
   // Settings › Editing › Time (changes apply live; the sheet closes with ✕)

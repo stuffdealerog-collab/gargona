@@ -11,6 +11,8 @@ import { brainSend, brainStop, headLabel, useBrain } from "../brain";
 import { useStore } from "../store";
 import { tm, type TlKey } from "./timeline.messages";
 import { setTlUi, useTlUi } from "./timeline-state";
+import { hasStepWords, stepLabel } from "./brain-steps";
+import { runningStep } from "./shell-status";
 
 /** How long the bar stays after an external Claude's last call (calls arrive in bursts). */
 const HOLD_MS = 2600;
@@ -84,6 +86,22 @@ const ACTIVE = /^(timeline_|markers_|media_import|media_transcribe|media_beats|m
 export interface AgentLabel {
   key: LabKey;
   head?: string;
+  /** the step in the Brain's own words («Меняю настройки проекта»): one wording for the Brain status, the bar and the pill */
+  text?: string;
+}
+
+/**
+ * The step as the Brain's step cards word it: running → «Меняю настройки проекта», landed → «Изменил
+ * настройки проекта». undefined when the step layer has no words for it (the bar's own label then).
+ */
+function stepText(name: string, input: unknown, form: "ing" | "done"): string | undefined {
+  const full = name.startsWith("mcp__") ? name : name.includes(".") ? `mcp__gargona__${toolKey(name)}` : name;
+  if (!hasStepWords(full)) return undefined;
+  try {
+    return stepLabel({ id: "", name: full, input: input && typeof input === "object" ? input : {}, status: form === "ing" ? "running" : "done" }, form);
+  } catch {
+    return undefined;
+  }
 }
 
 export function labelFor(name: string): AgentLabel {
@@ -125,11 +143,8 @@ function focusOf(id: string, input: any): ClaudeFocus | null {
 export function useAgentStatus(): AgentStatus {
   const running = useBrain((s) => s.running);
   const lastTool = useBrain((s) => s.lastTool);
-  const step = useBrain((s) => {
-    if (!s.running || !s.turnId) return 0;
-    const m = s.messages.find((x) => x.role === "assistant" && x.turnId === s.turnId);
-    return m ? m.items.filter((i) => i.type === "tool").length : 0;
-  });
+  // the same «шаг N» as the toolbar pill (steps that changed something, plus the one running)
+  const step = useBrain((s) => (s.running && s.turnId && s.lastTool ? runningStep(s.messages) : 0));
   const activity = useStore((s) => s.activity);
   const clients = useStore((s) => s.clients);
   const [now, setNow] = useState(() => Date.now());
@@ -159,7 +174,7 @@ export function useAgentStatus(): AgentStatus {
     return {
       active: true,
       inApp: true,
-      label: lastTool ? labelFor(lastTool.name) : { key: "lab.think" },
+      label: lastTool ? { ...labelFor(lastTool.name), text: stepText(lastTool.name, lastTool.input, "ing") } : { key: "lab.think" },
       step,
       focus: lastTool ? focusOf(lastTool.id, lastTool.input) : null,
     };
@@ -168,10 +183,12 @@ export function useAgentStatus(): AgentStatus {
   if (extActive) {
     const method = external.busy?.lastMethod || external.last?.method || "";
     const t = external.last?.target;
+    // a call in flight reads in the present; one that already landed in the past («Добавил клип»)
+    const inFlight = !!external.busy;
     return {
       active: true,
       inApp: false,
-      label: labelFor(method),
+      label: { ...labelFor(method), text: stepText(method, inFlight ? undefined : t, inFlight ? "ing" : "done") },
       step: external.count,
       focus: external.last && t?.clipId ? { key: external.last.id, clipId: t.clipId } : null,
     };
@@ -214,7 +231,7 @@ export function AgentBar({ status, onTakeOver }: { status: AgentStatus; onTakeOv
   const view = shown.current;
 
   if (!mounted) return null;
-  const label = view.label.key === "lab.gen" ? m("lab.gen", { head: view.label.head || "" }) : m(view.label.key as PlainLab);
+  const label = view.label.text || (view.label.key === "lab.gen" ? m("lab.gen", { head: view.label.head || "" }) : m(view.label.key as PlainLab));
   const followBtn = (
     <Tooltip label={m("agent.followTip")}>
       <button type="button" className="tl-agentbar-btn" aria-pressed={follow} onClick={() => setTlUi({ follow: !follow })}>

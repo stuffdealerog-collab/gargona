@@ -602,12 +602,19 @@ export function registerStudio(engine: Engine) {
       touch();
       const missing = board.shots.filter((s) => !s.mediaId && s.kind !== "text" && s.status !== "rejected").map((s) => s.title);
       const warnings: string[] = [];
+      // The same facts, structured, for the Board to word in the creator's language.
+      const audioPast: { shotId: string; kind: string; title: string; over: number }[] = [];
       for (const s of board.shots) {
         if (!s.clipId || !AUDIO_SHOTS.has(s.kind) || s.kind === "music") continue;
         const f = p.tracks.flatMap((t) => t.clips).find((c) => c.id === s.clipId);
-        if (f && f.start + f.duration > storyEnd + 0.05) warnings.push(`${s.kind} "${s.title}" runs ${fmt(f.start + f.duration - storyEnd)} past the last visual: extend the visuals or trim the audio`);
+        if (f && f.start + f.duration > storyEnd + 0.05) {
+          const over = f.start + f.duration - storyEnd;
+          warnings.push(`${s.kind} "${s.title}" runs ${fmt(over)} past the last visual: extend the visuals or trim the audio`);
+          audioPast.push({ shotId: s.id, kind: s.kind, title: s.title, over: Math.round(over * 1000) / 1000 });
+        }
       }
-      return { placed, duration: storyEnd, missing, warnings, ...(replaced ? { replaced } : {}) };
+      const missingShotIds = board.shots.filter((s) => !s.mediaId && s.kind !== "text" && s.status !== "rejected").map((s) => s.id);
+      return { placed, duration: storyEnd, missing, missingShotIds, warnings, audioPast, ...(replaced ? { replaced } : {}) };
     },
     summary: (_q, r) => `Assembled storyboard: ${r.placed.length} placed${r.missing.length ? `, ${r.missing.length} still missing` : ""}`,
   });

@@ -43,8 +43,6 @@ export const FLAGS = {
   channel: "gargona.channel",
   /** Settings › Общие › «При запуске»: "home" (default) | "last" (written by ws/settings-sections) */
   startScreen: "gargona.startScreen",
-  /** Settings › Внешний вид › «Свет в зале при просмотре»: "1" (default) | "0" */
-  lightsDown: "gargona.lightsDown",
 } as const;
 
 export function flag(key: string): string | null {

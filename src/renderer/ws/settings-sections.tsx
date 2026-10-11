@@ -15,6 +15,7 @@ import {
   TextField,
   detectLang,
   fmt,
+  isReducedMotion,
   setUiPrefs,
   toast as uiToast,
   useLang,
@@ -28,12 +29,13 @@ import {
 import { SubscriptionSettings, createRpcLicenseClient, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
 import { onbMessages } from "../../renderer-next/onboarding";
 import { STUDIO_INSTRUCTIONS_MAX, brainLogin, getStudioInstructions, setStudioInstructions, useBrain, useStudioInstructions } from "../brain";
-import { DEFAULT_FILLERS, getState, rpc, setPrefs, setState, useStore, type HeadInfo, type Prefs } from "../store";
+import { DEFAULT_FILLERS, getState, rpc, setLightsDown, setPrefs, setState, useStore, type HeadInfo } from "../store";
 import { FLAGS, setFlag, setScreen } from "../shell/nav";
-import { pm, sm } from "./dialogs.messages";
-import { saveTextFile } from "./export-model";
+import { sm } from "./dialogs.messages";
+import { middlePath, saveTextFile } from "./export-model";
+import { LOCAL_KEYS, readLocal, writeLocal } from "./local-prefs";
 import { replayIntro } from "./settings-intro";
-import { SHORTCUTS, SHORTCUT_GROUPS } from "./settings-shortcuts";
+import { useShortcutGroups } from "./ShortcutSheet";
 import { fmtPro, setTimeMode, timeMode } from "./time";
 
 export type SettingsSection = "general" | "appearance" | "claude" | "editing" | "project" | "heads" | "shortcuts" | "subscription" | "about";
@@ -52,34 +54,8 @@ export const SECTION_ICON: Record<SettingsSection, IconName> = {
 
 // ---------------------------------------------------------------- local prefs (localStorage)
 
-/**
- * Keys other streams read: the shell (start screen, lights), the editor (speech language, pause).
- * Studio instructions go through brain.ts (setStudioInstructions); the frame glow is prefs.frameGlow.
- */
-export const LOCAL_KEYS = {
-  startScreen: "gargona.startScreen",
-  lightsDown: "gargona.lightsDown",
-  speechLanguage: "gargona.defaultSpeechLanguage",
-  silenceMin: "gargona.silenceMin",
-} as const;
-
-function readLocal(key: string, fallback: string): string {
-  try {
-    return localStorage.getItem(key) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocal(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* storage blocked: the setting lasts for this session */
-  }
-  // Same-window listeners (the shell, the Brain) hear about it without polling.
-  window.dispatchEvent(new CustomEvent("gargona:local-pref", { detail: { key, value } }));
-}
+// LOCAL_KEYS, silenceMinSeconds and defaultSpeechLanguage live in ./local-prefs (re-exported here).
+export { LOCAL_KEYS, defaultSpeechLanguage, silenceMinSeconds } from "./local-prefs";
 
 function useLocalPref(key: string, fallback: string): [string, (v: string) => void] {
   const [v, setV] = useState(() => readLocal(key, fallback));
@@ -90,17 +66,6 @@ function useLocalPref(key: string, fallback: string): [string, (v: string) => vo
       writeLocal(key, next);
     },
   ];
-}
-
-/** Seconds of silence the auto-cut removes (palette, Brain). */
-export function silenceMinSeconds(): number {
-  const n = Number(readLocal(LOCAL_KEYS.silenceMin, "0.6"));
-  return Number.isFinite(n) && n > 0 ? n : 0.6;
-}
-
-/** Default speech language for transcription when the project has none ("" = detect). */
-export function defaultSpeechLanguage(): string {
-  return readLocal(LOCAL_KEYS.speechLanguage, "");
 }
 
 // ---------------------------------------------------------------- building blocks
@@ -202,7 +167,7 @@ export function GeneralSection() {
             ]}
           />
         </Row>
-        <Row label={ts("folder")} hint={root ? <span className="set-path" title={root}>{root}</span> : ts("folder.hint")}>
+        <Row label={ts("folder")} hint={root ? <span className="set-path" title={root}>{middlePath(root)}</span> : ts("folder.hint")}>
           <div className="set-inline">
             {root && <Button size="s" variant="ghost" icon="folder" onClick={() => void window.gargona.showItem(root)}>{t("common.open")}</Button>}
             {window.gargona.dialog.openFolder && (
@@ -229,9 +194,9 @@ export function AppearanceSection() {
   const resolved = useResolvedTheme();
   const tints = useStore((s) => s.prefs.tints);
   // The viewer reads prefs.frameGlow (ws/viewer-glow.tsx); it draws only in the dark theme at normal contrast.
-  const glow = useStore((s) => (s.prefs as { frameGlow?: boolean }).frameGlow !== false);
+  const glow = useStore((s) => s.prefs.frameGlow !== false);
   const glowShown = resolved.theme === "dark" && resolved.contrast === "normal";
-  const [lights, setLights] = useLocalPref(LOCAL_KEYS.lightsDown, "1");
+  const lights = useStore((s) => s.prefs.lightsDown !== false);
   const osMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const osGlass = typeof matchMedia === "function" && matchMedia("(prefers-reduced-transparency: reduce)").matches;
   return (
@@ -269,10 +234,7 @@ export function AppearanceSection() {
           <Segmented
             label={t("settings.density")}
             value={ui.density}
-            onChange={(v) => {
-              setUiPrefs({ density: v });
-              setPrefs({ density: v });
-            }}
+            onChange={(v) => setUiPrefs({ density: v })}
             options={[
               { value: "s", label: t("density.s") },
               { value: "m", label: t("density.m") },
@@ -296,8 +258,8 @@ export function AppearanceSection() {
         />
       </Group>
       <Group>
-        <SwitchRow label={ts("glow")} hint={glowShown ? ts("glow.hint") : `${ts("glow.hint")} · ${ts("glow.dark")}`} checked={glow} onChange={(on) => setPrefs({ frameGlow: on } as Partial<Prefs>)} />
-        <SwitchRow label={ts("lights")} hint={ts("lights.hint")} checked={lights !== "0"} onChange={(on) => setLights(on ? "1" : "0")} />
+        <SwitchRow label={ts("glow")} hint={glowShown ? ts("glow.hint") : `${ts("glow.hint")} · ${ts("glow.dark")}`} checked={glow} onChange={(on) => setPrefs({ frameGlow: on })} field="frameGlow" />
+        <SwitchRow label={ts("lights")} hint={ts("lights.hint")} checked={lights} onChange={(on) => setLightsDown(on)} field="lightsDown" />
         <SwitchRow label={ts("tints")} hint={ts("tints.hint")} checked={tints === "on"} onChange={(on) => setPrefs({ tints: on ? "on" : "off" })} />
       </Group>
     </>
@@ -523,7 +485,9 @@ export function ClaudeSection() {
   const levels = cur?.effortLevels?.length ? cur.effortLevels : ["low", "medium", "high", "xhigh", "max"];
   const effortOk = !cur || cur.effort;
   const effortKey = (l: string) => (["low", "medium", "high", "xhigh", "max"].includes(l) ? ts(`effort.${l as "low"}`) : l);
-  const presence = prefs.presence === "auto" ? "snake" : prefs.presence;
+  // «Авто» (the default) is the snake, or highlights under reduced motion (§6.7); a mode picked here is
+  // stored as such, so an explicit «Змея» stays the snake (teleporting) under reduced motion.
+  const presence = prefs.presence === "auto" ? (isReducedMotion() ? "highlights" : "snake") : prefs.presence;
   return (
     <>
       <Head title="Claude" sub={ts("live")} />
@@ -577,11 +541,11 @@ export function ClaudeSection() {
         <InstructionsRow />
       </Group>
       <Group>
-        <Row label={ts("presence")} hint={`${ts("presence.hint")}. ${ts("presence.reduced")}`}>
+        <Row label={ts("presence")} hint={`${ts("presence.hint")}. ${prefs.presence === "snake" ? ts("presence.reducedSnake") : ts("presence.reduced")}`} field="presence">
           <Segmented
             label={ts("presence")}
             value={presence}
-            onChange={(v) => setPrefs({ presence: v === "snake" ? "auto" : v })}
+            onChange={(v) => setPrefs({ presence: v })}
             options={[
               { value: "snake", label: t("presence.snake") },
               { value: "cursor", label: t("presence.cursor") },
@@ -707,6 +671,12 @@ export function EditingSection() {
             options={["0.3", "0.6", "1", "1.5"].map((v) => ({ value: v, label: sec(Number(v)) }))}
           />
         </Row>
+      </Group>
+      <Group label={ts("group.timeline")}>
+        <SwitchRow label={ts("snap")} hint={ts("snap.hint")} checked={prefs.timelineSnap !== false} onChange={(on) => setPrefs({ timelineSnap: on })} field="timelineSnap" />
+        <SwitchRow label={ts("ripple")} hint={ts("ripple.hint")} checked={prefs.timelineRipple === true} onChange={(on) => setPrefs({ timelineRipple: on })} field="timelineRipple" />
+        <SwitchRow label={ts("follow")} hint={ts("follow.hint")} checked={prefs.timelineFollow !== false} onChange={(on) => setPrefs({ timelineFollow: on })} field="timelineFollow" />
+        <SwitchRow label={ts("signature")} hint={ts("signature.hint")} checked={prefs.claudeSignature !== false} onChange={(on) => setPrefs({ claudeSignature: on })} field="claudeSignature" />
       </Group>
     </>
   );
@@ -896,46 +866,50 @@ export function HeadsSection({ onLeave }: { onLeave: () => void }) {
 // ---------------------------------------------------------------- Горячие клавиши
 
 export function ShortcutsSection() {
-  const t = useT();
   const ts = sm.useT();
-  const tp = pm.useT();
+  const groups = useShortcutGroups();
   const [q, setQ] = useState("");
-  const query = q.trim().toLowerCase();
-  const rows = useMemo(() => {
-    const label = tp as unknown as (k: string, p?: Record<string, string>) => string;
-    return SHORTCUTS.map((s) => ({ ...s, text: s.layout ? label(s.label, { l: t(`layout.${s.layout}`) }) : label(s.label) })).filter(
-      (s) => !query || s.text.toLowerCase().includes(query) || s.keys.some((k) => k.toLowerCase().replace(/\+/g, " ").includes(query.replace(/\+/g, " "))),
-    );
-  }, [query, tp, t]);
+  const query = normKey(q.trim());
+  // The same map as the «?» sheet (ws/ShortcutSheet.tsx): only keys the workspace really handles.
+  const shown = useMemo(
+    () =>
+      groups
+        .map((g) => ({
+          ...g,
+          rows: g.rows.filter((r) => !query || normKey(r.label).includes(query) || normKey(g.title).includes(query) || r.keys.some((k) => normKey(k).replace(/\+/g, " ").includes(query.replace(/\+/g, " ")))),
+        }))
+        .filter((g) => g.rows.length),
+    [groups, query],
+  );
   return (
     <>
       <Head title={ts("nav.shortcuts")} sub={ts("keys.later")} />
       <TextField icon="search" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => setQ("")} placeholder={ts("keys.search")} aria-label={ts("keys.search")} className="set-search" />
-      {SHORTCUT_GROUPS.map((g) => {
-        const list = rows.filter((r) => r.group === g);
-        if (!list.length) return null;
-        return (
-          <Group key={g} label={tp(`keys.group.${g}`)}>
-            {list.map((r) => (
-              <div key={`${r.label}-${r.layout || ""}`} className="set-key-row">
-                <span className="set-key-label">{r.text}</span>
-                <span className="set-keys">
-                  {r.keys.map((k, i) => (
-                    <span key={k} className="set-key-alt">
-                      {i > 0 && <span className="set-key-or">/</span>}
-                      <Shortcut combo={k} />
-                      {r.twice && <span className="set-key-or">{tp("keys.twice")}</span>}
-                    </span>
-                  ))}
-                </span>
-              </div>
-            ))}
-          </Group>
-        );
-      })}
-      {!rows.length && <p className="set-empty">{ts("keys.empty")}</p>}
+      {shown.map((g) => (
+        <Group key={g.title} label={g.title}>
+          {g.rows.map((r) => (
+            <div key={`${r.label}-${r.keys.join()}`} className="set-key-row">
+              <span className="set-key-label">{r.label}</span>
+              <span className="set-keys">
+                {r.keys.map((k, i) => (
+                  <span key={k} className="set-key-alt">
+                    {i > 0 && <span className="set-key-or">/</span>}
+                    <Shortcut combo={k} />
+                  </span>
+                ))}
+              </span>
+            </div>
+          ))}
+        </Group>
+      ))}
+      {!shown.length && <p className="set-empty">{ts("keys.empty")}</p>}
     </>
   );
+}
+
+/** Search text: case, ё and every apostrophe form fold away (Uzbek oʻ = o' = o'). */
+function normKey(s: string): string {
+  return s.toLowerCase().replace(/ё/g, "е").replace(/[ʻʼ‘’'`]/g, "");
 }
 
 // ---------------------------------------------------------------- Подписка

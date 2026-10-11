@@ -33,7 +33,7 @@ export const onbMessages = defineMessages(
     // 3 · what do you make
     "what.sub": "Выберите всё, что подходит. Подберём форматы, пресеты экспорта и инструкции студии.",
     "what.shorts": "Shorts и Reels",
-    "what.shorts.d": "9:16 · до 60 с",
+    "what.shorts.d": "9:16 · до 60 с",
     "what.youtube": "YouTube",
     "what.youtube.d": "16:9 · длинные ролики",
     "what.podcasts": "Подкасты",
@@ -113,6 +113,7 @@ export const onbMessages = defineMessages(
 
     // 7 · done, member card
     "done.sub": "Ваша карточка участника «Нейрозумера». Пробный период уже идёт.",
+    "done.subNoPlan": "Ваша карточка участника. Подписку можно подключить позже.",
     "done.share.note": "Сохраним картинку и откроем Telegram — опубликуете сами.",
     "card.label": "Карточка участника",
     "card.rename": "Изменить имя",
@@ -146,6 +147,8 @@ export const onbMessages = defineMessages(
     "heads.strip": "Головы",
     "heads.more": "+{n} можно подключить",
     "card.trialName": "Пробный",
+    "card.none": "Без подписки",
+    "card.noneDetail": "Подключить — в Настройках › Подписка",
     "card.until": "до {date}",
     "card.trial": { one: "Пробный · {n} день", few: "Пробный · {n} дня", many: "Пробный · {n} дней", other: "Пробный · {n} дня" },
   },
@@ -174,7 +177,7 @@ export const onbMessages = defineMessages(
 
     "what.sub": "Mos keladiganlarning hammasini tanlang. Formatlar, eksport sozlamalari va studiya koʻrsatmalarini moslaymiz.",
     "what.shorts": "Shorts va Reels",
-    "what.shorts.d": "9:16 · 60 s gacha",
+    "what.shorts.d": "9:16 · 60 s gacha",
     "what.youtube": "YouTube",
     "what.youtube.d": "16:9 · uzun videolar",
     "what.podcasts": "Podkastlar",
@@ -250,6 +253,7 @@ export const onbMessages = defineMessages(
     "kind.other": "MCP vositalari",
 
     "done.sub": "Bu — Neyrozumer aʼzolik kartangiz. Sinov muddati allaqachon boshlangan.",
+    "done.subNoPlan": "Bu — aʼzolik kartangiz. Obunani keyinroq ulash mumkin.",
     "done.share.note": "Rasmni saqlaymiz va Telegramni ochamiz — oʻzingiz joylaysiz.",
     "card.label": "Aʼzolik kartasi",
     "card.rename": "Ismni oʻzgartirish",
@@ -282,6 +286,8 @@ export const onbMessages = defineMessages(
     "heads.strip": "Boshlar",
     "heads.more": "Yana {n} tasini ulash mumkin",
     "card.trialName": "Sinov",
+    "card.none": "Obuna yoʻq",
+    "card.noneDetail": "Ulash — Sozlamalar › Obuna",
     "card.until": "{date}gacha",
     "card.trial": { one: "Sinov · {n} kun", other: "Sinov · {n} kun" },
   },
@@ -310,7 +316,7 @@ export const onbMessages = defineMessages(
 
     "what.sub": "Pick everything that fits. We'll set up formats, export presets and studio instructions.",
     "what.shorts": "Shorts and Reels",
-    "what.shorts.d": "9:16 · up to 60 s",
+    "what.shorts.d": "9:16 · up to 60 s",
     "what.youtube": "YouTube",
     "what.youtube.d": "16:9 · long videos",
     "what.podcasts": "Podcasts",
@@ -386,6 +392,7 @@ export const onbMessages = defineMessages(
     "kind.other": "MCP tools",
 
     "done.sub": "Your Neyrozumer member card. The trial has already started.",
+    "done.subNoPlan": "Your member card. You can connect a subscription later.",
     "done.share.note": "We'll save the image and open Telegram; you post it yourself.",
     "card.label": "Member card",
     "card.rename": "Edit name",
@@ -418,6 +425,8 @@ export const onbMessages = defineMessages(
     "heads.strip": "Heads",
     "heads.more": "{n} more you can connect",
     "card.trialName": "Trial",
+    "card.none": "No subscription",
+    "card.noneDetail": "Connect it in Settings › Subscription",
     "card.until": "until {date}",
     "card.trial": { one: "Trial · {n} day", other: "Trial · {n} days" },
   },

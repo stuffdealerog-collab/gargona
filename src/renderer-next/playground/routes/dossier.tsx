@@ -1,5 +1,7 @@
 // #dossier — Style Dossier (DESIGN §5.4) as it appears in Home › Референсы and on the Board, with
 // mock study results. Values are Claude's words, so the mock is written per language.
+// Hash params: kind=telegram (a channel of posts: «Тон постов») · bare=1 (inside a host that titles
+// it and already keeps it in References: no own header, no «Сохранить в референсы») · w=<px> (column width).
 import { useEffect, useState } from "react";
 import { StyleDossier, homeMessages, type StyleDossierData } from "../../home";
 import { defineMessages, useLang, type Lang } from "../../i18n";
@@ -75,8 +77,18 @@ const FRAMES: { scene: Scene; time: number }[] = [
   { scene: "neon", time: 44.8 },
 ];
 
+function query(): URLSearchParams {
+  const h = location.hash;
+  const i = h.indexOf("?");
+  return new URLSearchParams(i >= 0 ? h.slice(i + 1) : "");
+}
+
 export default function DossierRoute() {
   const lang = useLang();
+  const q = query();
+  const telegram = q.get("kind") === "telegram";
+  const bare = q.get("bare") === "1";
+  const colW = Number(q.get("w")) || undefined;
   const tp = pm.useT();
   const [data, setData] = useState<StyleDossierData | null>(null);
   useEffect(() => {
@@ -85,7 +97,7 @@ export default function DossierRoute() {
       if (!live) return;
       const c = COPY[lang];
       setData({
-        source: { kind: "youtube", handle: "@neyrozumer" },
+        source: { kind: telegram ? "telegram" : "youtube", handle: "@neyrozumer" },
         videos: 6,
         posts: 50,
         rhythm: { bars: [2, 3, 5, 7, 5, 3, 2, 1, 2, 6, 8, 6, 3], secondsPerCut: 1.8, note: c.rhythmNote },
@@ -107,13 +119,14 @@ export default function DossierRoute() {
   return (
     <div className="pg-home pg-dossier">
       <main className="g-island pg-dossier-island">
-        <div className="pg-dossier-col">
+        <div className="pg-dossier-col" style={colW ? { maxWidth: colW, padding: "48px 16px" } : undefined}>
           {data && (
             <StyleDossier
               data={data}
+              hideHeader={bare}
               onUse={(a) => toast({ tone: "agent", text: tp("use", { title: a.title }) })}
               onRhythmOnly={() => toast({ tone: "info", text: tp("rhythm") })}
-              onSave={() => toast({ tone: "ok", text: homeMessages.t("ds.saved") })}
+              onSave={bare ? undefined : () => toast({ tone: "ok", text: homeMessages.t("ds.saved") })}
               onFrame={(f) => toast({ tone: "info", text: tp("frame", { t: String(f.time) }) })}
             />
           )}

@@ -1,0 +1,81 @@
+/* Cross-island wiring (S4b): the pieces one island draws for another, and the small UI the handoffs
+   added. Tokens only (DESIGN §3); light / dark / high contrast come from the tokens; reduced motion
+   turns the flashes into a static mark. */
+
+/* ── Timeline: the Transcript's words marked for removal (§5.9), the same hatch as on the words ── */
+.tl .tl-content > .tl-removal {
+  position: absolute;
+  background: var(--hatch-remove);
+  box-shadow: inset 1px 0 0 var(--line-3), inset -1px 0 0 var(--line-3);
+  pointer-events: none;
+  z-index: 5;
+}
+:root[data-contrast="high"] .tl .tl-content > .tl-removal { box-shadow: inset 2px 0 0 var(--text-1), inset -2px 0 0 var(--text-1); }
+
+/* ── Viewer: a note picked on the Board flashes its region (gargona:note-focus, 1,6 s) ── */
+.preview.v-island .note-box.v-note[data-focused],
+.v-note-whole[data-focused] > .v-note-tag,
+.v-note-pin[data-focused] {
+  animation: integ-note-focus 1.6s var(--ease-out) both;
+}
+.preview.v-island .note-box.v-note[data-focused] {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage) 45%, transparent), 0 0 0 4px var(--note-soft);
+}
+@keyframes integ-note-focus {
+  0%, 40% { outline: 2px solid var(--note-fill); outline-offset: 3px; }
+  100% { outline: 2px solid transparent; outline-offset: 8px; }
+}
+:root[data-motion="reduce"] :is(.preview.v-island .note-box.v-note, .v-note-whole > .v-note-tag, .v-note-pin)[data-focused],
+:root[data-motion="reduce"] .v-note-whole[data-focused] > .v-note-tag {
+  animation: none;
+  outline: 2px solid var(--note-fill);
+  outline-offset: 3px;
+}
+
+/* ── Transcript: a word corrected in place (double-click / F2) ── */
+.vo-tr input.vo-tr-edit {
+  display: inline-block;
+  min-width: 2ch;
+  max-width: 100%;
+  margin: 0 -1px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--bg-3);
+  color: var(--text-1);
+  font: inherit;
+  line-height: inherit;
+  box-shadow: var(--focus-ring);
+  outline: none;
+  vertical-align: baseline;
+  user-select: text;
+}
+.vo-tr .w[data-edited]:not([data-del]):not(.sel) { text-decoration: underline solid var(--line-3); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+
+/* ── Brain › History: earlier conversations that can come back ── */
+.gb-hist-earlier { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-1); }
+.gb-hist-earlier > .gb-hist-head { margin: 0 0 6px; padding: 0 10px; font: var(--t-micro); color: var(--text-3); text-transform: none; letter-spacing: 0; }
+.gb-hist-earlier .gb-hist { max-height: min(260px, 32vh); }
+.gb-hist-arch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 6px 6px 10px;
+  border-radius: var(--r-m);
+  color: var(--text-1);
+  font: var(--t-body);
+}
+.gb-hist-arch:hover { background: var(--bg-3); }
+.gb-hist-arch > time { color: var(--text-3); font: var(--t-micro); font-feature-settings: var(--num); white-space: nowrap; }
+.gb-hist-arch > .gb-hist-count { color: var(--text-3); font: var(--t-caption); white-space: nowrap; }
+@container (width < 420px) {
+  .gb-hist-arch { grid-template-columns: minmax(0, 1fr) auto; }
+  .gb-hist-arch > time, .gb-hist-arch > .gb-hist-count { display: none; }
+}
+
+/* ── Claude island: the tab already says «Claude» (shell handoff). The Brain header keeps the coil,
+   the status word, Plan | Do and ⋯, in a 36 px row instead of a second 44 px title bar. ── */
+.ws-claude-body .gb-head { height: 36px; }
+.ws-claude-body .gb-title > b,
+.ws-claude-body .gb-title-dot { display: none; }

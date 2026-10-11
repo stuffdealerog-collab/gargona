@@ -435,7 +435,7 @@ function BriefSection({ compact }: { compact: boolean }) {
             {/* "" clears the format: storyboard.set keeps the old one only for undefined (audit CB-24). */}
             <Select size="s" label={t("board.format")} placeholder={t("board.format.pick")} value={board?.format ?? null} options={formatOptions} onChange={(v) => void rpc("storyboard.set", { brief: editing ? draft : brief, format: v })} />
           </span>
-          {!editing && (compact ? <IconButton icon="text" size="s" label={t("board.brief.edit")} onClick={() => setEditing(true)} /> : <Button size="s" variant="ghost" onClick={() => setEditing(true)}>{t("board.brief.edit")}</Button>)}
+          {!editing && (compact ? <IconButton icon="edit" size="s" label={t("board.brief.edit")} onClick={() => setEditing(true)} /> : <Button size="s" variant="ghost" icon="edit" onClick={() => setEditing(true)}>{t("board.brief.edit")}</Button>)}
         </>
       }
     >
@@ -517,6 +517,8 @@ function ShotsSection({ width }: { width: number }) {
   const compact = width > 0 && width < 380;
   const [drop, setDrop] = useState<{ id: string; side: "before" | "after" } | null>(null);
   const total = useMemo(() => shots.filter((s) => s.status !== "rejected" && !AUDIO.has(s.kind)).reduce((a, s) => a + s.duration, 0), [shots]);
+  // the length already sits in the section head («Кадры · 5 · 0:18»): the foot says what is still missing
+  const notReady = useMemo(() => shots.filter((s) => s.status === "planned" || s.status === "generating").length, [shots]);
   const working = useMemo(() => {
     const ids = new Set<string>();
     for (const tl of tools) if (tl.input && typeof tl.input.shotId === "string") ids.add(tl.input.shotId);
@@ -623,7 +625,7 @@ function ShotsSection({ width }: { width: number }) {
             ))}
           </div>
           <div className="vo-shots-foot">
-            <span className="vo-hint">{dur(lang, total, t("unit.s"))}</span>
+            {notReady > 0 && <span className="vo-hint">{t("board.notReady", { n: notReady })}</span>}
             <span className="vo-spacer" />
             {compact && <IconButton icon="plus" size="s" label={t("board.addShot")} onClick={() => void addShot()} />}
             <Button size="s" icon="storyboard" onClick={() => void assemble()}>

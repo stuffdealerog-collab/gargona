@@ -4,17 +4,24 @@
 // changed in the last 30 s («было → стало · Вернуть»). Empty: «Выберите клип — или спросите Claude»
 // with the most useful shortcuts — one quiet line under an unfolded Медиа / Создать, a centred §4.13
 // empty state when the Inspector has the island to itself (Моушн: «Открыть «Создать»», «Попросить Claude»).
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { DEFAULT_TEXT_STYLE, EFFECT_CATALOG, type Clip, type EffectType, type MediaItem } from "../../shared/types";
 import { liveSelection } from "../App";
 import { askClaude } from "./CommandStrip";
 import MotionParams from "./MotionParams";
-import { Button, Icon, IconButton, Menu, Pill, Shortcut, TRACK_ICON, type IconName, type MenuEntry } from "../../renderer-next";
+import { Button, Icon, IconButton, Menu, Pill, Shortcut, TRACK_ICON, useLang, type IconName, type MenuEntry } from "../../renderer-next";
+import { replaceMenu } from "../ws/clip-replace";
+
+// Typed numbers (RU / UZ / EN units, NBSP) are parsed in ws/side-fields.tsx; test/panels-format.mjs
+// reaches them through the Inspector.
+export { parseNumber } from "../ws/side-fields";
 import { draftToBrain, findClip, getState, rpc, select, useStore } from "../store";
 import { useClock } from "../ws/time";
 import { ClaudeDot, ColorInput, KeyGuard, Section, SwitchRow, SyncInput, ValueRow, useDebounced, useValueText } from "../ws/side-fields";
 import { clearClaudeChange, openCreate, revealMedia, useClaudeChanges, type FieldChange, type FieldValue } from "../ws/side-state";
 import { m } from "../ws/side.messages";
+import { clipDisplayName, mediaName, useTemplates } from "../ws/side-templates";
+import type { Project } from "../../shared/types";
 import "../ws/side.css";
 
 type Look = "video" | "photo" | "audio" | "text" | "motion";
@@ -89,13 +96,16 @@ export default function Inspector({ collapsed = false, onToggle }: { collapsed?:
   const selection = useStore((s) => s.selection);
   const layout = useStore((s) => s.prefs.layout);
   const found = selection.length && project ? findClip(project, selection[0]) : null;
+  const tpls = useTemplates();
 
   if (collapsed)
     return (
       <section className="inspector sd-insp" data-collapsed="" data-region="inspector">
         <div className="sd-ihead sd-ihead-min">
           <Icon name="sliders" size={16} className="sd-ihead-glyph" />
-          <span className="sd-ihead-title">{found ? found.clip.name : t("insp.label")}</span>
+          <span className="sd-ihead-title">
+            {!found ? t("insp.label") : selection.length > 1 ? t("clips", { n: selection.length }) : clipDisplayName(found.clip, project?.media.find((x) => x.id === found.clip.mediaId), tpls)}
+          </span>
           <span className="sd-flex" />
           <IconButton icon="chevronUp" label={t("insp.expand")} onClick={onToggle} />
         </div>
@@ -151,18 +161,44 @@ export default function Inspector({ collapsed = false, onToggle }: { collapsed?:
     );
   }
 
-  return <ClipInspector key={found.clip.id} clip={found.clip} trackName={found.track.name} locked={found.track.locked} count={selection.length} onCollapse={onToggle} />;
+  const span = selection.length > 1 && project ? selectionSpan(project, selection) : null;
+  return <ClipInspector key={found.clip.id} clip={found.clip} trackName={span ? span.tracks.join(", ") : found.track.name} locked={found.track.locked} count={selection.length} span={span} onCollapse={onToggle} />;
 }
 
-function ClipInspector({ clip, trackName, locked, count, onCollapse }: { clip: Clip; trackName: string; locked: boolean; count: number; onCollapse?: () => void }) {
+/** Several clips selected: the whole range they cover and their summed length (not the first clip's times). */
+function selectionSpan(project: Project, ids: readonly string[]): { start: number; end: number; total: number; tracks: string[] } | null {
+  let start = Infinity;
+  let end = -Infinity;
+  let total = 0;
+  const tracks: string[] = [];
+  for (const id of ids) {
+    const f = findClip(project, id);
+    if (!f) continue;
+    start = Math.min(start, f.clip.start);
+    end = Math.max(end, f.clip.start + f.clip.duration);
+    total += f.clip.duration;
+    if (!tracks.includes(f.track.name)) tracks.push(f.track.name);
+  }
+  return Number.isFinite(start) ? { start, end, total, tracks } : null;
+}
+
+function ClipInspector({ clip, trackName, locked, count, span, onCollapse }: { clip: Clip; trackName: string; locked: boolean; count: number; span?: { start: number; end: number; total: number } | null; onCollapse?: () => void }) {
   const t = m.useT();
   const project = useStore((s) => s.project)!;
   const clock = useClock();
   const timeMode = useStore((s) => s.prefs.timecode);
   const media = clip.mediaId ? project.media.find((x) => x.id === clip.mediaId) : undefined;
+  const tpls = useTemplates();
+  // the name as the creator reads it («Кинетический титр», not the engine's «Kinetic title»)
+  const shownName = clipDisplayName(clip, media, tpls);
+  const multi = count > 1 && !!span;
   const look = lookOf(clip, media);
   const changes = useClaudeChanges(`clip:${clip.id}`);
   const [menuAt, setMenuAt] = useState<HTMLElement | null>(null);
+  // «Заменить…» opens its own list at the ⋯ button (ws/clip-replace.ts: one undo step, look kept)
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  const [replaceAt, setReplaceAt] = useState<HTMLElement | null>(null);
+  const lang = useLang();
   // Flushed patches may land after this clip was deleted: skip them instead of raising an error.
   const exists = () => !!findClip(getState().project, clip.id);
   const patch = useDebounced<Partial<Clip> & Record<string, unknown>>((p) => exists() && rpc("timeline.setClip", { clipId: clip.id, patch: p }));
@@ -193,11 +229,12 @@ function ClipInspector({ clip, trackName, locked, count, onCollapse }: { clip: C
     return <ClaudeDot text={t("changed", { a: show(c.from), b: show(c.to) })} onRevert={() => revert(c.from)} />;
   };
 
-  const askAbout = () => draftToBrain(t("ask.clip", { name: clip.name, from: clock(clip.start), to: clock(clip.start + clip.duration) }));
+  const askAbout = () => draftToBrain(t("ask.clip", { name: shownName, from: clock(clip.start), to: clock(clip.start + clip.duration) }));
   const menuItems: MenuEntry[] = [
     { id: "ask", label: t("ask"), icon: "nest", agent: true, onSelect: askAbout },
     ...(media ? [{ id: "media", label: t("show.media"), icon: "film" as IconName, onSelect: () => revealMedia(media.id) }] : []),
     ...(media ? [{ id: "folder", label: t("menu.reveal"), icon: "folder" as IconName, onSelect: () => void window.gargona.showItem(media.path) }] : []),
+    ...(clip.kind !== "text" ? [{ id: "replace", label: t("menu.replace"), icon: "refresh" as IconName, disabled: locked, onSelect: () => setReplaceAt(moreRef.current) }] : []),
     ...(onCollapse ? [{ id: "collapse", label: t("insp.collapse"), icon: "chevronDown" as IconName, onSelect: onCollapse }] : []),
     { type: "separator", id: "s1" },
     { id: "delete", label: count > 1 ? t("deleteN", { n: count }) : t("delete"), icon: "trash", kbd: "Del", danger: true, disabled: locked, onSelect: () => del(false) },
@@ -214,33 +251,42 @@ function ClipInspector({ clip, trackName, locked, count, onCollapse }: { clip: C
           <Icon name={LOOK_ICON[look]} size={16} />
         </span>
         <span className="sd-name-wrap">
-          {changes.name && dotFor("name", t("clip.name"), (v) => String(v), revertClip("name"))}
-          <SyncInput
-            className="name-input sd-name"
-            ariaLabel={t("clip.name")}
-            title={t("clip.rename")}
-            value={clip.name}
-            onCommit={(v) => {
-              if (!v.trim()) return false;
-              if (exists()) rpc("timeline.setClip", { clipId: clip.id, patch: { name: v.trim() } });
-            }}
-          />
+          {multi ? (
+            <span className="sd-name sd-name-multi">{t("clips", { n: count })}</span>
+          ) : (
+            <>
+              {changes.name && dotFor("name", t("clip.name"), (v) => String(v), revertClip("name"))}
+              <SyncInput
+                className="name-input sd-name"
+                ariaLabel={t("clip.name")}
+                title={t("clip.rename")}
+                value={shownName}
+                onCommit={(v) => {
+                  if (!v.trim()) return false;
+                  // committing the shown (localized) name unchanged is not a rename
+                  if (v.trim() === shownName) return;
+                  if (exists()) rpc("timeline.setClip", { clipId: clip.id, patch: { name: v.trim() } });
+                }}
+              />
+            </>
+          )}
         </span>
         <Pill tone={look === "motion" ? "solid" : "neutral"} className="sd-kind-pill">
           {t(LOOK_KIND[look])}
         </Pill>
         <IconButton icon="nest" tone="agent" label={t("ask")} onClick={askAbout} />
-        <IconButton icon="more" label={t("more")} aria-haspopup="menu" aria-expanded={!!menuAt} onClick={(e) => setMenuAt(menuAt ? null : (e.currentTarget as HTMLElement))} />
+        <IconButton ref={moreRef} icon="more" label={t("more")} aria-haspopup="menu" aria-expanded={!!menuAt} onClick={(e) => setMenuAt(menuAt ? null : (e.currentTarget as HTMLElement))} />
         <KeyGuard>
           <Menu open={!!menuAt} onClose={() => setMenuAt(null)} items={menuItems} anchor={menuAt} align="end" label={t("clip.menu")} returnFocus={menuAt} />
+          <Menu open={!!replaceAt} onClose={() => setReplaceAt(null)} items={replaceAt ? replaceMenu(project, clip.id, lang) : []} anchor={replaceAt} align="end" label={t("menu.replaceTitle")} returnFocus={replaceAt} minWidth={248} />
         </KeyGuard>
       </header>
 
       <div className="sd-ibody">
         <div className="sd-isub">
           <span className="sd-ellipsis">
-            {t(LOOK_KIND[look])} · {trackName}
-            {media && media.name !== clip.name ? ` · ${media.name}` : ""}
+            {multi ? trackName : `${t(LOOK_KIND[look])} · ${trackName}`}
+            {!multi && media && media.name !== clip.name ? ` · ${mediaName(media, tpls)}` : ""}
           </span>
           {locked && (
             <span className="sd-locked">
@@ -248,22 +294,22 @@ function ClipInspector({ clip, trackName, locked, count, onCollapse }: { clip: C
               {t("locked")}
             </span>
           )}
-          {count > 1 && <Pill className="sd-count-pill">{t("clips", { n: count })}</Pill>}
+          {count > 1 && !multi && <Pill className="sd-count-pill">{t("clips", { n: count })}</Pill>}
         </div>
         <dl className="grid2 sd-times" data-mode={timeMode}>
           <div>
             <dt>{t("time.start")}</dt>
-            <dd>{clock(clip.start)}</dd>
+            <dd>{clock(span ? span.start : clip.start)}</dd>
           </div>
           <div>
             <dt>{t("time.end")}</dt>
-            <dd>{clock(clip.start + clip.duration)}</dd>
+            <dd>{clock(span ? span.end : clip.start + clip.duration)}</dd>
           </div>
           <div>
-            <dt>{t("time.dur")}</dt>
-            <dd>{clock(clip.duration)}</dd>
+            <dt>{t(span ? "time.total" : "time.dur")}</dt>
+            <dd>{clock(span ? span.total : clip.duration)}</dd>
           </div>
-          {media && media.kind !== "image" && media.kind !== "motion" && clip.inPoint > 0 && (
+          {!span && media && media.kind !== "image" && media.kind !== "motion" && clip.inPoint > 0 && (
             <div>
               <dt>{t("time.source")}</dt>
               <dd>{clock(clip.inPoint)}</dd>
@@ -271,7 +317,7 @@ function ClipInspector({ clip, trackName, locked, count, onCollapse }: { clip: C
           )}
         </dl>
 
-        {media?.kind === "motion" && <MotionParams media={media} clipName={clip.name} />}
+        {media?.kind === "motion" && <MotionParams media={media} clipName={shownName} />}
 
         {clip.kind !== "text" && (
           <Section id={`${look}/playback`} title={t("sec.playback")} icon="speed">

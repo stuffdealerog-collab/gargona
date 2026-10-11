@@ -8,7 +8,7 @@ export { PlanChip, type HomeSection } from "./HomeChrome";
 export { Poster, FormatGlyph, type PosterProps } from "./Poster";
 export { ProjectCardView, ProjectCollection, sortProjects, matchProject } from "./ProjectGrid";
 export { homeApi, mediaUrl, onProjectsChanged } from "./api";
-export { FORMATS, formatOf, formatSpec, sizeFor, parseReference, findReferences, nameFromPrompt, type FormatSpec, type Quality } from "./formats";
+export { FORMATS, formatOf, formatSpec, sizeFor, parseReference, findReferences, nameFromPrompt, projectTitle, ENGINE_UNTITLED, type FormatSpec, type Quality } from "./formats";
 export { completeStep, togglePin, getHomeState, setHomeState, useHomeState, CHECKLIST, type ChecklistStep, type HomeState } from "./store";
 export { defaultTemplates, defaultLearn } from "./catalog";
 export { hm as homeMessages } from "./messages";

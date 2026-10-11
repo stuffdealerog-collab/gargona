@@ -31,7 +31,7 @@ export const UZBEK_LOOKALIKES = ["az", "tr", "kk", "tk", "hy"];
 /** Speech languages offered in the UI ("" = auto-detect). */
 export const SPEECH_LANGUAGES: { code: string; label: string }[] = [
   { code: "", label: "Auto" },
-  { code: "uz", label: "O‘zbekcha" },
+  { code: "uz", label: "Oʻzbekcha" }, // ʻ U+02BB (DESIGN §7.2), not the quote U+2018
   { code: "ru", label: "Русский" },
   { code: "en", label: "English" },
 ];

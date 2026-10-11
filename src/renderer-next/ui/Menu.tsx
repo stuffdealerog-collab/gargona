@@ -7,8 +7,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "../icons";
-import { cx, place, pointBox, type AnchorBox, type Align, type Side } from "./floating";
+import { cx, layerOf, place, pointBox, portalTarget, revealAnchor, type AnchorBox, type Align, type Side } from "./floating";
 import { Shortcut } from "./Kbd";
+import { mergeProps, useComposedRef } from "./slot";
 
 export type MenuEntry =
   | {
@@ -29,6 +30,8 @@ export type MenuEntry =
       /** shows a submenu chevron */
       submenu?: boolean;
       onSelect?: () => void;
+      /** the row became highlighted (hover or ↑/↓) or lost it: preview what it will do */
+      onActive?: (active: boolean) => void;
     }
   | { type: "separator"; id?: string }
   | { type: "group"; label: ReactNode; id?: string };
@@ -81,13 +84,38 @@ export function Menu({ open, onClose, items, anchor, side = "bottom", align = "s
     return anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : pointBox(anchor.x, anchor.y);
   }, [anchor]);
 
-  useLayoutEffect(() => {
-    if (!open || !ref.current) return;
+  const reposition = useCallback(() => {
+    if (!ref.current) return;
     const a = anchorBox();
     if (!a) return;
     const r = ref.current.getBoundingClientRect();
-    setPos(place(a, r.width, r.height, side, align, anchor instanceof HTMLElement ? 6 : 2));
-  }, [open, anchorBox, side, align, anchor, items]);
+    const n = place(a, r.width, r.height, side, align, anchor instanceof HTMLElement ? 6 : 2);
+    setPos((p) => (p && p.x === n.x && p.y === n.y && p.side === n.side ? p : n));
+  }, [anchorBox, side, align, anchor]);
+
+  useLayoutEffect(() => {
+    if (!open || !ref.current) return;
+    // a trigger scrolled out of its island (keyboard, scripted click): bring it back first
+    if (anchor instanceof HTMLElement) revealAnchor(anchor);
+    reposition();
+  }, [open, reposition, anchor, items]);
+
+  // follow the trigger when an island scrolls or the window resizes while the menu is open
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    const schedule = (e: Event) => {
+      if (e.target instanceof Node && ref.current?.contains(e.target)) return;
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; reposition(); });
+    };
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", schedule, { capture: true });
+      window.removeEventListener("resize", schedule);
+    };
+  }, [open, reposition]);
 
   useEffect(() => {
     if (!open) return;
@@ -168,6 +196,21 @@ export function Menu({ open, onClose, items, anchor, side = "bottom", align = "s
     ref.current.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
+  // onActive: tell the highlighted row (by id, so a re-rendered items array is not a change)
+  const lit = useRef<{ id: string; entry: ItemEntry } | null>(null);
+  useEffect(() => {
+    const e = open && active >= 0 ? items[active] : undefined;
+    const next = e && isItem(e) && !e.disabled ? e : null;
+    if ((lit.current?.id ?? null) === (next?.id ?? null)) {
+      if (next && lit.current) lit.current.entry = next;
+      return;
+    }
+    lit.current?.entry.onActive?.(false);
+    lit.current = next ? { id: next.id, entry: next } : null;
+    next?.onActive?.(true);
+  }, [open, active, items]);
+  useEffect(() => () => lit.current?.entry.onActive?.(false), []);
+
   if (!mounted) return null;
   return createPortal(
     <div
@@ -179,6 +222,7 @@ export function Menu({ open, onClose, items, anchor, side = "bottom", align = "s
       className={cx("g-menu", className)}
       data-state={state}
       data-side={pos?.side}
+      data-layer={layerOf(anchor instanceof HTMLElement ? anchor : (document.activeElement as Element | null))}
       style={{ position: "fixed", left: pos?.x ?? -9999, top: pos?.y ?? -9999, minWidth, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={onKeyDown}
       onBlur={(e) => {
@@ -217,68 +261,81 @@ export function Menu({ open, onClose, items, anchor, side = "bottom", align = "s
         );
       })}
     </div>,
-    document.body,
+    portalTarget(),
   );
 }
 
-/** A trigger that opens a menu. The child gets ref, onClick, aria-haspopup and aria-expanded. */
-export function MenuButton({
-  items, label, side, align, children,
-}: {
+type TriggerProps = { ref?: Ref<HTMLElement>; onClick?: (e: RMouseEvent) => void; "aria-haspopup"?: string; "aria-expanded"?: boolean; onKeyDown?: (e: KeyboardEvent) => void };
+
+export interface MenuButtonProps {
   items: readonly MenuEntry[];
   label?: string;
   side?: Side;
   align?: Align;
-  children: ReactElement<{ ref?: Ref<HTMLElement>; onClick?: (e: RMouseEvent) => void; "aria-haspopup"?: string; "aria-expanded"?: boolean; onKeyDown?: (e: KeyboardEvent) => void }>;
-}) {
+  children: ReactElement<TriggerProps>;
+  /** from an outer cloning wrapper (Tooltip): forwarded to the child */
+  ref?: Ref<HTMLElement>;
+  /** anything else an outer wrapper adds (pointer and focus handlers, aria-describedby…) */
+  [forwarded: string]: unknown;
+}
+
+/**
+ * A trigger that opens a menu. The child gets ref, onClick, aria-haspopup and aria-expanded. Nests
+ * with Tooltip either way round: props a wrapper puts on <MenuButton> reach the child.
+ */
+export function MenuButton({ items, label, side, align, children, ref: outerRef, ...forwarded }: MenuButtonProps) {
   const [open, setOpen] = useState(false);
   const [el, setEl] = useState<HTMLElement | null>(null);
-  const setRef = useCallback((node: HTMLElement | null) => setEl(node), []);
-  const p = children.props;
+  const childRef = (children as unknown as { props: { ref?: Ref<HTMLElement> } }).props.ref;
+  const ref = useComposedRef<HTMLElement>(setEl, childRef, outerRef);
+  const props = mergeProps(mergeProps(children.props as Record<string, unknown>, forwarded), {
+    "aria-haspopup": "menu",
+    "aria-expanded": open,
+    onClick: () => setOpen((o) => !o),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setOpen(true);
+      }
+    },
+  });
   return (
     <>
-      {cloneElement(children, {
-        ref: setRef,
-        "aria-haspopup": "menu",
-        "aria-expanded": open,
-        onClick: (e: RMouseEvent) => {
-          p.onClick?.(e);
-          setOpen((o) => !o);
-        },
-        onKeyDown: (e: KeyboardEvent) => {
-          p.onKeyDown?.(e);
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setOpen(true);
-          }
-        },
-      })}
+      {cloneElement(children, { ...props, ref })}
       <Menu open={open} onClose={() => setOpen(false)} items={items} anchor={el} side={side} align={align} label={label} returnFocus={el} />
     </>
   );
 }
 
 /** Right-click (or the Menu key / Shift+F10) opens `items` at the pointer. */
-export function ContextMenu({ items, label, children }: { items: readonly MenuEntry[]; label?: string; children: ReactElement<{ onContextMenu?: (e: RMouseEvent) => void; onKeyDown?: (e: KeyboardEvent) => void }> }) {
+export function ContextMenu({
+  items, label, children, ref: outerRef, ...forwarded
+}: {
+  items: readonly MenuEntry[];
+  label?: string;
+  children: ReactElement<{ ref?: Ref<HTMLElement>; onContextMenu?: (e: RMouseEvent) => void; onKeyDown?: (e: KeyboardEvent) => void }>;
+  ref?: Ref<HTMLElement>;
+  [forwarded: string]: unknown;
+}) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  const p = children.props;
+  const childRef = (children as unknown as { props: { ref?: Ref<HTMLElement> } }).props.ref;
+  const ref = useComposedRef<HTMLElement>(childRef, outerRef);
+  const props = mergeProps(mergeProps(children.props as Record<string, unknown>, forwarded), {
+    onContextMenu: (e: RMouseEvent) => {
+      e.preventDefault();
+      setAt({ x: e.clientX, y: e.clientY });
+    },
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+        e.preventDefault();
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        setAt({ x: r.left + 12, y: r.top + 8 });
+      }
+    },
+  });
   return (
     <>
-      {cloneElement(children, {
-        onContextMenu: (e: RMouseEvent) => {
-          p.onContextMenu?.(e);
-          e.preventDefault();
-          setAt({ x: e.clientX, y: e.clientY });
-        },
-        onKeyDown: (e: KeyboardEvent) => {
-          p.onKeyDown?.(e);
-          if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-            e.preventDefault();
-            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            setAt({ x: r.left + 12, y: r.top + 8 });
-          }
-        },
-      })}
+      {cloneElement(children, { ...props, ref })}
       <Menu open={!!at} onClose={() => setAt(null)} items={items} anchor={at} label={label} />
     </>
   );

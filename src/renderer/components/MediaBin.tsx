@@ -14,7 +14,8 @@ import { rpc, setState, toast, useStore } from "../store";
 import CreateGallery from "../ws/CreateGallery";
 import { BinMenu, type BinMenuItem } from "../ws/side-menu";
 import { KeyGuard } from "../ws/side-fields";
-import { byOrder, endTemplateDrag, insertTemplate, startTemplateDrag, templateName, thumbUrl, useTemplates } from "../ws/side-templates";
+import { byOrder, endTemplateDrag, insertTemplate, mediaName, startTemplateDrag, templateName, thumbUrl, useTemplates } from "../ws/side-templates";
+import { defaultSpeechLanguage } from "../ws/local-prefs";
 import { isGenerated, isTranscribing, setSideUi, setTranscribing, showClaudeTab, useGeneratedVersion, useSideUi, type SideTab } from "../ws/side-state";
 import { m } from "../ws/side.messages";
 import { fmtHuman } from "../ws/time";
@@ -135,6 +136,9 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
   const ui = useSideUi();
   const genVersion = useGeneratedVersion();
   const sub = useSubLine();
+  // motion tiles made from a template show its name in the creator's language
+  const tpls = useTemplates();
+  const nameOf = (x: MediaItem) => mediaName(x, tpls);
   const [dragOver, setDragOver] = useState(false);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -176,15 +180,8 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
     prevSel.current = hasSelection;
   }, [hasSelection, ui.stripOff]);
 
-  // The Создание layout opens the gallery; Монтаж goes back to the media.
-  const prevLayout = useRef<string | null>(null);
-  useEffect(() => {
-    if (prevLayout.current === layout) return;
-    const first = prevLayout.current === null;
-    prevLayout.current = layout;
-    if (layout === "create") setSideUi({ tab: "create" });
-    else if (!first && layout === "edit") setSideUi({ tab: "media" });
-  }, [layout]);
+  // The layout → tab rule (Создание opens the gallery, Монтаж goes back to the media) lives in
+  // SideIsland (shell-islands.tsx), which stays mounted while Ревью / Моушн unmount this bin.
 
   // Ctrl+F finds a file while focus is in the side island.
   const fold = useRef({ collapsed, onToggle });
@@ -227,7 +224,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
   const kinds = (["video", "audio", "image", "generated"] as Filter[]).filter((f) => counts[f] > 0);
   const showFilters = kinds.length > 1 || (kinds.length === 1 && counts[kinds[0]] < media.length);
   const active: Filter = filter === "all" || counts[filter] ? filter : "all";
-  const list = media.filter((x) => matches(x, active) && (!q || x.name.toLowerCase().includes(q.toLowerCase())));
+  const list = media.filter((x) => matches(x, active) && (!q || `${x.name} ${nameOf(x)}`.toLowerCase().includes(q.toLowerCase())));
 
   // «Показать в медиа»: unfold, scroll the tile into view and focus it.
   useEffect(() => {
@@ -288,7 +285,8 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
   };
 
   const transcribe = async (id: string) => {
-    const lang = project?.speechLanguage;
+    // the project's speech language, else Settings › Монтаж › «Язык речи по умолчанию»
+    const lang = project?.speechLanguage || defaultSpeechLanguage();
     // Текст lives in the Claude island: a drawer when the window keeps that island a rail
     showClaudeTab("transcript");
     setTranscribing(id, true);
@@ -348,7 +346,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
     onFocus: () => setRoving(x.id),
     role: "option",
     "aria-selected": selected === x.id,
-    "aria-label": `${x.name} · ${sub(x)}`,
+    "aria-label": `${nameOf(x)} · ${sub(x)}`,
     onDragStart: (e: React.DragEvent) => {
       e.dataTransfer.setData("application/x-gargona-media", x.id);
       e.dataTransfer.effectAllowed = "copy";
@@ -376,7 +374,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
       e.preventDefault();
       openMenu(x.id, e.clientX, e.clientY, e.currentTarget as HTMLElement);
     },
-    title: `${x.name}\n${x.path}\n${t("tile.hint")}`,
+    title: `${nameOf(x)}\n${x.path}\n${t("tile.hint")}`,
   });
 
   const dur = (x: MediaItem) => (kindOf(x) === "image" ? "" : fmtHuman(x.duration, { tenths: x.duration < 10 }));
@@ -424,7 +422,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
                 <div key={x.id} className="sd-mini g-tile" data-presence-ring="" {...tileProps(x)} data-kind={kindOf(x)}>
                   <Thumb x={x} small />
                   <span className="sd-ring" aria-hidden="true" />
-                  <span className="g-sr">{x.name}</span>
+                  <span className="g-sr">{nameOf(x)}</span>
                 </div>
               ))}
             </div>
@@ -560,7 +558,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
                       </span>
                       <span className="sd-li-main">
                         <span className="sd-li-name">
-                          <span className="sd-ellipsis">{x.name}</span>
+                          <span className="sd-ellipsis">{nameOf(x)}</span>
                           {gen && <Icon name="nest" size={12} className="sd-coil" label={t("by.claude")} />}
                           {a?.transcript && <Icon name="quote" size={12} className="sd-quote" label={t("transcribed")} />}
                         </span>
@@ -622,7 +620,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
                       </span>
                     </div>
                     <div className="sd-tile-name">
-                      <span className="sd-ellipsis">{x.name}</span>
+                      <span className="sd-ellipsis">{nameOf(x)}</span>
                       {a?.transcript && <Icon name="quote" size={12} className="sd-quote" label={t("transcribed")} />}
                     </div>
                     <div className="sd-tile-sub">{busy ? t("transcribing") : sub(x)}</div>

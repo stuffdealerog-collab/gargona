@@ -8,11 +8,17 @@ import { createPortal } from "react-dom";
 import { Icon, cx } from "../../renderer-next";
 import type { PresenceState } from "../../renderer-next/presence";
 import { usePresenceState } from "./presence-state";
+import { useBrain } from "../brain";
+import { areaOf } from "./brain-steps";
 import "./presence.css";
 
 /** «Claude монтирует» in an island header while Claude drives that island (§5.5 driving state). */
 export function PresenceDrivingBadge({ region, className }: { region: string; className?: string }) {
   const ps = usePresenceState();
+  // the viewer says «Claude смотрит» only while the Brain's step really looks at frames: one step, one
+  // wording (the pill, the agent bar and the Brain's status say what else it does)
+  const curTool = useBrain((s) => (s.running ? s.runningTools[s.runningTools.length - 1]?.name || "" : ""));
+  if (region === "viewer" && curTool && areaOf({ name: curTool }) !== "look") return null;
   if (!ps?.driving || ps.driving.region !== region || !ps.driving.label) return null;
   return (
     <span className={cx("gph-badge", className)} data-presence-badge="" data-inline="">
@@ -22,9 +28,13 @@ export function PresenceDrivingBadge({ region, className }: { region: string; cl
   );
 }
 
-/** The island shows the badge itself: a header badge, or its own ::after reading data-driving. */
+/**
+ * The island shows the badge itself: a header badge (also a visually hidden one, where the island
+ * states Claude's activity in its own words: the Brain's status line, the timeline's agent bar), an
+ * explicit opt-out ([data-own-status]), or its own ::after reading data-driving.
+ */
 function hasOwnBadge(el: HTMLElement): boolean {
-  if (el.querySelector("[data-presence-badge]")) return true;
+  if (el.hasAttribute("data-own-status") || el.querySelector("[data-presence-badge]")) return true;
   const c = getComputedStyle(el, "::after").content;
   return !!c && c !== "none" && c !== "normal" && c !== '""';
 }

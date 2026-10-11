@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld("gargona", {
   windowChrome: (o: { theme: "dark" | "light" }) => ipcRenderer.invoke("window.chrome", o),
   systemUser: () => ipcRenderer.invoke("system.user"),
   showItem: (p: string) => ipcRenderer.invoke("shell.showItem", p),
+  // Open a finished export (media files and folders only); resolves "" on success, else the reason.
+  openPath: (p: string) => ipcRenderer.invoke("shell.openPath", p),
   installClaudeDesktop: () => ipcRenderer.invoke("install.claudeDesktop"),
   restartClaudeDesktop: () => ipcRenderer.invoke("install.restartClaude"),
   brain: {
@@ -46,6 +48,8 @@ contextBridge.exposeInMainWorld("gargona", {
     login: () => ipcRenderer.invoke("brain.login"),
     reset: () => ipcRenderer.invoke("brain.reset"),
     history: () => ipcRenderer.invoke("brain.history"),
+    archives: (projectId?: string) => ipcRenderer.invoke("brain.archives", projectId),
+    restoreArchive: (file: string) => ipcRenderer.invoke("brain.restoreArchive", file),
   },
   installStatus: () => ipcRenderer.invoke("install.status"),
 });

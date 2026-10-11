@@ -76,6 +76,11 @@ const ru = {
   "rec.confirm.body": "Восстановить её потом будет нельзя.",
   "rec.restored": "Проект «{name}» восстановлен",
 
+  // references page (no project open)
+  "refs.empty.title": "Досье появятся после изучения канала",
+  "refs.empty.text": "Дайте ссылку на канал или ролик: Claude изучит стиль в фоне и соберёт досье в проект.",
+  "refs.study": "Изучить канал",
+
   // projects
   "proj.all": "Все проекты",
   "proj.grid": "Сеткой",
@@ -178,6 +183,7 @@ const ru = {
   "ds.sound": "Звук",
   "ds.structure": "Структура",
   "ds.tone": "Тон постов",
+  "ds.toneVideo": "Тон",
   "ds.perCut": "{s} на склейку",
   "ds.frames": "Что Claude посмотрел — нажмите, чтобы открыть момент",
   "ds.approach": "Подход {id}",
@@ -247,6 +253,10 @@ export const hm = defineMessages("home", ru, {
   "rec.confirm": "«{name}» nusxasi oʻchirilsinmi?",
   "rec.confirm.body": "Keyin uni tiklab boʻlmaydi.",
   "rec.restored": "«{name}» loyihasi tiklandi",
+
+  "refs.empty.title": "Kanal oʻrganilgach, dosyelar shu yerda paydo boʻladi",
+  "refs.empty.text": "Kanal yoki video havolasini bering: Claude uslubni fonda oʻrganadi va loyihaga dosye yigʻadi.",
+  "refs.study": "Kanalni oʻrganish",
 
   "proj.all": "Barcha loyihalar",
   "proj.grid": "Toʻr",
@@ -341,6 +351,7 @@ export const hm = defineMessages("home", ru, {
   "ds.sound": "Ovoz",
   "ds.structure": "Tuzilma",
   "ds.tone": "Postlar ohangi",
+  "ds.toneVideo": "Ohang",
   "ds.perCut": "har kesimga {s}",
   "ds.frames": "Claude koʻrgan kadrlar — lahzani ochish uchun bosing",
   "ds.approach": "{id} yondashuv",
@@ -408,6 +419,10 @@ export const hm = defineMessages("home", ru, {
   "rec.confirm": "Delete the copy of “{name}”?",
   "rec.confirm.body": "You won't be able to restore it later.",
   "rec.restored": "“{name}” restored",
+
+  "refs.empty.title": "Dossiers appear once a channel is studied",
+  "refs.empty.text": "Share a channel or video link: Claude studies the style in the background and adds a dossier to the project.",
+  "refs.study": "Study a channel",
 
   "proj.all": "All projects",
   "proj.grid": "Grid",
@@ -502,6 +517,7 @@ export const hm = defineMessages("home", ru, {
   "ds.sound": "Sound",
   "ds.structure": "Structure",
   "ds.tone": "Post tone",
+  "ds.toneVideo": "Tone",
   "ds.perCut": "{s} per cut",
   "ds.frames": "What Claude looked at. Click to open the moment",
   "ds.approach": "Approach {id}",

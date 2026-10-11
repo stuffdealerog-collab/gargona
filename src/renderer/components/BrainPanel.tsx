@@ -15,6 +15,7 @@ import { Composer, SKILLS, skillHint } from "../ws/brain-composer";
 import { ConnectionDialog, HistoryDialog, InstructionsDialog } from "../ws/brain-dialogs";
 import { AuthCard, DesktopTurn, Turn, UserBubble, hhmm, useTick, type PlanState, type TurnContext } from "../ws/brain-parts";
 import { seconds, skillName } from "../ws/brain-steps";
+import { isLookup } from "./ActivityPopover";
 
 /** «Запускай» in every UI language: a request that runs the plan above it. */
 const GO_WORDS = new Set(["ru", "uz", "en"].map((l) => bm.translate(l as "ru", "plan.go").toLowerCase()));
@@ -156,7 +157,8 @@ export default function BrainPanel() {
   // edits change `activity` too, and must not rebuild the thread (nor raise «↓ Новое»).
   const deskRef = useRef<{ key: string; list: ActivityEntry[] }>({ key: "", list: [] });
   const desktopEntries = useMemo(() => {
-    const list = activity.filter((e) => e.source === "claude" && e.client !== "Gargona Brain" && e.at >= resetAt && !/^playback\.|^selection\.|^editor\./.test(e.method));
+    // reads and lookups (projects.root, heads.get, notes.list…) stay in the activity log, not in the thread
+    const list = activity.filter((e) => e.source === "claude" && e.client !== "Gargona Brain" && e.at >= resetAt && !/^playback\.|^selection\.|^editor\./.test(e.method) && (!e.ok || !isLookup(e.method)));
     const key = list.map((e) => e.id).join(",");
     if (key !== deskRef.current.key) deskRef.current = { key, list };
     return deskRef.current.list;

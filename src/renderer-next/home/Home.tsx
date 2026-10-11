@@ -2,7 +2,7 @@
 // and one content island. The hero prompt searches and creates in one field; format and mode tiles
 // open the New Project sheet; recent projects scrub on hover; recovered copies, the «Освоиться»
 // checklist, templates and Learn follow. Talks to the engine only through ./api (window.gargona).
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CrownState } from "../brand";
 import { useI18n } from "../i18n";
 import { Icon } from "../icons";
@@ -10,10 +10,10 @@ import { Button, Skeleton, toast } from "../ui";
 import "./home.css";
 import { homeApi, onProjectsChanged, pathForFile, pickMedia, showInFolder } from "./api";
 import { defaultLearn, defaultTemplates } from "./catalog";
-import { nameFromPrompt, nextUntitledNumber, sizeFor } from "./formats";
+import { nameFromPrompt, nextUntitledNumber, projectTitle, sizeFor } from "./formats";
 import { HeroPrompt, type PromptSubmit } from "./HeroPrompt";
-import { HomeRail, HomeTopBar, type HomeSection } from "./HomeChrome";
-import { Checklist, DropOverlay, EmptyProjects, FeaturedCard, LearnRow, NewProjectRow, RecoveredStrip, SectionHead, TemplatesRow, ValuesCard } from "./HomeSections";
+import { HomeRail, HomeTopBar, isCreativeHead, type HomeSection } from "./HomeChrome";
+import { Checklist, DropOverlay, EmptyProjects, FeaturedCard, LearnRow, NewProjectRow, RecoveredStrip, ReferencesPage, SectionHead, TemplatesRow, ValuesCard } from "./HomeSections";
 import { hm } from "./messages";
 import { NewProjectSheet, type NewProjectInit } from "./NewProjectSheet";
 import { matchProject, ProjectCollection, ProjectsToolbar, type CardHandlers } from "./ProjectGrid";
@@ -55,8 +55,13 @@ export interface HomeProps {
   onChecklistStep?: (s: ChecklistStep) => void;
   /** folder picker for the sheet (default: window.gargona.dialog.openFolder if the preload has it) */
   onPickFolder?: () => Promise<string | null>;
-  /** Home binds Ctrl+K (→ onLink("palette"), or focuses the prompt); pass false when the app's palette owns Ctrl+K globally */
+  /** Home binds Ctrl+K (→ onLink("palette") while a project is open, otherwise focuses the prompt); pass false when the app's palette owns Ctrl+K globally */
   bindCtrlK?: boolean;
+  /**
+   * The Home › Головы page (§5.8): the app renders its Heads panel here; `ask` puts a prompt into the
+   * Home prompt. Without it the rail item goes through onLink("heads").
+   */
+  renderHeads?: (api: { ask: (text: string) => void }) => ReactNode;
 }
 
 type SheetState = { open: boolean; init?: NewProjectInit };
@@ -72,7 +77,7 @@ function greetingKey(h: number): "morning" | "day" | "evening" | "night" {
 
 export function Home({
   user, licence: licenceProp, heads: headsProp, claudeReady, defaultFormat = "9:16", templates, learn, version, windowControlsInset = 138,
-  initialSection = "home", initialSheet, entrance = true, holdEntrance = false, canDictate, onOpened, onLink, onLearn, onChecklistStep, onPickFolder, bindCtrlK = true,
+  initialSection = "home", initialSheet, entrance = true, holdEntrance = false, canDictate, onOpened, onLink, onLearn, onChecklistStep, onPickFolder, bindCtrlK = true, renderHeads,
 }: HomeProps) {
   const { t, lang } = useI18n();
   const tm = hm.useT();
@@ -125,17 +130,21 @@ export function Home({
     else void homeApi.licence().then((l) => setLicence(l && typeof l === "object" && "kind" in l ? l : null));
   }, [licenceProp]);
 
-  const projects = list?.projects ?? [];
-  const recovered = list?.recovered ?? [];
+  // the engine names an unnamed project «Untitled»: every card, row and the recovered strip read it in the UI language
+  const untitledName = t("np.untitled", { n: "" }).trim();
+  const projects = useMemo(() => (list?.projects ?? []).map((p) => (projectTitle(p.name, untitledName) === p.name ? p : { ...p, name: projectTitle(p.name, untitledName) })), [list, untitledName]);
+  const recovered = useMemo(() => (list?.recovered ?? []).map((r) => (projectTitle(r.name, untitledName) === r.name ? r : { ...r, name: projectTitle(r.name, untitledName) })), [list, untitledName]);
   const pinnedList = useMemo(() => projects.filter((p) => p.pinned || pinnedIn(home.pins, p.path)), [projects, home.pins]);
   const featured = useMemo(() => {
     if (!projects.length) return null;
     return projects.find((p) => p.current) ?? [...projects].sort((a, b) => lastTouched(b) - lastTouched(a))[0];
   }, [projects]);
+  // a project is open in the engine right now (its Board / palette live in the workspace)
+  const hasCurrent = useMemo(() => projects.some((p) => p.current), [projects]);
   const crown: CrownState[] = useMemo(
     () =>
       (heads ?? [])
-        .filter((h) => h.status !== "missing" && h.status !== "failed")
+        .filter((h) => isCreativeHead(h) && h.status !== "missing" && h.status !== "failed")
         .map((h) => (h.working ? "working" : h.status === "needs-auth" ? "signin" : "idle")),
     [heads],
   );
@@ -276,7 +285,9 @@ export function Home({
 
   const goSection = useCallback(
     (s: HomeSection) => {
-      if (s === "references" || s === "heads") {
+      // References: the open project's dossiers are on its Board; with none open, the Home page.
+      // Heads: the Home page (3–4 columns) when the app gives one, else the workspace tab (§5.3, §5.8).
+      if ((s === "references" && hasCurrent && onLink) || (s === "heads" && !renderHeads && onLink)) {
         link(s);
         return;
       }
@@ -291,8 +302,17 @@ export function Home({
         } else sc.scrollTo({ top: 0 });
       });
     },
-    [link],
+    [link, hasCurrent, onLink, renderHeads],
   );
+
+  const askFromPage = useCallback((text: string) => {
+    setSection("home");
+    setFill({ text, seq: Date.now() });
+    requestAnimationFrame(() => {
+      scroller.current?.scrollTo({ top: 0 });
+      focusPrompt.current?.();
+    });
+  }, []);
 
   // keyboard: Ctrl+N new project, "/" focuses the prompt, Ctrl+K palette (or the prompt), Ctrl+Shift+O continue
   useEffect(() => {
@@ -305,8 +325,12 @@ export function Home({
         openSheet({ format: defaultFormat });
       } else if (bindCtrlK && ctrl && !e.shiftKey && e.code === "KeyK") {
         e.preventDefault();
-        if (onLink) onLink("palette");
-        else focusPrompt.current?.();
+        // the palette lives in the workspace: only jump there when a project is open (never into an empty «Без названия»)
+        if (onLink && hasCurrent) onLink("palette");
+        else {
+          if (section !== "home") setSection("home");
+          requestAnimationFrame(() => focusPrompt.current?.());
+        }
       } else if (ctrl && e.shiftKey && e.code === "KeyO" && featured) {
         e.preventDefault();
         void openCard(featured);
@@ -318,7 +342,7 @@ export function Home({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet.open, openSheet, defaultFormat, onLink, featured, openCard, section, bindCtrlK]);
+  }, [sheet.open, openSheet, defaultFormat, onLink, featured, openCard, section, bindCtrlK, hasCurrent]);
 
   // drop files anywhere on Home → create a project and import
   useEffect(() => {
@@ -359,24 +383,25 @@ export function Home({
     };
   }, [importFiles]);
 
-  // scrollspy for the rail (home ↔ templates ↔ learn)
+  // scrollspy for the rail (home ↔ templates ↔ learn); the full pages (projects, heads, references) keep theirs
+  const fullPage = section === "projects" || section === "heads" || section === "references";
   useEffect(() => {
     const sc = scroller.current;
-    if (!sc || section === "projects") return;
+    if (!sc || fullPage) return;
     const onScroll = () => {
       const top = sc.scrollTop + sc.clientHeight * 0.35;
       const learnEl = sc.querySelector<HTMLElement>("#gh-learn");
       const tplEl = sc.querySelector<HTMLElement>("#gh-templates");
       const nearBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 8;
       const next: HomeSection = learnEl && (top >= learnEl.offsetTop || nearBottom) ? "learn" : tplEl && top >= tplEl.offsetTop ? "templates" : "home";
-      setSection((s) => (s === "projects" ? s : next));
+      setSection((s) => (s === "projects" || s === "heads" || s === "references" ? s : next));
     };
     sc.addEventListener("scroll", onScroll, { passive: true });
     return () => sc.removeEventListener("scroll", onScroll);
-  }, [section]);
+  }, [section, fullPage]);
 
   const searchClick = () => {
-    if (onLink) {
+    if (onLink && hasCurrent) {
       onLink("palette");
       return;
     }
@@ -400,7 +425,11 @@ export function Home({
       <HomeTopBar crown={crown} user={user} inset={windowControlsInset} onLink={link} onSearch={searchClick} />
       <HomeRail section={section} onSection={goSection} heads={heads} pinned={pinnedList} licence={licence} onOpen={(p) => void openCard(p)} onLink={link} />
       <div className="gh-main" ref={scroller} data-scroll="">
-        {projectsView ? (
+        {section === "heads" && renderHeads ? (
+          <div className="gh-inner gh-inner-page gh-page-heads">{renderHeads({ ask: askFromPage })}</div>
+        ) : section === "references" ? (
+          <ReferencesPage onStudy={() => openSheet({ mode: "ref", format: defaultFormat })} />
+        ) : projectsView ? (
           <div className="gh-inner gh-inner-projects">
             <header className="gh-page-head" style={enter()}>
               <h1>

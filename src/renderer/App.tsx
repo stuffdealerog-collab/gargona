@@ -18,7 +18,9 @@ import ShortcutSheet from "./ws/ShortcutSheet";
 import { openProjectDialog } from "./ws/ProjectMenu";
 import { brainInit, brainStop, getBrain } from "./brain";
 import { goHome } from "./shell/nav";
-import { findClip, getState, lastFrameTime, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "./store";
+import { findClip, getState, lastFrameTime, rpc, seek, select, setPlaying, setPrefs, setState, stepFrames, toast, useStore } from "./store";
+import { t as coreT, useUiPrefs } from "../renderer-next";
+import { projectTitle } from "../renderer-next/home/formats";
 import { BP_CLAUDE, playFlip, setLayout, solve, toggleClaude, toggleSide, toggleStage } from "./ws/shell-layout";
 import { ClaudeIsland, SideIsland, Splitters, StageBar, openTab } from "./ws/shell-islands";
 import { fmtClock, timeMode } from "./ws/time";
@@ -59,16 +61,25 @@ function keyOf(e: KeyboardEvent): string {
 
 /**
  * Popovers, menus and dialogs that close themselves on Esc and on a press outside: while one is open it
- * owns the keyboard (single-key shortcuts must not fire, Esc is theirs). Timeline menus use useDismiss.
- * A «Взгляд» menu that also carries the old `.menu` class (the media bin's) keeps the stray-menu rules:
- * any key closes it and still does its job (Space plays).
+ * owns the keyboard (single-key shortcuts must not fire, Esc is theirs): the Create popover, the activity
+ * log, the palette, every «Взгляд» menu (.g-menu) and dialog (.g-scrim, role=dialog, aria-modal).
+ * The media bin's menu also carries the old `.menu` class and keeps the stray-menu rules: any key
+ * closes it and still does its job (Space plays).
  */
-const SELF_CLOSING = '.create-pop, .activity-pop, .modal-backdrop, .strip-backdrop, .menu-wrap > .menu, .g-menu:not(.menu), .g-scrim, [role="dialog"], [aria-modal="true"]';
+const SELF_CLOSING = '.create-pop, .activity-pop, .cmdk-scrim, .g-menu:not(.menu), .g-scrim, [role="dialog"], [aria-modal="true"]';
 /**
  * Any other open menu (a context menu that only closes on a click in its own panel). Listboxes are not
  * menus: the media grid and the timeline lanes are persistent role="listbox" widgets.
  */
 const STRAY_MENUS = '.menu, [role="menu"]';
+
+/** A focused button, tab, chip, switch or checkbox presses itself on Space; it never starts playback. */
+function pressesOnSpace(el: EventTarget | null): boolean {
+  if (el instanceof HTMLButtonElement) return !el.disabled;
+  if (el instanceof HTMLInputElement) return ["checkbox", "radio", "button", "submit", "reset"].includes(el.type);
+  if (!(el instanceof HTMLElement)) return false;
+  return ["button", "tab", "radio", "checkbox", "switch", "menuitem", "menuitemcheckbox", "menuitemradio"].includes(el.getAttribute("role") || "");
+}
 
 function visible(sel: string): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(sel)].filter((el) => el.getClientRects().length > 0);
@@ -183,6 +194,14 @@ export async function importMedia(paths?: string[]) {
   return (await rpc("media.import", { paths: files })) || [];
 }
 
+/** Home › search or Ctrl+K with a project open: the workspace opens with the command palette (§5.3). */
+const PALETTE_EVENT = "gargona:palette-open";
+let paletteOnMount = false;
+export function requestPalette() {
+  paletteOnMount = true;
+  window.dispatchEvent(new CustomEvent(PALETTE_EVENT));
+}
+
 export function focusComposer() {
   const narrow = document.querySelector(".ws-app")?.getAttribute("data-claude-island") === "auto-rail";
   setPrefs({ voicesTab: "brain", ...(narrow ? {} : { voicesCollapsed: false }) });
@@ -190,15 +209,13 @@ export function focusComposer() {
   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
 }
 
-/** Shift+Z: the whole sequence fits the timeline. */
-function fitTimeline() {
-  const s = getState();
-  const dur = projectDuration(s.project);
-  const tl = document.querySelector<HTMLElement>('.ws-tl');
-  if (!dur || !tl) return;
-  const head = parseFloat(getComputedStyle(tl).getPropertyValue("--head-w")) || 160;
-  const w = tl.clientWidth - head - 48;
-  if (w > 40) setState({ pps: Math.max(2, Math.min(600, w / dur)) });
+/**
+ * «Весь ролик в окне» (Shift+Z): the timeline fits the whole sequence itself (it knows the Ревью
+ * minimap and its scroll); the palette asks it with this event.
+ */
+export const FIT_TIMELINE_EVENT = "gargona:timeline-fit";
+export function fitTimeline() {
+  window.dispatchEvent(new CustomEvent(FIT_TIMELINE_EVENT));
 }
 
 function readBox(el: HTMLElement | null) {
@@ -218,7 +235,17 @@ export default function App() {
   const drawer = useStore((s) => s.drawer);
   const playing = useStore((s) => s.playing);
   const hasSelection = useStore((s) => s.selection.length > 0);
+  const density = useUiPrefs().density;
   const [strip, setStrip] = useState(false);
+  useEffect(() => {
+    const open = () => {
+      paletteOnMount = false;
+      setStrip(true);
+    };
+    if (paletteOnMount) open();
+    window.addEventListener(PALETTE_EVENT, open);
+    return () => window.removeEventListener(PALETTE_EVENT, open);
+  }, []);
   const appRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState(() => readBox(null));
   const tm = m.useT();
@@ -254,7 +281,8 @@ export default function App() {
   useLayoutEffect(() => playFlip(appRef.current));
 
   // The window title names the project (taskbar, Alt+Tab).
-  const projectName = useStore((s) => s.project?.name);
+  const rawProjectName = useStore((s) => s.project?.name);
+  const projectName = rawProjectName ? projectTitle(rawProjectName, coreT("np.untitled", { n: "" }).trim()) : "";
   useEffect(() => {
     document.title = projectName ? `${projectName} — Gargona` : "Gargona";
     return () => {
@@ -387,6 +415,8 @@ export default function App() {
       const k = keyOf(e);
       if (ctrl && !e.shiftKey && !e.altKey && k === "k") {
         e.preventDefault();
+        // The palette never opens under a modal (Export, Settings, the keys sheet, any open sheet).
+        if (!strip && (s.showExport || s.showSettings || s.showShortcuts || document.querySelector('.g-scrim:not([data-state="closed"])'))) return;
         setStrip((v) => !v);
         return;
       }
@@ -483,6 +513,9 @@ export default function App() {
       if (e.key === "?" || (e.code === "Slash" && e.shiftKey && !ctrl)) {
         e.preventDefault();
         setState({ showShortcuts: true });
+      } else if (k === " " && plain && pressesOnSpace(e.target)) {
+        // the focused control takes its own Space (the browser presses it on key up)
+        return;
       } else if (k === " ") {
         e.preventDefault();
         if (!e.repeat) setPlaying(!s.playing);
@@ -530,9 +563,6 @@ export default function App() {
         if (s.playing) setPlaying(false);
       } else if (plain && !e.shiftKey && k === "l") {
         if (!s.playing) setPlaying(true);
-      } else if (plain && e.shiftKey && k === "z") {
-        e.preventDefault();
-        fitTimeline();
       } else if (plain && k === "m" && !e.repeat) {
         void rpc("markers.add", { time: s.playhead, label: m.t("marker", { n: (s.project?.markers.length || 0) + 1 }) });
       } else if (plain && k === "n" && !e.repeat) {
@@ -592,7 +622,7 @@ export default function App() {
       data-compact={compact || undefined}
       data-hair={prefs.hair}
       data-tints={prefs.tints}
-      data-density={prefs.density}
+      data-density={density}
       data-theme={prefs.theme}
     >
       <Toolbar compact={compact} />

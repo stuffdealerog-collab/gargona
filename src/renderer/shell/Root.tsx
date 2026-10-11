@@ -2,10 +2,13 @@
 // (first run) → Home ⇄ the project workspace. The workspace is the editor (App.tsx); Home, onboarding,
 // activation and the intro come from the «Взгляд» shell in src/renderer-next.
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import App from "../App";
-import SettingsDialog from "../components/SettingsDialog";
+import App, { requestPalette } from "../App";
+import Heads from "../components/Heads";
+import SettingsDialog, { openSettings } from "../components/SettingsDialog";
+import { ToastBridge } from "../ws/viewer-toasts";
 import { brainSend } from "../brain";
-import { getState, setPrefs, setState, toast as oldToast, useStore } from "../store";
+import { getState, setPrefs, setState, toast as oldToast, useStore, type HeadInfo } from "../store";
+import { showClaudeTab } from "../ws/side-state";
 import { UiRoot, getResolvedTheme, setUiPrefs, startThemeSync, useResolvedTheme } from "../../renderer-next";
 import { Intro, dismissBootIntro } from "../../renderer-next/intro";
 import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProject } from "../../renderer-next/home";
@@ -62,8 +65,20 @@ async function reopenLast(): Promise<boolean> {
   return (await call("project.open", { path: last.path })) !== null;
 }
 
-/** «Режим План» (§5.6): Claude describes the plan first and changes nothing until the creator agrees. */
-const PLAN_PREFIX = "Режим «План»: сначала коротко опиши план по шагам и ничего не меняй в проекте, пока я не скажу «Запускай».\n\n";
+/**
+ * Run `fn` once the workspace has mounted and laid out its islands (it reads the island modes from
+ * `.ws-app`, e.g. to open a rail's drawer instead of an expanded island).
+ */
+function whenWorkspace(fn: () => void, tries = 40) {
+  if (document.querySelector(".ws-app[data-claude-island]")) {
+    requestAnimationFrame(() => requestAnimationFrame(fn));
+    return;
+  }
+  if (tries > 0) requestAnimationFrame(() => whenWorkspace(fn, tries - 1));
+}
+
+/** Activity that changes something (or opens/exports): only that pulls the creator from Home into the workspace. */
+const PULLS_TO_WORKSPACE = /^(project\.(new|open|duplicate|settings)|projects\.(create|open|recover)|export\.start|motion\.|media\.(import|importUrl)|storyboard\.(set|assemble)|captions\.)/;
 
 function studyPrompt(refs: { url: string; handle: string }[]): string {
   return refs.map((r) => `Изучи стиль ${r.handle || r.url} (${r.url}) через channel_style и сохрани Style DNA в проект: возьми принципы, не копируй.`).join("\n");
@@ -149,7 +164,12 @@ export default function Root() {
     })();
     const offLic = window.gargona.on("license", (s: LicenseStatus) => setLicence(s));
     const offHeads = window.gargona.on("heads", (h: HeadLite[]) => setHeads(h));
-    void call<HeadLite[]>("heads.get").then((h) => live && h && setHeads(h));
+    void call<HeadLite[]>("heads.get").then((h) => {
+      if (!live || !h) return;
+      setHeads(h);
+      // the Heads page on Home reads the editor store (the workspace keeps it fresh from the "heads" event)
+      if (!getState().heads.length) setState({ heads: h as unknown as HeadInfo[] });
+    });
     return () => {
       live = false;
       offLic();
@@ -177,7 +197,9 @@ export default function Root() {
     const e = activity[activity.length - 1];
     if (!e || e.source !== "claude" || e.at <= lastExternal.current) return;
     lastExternal.current = e.at;
-    if (screen === "home" && Date.now() - e.at < 10_000) setScreen("workspace");
+    // reading (projects.list, heads.get, notes.list…) never pulls the creator off Home; a change does
+    const changes = e.ok && (e.undoable === true || PULLS_TO_WORKSPACE.test(e.method));
+    if (changes && screen === "home" && Date.now() - e.at < 10_000) setScreen("workspace");
   }, [activity, screen]);
 
   const onOpened = useCallback((r: OpenedProject) => {
@@ -197,8 +219,9 @@ export default function Root() {
     if (intent.templateId) parts.push(`Начни с шаблона «${intent.templateId}» (motion_templates / motion_from_template) и подстрой его под бриф.`);
     if (!parts.length) return;
     setPrefs({ voicesTab: "brain", voicesCollapsed: false });
+    // «Режим План» (§5.6): Claude describes the plan first and changes nothing until the creator agrees.
     const plan = (intent.agentMode ?? "plan") === "plan";
-    window.setTimeout(() => void brainSend((plan ? PLAN_PREFIX : "") + parts.join("\n\n")), 300);
+    window.setTimeout(() => void brainSend(parts.join("\n\n"), { plan }), 300);
   }, []);
 
   const onLink = useCallback(
@@ -207,8 +230,10 @@ export default function Root() {
       const server = (licence as any)?.server || "";
       switch (l) {
         case "settings":
+          openSettings();
+          return;
         case "connect-claude":
-          setState({ showSettings: true });
+          openSettings("claude");
           return;
         case "activation":
           setScreen("activation");
@@ -216,16 +241,16 @@ export default function Root() {
         case "account":
           if (server) open(`${server}/app`);
           return;
+        // Home sends these only while a project is open (otherwise they are Home pages):
+        // the tab opens in the Claude island, or in its drawer when the island is a rail (narrow window)
         case "heads":
-          setPrefs({ voicesTab: "heads", voicesCollapsed: false });
-          setScreen("workspace");
-          return;
         case "references":
-          setPrefs({ voicesTab: "board", voicesCollapsed: false });
           setScreen("workspace");
+          whenWorkspace(() => showClaudeTab(l === "heads" ? "heads" : "board"));
           return;
         case "palette":
           setScreen("workspace");
+          requestPalette();
           return;
         case "help":
           setFlag(FLAGS.welcomed, null);
@@ -245,9 +270,11 @@ export default function Root() {
     const v = licence ? deriveLicenseView(licence) : null;
     return {
       name: licence?.holder?.name || user?.name || "",
-      no: licence?.holder?.memberNo ? String(licence.holder.memberNo).padStart(4, "0") : "—",
+      // no holder yet: no number (the card hides the «№» line)
+      no: licence?.holder?.memberNo ? String(licence.holder.memberNo).padStart(4, "0") : "",
       since: licence?.holder?.memberSince ? Date.parse(licence.holder.memberSince) : Date.now(),
-      plan: { kind: licence?.plan === "pro" ? "pro" : "trial", daysLeft: v?.daysLeft ?? 0, share: v?.share ?? 0, until: v?.until?.getTime() },
+      // no licence on this device (the default while GARGONA_LICENSE_REQUIRED is unset): say so, never «Пробный · 0 дней»
+      plan: !licence || !v || v.state === "none" ? { kind: "none", daysLeft: 0, share: 0 } : { kind: licence.plan === "pro" ? "pro" : "trial", daysLeft: v.daysLeft, share: v.share, until: v.until?.getTime() },
     };
   }, [licence, user]);
 
@@ -285,6 +312,7 @@ export default function Root() {
             claudeReady={claudeReady}
             onPickFolder={() => window.gargona.dialog.openFolder?.() ?? Promise.resolve(null)}
             holdEntrance={held}
+            renderHeads={({ ask }) => <Heads onAsk={ask} />}
           />
         )}
         {screen === "onboarding" && (
@@ -320,6 +348,8 @@ export default function Root() {
         )}
         {screen === "home" && showSettings && <SettingsDialog />}
       </Guard>
+      {/* toasts raised anywhere (Home included) show at once; the ids already shown are module-level */}
+      <ToastBridge />
       <Intro full={full} ready={ready} onPrepare={prepare} onHandoff={handoff} />
     </UiRoot>
   );

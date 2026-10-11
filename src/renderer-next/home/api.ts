@@ -64,7 +64,8 @@ export const homeApi = {
 /** A local file path as a URL the renderer can show; `version` busts the cache when a poster changes. */
 export function mediaUrl(path: string | undefined, version?: number): string | undefined {
   if (!path) return undefined;
-  if (/^(data|blob|https?):/i.test(path)) return path;
+  // gargona://lib/… (template previews the motion head renders) is already a URL the window can load
+  if (/^(data|blob|https?|gargona):/i.test(path)) return path;
   const b = bridge();
   const u = b?.mediaUrl ? b.mediaUrl(path) : path;
   if (version === undefined || /^(data|blob):/i.test(u)) return u;

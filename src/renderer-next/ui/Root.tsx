@@ -4,15 +4,15 @@
 import type { ReactNode } from "react";
 import { useT } from "../i18n";
 import { useThemeSync } from "../theme";
-import { Toaster } from "./Toast";
+import { Toaster, type ToastPlacement } from "./Toast";
 
-export function UiRoot({ children }: { children?: ReactNode }) {
+export function UiRoot({ children, toastPlacement }: { children?: ReactNode; toastPlacement?: ToastPlacement }) {
   useThemeSync();
   const t = useT();
   return (
     <>
       {children}
-      <Toaster closeLabel={t("common.close")} />
+      <Toaster closeLabel={t("common.close")} placement={toastPlacement} />
     </>
   );
 }

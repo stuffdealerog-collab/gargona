@@ -3,6 +3,7 @@
 // a target to select, frames Claude looked at and readable errors. Never shows raw ids.
 import type { IconName } from "../../renderer-next";
 import { fmt, getLang } from "../../renderer-next";
+import { presenceMessages } from "../../renderer-next/presence";
 import type { Clip, Project, Track } from "../../shared/types";
 import { getState } from "../store";
 import { bm, sm } from "./brain.messages";
@@ -39,19 +40,36 @@ export function headServer(name: string): string | null {
   return m && m[1] !== "gargona" ? m[1] : null;
 }
 
-/** Display name of a head from its tool prefix (mcp__<server>). */
+/** What kind of head an MCP server is, from its id, when heads.get does not know it (§6, the crown). */
+function headKindOf(server: string): string {
+  if (/image|picture|photo|comfy|flux|midjourney|dall/i.test(server)) return "image";
+  if (/video|kling|runway|luma|pika|veo|sora|minimax|hailuo|higgsfield/i.test(server)) return "video";
+  if (/voice|tts|speech|eleven/i.test(server)) return "voice";
+  if (/music|suno|udio|fl[-_]?studio|daw/i.test(server)) return "music";
+  if (/sound|sfx|foley/i.test(server)) return "sounds";
+  if (/3d|tripo|blender|mesh|meshy|godot/i.test(server)) return "3d";
+  if (/research|search|web|youtube|telegram|browser/i.test(server)) return "research";
+  return "other";
+}
+
+/**
+ * Display name of a head from its tool prefix (mcp__<server>): its label from heads.get, a known
+ * product name, else a noun by kind in the creator's language («Видео», «Голос»), as the snake says
+ * it. A raw MCP server id («kling video bridge») never reaches the creator.
+ */
 export function headLabel(server: string): string {
   const heads = getState().heads || [];
   const h = heads.find((x) => x.tools === `mcp__${server}`);
   if (h) return h.label;
-  if (/image/i.test(server)) return "GPT Image";
+  if (/chatgpt|gpt[-_]?image|image[-_]bridge/i.test(server)) return "GPT Image";
   if (/elevenlabs/i.test(server)) return "ElevenLabs";
   if (/tripo/i.test(server)) return "Tripo 3D";
   if (/blender/i.test(server)) return "Blender";
   if (/higgsfield/i.test(server)) return "Higgsfield";
   if (/fl[-_]?studio/i.test(server)) return "FL Studio";
   if (/godot/i.test(server)) return "Godot";
-  return server.replace(/^claude_ai_/, "").replace(/[-_]+/g, " ");
+  const kind = headKindOf(server);
+  return presenceMessages.translate(getLang(), `head.${kind}` as "head.other");
 }
 
 // ─────────────────────────────────────────────────────────── classification
@@ -61,7 +79,8 @@ const AREA: Record<string, Area> = {
   timeline_split_clip: "edit", timeline_split_all: "edit", timeline_remove_clip: "edit", timeline_remove_range: "edit", timeline_move_clip: "edit",
   timeline_trim_clip: "edit", timeline_set_clip: "edit", timeline_add_effect: "edit", timeline_set_effect: "edit", timeline_remove_effect: "edit",
   timeline_close_gaps: "edit", timeline_auto_cut_silence: "edit", markers_add: "edit", markers_remove: "edit", history_undo: "edit", history_redo: "edit",
-  montage_beat_sync: "edit", captions_generate: "edit", storyboard_assemble: "edit",
+  montage_beat_sync: "edit", captions_generate: "edit", storyboard_assemble: "edit", timeline_remove_ranges: "edit", timeline_add_clips: "edit",
+  media_transcript_edit: "listen", project_duplicate: "project", projects_create: "project",
   editor_screenshot: "look", timeline_look: "look", media_frames: "look", motion_look: "look", notes_look: "look", media_detect_scenes: "look",
   media_transcribe: "listen", timeline_transcript: "listen", media_detect_silence: "listen", media_find_text: "listen", media_beats: "listen",
   motion_create: "motion", motion_from_template: "motion", motion_update: "motion", motion_export: "motion",
@@ -88,7 +107,7 @@ const MUTATES = new Set([
   "timeline_set_clip", "timeline_add_effect", "timeline_set_effect", "timeline_remove_effect", "timeline_close_gaps", "timeline_auto_cut_silence",
   "timeline_remove_words", "markers_add", "markers_remove", "storyboard_set", "storyboard_add_shot", "storyboard_update_shot", "storyboard_remove_shot",
   "storyboard_assemble", "refs_add", "refs_remove", "brand_set", "notes_add", "notes_resolve", "motion_create", "motion_from_template", "motion_update",
-  "montage_beat_sync", "captions_generate", "research_save", "ideas_save",
+  "montage_beat_sync", "captions_generate", "research_save", "ideas_save", "timeline_remove_ranges", "timeline_add_clips",
 ]);
 
 /** Engine methods that push an undo snapshot (src/engine registerCommand mutates && !noUndo). */
@@ -99,6 +118,7 @@ export const UNDOABLE_METHODS = new Set([
   "markers.remove", "research.attach", "research.save", "research.styleDnaUpdate", "research.ideasSave", "storyboard.set", "storyboard.addShot",
   "storyboard.updateShot", "storyboard.removeShot", "storyboard.moveShot", "storyboard.assemble", "refs.add", "refs.update", "refs.remove", "brand.set",
   "notes.add", "notes.resolve", "notes.remove", "motion.create", "motion.fromTemplate", "motion.update", "media.importUrl", "montage.beatSync", "captions.generate",
+  "timeline.removeRanges", "timeline.addClips",
 ]);
 
 const ICON: Record<string, IconName> = {
@@ -107,6 +127,7 @@ const ICON: Record<string, IconName> = {
   timeline_move_clip: "bite", timeline_trim_clip: "crop", timeline_set_clip: "sliders", timeline_set_track: "sliders", timeline_add_track: "plus",
   timeline_add_effect: "effects", timeline_set_effect: "effects", timeline_remove_effect: "effects", markers_add: "marker", markers_remove: "marker",
   history_undo: "undo", history_redo: "redo", montage_beat_sync: "beat", storyboard_assemble: "storyboard",
+  timeline_remove_ranges: "strike", timeline_add_clips: "duplicate", media_transcript_edit: "quote", project_duplicate: "duplicate", projects_create: "folder",
   editor_screenshot: "monitor", timeline_look: "gaze", media_frames: "gaze", motion_look: "gaze", notes_look: "gaze", media_detect_scenes: "film",
   media_transcribe: "headEars", timeline_transcript: "quote", media_detect_silence: "waveform", media_find_text: "search", media_beats: "beat",
   motion_create: "headMotion", motion_from_template: "headMotion", motion_update: "headMotion", motion_export: "export", motion_templates: "templates", motion_get: "headMotion",
@@ -148,6 +169,13 @@ export function areaOf(t: Pick<StepTool, "name">): Area {
   const n = shortName(t.name);
   if (SERVICE.has(n)) return "service";
   return AREA[n] || (n.startsWith("timeline_") ? "edit" : "files");
+}
+
+/** The step layer has its own words for this tool (a Gargona tool with labels, or a head call). */
+export function hasStepWords(name: string): boolean {
+  if (headServer(name)) return true;
+  const n = shortName(name);
+  return [n, `${n}.ing`, `${n}.none`].some((k) => tr(sm, k) !== k);
 }
 
 export function isService(t: Pick<StepTool, "name">): boolean {
@@ -363,6 +391,21 @@ function paramsOf(t: StepTool, p: Project | null): Params {
       out.text = a !== undefined && b !== undefined ? `${clock(a)}–${clock(b)}` : undefined;
       break;
     }
+    case "timeline_remove_ranges": {
+      // «Вырезал 0,5 с»: how much came out (the result, or the activity log's summary)
+      const sec = num(i.removedSeconds) ?? num(Number(parseJson(t.result)?.removedSeconds));
+      out.text = sec !== undefined && sec > 0 ? seconds(sec) : undefined;
+      break;
+    }
+    case "media_transcript_edit":
+      out.text = typeof i.text === "string" && i.text.trim() ? clip1(i.text, 24) : undefined;
+      break;
+    case "project_duplicate":
+    case "projects_create": {
+      const nm = typeof i.name === "string" && i.name ? i.name : parseJson(t.result)?.name;
+      out.name = nm ? clip1(nm, 36) : undefined;
+      break;
+    }
     case "timeline_add_track":
       out.name = i.name ? clip1(i.name) : i.kind ? tr(sm, `kind.${i.kind}`) : undefined;
       break;
@@ -487,7 +530,7 @@ const RU_PAST = /^[А-ЯЁа-яё]+(?:л|ла|ло|ли|лся|лась|лось
 /** EN: past-tense first words of the step labels → base form («Added» → «add»). */
 const EN_BASE: Record<string, string> = {
   added: "add", adjusted: "adjust", analysed: "analyse", analyzed: "analyze", assembled: "assemble", attached: "attach", brought: "bring", browsed: "browse",
-  cancelled: "cancel", changed: "change", checked: "check", closed: "close", created: "create", cut: "cut", designed: "design", edited: "edit", found: "find",
+  cancelled: "cancel", changed: "change", checked: "check", closed: "close", created: "create", cut: "cut", designed: "design", edited: "edit", found: "find", fixed: "fix",
   got: "get", imported: "import", inspected: "inspect", left: "leave", looked: "look", made: "make", moved: "move", opened: "open", paused: "pause",
   placed: "place", planned: "plan", processed: "process", ran: "run", read: "read", redid: "redo", refined: "refine", removed: "remove", rendered: "render",
   resolved: "resolve", saved: "save", searched: "search", selected: "select", set: "set", started: "start", studied: "study", transcribed: "transcribe",

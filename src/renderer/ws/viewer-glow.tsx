@@ -23,7 +23,7 @@ export interface GlowStats {
 }
 
 const stats: GlowStats = { n: 0, total: 0, max: 0, last: 0, avg: 0, skipped: 0 };
-(window as unknown as { __viewerGlow?: GlowStats }).__viewerGlow = stats;
+if (typeof window !== "undefined") (window as unknown as { __viewerGlow?: GlowStats }).__viewerGlow = stats;
 
 type Layer = { el: HTMLVideoElement | HTMLImageElement; op: number; w: number; h: number };
 
@@ -91,7 +91,7 @@ function stillBitmap(img: HTMLImageElement, ready?: () => void): ImageBitmap | n
 export function FrameGlow({ frame, host }: { frame: HTMLElement | null; host: HTMLElement | null }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const resolved = useResolvedTheme();
-  const pref = useStore((s) => (s.prefs as { frameGlow?: boolean }).frameGlow !== false);
+  const pref = useStore((s) => s.prefs.frameGlow !== false);
   const playing = useStore((s) => s.playing);
   const nonce = useStore((s) => s.seekNonce);
   const hasProject = useStore((s) => !!s.project);

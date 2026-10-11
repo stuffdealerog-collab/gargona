@@ -17,6 +17,8 @@ export interface ClientSession {
   busy: number;
   /** Method of the most recent call. */
   lastMethod?: string;
+  /** What the most recent call named (ids only), so Heads › «Задачи» can say which file a job is about. */
+  lastTarget?: { mediaId?: string; clipId?: string; trackId?: string };
 }
 
 /** Client snapshots go to the UI at most this often while calls stream in. */
@@ -202,6 +204,9 @@ export class ControlServer {
     session.calls++;
     session.busy++;
     session.lastMethod = msg.method;
+    const id = (v: any) => (typeof v === "string" && v.length <= 64 ? v : undefined);
+    const lt = { mediaId: id(params.mediaId), clipId: id(params.clipId) || (Array.isArray(params.clipIds) ? id(params.clipIds[0]) : undefined), trackId: id(params.trackId) };
+    session.lastTarget = lt.mediaId || lt.clipId || lt.trackId ? lt : undefined;
     this.pushClients();
     try {
       if (this.extra[msg.method]) {

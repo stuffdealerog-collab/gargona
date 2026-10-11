@@ -22,6 +22,9 @@ app.setPath("userData", dataDir());
 
 protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
 
+/** Files the editor may hand to the OS («Открыть» after an export): media only, never executables. */
+const OPENABLE = /\.(mp4|m4v|mov|webm|mkv|avi|gif|png|jpe?g|webp|mp3|wav|m4a|aac|flac|ogg|opus)$/i;
+
 /** Per-launch key the editor UI appends to gargona://file URLs (composition iframes never see it). */
 const MEDIA_KEY = crypto.randomBytes(16).toString("hex");
 
@@ -380,6 +383,19 @@ async function start() {
     return { name, platform: process.platform, version: app.getVersion() };
   });
   ipcMain.handle("shell.showItem", (_e, p: string) => shell.showItemInFolder(p));
+  // «Открыть» after an export: open a finished file in its default app. Only media files and folders,
+  // never programs or scripts. Returns "" on success, else the reason (shell.openPath's contract).
+  ipcMain.handle("shell.openPath", async (_e, p: string) => {
+    if (typeof p !== "string" || !p || !path.isAbsolute(p)) return "not an absolute path";
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(p);
+    } catch {
+      return "file not found";
+    }
+    if (!st.isDirectory() && !OPENABLE.test(p)) return "only media files and folders can be opened from Gargona";
+    return shell.openPath(p);
+  });
   ipcMain.handle("install.claudeDesktop", () => installClaudeDesktop(appRoot));
   ipcMain.handle("install.status", () => installStatus(appRoot));
   ipcMain.handle("install.restartClaude", () => restartClaudeDesktop(appRoot));
@@ -420,6 +436,10 @@ async function start() {
     }),
   );
   ipcMain.handle("brain.history", () => (brain ? brain.history : []));
+  // «История»: earlier conversations of a project (New thread keeps the old one on disk), and making
+  // one of them the project's current conversation again.
+  ipcMain.handle("brain.archives", (_e, projectId?: string) => (brain ? brain.archives(typeof projectId === "string" ? projectId : undefined) : []));
+  ipcMain.handle("brain.restoreArchive", (_e, file: string) => brainCall((b) => b.restoreArchive(String(file || ""))));
 
   // Keep Gargona registered in Claude Desktop's config while the editor runs (see install.ts).
   try {

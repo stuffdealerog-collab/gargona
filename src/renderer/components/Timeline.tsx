@@ -3,11 +3,10 @@
 // ../ws/timeline.css. Publishes its geometry for the presence engine (ws/timeline-geometry.ts).
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Clip, MediaAnalysis, MediaItem, Project, Track } from "../../shared/types";
-import { deleteSelection, focusComposer } from "../App";
+import { FIT_TIMELINE_EVENT, deleteSelection, focusComposer } from "../App";
 import { useBrain } from "../brain";
 import { findClip, getState, projectDuration, quantizeTime, rpc, select, setPrefs, setState, toast, useStore } from "../store";
-import { Button, Dialog, Menu, isReducedMotion, setUiPrefs, useLang, useUiPrefs, type IconName, type MenuEntry } from "../../renderer-next";
-import { askClaude } from "./CommandStrip";
+import { Button, Dialog, Menu, isReducedMotion, useLang, useUiPrefs, type MenuEntry } from "../../renderer-next";
 import { setTimelineGeometry } from "../ws/timeline-geometry";
 import { tm } from "../ws/timeline.messages";
 import { AgentBar, toolKey, useAgentStatus } from "../ws/timeline-agentbar";
@@ -16,7 +15,10 @@ import { RULER_H, Ruler } from "../ws/timeline-ruler";
 import { AddTrackRow, ROW_H, TrackRow, rowKindOf, type DropHint, type RowKind } from "../ws/timeline-track";
 import { SNAP_PX, snapPoints, snapTo, type GenJob, type View } from "../ws/timeline-clip";
 import { getTlUi, setTlUi, useTlUi } from "../ws/timeline-state";
-import { durationLabel, tickInterval } from "../ws/timeline-format";
+import { tickInterval } from "../ws/timeline-format";
+import { replaceMenu } from "../ws/clip-replace";
+import { TEMPLATE_MIME, insertTemplate, loadTemplates } from "../ws/side-templates";
+import { getPresence } from "../ws/presence-state";
 import "../ws/timeline.css";
 
 /** Track header column (= --head-w, §3.6). InkLayer reads --head-w for its ruler band. */
@@ -72,30 +74,66 @@ function overlayOpen(): boolean {
   return !!document.querySelector('[role="dialog"], [aria-modal="true"], .modal-backdrop, .strip-backdrop, .g-menu[data-state="open"], .create-pop, .activity-pop');
 }
 
-/** Place a copy of a clip (text or media, with its sound, fades and effects) on a track at a time. */
-async function placeCopy(c: Clip, trackId: string, start: number): Promise<Clip | undefined> {
-  if (c.kind === "text" && c.text) return rpc<Clip>("timeline.addText", { trackId, content: c.text.content, start, duration: c.duration, style: c.text.style });
-  if (!c.mediaId) return undefined;
-  const n = await rpc<Clip>("timeline.addClip", { mediaId: c.mediaId, trackId, start, inPoint: c.inPoint, duration: c.duration, speed: c.speed, name: c.name });
-  if (!n) return undefined;
-  if (c.volume !== 1 || c.fadeIn || c.fadeOut) await rpc("timeline.setClip", { clipId: n.id, patch: { volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut } }, { silent: true });
-  for (const fx of c.effects) await rpc("timeline.addEffect", { clipId: n.id, type: fx.type, params: fx.params }, { silent: true });
-  return n;
+/**
+ * A copy of a clip (text or media, with its sound, fades and effects) as one item of
+ * timeline.addClips: the clip's look rides along, and every copy of one action is one undo step.
+ */
+function copyItem(c: Clip, trackId: string, start: number): Record<string, unknown> | null {
+  if (c.kind === "text" && c.text) return { trackId, content: c.text.content, start, duration: c.duration, style: c.text.style };
+  if (!c.mediaId) return null;
+  return {
+    mediaId: c.mediaId,
+    trackId,
+    start,
+    inPoint: c.inPoint,
+    duration: c.duration,
+    speed: c.speed,
+    name: c.name,
+    volume: c.volume,
+    fadeIn: c.fadeIn,
+    fadeOut: c.fadeOut,
+    effects: c.effects.map((fx) => ({ type: fx.type, params: fx.params })),
+  };
 }
 
-/** Copy clips right after themselves (or at the end of their track when that spot is taken). */
+/** Place copies in one engine call (one undo step); returns the new clip ids. */
+async function placeCopies(items: Record<string, unknown>[]): Promise<string[]> {
+  if (!items.length) return [];
+  const r = await rpc<{ clipIds?: string[] }>("timeline.addClips", { items });
+  return r?.clipIds ?? [];
+}
+
+/**
+ * Ctrl+D: the selected clips of each track are copied as one block right after the block (their
+ * spacing kept). When anything sits there, the whole block goes to the end of the track. Two clips
+ * side by side never land on the same spot, and one Ctrl+Z takes every copy back.
+ */
 async function duplicateClips(ids: string[]) {
   const p = getState().project;
   if (!p) return;
+  const byTrack = new Map<string, { track: Track; clips: Clip[] }>();
   for (const id of ids) {
     const f = findClip(p, id);
     if (!f || f.track.locked) continue;
-    const { clip: c, track } = f;
-    const end = c.start + c.duration;
-    const busy = track.clips.some((o) => o.id !== c.id && o.start < end + c.duration - 1e-3 && o.start + o.duration > end + 1e-3);
-    const start = busy ? track.clips.reduce((mx, o) => Math.max(mx, o.start + o.duration), 0) : end;
-    await placeCopy(c, track.id, start);
+    const g = byTrack.get(f.track.id) ?? { track: f.track, clips: [] };
+    if (!g.clips.some((c) => c.id === f.clip.id)) g.clips.push(f.clip);
+    byTrack.set(f.track.id, g);
   }
+  const items: Record<string, unknown>[] = [];
+  for (const { track, clips } of byTrack.values()) {
+    const from = Math.min(...clips.map((c) => c.start));
+    const to = Math.max(...clips.map((c) => c.start + c.duration));
+    const picked = new Set(clips.map((c) => c.id));
+    let shift = to - from;
+    const taken = clips.some((c) => track.clips.some((o) => !picked.has(o.id) && o.start < c.start + shift + c.duration - 1e-3 && o.start + o.duration > c.start + shift + 1e-3));
+    if (taken) shift = track.clips.reduce((mx, o) => Math.max(mx, o.start + o.duration), 0) - from;
+    for (const c of [...clips].sort((a, b) => a.start - b.start)) {
+      const it = copyItem(c, track.id, c.start + shift);
+      if (it) items.push(it);
+    }
+  }
+  const made = await placeCopies(items);
+  if (made.length) select(made);
 }
 
 /** Copied clips (a snapshot: they paste even after the originals were changed or deleted). */
@@ -118,35 +156,19 @@ async function pasteClips(at: number) {
   const p = getState().project;
   if (!p || !clipboard.length) return;
   const base = Math.min(...clipboard.map((c) => c.clip.start));
-  const made: string[] = [];
+  const items: Record<string, unknown>[] = [];
   for (const it of clipboard) {
     if (it.clip.mediaId && !p.media.some((x) => x.id === it.clip.mediaId)) continue;
     const track = p.tracks.find((t) => t.id === it.trackId && !t.locked) ?? p.tracks.find((t) => t.kind === it.kind && !t.locked);
     if (!track) continue;
-    const n = await placeCopy(it.clip, track.id, at + it.clip.start - base);
-    if (n) made.push(n.id);
+    const item = copyItem(it.clip, track.id, at + it.clip.start - base);
+    if (item) items.push(item);
   }
+  // one engine call: the whole paste is one undo step
+  const made = await placeCopies(items);
   if (made.length) select(made);
 }
 
-/** Put another file from the media bin in a clip's place: same start, length (as far as the file
- *  allows), speed, sound, fades and effects. */
-async function replaceClip(clipId: string, mediaId: string) {
-  const p = getState().project;
-  const f = p && findClip(p, clipId);
-  const media = p?.media.find((x) => x.id === mediaId);
-  if (!f || !media) return;
-  const { clip: c, track } = f;
-  const speed = media.kind === "image" ? 1 : c.speed;
-  const dur = media.kind === "image" ? c.duration : Math.min(c.duration, media.duration / speed);
-  // a shorter file cannot cover the old clip: remove it first so nothing of it is left behind
-  if (dur < c.duration - 1e-3) await rpc("timeline.removeClip", { clipId: c.id });
-  const n = await rpc<Clip>("timeline.addClip", { mediaId, trackId: track.id, start: c.start, duration: dur, speed, name: media.name });
-  if (!n) return;
-  if (c.volume !== 1 || c.fadeIn || c.fadeOut) await rpc("timeline.setClip", { clipId: n.id, patch: { volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut } }, { silent: true });
-  for (const fx of c.effects) if (!(fx.type === "kenburns" && media.kind !== "image")) await rpc("timeline.addEffect", { clipId: n.id, type: fx.type, params: fx.params }, { silent: true });
-  select([n.id]);
-}
 
 /** Open the Inspector (island or drawer) and put the caret in one of its fields. */
 function focusInspectorField(field: string) {
@@ -173,30 +195,28 @@ function clipboardKeysOurs(target: EventTarget | null): boolean {
   return !!target.closest(".tl, [data-island=\"viewer\"]");
 }
 
-const MEDIA_ICON: Record<string, IconName> = { video: "film", image: "image", motion: "trackMotion", audio: "trackAudio" };
-
-/**
- * Row density lives in two prefs while S4 migrates (store prefs.density for the timeline, UiPrefs.density
- * for the tokens on <html>): keep them in step, whichever changed (the timeline's choice wins at boot).
- */
-function useDensityBridge() {
-  const old = useStore((s) => s.prefs.density);
-  const ui = useUiPrefs().density;
-  const seen = useRef<{ old: string; ui: string } | null>(null);
+/** Ranges the Transcript marked for removal (DESIGN §5.9): the timeline hatches them too. */
+type Span = { start: number; end: number };
+function useRemovalPreview(): Span[] {
+  const [ranges, setRanges] = useState<Span[]>(() => (window as unknown as { __gargonaRemovalPreview?: Span[] }).__gargonaRemovalPreview || []);
   useEffect(() => {
-    const prev = seen.current;
-    seen.current = { old, ui };
-    if (old === ui) return;
-    if (!prev || old !== prev.old) setUiPrefs({ density: old });
-    else if (ui !== prev.ui) setPrefs({ density: ui });
-  }, [old, ui]);
+    const on = (e: Event) => {
+      const r = (e as CustomEvent<{ ranges?: Span[] }>).detail?.ranges;
+      setRanges(Array.isArray(r) ? r.filter((x) => x && x.end > x.start) : []);
+    };
+    window.addEventListener("gargona:removal-preview", on);
+    return () => window.removeEventListener("gargona:removal-preview", on);
+  }, []);
+  return ranges;
 }
 
 export default function Timeline() {
-  useDensityBridge();
   const project = useStore((s) => s.project);
   const pps = useStore((s) => s.pps);
-  const density = useStore((s) => s.prefs.density);
+  // one density source: UiPrefs (the tokens on <html>, Settings › Внешний вид, «Высота ▾»)
+  const density = useUiPrefs().density;
+  const signature = useStore((s) => s.prefs.claudeSignature !== false);
+  const removal = useRemovalPreview();
   const activity = useStore((s) => s.activity);
   const motionProgress = useStore((s) => s.motionProgress);
   const analysis = useStore((s) => s.analysis);
@@ -436,7 +456,13 @@ export default function Timeline() {
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    // the palette's «Весь ролик в окне» (App.fitTimeline)
+    const onFit = () => fitZoom(false);
+    window.addEventListener(FIT_TIMELINE_EVENT, onFit);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener(FIT_TIMELINE_EVENT, onFit);
+    };
   }, [fitZoom, armRipple]);
 
   // ── Claude: «Следить» scrolls to what Claude touches; look ticks on the ruler
@@ -477,6 +503,8 @@ export default function Timeline() {
   // ── clips Claude made or changed, until the creator edits them (signature underline)
   const claudeClips = useMemo(() => {
     const set = new Set<string>();
+    // Settings › Монтаж › «Показывать авторство Claude» off: no signature underline
+    if (!signature) return set;
     const userEdited = new Set<string>();
     for (const e of activity) {
       const id = e.target?.clipId;
@@ -491,7 +519,7 @@ export default function Timeline() {
     }
     if (project) for (const t of project.tracks) for (const c of t.clips) if (c.origin && !userEdited.has(c.id)) set.add(c.id);
     return set;
-  }, [activity, project]);
+  }, [activity, project, signature]);
 
   // ── generating placeholders: Claude's motion jobs that land on the timeline (the in-app Brain and
   //    an external Claude). The engine places the clip at once and renders its frames afterwards:
@@ -579,6 +607,14 @@ export default function Timeline() {
       const s = getState();
       let time = laneTime(e, e.currentTarget as HTMLElement);
       if (getTlUi().snap) time = snapTo(time, snapPoints(p, "", s.playhead), s.pps).t;
+      // A motion template card from Создать (side-templates.ts): it lands here, snapped, on this
+      // picture track (a sound track lets the engine pick the free overlay track at that time).
+      const tplId = e.dataTransfer.getData(TEMPLATE_MIME);
+      if (tplId) {
+        const tpl = (await loadTemplates()).find((x) => x.id === tplId);
+        if (tpl) await insertTemplate(tpl, { start: time, trackId: t.kind === "video" ? t.id : undefined });
+        return;
+      }
       const mediaId = e.dataTransfer.getData("application/x-gargona-media");
       if (mediaId) {
         const media = p.media.find((x) => x.id === mediaId);
@@ -687,34 +723,8 @@ export default function Timeline() {
     ];
   }, [menu, project, m, armRipple]);
 
-  // «Заменить…»: files from the media bin that fit this clip's track
-  const replaceItems = useMemo<MenuEntry[]>(() => {
-    if (!replacing || !project) return [];
-    const f = findClip(project, replacing.clipId);
-    if (!f) return [];
-    const { clip, track } = f;
-    const fits = project.media.filter((x) => x.id !== clip.mediaId && (track.kind === "video" ? x.hasVideo : x.hasAudio));
-    const items: MenuEntry[] = fits.slice(-14).reverse().map((x) => ({
-      id: `r-${x.id}`,
-      label: x.name,
-      icon: MEDIA_ICON[x.kind === "image" ? "image" : x.kind === "motion" ? "motion" : x.hasVideo ? "video" : "audio"],
-      hint: x.kind === "image" ? undefined : durationLabel(lang, x.duration, m("unit.s")),
-      onSelect: () => void replaceClip(clip.id, x.id),
-    }));
-    if (!items.length) items.push({ id: "none", label: m("replace.none"), disabled: true });
-    items.push({ type: "separator" });
-    items.push({
-      id: "ask",
-      label: m("replace.ask"),
-      icon: "sparkle",
-      agent: true,
-      onSelect: () => {
-        select([clip.id]);
-        void askClaude(m("replace.prompt", { name: clip.name }));
-      },
-    });
-    return items;
-  }, [replacing, project, m, lang]);
+  // «Заменить…»: files from the media bin that fit this clip's track, a file from disk, or Claude
+  const replaceItems = useMemo<MenuEntry[]>(() => (replacing && project ? replaceMenu(project, replacing.clipId, lang) : []), [replacing, project, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!project) return null;
   const rows = rowsOf(project);
@@ -731,7 +741,16 @@ export default function Timeline() {
   const empty = !project.tracks.some((t) => t.clips.length);
   const firstVideo = project.tracks.find((r) => r.kind === "video");
   const major = tickInterval(pps, project.fps).major;
-  const agentBar = <AgentBar status={status} onTakeOver={() => scrollRef.current?.focus({ preventScroll: true })} />;
+  const agentBar = (
+    <AgentBar
+      status={status}
+      onTakeOver={() => {
+        // «Взять управление»: the snake's choreography stops at once (DESIGN §6), the timeline is yours
+        getPresence()?.clear();
+        scrollRef.current?.focus({ preventScroll: true });
+      }}
+    />
+  );
 
   return (
     <section
@@ -787,6 +806,10 @@ export default function Timeline() {
               <b />
             </i>
           )}
+          {/* the Transcript's words marked for removal: the same hatch over the lanes (§5.9) */}
+          {removal.map((r, i) => (
+            <i key={`rm${i}`} className="tl-removal" data-source="transcript" style={{ left: HEAD_W + r.start * pps, width: Math.max(2, (r.end - r.start) * pps), top: RULER_H, height: totalH - RULER_H }} aria-hidden="true" />
+          ))}
           <PlayheadLine headW={HEAD_W} />
         </div>
       </div>

@@ -199,6 +199,11 @@ export interface BuildOptions {
   videoOnly?: boolean;
   /** Final scale applied to the composed picture (used by single-frame previews). */
   outputWidth?: number;
+  /**
+   * Scale the composed picture down so its short side is at most this many pixels (the 720p draft
+   * export). Composition, effects and titles stay at project size, so they keep their proportions.
+   */
+  maxShortSide?: number;
   /** Integrated loudness target in LUFS (e.g. -14 for YouTube), applied to the final mix. */
   loudness?: number;
 }
@@ -344,7 +349,10 @@ export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGrap
         const d = drawTextFilter(c, rangeStart, temp);
         if (d) texts.push(d);
       }
-  const finalChain = [...texts, "format=yuv420p", ...(opts.outputWidth ? [`scale=${Math.min(opts.outputWidth, W)}:-2`] : [])];
+  const short = opts.maxShortSide && opts.maxShortSide > 0 ? evenSize(opts.maxShortSide, 720) : 0;
+  // -2 keeps the other side even (yuv420p): 1920x1080 -> 1280x720, 1080x1920 -> 720x1280.
+  const draftScale = short && Math.min(W, H) > short ? [W >= H ? `scale=-2:${short}` : `scale=${short}:-2`] : [];
+  const finalChain = [...texts, ...draftScale, "format=yuv420p", ...(opts.outputWidth ? [`scale=${Math.min(opts.outputWidth, W)}:-2`] : [])];
   filters.push(`[${last}]${finalChain.join(",")}[vout]`);
 
   let hasAudio = false;

@@ -15,6 +15,7 @@ import { toast as gToast } from "../renderer-next";
 import { findClip, fmtTime, getState as getStore, projectDuration, rpc, setPrefs, setState as setStore } from "./store";
 import { bm } from "./ws/brain.messages";
 import { busyKindOf, headLabel as stepHeadLabel, stepLabel } from "./ws/brain-steps";
+import { silenceMinSeconds } from "./ws/local-prefs";
 
 export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
 export type ErrorKind = "auth" | "too_long" | "rate_limit" | "overloaded" | "network" | "cli" | "busy" | "other";
@@ -471,16 +472,13 @@ export function editorContext(extra?: string, opts: { selection?: boolean; playh
   if (extra && extra.trim()) ctx.note = extra.trim();
   const instructions = getStudioInstructions().trim();
   if (instructions) ctx.studioInstructions = instructions;
-  ctx.replyStyle = REPLY_STYLE;
+  // Settings › Монтаж › «Длина паузы для вырезания»: what timeline_auto_cut_silence should take as
+  // minDuration (only when the creator changed it from the engine's 0.6 s). The reply format the
+  // panel reads (✓ / ~ / ✕, answer options) is in the main process's system prompt.
+  const pause = silenceMinSeconds();
+  if (Math.abs(pause - 0.6) > 1e-6) ctx.pauseCutMinSeconds = pause;
   return ctx;
 }
-
-/**
- * How the Brain panel shows a reply (verification footer, answer chips). Short on purpose: it rides
- * along with every message.
- */
-const REPLY_STYLE =
-  "After work, optional last lines in the creator's language: '✓ <what you verified>', '~ <assumption you made>', '✕ <what did not work>'. To let the creator choose, end with the question followed by a short list of 2–5 options (mark your default with (recommended) in their language).";
 
 /** Status of the Brain in one word (header, toolbar pill, agent bar). */
 export type BrainStatusKind = "offline" | "ready" | "starting" | "thinking" | "writing" | "editing" | "looking" | "listening" | "reading" | "creating" | "stopping" | "waiting";
@@ -654,6 +652,42 @@ export function brainUndoReset(): boolean {
   setNewMark(u.projectId, null);
   set({ messages: u.messages, resetAt: u.resetAt });
   return true;
+}
+
+/** Earlier conversations of the open project (kept on disk by New thread), newest first. */
+export async function brainArchives(): Promise<BrainArchive[]> {
+  const projectId = getStore().project?.id || state.projectId || "default";
+  try {
+    const list = await window.gargona.brain.archives(projectId);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Make an archived conversation the project's current one again (History). The main process archives
+ * the current one first and resumes the restored Claude session with the next message.
+ */
+export async function brainRestoreArchive(file: string): Promise<{ ok: boolean; message?: string; errorKind?: string }> {
+  if (state.running) return { ok: false, errorKind: "busy" };
+  let r: Awaited<ReturnType<GargonaAPI["brain"]["restoreArchive"]>>;
+  try {
+    r = await window.gargona.brain.restoreArchive(file);
+  } catch (e: any) {
+    return { ok: false, message: String(e?.message || e) };
+  }
+  if (!r?.ok) return r || { ok: false };
+  const projectId = r.projectId || getStore().project?.id || state.projectId || "default";
+  // the restored turns are older than a pending New thread mark: they must show again
+  setNewMark(projectId, null);
+  undoReset = null;
+  movedFrom = null;
+  if (state.projectId === projectId) {
+    set({ messages: [], queue: [] });
+    await loadThread(projectId);
+  }
+  return r;
 }
 
 /** Ask the main process for Claude Code's state again (banner «Проверить»). True when it answers. */

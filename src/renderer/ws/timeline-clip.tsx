@@ -9,6 +9,7 @@ import { timeMode } from "./time";
 import { tm } from "./timeline.messages";
 import { clockText, durationLabel, speedLabel } from "./timeline-format";
 import { getTlUi, setTlUi } from "./timeline-state";
+import { clipDisplayName, useTemplates } from "./side-templates";
 
 export const SNAP_PX = 8;
 /** Trim hit zone at each clip edge (DESIGN: 8 px). */
@@ -117,6 +118,7 @@ export const ClipView = memo(function ClipView({ clip, track, project, pps, view
   const clock = (sec: number) => clockText(lang, sec, project.fps || 30, mode);
   const [ghost, setGhost] = useState<Ghost | null>(null);
   const media = clip.mediaId ? project.media.find((x) => x.id === clip.mediaId) : undefined;
+  const tpls = useTemplates();
   const kind = visualKind(clip, project);
 
   const start = ghost ? ghost.start : clip.start;
@@ -294,7 +296,7 @@ export const ClipView = memo(function ClipView({ clip, track, project, pps, view
   const kenburns = kind === "image" && clip.effects.some((f) => f.type === "kenburns");
   const narrow = width < 22;
   const subH = hasAudio ? Math.max(9, Math.round((height - 6) * 0.3)) : 0;
-  const label = clip.kind === "text" ? clip.text?.content || clip.name : clip.name;
+  const label = clip.kind === "text" ? clip.text?.content || clip.name : clipDisplayName(clip, media, tpls);
   const fxNames = effects.map((f) => m(EFFECT_KEY[f.type] as "fx.eq")).join(", ");
   const speedText = clip.speed !== 1 && kind !== "text" ? speedLabel(lang, clip.speed) : "";
 
@@ -479,11 +481,13 @@ function Filmstrip({ clip, strip, pps, visFrom, visTo, start }: { clip: Clip; st
   const srcTo = clip.inPoint + (visTo - start) * clip.speed;
   let i0 = Math.floor(srcFrom / strip.step);
   i0 -= i0 % skip;
-  const i1 = Math.min(strip.count - 1, Math.ceil(srcTo / strip.step));
+  // the strip can end before the clip does (FFmpeg keeps keyframes only, the last one seconds before the
+  // end): the tail repeats the last tile instead of leaving a dark gap
+  const i1 = Math.ceil(srcTo / strip.step);
   const imgs: ReactElement[] = [];
   for (let i = Math.max(0, i0); i <= i1; i += skip) {
     const leftPx = ((i * strip.step - clip.inPoint) / clip.speed) * pps;
-    const file = `${strip.dir}/${String(i + 1).padStart(4, "0")}.${strip.ext}`;
+    const file = `${strip.dir}/${String(Math.min(i, strip.count - 1) + 1).padStart(4, "0")}.${strip.ext}`;
     imgs.push(<img key={i} src={window.gargona.mediaUrl(file)} style={{ left: leftPx, width: imgW * skip + 0.5 }} draggable={false} alt="" loading="lazy" decoding="async" />);
   }
   return <div className="tl-clip-film">{imgs}</div>;

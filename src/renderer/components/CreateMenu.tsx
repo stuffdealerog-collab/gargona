@@ -88,7 +88,7 @@ export default function CreateMenu() {
         title={t("cg.menuHint")}
       >
         <Icon name="sparkle" size={16} />
-        {t("tab.create")}
+        {t("cg.menuBtn")}
       </button>
       {open && (
         <div

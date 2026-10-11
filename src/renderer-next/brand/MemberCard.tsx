@@ -98,6 +98,8 @@ export function MemberCard({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(name);
   const number = formatMemberNo(memberNo);
+  // no member number yet (no licence on this device): the «№» line is not drawn at all
+  const hasNumber = number !== "" && !/^[—–-]+$/.test(number);
   const since = t("member.since", { date: memberSinceDate(lang, memberSince) });
 
   // flip in at mount: the turn (360 ms, --ease-out) and a short rise run together, then one light sweep
@@ -175,7 +177,7 @@ export function MemberCard({
       onPointerMove={onMove}
       onPointerLeave={onLeave}
       role="group"
-      aria-label={`${tm("label")}: ${name}, ${t("member.no", { n: number })}, ${planLabel}${planDetail ? `, ${planDetail}` : ""}`}
+      aria-label={`${tm("label")}: ${name}, ${hasNumber ? `${t("member.no", { n: number })}, ` : ""}${planLabel}${planDetail ? `, ${planDetail}` : ""}`}
     >
       <div ref={inner} className="g-mcard-inner">
         <div ref={faceRef} className="g-mcard-face on-stage" data-face="front">
@@ -219,10 +221,12 @@ export function MemberCard({
                 {planDetail && <span className="g-mcard-plan-detail">{planDetail}</span>}
               </span>
             </span>
-            <span className="g-mcard-no" aria-hidden="true">
-              <small>№</small>
-              {number}
-            </span>
+            {hasNumber && (
+              <span className="g-mcard-no" aria-hidden="true">
+                <small>№</small>
+                {number}
+              </span>
+            )}
           </div>
         </div>
         <div className="g-mcard-face" data-face="back" aria-hidden="true">

@@ -218,6 +218,11 @@ class BoundsAcc {
   y0 = Infinity;
   x1 = -Infinity;
   y1 = -Infinity;
+  reset(): this {
+    this.x0 = this.y0 = Infinity;
+    this.x1 = this.y1 = -Infinity;
+    return this;
+  }
   add(x0: number, y0: number, x1: number, y1: number) {
     if (x0 < this.x0) this.x0 = x0;
     if (y0 < this.y0) this.y0 = y0;
@@ -231,6 +236,8 @@ class BoundsAcc {
     return this.x1 < this.x0;
   }
 }
+
+const byOrder = (a: { order: number }, b: { order: number }) => a.order - b.order;
 
 function isAbort(e: unknown): boolean {
   return e === ABORT;
@@ -321,12 +328,21 @@ class Controller {
   private vh = 0;
   private dpr = 1;
   private prevDirty: Bounds | null = null;
+  /** per-frame scratch, reused (the frame loop allocates as little as it can: GC pauses land in the draw) */
+  private drawAcc = new BoundsAcc();
+  private dirtyBox: Bounds = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  private forkList: Fork[] = [];
   private obscured = false;
   private parked = false;
   private userBusyUntil = 0;
   private busyIsland: Element | null = null;
   private drivingEl: HTMLElement | null = null;
   private avoidRects: RectLike[] = [];
+  /** updateLabel scratch (reused every frame): candidate anchors, their clamped positions, boxes */
+  private labelRaw: Pt[] = [];
+  private labelCands: Pt[] = [];
+  private labelBox: RectLike = { left: 0, top: 0, width: 0, height: 0 };
+  private labelHead: RectLike = { left: 0, top: 0, width: 20, height: 20 };
   /** every clip near the head: the label never sits on a clip's name band or thumbnail (§6.2) */
   private clipRects: RectLike[] = [];
   /** the ruler band above the lanes: the preferred anchor while working on the timeline */
@@ -350,7 +366,7 @@ class Controller {
   private cleanup: (() => void)[] = [];
   private destroyed = false;
   private lastStateKey = "";
-  private stat = { drawMs: 0, frameMs: 0, drawMax: 0, drawMaxWin: 0, winStart: 0, frames: 0 };
+  private stat = { drawMs: 0, frameMs: 0, drawMax: 0, drawMaxWin: 0, winStart: 0, frames: 0, over: 0 };
   private cursorShown = false;
   private nestCache: { pts: Pt[]; len: number; at: number } | null = null;
   private lastVerb: PresenceVerb | undefined;
@@ -373,6 +389,7 @@ class Controller {
     this.now = this.lastNow = this.clock.now();
     this.resize();
     this.listen();
+    this.scheduleWarmUp();
     const api: Presence = {
       dispatch: (e) => this.dispatch(e),
       setMode: (m) => this.setMode(m, true),
@@ -480,17 +497,55 @@ class Controller {
       this.ensureLoop();
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast", "data-motion", "data-transparency"] });
+    // a new layout or the stage mode moves every island: the gesture in flight aims at where things were
+    const sceneMo = new MutationObserver(() => this.sceneChanged());
+    sceneMo.observe(this.root, { attributes: true, subtree: true, attributeFilter: ["data-layout", "data-stage-mode"] });
     let modalMo: MutationObserver | null = null;
+    let watchMo: MutationObserver | null = null;
+    let modalRaf = 0;
+    let onModalFocus: ((e: FocusEvent) => void) | null = null;
     if (this.opts.watchModals !== false) {
+      // open = an aria-modal (or <dialog> shown modally) that is not in its closing animation
+      const modalOpen = (): Element | null => {
+        for (const el of document.querySelectorAll('[aria-modal="true"], dialog[open]')) {
+          if (el.tagName === "DIALOG" && !(el as HTMLDialogElement).matches(":modal")) continue;
+          if (el.closest('[data-state="closed"]') || el.closest("[hidden], [inert]")) continue;
+          return el;
+        }
+        return null;
+      };
+      const schedule = () => {
+        if (!modalRaf) modalRaf = requestAnimationFrame(check);
+      };
       const check = () => {
-        const open = !!document.querySelector('[aria-modal="true"]:not([data-state="closed"])');
+        modalRaf = 0;
+        const el = modalOpen();
+        const open = !!el;
+        // while one is open, watch just it (and its parent) for closing: never the whole app,
+        // whose mutations during playback would cost a check every frame
+        watchMo?.disconnect();
+        watchMo = null;
+        if (el) {
+          watchMo = new MutationObserver(schedule);
+          const attrs = { attributes: true, attributeFilter: ["aria-modal", "data-state", "open", "hidden", "inert"] };
+          watchMo.observe(el, attrs);
+          if (el.parentElement) watchMo.observe(el.parentElement, { childList: true, ...attrs });
+        }
         if (open !== this.obscured) {
           this.obscured = open;
           if (open) this.sendHome(true);
         }
       };
-      modalMo = new MutationObserver(check);
+      // portalled dialogs land in <body> (its child list). A dialog rendered inside the app is
+      // found when it takes focus (an aria-modal dialog moves focus into itself when it opens).
+      modalMo = new MutationObserver(schedule);
       modalMo.observe(document.body, { childList: true });
+      onModalFocus = (e: FocusEvent) => {
+        const t = e.target;
+        if (!this.obscured && t instanceof Element && t.closest('[aria-modal="true"], dialog[open]')) schedule();
+      };
+      document.addEventListener("focusin", onModalFocus, true);
+      schedule();
     }
     const unLang = subscribeLang(() => {
       if (this.label.text) this.label.until = Math.min(this.label.until, this.now + 200);
@@ -502,7 +557,11 @@ class Controller {
       this.root.removeEventListener("pointerdown", onDown, { capture: true });
       this.root.removeEventListener("focusin", onFocus);
       mo.disconnect();
+      sceneMo.disconnect();
       modalMo?.disconnect();
+      watchMo?.disconnect();
+      if (onModalFocus) document.removeEventListener("focusin", onModalFocus, true);
+      cancelAnimationFrame(modalRaf);
       unLang();
     });
     this.dom.label.addEventListener("click", () => {
@@ -551,6 +610,22 @@ class Controller {
     this.ensureLoop();
   }
 
+  /**
+   * The layout or the stage mode changed: stop the gesture in flight (its target moved), drop the holds
+   * that hide clips until a gesture shows them, and measure again. The queue goes on from the new places.
+   */
+  private sceneChanged(): void {
+    this.layoutDirty = true;
+    this.nestCache = null;
+    const cur = this.current;
+    if (cur && !cur.item.internal) {
+      cur.token.abort();
+      for (const e of cur.item.chain ?? [cur.item.ev]) this.releaseHolds(e);
+    }
+    for (const q of this.queue) for (const e of q.chain ?? [q.ev]) this.releaseHolds(e);
+    this.ensureLoop();
+  }
+
   private setParked(on: boolean): void {
     this.parked = on;
     if (on) this.sendHome(true);
@@ -579,6 +654,38 @@ class Controller {
     for (const g of this.holdGhosts.values()) g.remove();
     this.holdGhosts.clear();
     this.emitState();
+  }
+
+  /**
+   * The first frame of each drawing path pays for compiling it (the snake, the strand): measured
+   * 0.5–2.2 ms on the first strike against ~0.1–0.3 ms after. Draw both once into a throwaway
+   * 16 px canvas while the app is idle, so the first real frame stays inside the 0.6 ms budget.
+   */
+  private scheduleWarmUp(): void {
+    const run = () => {
+      if (this.destroyed || this.phase !== "nest") return;
+      try {
+        const c = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(16, 16) : document.createElement("canvas");
+        const ctx = c.getContext("2d") as unknown as CanvasRenderingContext2D | null;
+        if (!ctx) return;
+        const s = this.snake;
+        const alpha = s.alpha;
+        s.alpha = 1;
+        for (const pal of this.pal.dark ? [this.pal] : [this.pal, this.stagePalette()]) {
+          s.prepareFrame(pal.highContrast);
+          s.draw(ctx, pal, null, "all", true);
+          s.draw(ctx, pal, null, "head", true);
+          drawStrand(ctx, pal, { x: 0, y: 0 }, { x: 4, y: 2 }, { x: 8, y: 6 }, { x: 12, y: 12 }, 1, 0.5, false);
+        }
+        s.alpha = alpha;
+        s.bounds.x0 = s.bounds.y0 = s.bounds.x1 = s.bounds.y1 = 0;
+      } catch {
+        /* warm-up is best effort */
+      }
+    };
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) ric(run, { timeout: 3000 });
+    else window.setTimeout(run, 800);
   }
 
   private destroy(): void {
@@ -829,6 +936,17 @@ class Controller {
         }
         out.push(lastOf.get(v) === i ? q : { ...q, instant: true });
       });
+      // §6.5.3: never more than ~1.5 s behind. Of the collapsed backlog only the last two gestures still
+      // travel; everything before lands at once, and its holds go now (the new clips show where they are).
+      let travel = 0;
+      for (let k = out.length - 1; k >= 0; k--) {
+        const q = out[k];
+        const v = q.ev.verb;
+        if (q.instant || v === "fork" || v === "wait" || v === "export" || v === "flinch") continue;
+        if (travel < 2) travel++;
+        else out[k] = { ...q, instant: true };
+      }
+      for (const q of out) if (q.instant) for (const e of q.chain ?? [q.ev]) this.releaseHolds(e);
       return out;
     }
     if (first.ev.verb === "strike" && !first.chain) {
@@ -2094,6 +2212,15 @@ class Controller {
     this.snake.restHeading = null;
   }
 
+  /** Forks on screen (not queued, not gone) in start order, in a reused array. */
+  private drawnForks(): Fork[] {
+    const list = this.forkList;
+    list.length = 0;
+    for (const f of this.forks.values()) if (f.state !== "queued" && f.state !== "gone") list.push(f);
+    if (list.length > 1) list.sort(byOrder);
+    return list;
+  }
+
   private forkTip(f: Fork): HTMLDivElement {
     if (f.tip) return f.tip;
     const tip = document.createElement("div");
@@ -2108,7 +2235,7 @@ class Controller {
 
   private updateForks(dt: number, now: number): void {
     if (!this.forks.size) return;
-    const alive = [...this.forks.values()].filter((f) => f.state !== "queued" && f.state !== "gone").sort((a, b) => a.order - b.order);
+    const alive = this.drawnForks();
     const attachTarget: Pt = { x: 0, y: 0 };
     if (this.phase === "out" && this.mode === "snake") this.snake.pointAt(0.42, attachTarget);
     else if (this.phase === "out") {
@@ -2120,7 +2247,7 @@ class Controller {
       attachTarget.y = n[0].y;
     }
     alive.forEach((f, i) => {
-      if (this.layoutDirty || !f.el || !f.b.x) {
+      if (this.layoutDirty || !f.el || !f.el.isConnected || !f.b.x) {
         const el = f.el && f.el.isConnected ? f.el : resolveEl(this.root, f.ev.target);
         f.el = el;
         if (el) {
@@ -2495,6 +2622,7 @@ class Controller {
     st.drawMs = st.drawMs * 0.9 + drawMs * 0.1;
     st.frameMs = st.frameMs * 0.9 + (performance.now() - p0) * 0.1;
     if (drawMs > st.drawMaxWin) st.drawMaxWin = drawMs;
+    if (drawMs > 0.6) st.over++;
     if (p0 - st.winStart > 1000) {
       st.drawMax = st.drawMaxWin;
       st.drawMaxWin = 0;
@@ -2514,9 +2642,13 @@ class Controller {
     for (const s of this.slits) if (s.el?.isConnected) s.rect = rectOf(s.el.getBoundingClientRect());
     if (this.brackets?.el?.isConnected) this.brackets.rect = rectOf(this.brackets.el.getBoundingClientRect());
     if (this.label.alpha > 0) this.refreshAvoid();
-    for (const f of this.forks.values()) if (f.el?.isConnected) {
-      const r = f.el.getBoundingClientRect();
-      f.b = { x: r.left + r.width / 2, y: r.top };
+    for (const f of this.forks.values()) {
+      // the placeholder re-rendered (React replaced the node): find it again by id / selector
+      if (!f.el?.isConnected && f.ev.target) f.el = resolveEl(this.root, f.ev.target) as HTMLElement | null;
+      if (f.el?.isConnected) {
+        const r = f.el.getBoundingClientRect();
+        f.b = { x: r.left + r.width / 2, y: r.top };
+      }
     }
   }
 
@@ -2606,16 +2738,18 @@ class Controller {
     const pal = this.pal;
     const prev = this.prevDirty;
     if (prev) ctx.clearRect(prev.x0, prev.y0, prev.x1 - prev.x0, prev.y1 - prev.y0);
-    const acc = new BoundsAcc();
+    const acc = this.drawAcc.reset();
     const glow = pal.additive && !pal.highContrast;
 
     // afterglow rings
     if (this.rings.length) {
-      const keep: Ring[] = [];
-      for (const r of this.rings) {
+      // compact in place (no new array per frame: fewer young-generation GCs inside the draw)
+      const list = this.rings;
+      let kept = 0;
+      for (const r of list) {
         const raw = (now - r.start) / r.dur;
         if (raw >= 1) continue;
-        keep.push(r);
+        list[kept++] = r;
         const a = 1 - smoothstep(0.08, 1, raw);
         const R = inflate(r.rect, 0.5);
         ctx.save();
@@ -2653,22 +2787,24 @@ class Controller {
         ctx.restore();
         acc.addRect(R, 10);
       }
-      this.rings = keep;
+      list.length = kept;
     }
 
     // strike hairlines
     if (this.cuts.length) {
-      const keep: CutLine[] = [];
-      for (const c of this.cuts) {
+      // compact in place (no new array per frame: fewer young-generation GCs inside the draw)
+      const list = this.cuts;
+      let kept = 0;
+      for (const c of list) {
         if (c.start === Infinity) {
-          keep.push(c);
+          list[kept++] = c;
           continue;
         }
         const t = now - c.start;
         const fade = t - c.draw;
         const life = this.reduced() ? 600 : AFTERGLOW;
         if (fade > life) continue;
-        keep.push(c);
+        list[kept++] = c;
         const prog = c.draw > 0 ? EASE.coil(clamp(t / c.draw, 0, 1)) : 1;
         const a = fade > 0 ? 1 - smoothstep(0, 1, fade / life) : 1;
         const y1 = lerp(c.y0, c.y1, prog);
@@ -2699,7 +2835,7 @@ class Controller {
         ctx.restore();
         acc.add(c.x - 6, c.y0 - 2, c.x + 6, c.y1 + 2);
       }
-      this.cuts = keep;
+      list.length = kept;
     }
 
     // viewfinder brackets + scan band (on the stage: dark room in both themes)
@@ -2750,11 +2886,13 @@ class Controller {
       }
     }
     if (this.scans.length) {
-      const keep: Scan[] = [];
-      for (const s of this.scans) {
+      // compact in place (no new array per frame: fewer young-generation GCs inside the draw)
+      const list = this.scans;
+      let kept = 0;
+      for (const s of list) {
         const raw = (now - s.start) / s.dur;
         if (raw >= 1) continue;
-        keep.push(s);
+        list[kept++] = s;
         const band = 24;
         const y = lerp(s.rect.top - band, s.rect.top + s.rect.height, EASE.inOut(raw));
         const a = Math.sin(raw * Math.PI);
@@ -2774,14 +2912,16 @@ class Controller {
         ctx.restore();
         acc.addRect(s.rect, 2);
       }
-      this.scans = keep;
+      list.length = kept;
     }
     if (this.ticks.length) {
-      const keep: Tick[] = [];
-      for (const t of this.ticks) {
+      // compact in place (no new array per frame: fewer young-generation GCs inside the draw)
+      const list = this.ticks;
+      let kept = 0;
+      for (const t of list) {
         const age = now - t.start;
         if (age > 3400) continue;
-        keep.push(t);
+        list[kept++] = t;
         const a = age < 3000 ? Math.min(1, age / 120) : 1 - (age - 3000) / 400;
         ctx.globalAlpha = a;
         ctx.fillStyle = pal.agent;
@@ -2789,14 +2929,16 @@ class Controller {
         acc.add(t.x - 3, t.y0, t.x + 3, t.y1);
       }
       ctx.globalAlpha = 1;
-      this.ticks = keep;
+      list.length = kept;
     }
     if (this.slits.length) {
-      const keep: Slit[] = [];
-      for (const s of this.slits) {
+      // compact in place (no new array per frame: fewer young-generation GCs inside the draw)
+      const list = this.slits;
+      let kept = 0;
+      for (const s of list) {
         const outA = s.out !== null ? 1 - clamp((now - s.out) / 240, 0, 1) : 1;
         if (outA <= 0) continue;
-        keep.push(s);
+        list[kept++] = s;
         const inA = clamp((now - s.start) / 160, 0, 1);
         const a = inA * outA;
         const r = s.rect;
@@ -2822,14 +2964,13 @@ class Controller {
         ctx.restore();
         acc.add(r.left, y - 2, r.left + r.width, y + 4);
       }
-      this.slits = keep;
+      list.length = kept;
     }
 
     // strands (forks)
     if (this.forks.size) {
       let shown = 0;
-      const list = [...this.forks.values()].filter((f) => f.state !== "queued" && f.state !== "gone").sort((a, b) => a.order - b.order);
-      for (const f of list) {
+      for (const f of this.drawnForks()) {
         if (shown >= MAX_FORKS_DRAWN) break;
         shown++;
         const [a, c1, c2, b] = this.strandCurve(f, now);
@@ -2859,7 +3000,15 @@ class Controller {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-    this.prevDirty = acc.empty ? null : { x0: Math.floor(acc.x0 - 2), y0: Math.floor(acc.y0 - 2), x1: Math.ceil(acc.x1 + 2), y1: Math.ceil(acc.y1 + 2) };
+    if (acc.empty) this.prevDirty = null;
+    else {
+      const d = this.dirtyBox;
+      d.x0 = Math.floor(acc.x0 - 2);
+      d.y0 = Math.floor(acc.y0 - 2);
+      d.x1 = Math.ceil(acc.x1 + 2);
+      d.y1 = Math.ceil(acc.y1 + 2);
+      this.prevDirty = d;
+    }
     void cubicAt;
     void makeCubic;
     void intersects;
@@ -2890,36 +3039,66 @@ class Controller {
     const hy = this.snake.hy;
     const gap = 14;
     const w = L.w, h = L.h;
-    const cands: Pt[] = [
-      { x: hx + gap, y: hy - gap - h },
-      { x: hx - gap - w, y: hy - gap - h },
-      { x: hx + gap, y: hy + gap },
-      { x: hx - gap - w, y: hy + gap },
-    ];
+    // candidates (pooled points: this runs every frame while the label is up)
+    const raw = this.labelRaw, placed = this.labelCands;
+    let n = 0;
+    const put = (x: number, y: number) => {
+      const p = raw[n] ?? (raw[n] = { x: 0, y: 0 });
+      p.x = x;
+      p.y = y;
+      n++;
+    };
+    // the four corners round the head, then beside it (left / right, vertically centred)
+    put(hx + gap, hy - gap - h);
+    put(hx - gap - w, hy - gap - h);
+    put(hx + gap, hy + gap);
+    put(hx - gap - w, hy + gap);
+    put(hx + gap, hy - h / 2);
+    put(hx - gap - w, hy - h / 2);
     // clear of the thing being edited: just above or below it, beside the head
     const fr = this.focusRect;
     if (fr) {
-      cands.push({ x: hx + gap, y: fr.top - 6 - h }, { x: hx - gap - w, y: fr.top - 6 - h }, { x: hx + gap, y: fr.top + fr.height + 6 }, { x: hx - gap - w, y: fr.top + fr.height + 6 });
+      put(hx + gap, fr.top - 6 - h);
+      put(hx - gap - w, fr.top - 6 - h);
+      put(hx + gap, fr.top + fr.height + 6);
+      put(hx - gap - w, fr.top + fr.height + 6);
     }
     // on the timeline: the ruler band above the lanes (never over a clip name or the playhead tag)
     const rl = this.rulerRect;
     if (rl && hx > rl.left - 40 && hx < rl.left + rl.width + 40 && hy > rl.top - 60 && hy < rl.top + rl.height + 260) {
       const ry = rl.top + (rl.height - h) / 2;
-      cands.push({ x: hx + gap, y: ry }, { x: hx - gap - w, y: ry });
+      put(hx + gap, ry);
+      put(hx - gap - w, ry);
     }
-    let best = L.side >= 0 && L.side < cands.length ? L.side : 0, bestScore = Infinity;
-    cands.forEach((c, i) => {
-      // near the head first; the far anchors only win when the near ones cover something
-      let score = (i < 4 ? i * 0.1 : 0.9 + Math.hypot(c.x + w / 2 - hx, c.y + h / 2 - hy) / 240) + (i === L.side ? -0.6 : 0);
-      if (c.x < 8 || c.y < 8 || c.x + w > this.vw - 8 || c.y + h > this.vh - 8) score += 10;
-      const box = { left: c.x, top: c.y, width: w, height: h };
+    const NEAR = 6;
+    const maxX = Math.max(8, this.vw - w - 8), maxY = Math.max(8, this.vh - h - 8);
+    let best = L.side >= 0 && L.side < n ? L.side : 0, bestScore = Infinity;
+    const box = this.labelBox;
+    box.width = w;
+    box.height = h;
+    const headBox = this.labelHead;
+    headBox.left = hx - 10;
+    headBox.top = hy - 10;
+    for (let i = 0; i < n; i++) {
+      const c0 = raw[i];
+      // score the box where it will really sit: clamped to the window edge. A corner pushed down
+      // from y = −16 onto the project title then pays for covering it (it used to be scored where
+      // it could not be, and won with nothing under it).
+      const c = placed[i] ?? (placed[i] = { x: 0, y: 0 });
+      c.x = clamp(c0.x, 8, maxX);
+      c.y = clamp(c0.y, 8, maxY);
+      // near the head first (corners, then beside); the far anchors only win when the near ones cover something
+      let score = (i < NEAR ? (i < 4 ? i * 0.1 : 0.45 + (i - 4) * 0.1) : 0.9 + Math.hypot(c.x + w / 2 - hx, c.y + h / 2 - hy) / 240) + (i === L.side ? -0.6 : 0);
+      if (c.x !== c0.x || c.y !== c0.y) score += 2;
+      box.left = c.x;
+      box.top = c.y;
       for (const r of this.avoidRects) if (intersects(box, r)) score += 4;
       if (fr && intersects(box, fr)) score += 5;
       let onClip = 0;
       for (const r of this.clipRects) if (intersects(box, r)) onClip = Math.max(onClip, 3);
       score += onClip;
       // never over the head itself, and preferably not over the body
-      if (intersects(box, { left: hx - 10, top: hy - 10, width: 20, height: 20 })) score += 6;
+      if (intersects(box, headBox)) score += 6;
       if (this.mode === "snake") for (let j = 4; j < this.snake.n; j += 4) {
         const bx = this.snake.xs[j], by = this.snake.ys[j];
         if (bx > box.left - 4 && bx < box.left + box.width + 4 && by > box.top - 4 && by < box.top + box.height + 4) score += 1.2;
@@ -2928,9 +3107,9 @@ class Controller {
         bestScore = score;
         best = i;
       }
-    });
+    }
     L.side = best;
-    const tx = clamp(cands[best].x, 8, this.vw - w - 8), ty = clamp(cands[best].y, 8, this.vh - h - 8);
+    const tx = placed[best].x, ty = placed[best].y;
     if (!L.placed) {
       L.x = tx;
       L.y = ty;
@@ -2996,6 +3175,7 @@ class Controller {
       drawMs: this.stat.drawMs,
       frameMs: this.stat.frameMs,
       drawMaxMs: this.stat.drawMax,
+      drawOverBudget: this.stat.over,
       frames: this.stat.frames,
       running: !!this.raf,
       head: { x: s.hx, y: s.hy, heading: s.heading, scale: s.scale, alpha: s.alpha },

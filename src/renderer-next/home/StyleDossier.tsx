@@ -3,7 +3,7 @@
 // palette is 14 px swatches; the frames Claude looked at arrive "petrified" (greyscale) and regain
 // colour on hover; three original approaches, never a copy. Values are Claude's words (content);
 // labels are UI strings. Saved as a Board reference and in Home › Референсы.
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { fmt, useI18n } from "../i18n";
 import { Icon } from "../icons";
 import { Button, cx } from "../ui";
@@ -47,15 +47,19 @@ export interface StyleDossierProps {
   onUse?: (approach: DossierApproach) => void;
   /** «Только ритм» */
   onRhythmOnly?: () => void;
+  /** «Сохранить в референсы»: shown only when given (a dossier already in References has nothing to save) */
   onSave?: () => void;
   /** click on a frame Claude looked at: open the source moment */
   onFrame?: (f: DossierFrame) => void;
+  /** the host shows the title itself (a dialog titled «Досье стиля · @handle»): no own header */
+  hideHeader?: boolean;
   className?: string;
 }
 
-export function StyleDossier({ data, onUse, onRhythmOnly, onSave, onFrame, className }: StyleDossierProps) {
+export function StyleDossier({ data, onUse, onRhythmOnly, onSave, onFrame, hideHeader, className }: StyleDossierProps) {
   const { t, lang } = useI18n();
   const tm = hm.useT();
+  const headId = useId();
   const [pick, setPick] = useState<DossierApproach["id"]>(data.approaches[0]?.id ?? "A");
   const counts = [data.videos ? t("count.videos", { n: data.videos }) : null, data.posts ? t("count.posts", { n: data.posts }) : null].filter(Boolean).join(" · ");
   const max = Math.max(1, ...(data.rhythm?.bars ?? [1]));
@@ -94,21 +98,28 @@ export function StyleDossier({ data, onUse, onRhythmOnly, onSave, onFrame, class
     { label: tm("ds.captions"), value: data.captions },
     { label: tm("ds.sound"), value: data.sound },
     { label: tm("ds.structure"), value: data.structure },
-    { label: tm("ds.tone"), value: data.tone },
+    // YouTube: the tone of the videos; Telegram: of the posts
+    { label: tm(data.source.kind === "telegram" ? "ds.tone" : "ds.toneVideo"), value: data.tone },
   ];
   const chosen = data.approaches.find((a) => a.id === pick) ?? data.approaches[0];
 
   return (
-    <article className={cx("gh-ds", className)} aria-labelledby="gh-ds-h">
-      <header className="gh-ds-head">
-        <span className="gh-ds-icon">
-          <Icon name={data.source.kind === "telegram" ? "telegram" : "youtube"} size={16} />
-        </span>
-        <h2 id="gh-ds-h">
-          {t("dossier.title")} <span>· {data.source.handle}</span>
-        </h2>
-        {counts && <span className="gh-ds-counts">{counts}</span>}
-      </header>
+    <article
+      className={cx("gh-ds", className)}
+      aria-labelledby={hideHeader ? undefined : headId}
+      aria-label={hideHeader ? `${t("dossier.title")} · ${data.source.handle}` : undefined}
+    >
+      {!hideHeader && (
+        <header className="gh-ds-head">
+          <span className="gh-ds-icon">
+            <Icon name={data.source.kind === "telegram" ? "telegram" : "youtube"} size={16} />
+          </span>
+          <h2 id={headId}>
+            {t("dossier.title")} <span>· {data.source.handle}</span>
+          </h2>
+          {counts && <span className="gh-ds-counts">{counts}</span>}
+        </header>
+      )}
 
       <dl className="gh-ds-rows">
         {rows
@@ -155,10 +166,14 @@ export function StyleDossier({ data, onUse, onRhythmOnly, onSave, onFrame, class
           {t("dossier.use")}
         </Button>
         <Button onClick={onRhythmOnly}>{t("dossier.rhythmOnly")}</Button>
-        <span className="g-spacer" />
-        <Button variant="ghost" icon="references" onClick={onSave}>
-          {tm("ds.save")}
-        </Button>
+        {onSave && (
+          <>
+            <span className="g-spacer" />
+            <Button variant="ghost" icon="references" onClick={onSave}>
+              {tm("ds.save")}
+            </Button>
+          </>
+        )}
       </footer>
       <p className="gh-ds-rule">
         <Icon name="info" size={14} />

@@ -2,7 +2,7 @@
 // Бит · Титры … agent bar … Высота ▾ ⋯. Every icon has a tooltip with its shortcut.
 import { useState, type ReactNode } from "react";
 import type { MediaItem, Project } from "../../shared/types";
-import { Button, IconButton, Menu, MenuButton, Slider, Tooltip, setUiPrefs, type IconName, type MenuEntry } from "../../renderer-next";
+import { Button, IconButton, Menu, MenuButton, Slider, Tooltip, setUiPrefs, useUiPrefs, type IconName, type MenuEntry } from "../../renderer-next";
 import { deleteSelection, splitAtPlayhead } from "../App";
 import { askClaude } from "../components/CommandStrip";
 import { getState, rpc, setPrefs, toast, useStore } from "../store";
@@ -64,7 +64,7 @@ export function TimelineToolbar({ project, pps, empty, onFit, onZoom, agent }: T
   const tool = useTlUi((s) => s.tool);
   const snap = useTlUi((s) => s.snap);
   const ripple = useTlUi((s) => s.ripple);
-  const density = useStore((s) => s.prefs.density);
+  const density = useUiPrefs().density;
   const pro = useStore((s) => timeMode(s.prefs) === "pro");
   const hasSelection = useStore((s) => s.selection.length > 0);
   const music = musicMedia(project);
@@ -103,10 +103,7 @@ export function TimelineToolbar({ project, pps, empty, onFit, onZoom, agent }: T
     id: d,
     label: m(HEIGHT_KEY[d]),
     checked: density === d,
-    onSelect: () => {
-      setPrefs({ density: d });
-      setUiPrefs({ density: d });
-    },
+    onSelect: () => setUiPrefs({ density: d }),
   }));
 
   const moreItems: MenuEntry[] = [

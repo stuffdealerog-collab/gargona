@@ -2,6 +2,7 @@
 // project; this store mirrors it and holds UI-only state (layout, zoom, playhead, dialogs, prefs).
 import { useSyncExternalStore } from "react";
 import type { ActivityEntry, Clip, ExportJob, MediaAnalysis, Project, Track } from "../shared/types";
+import { setUiPrefs } from "../renderer-next/prefs";
 
 export interface ClientSession {
   id: string;
@@ -56,7 +57,6 @@ export interface Prefs {
   voicesTab: VoicesTab;
   hair: "strong" | "subtle";
   tints: "off" | "on";
-  density: "s" | "m" | "l";
   theme: "dark" | "light";
   fillers: string;
   welcomed: boolean;
@@ -77,6 +77,16 @@ export interface Prefs {
   layoutByProject: Record<string, Layout>;
   /** «Свет в зале при просмотре»: dim the Claude and side islands while footage plays (DESIGN §5.5). */
   lightsDown: boolean;
+  /** Settings › Внешний вид › «Свечение кадра»: the viewer's ambient glow (ws/viewer-glow.tsx). */
+  frameGlow: boolean;
+  /** Timeline «Привязка» (Shift+S): clips, trims and drops snap to edges, the playhead and markers. */
+  timelineSnap: boolean;
+  /** Timeline «Сдвиг»: Delete closes the gap (ripple). */
+  timelineRipple: boolean;
+  /** Timeline «Следить»: the timeline scrolls to whatever Claude touches. */
+  timelineFollow: boolean;
+  /** Settings › Монтаж › «Показывать авторство Claude»: the lilac signature under clips Claude made. */
+  claudeSignature: boolean;
   /** Claude's presence on the canvas (DESIGN §6, Settings › Claude). "auto" = snake, highlights under reduced motion. */
   presence: "auto" | "snake" | "cursor" | "highlights" | "off";
   presenceTempo: "calm" | "normal" | "fast";
@@ -98,7 +108,6 @@ export const DEFAULT_PREFS: Prefs = {
   voicesTab: "brain",
   hair: "strong",
   tints: "off",
-  density: "m",
   theme: "dark",
   fillers: DEFAULT_FILLERS,
   welcomed: false,
@@ -110,41 +119,86 @@ export const DEFAULT_PREFS: Prefs = {
   layoutSizes: {},
   layoutByProject: {},
   lightsDown: true,
+  frameGlow: true,
+  timelineSnap: true,
+  timelineRipple: false,
+  timelineFollow: true,
+  claudeSignature: true,
   presence: "auto",
   presenceTempo: "normal",
   agentMode: "do",
 };
 
-/** Settings › Внешний вид keeps «Свет в зале» in its own local key (ws/settings-sections LOCAL_KEYS). */
-const LIGHTS_KEY = "gargona.lightsDown";
+/**
+ * Keys that S4 streams kept outside fc.prefs. They are read once into the typed prefs above and then
+ * removed: the prefs are the only source from now on.
+ *   gargona.lightsDown  "1" | "0"   → lightsDown
+ *   gargona.ambientGlow "1" | "0"   → frameGlow
+ *   gargona.timeline    {snap, ripple, follow} → timelineSnap / timelineRipple / timelineFollow
+ */
+const LEGACY_KEYS = { lights: "gargona.lightsDown", glow: "gargona.ambientGlow", timeline: "gargona.timeline" } as const;
 
 function loadPrefs(): Prefs {
-  const p = loadStoredPrefs();
+  const { prefs: p, stored, density } = loadStoredPrefs();
+  let migrated = false;
   try {
-    const l = localStorage.getItem(LIGHTS_KEY);
-    if (l === "0" || l === "1") p.lightsDown = l === "1";
+    const l = localStorage.getItem(LEGACY_KEYS.lights);
+    if (l === "0" || l === "1") {
+      p.lightsDown = l === "1";
+      migrated = true;
+    }
+    if (l !== null) localStorage.removeItem(LEGACY_KEYS.lights);
+    const g = localStorage.getItem(LEGACY_KEYS.glow);
+    if ((g === "0" || g === "1") && stored.frameGlow === undefined) {
+      p.frameGlow = g === "1";
+      migrated = true;
+    }
+    if (g !== null) localStorage.removeItem(LEGACY_KEYS.glow);
+    const tl = localStorage.getItem(LEGACY_KEYS.timeline);
+    if (tl !== null) {
+      const raw = JSON.parse(tl || "{}") || {};
+      if (stored.timelineSnap === undefined && typeof raw.snap === "boolean") p.timelineSnap = raw.snap;
+      if (stored.timelineRipple === undefined && typeof raw.ripple === "boolean") p.timelineRipple = raw.ripple;
+      if (stored.timelineFollow === undefined && typeof raw.follow === "boolean") p.timelineFollow = raw.follow;
+      localStorage.removeItem(LEGACY_KEYS.timeline);
+      migrated = true;
+    }
   } catch {
-    /* ignore */
+    /* storage blocked: defaults */
+  }
+  // Row density has one home, UiPrefs.density (the tokens on <html>). An older fc.prefs.density (the
+  // timeline's choice, which won at boot before) moves there once.
+  if (density) setUiPrefs({ density });
+  if (migrated || density) {
+    try {
+      localStorage.setItem("fc.prefs", JSON.stringify(p));
+    } catch {
+      /* ignore */
+    }
   }
   return p;
 }
 
-function loadStoredPrefs(): Prefs {
+function loadStoredPrefs(): { prefs: Prefs; stored: Partial<Prefs>; density?: "s" | "m" | "l" } {
   try {
     const raw = localStorage.getItem("fc.prefs");
     if (raw) {
-      const p = { ...DEFAULT_PREFS, ...JSON.parse(raw) } as Prefs;
+      const stored = JSON.parse(raw) as Partial<Prefs> & { density?: unknown };
+      const density = stored.density === "s" || stored.density === "m" || stored.density === "l" ? stored.density : undefined;
+      const p = { ...DEFAULT_PREFS, ...stored } as Prefs & { density?: unknown };
+      delete p.density;
       if (!LAYOUTS.includes(p.layout)) p.layout = "edit";
       if (!p.layoutSizes || typeof p.layoutSizes !== "object") p.layoutSizes = {};
       if (!p.layoutByProject || typeof p.layoutByProject !== "object") p.layoutByProject = {};
+      for (const k of ["lightsDown", "frameGlow", "timelineSnap", "timelineRipple", "timelineFollow", "claudeSignature"] as const) if (typeof p[k] !== "boolean") p[k] = DEFAULT_PREFS[k];
       // Users who never edited the list get the new (Uzbek-aware) defaults.
       if (p.fillers === OLD_DEFAULT_FILLERS) p.fillers = DEFAULT_FILLERS;
-      return p;
+      return { prefs: p, stored, density };
     }
   } catch {
     /* ignore */
   }
-  return { ...DEFAULT_PREFS };
+  return { prefs: { ...DEFAULT_PREFS }, stored: {} };
 }
 
 export interface State {
@@ -264,6 +318,14 @@ export function setPrefs(patch: Partial<Prefs>) {
 function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
+}
+
+/** Listen to every store change outside React (module stores that mirror a pref). */
+export function subscribeStore(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
 }
 
 export function useStore<T>(selector: (s: State) => T): T {
@@ -467,22 +529,9 @@ export function openClaudeTab(tab: VoicesTab) {
   if (narrow) setState({ drawer: "claude" });
 }
 
-/** «Свет в зале при просмотре» on/off, shared with Settings (its local key and same-window event). */
+/** «Свет в зале при просмотре» on/off (the toolbar ⋯ menu and Settings › Внешний вид). */
 export function setLightsDown(on: boolean) {
   setPrefs({ lightsDown: on });
-  try {
-    localStorage.setItem(LIGHTS_KEY, on ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
-  window.dispatchEvent(new CustomEvent("gargona:local-pref", { detail: { key: LIGHTS_KEY, value: on ? "1" : "0", from: "shell" } }));
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("gargona:local-pref", (e: Event) => {
-    const d = (e as CustomEvent<{ key?: string; value?: string; from?: string }>).detail;
-    if (d?.key === LIGHTS_KEY && d.from !== "shell" && (d.value === "0" || d.value === "1")) setPrefs({ lightsDown: d.value === "1" });
-  });
 }
 
 /** Put text into the Brain composer (and open it). */

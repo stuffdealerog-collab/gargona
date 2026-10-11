@@ -384,6 +384,23 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [draft, setDraft] = useState<{ region?: Region; time: number } | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  // A note picked on the Board («gargona:note-focus», after its seek) flashes its region for 1,6 s.
+  const [focusId, setFocusId] = useState<string | null>(null);
+  useEffect(() => {
+    let timer = 0;
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<{ noteId?: string }>).detail?.noteId;
+      if (!id) return;
+      window.clearTimeout(timer);
+      setFocusId(id);
+      timer = window.setTimeout(() => setFocusId(null), 1600);
+    };
+    window.addEventListener("gargona:note-focus", on);
+    return () => {
+      window.removeEventListener("gargona:note-focus", on);
+      window.clearTimeout(timer);
+    };
+  }, []);
   const tagRefs = useRef(new Map<string, HTMLElement>());
   const dragRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
 
@@ -439,6 +456,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
           className="v-note-pin"
           data-note-id={n.id}
           data-status="resolved"
+          data-focused={focusId === n.id || undefined}
           aria-label={tm("note.resolvedTag", { text: n.text })}
           aria-expanded={expanded}
           title={n.text}
@@ -497,6 +515,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
           data-tag-in={L?.inside || undefined}
           data-tag-right={L?.tagRight || undefined}
           data-open={expanded || undefined}
+          data-focused={focusId === n.id || undefined}
           style={{ ...rectStyle(n.region), "--tag-max": `${L?.tagMax ?? 280}px`, "--reply-max": `${L?.replyMax ?? 260}px` } as CSSProperties}
         >
           {tag}
@@ -505,7 +524,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
       );
     } else {
       stack.push(
-        <div key={n.id} className="v-note-whole" data-note-id={n.id} data-presence-ring="">
+        <div key={n.id} className="v-note-whole" data-note-id={n.id} data-presence-ring="" data-focused={focusId === n.id || undefined}>
           {tag}
           {reply}
         </div>,
@@ -560,9 +579,9 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
           {drag && <div className="v-note-draw" style={rectStyle({ x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) })} />}
           {draft?.region && <div className="v-note-draw" data-fixed="" style={rectStyle(draft.region)} />}
           {!drag && !draft && (
-            <div className="v-note-hint">
+            <div className="v-note-hint" title={tm("note.hint")}>
               <Icon name="notePin" size={14} />
-              {tm("note.hint")}
+              <span className="v-note-hint-t">{tm("note.hint")}</span>
             </div>
           )}
         </div>

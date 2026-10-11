@@ -1,16 +1,13 @@
 /* Shell glue between the «Взгляд» screens (renderer-next) and the editor workspace (App.tsx).
    The workspace itself is styled in ../ws/shell.css. */
-#root { height: 100%; }
+
+/* A desktop window, not a page: the document never scrolls (each screen scrolls inside itself) and
+   the floor is the «Взгляд» void in both themes (DESIGN §3.1: no dark flash in the light theme). */
+html, body { height: 100%; margin: 0; overflow: hidden; }
+#root { height: 100%; overflow: hidden; background: var(--bg-0); color: var(--text-1); }
 .shell-workspace { height: 100%; }
 
-/* The frozen Folio sheet paints the window floor with its own dark: the floor is the «Взгляд» void
-   in both themes (DESIGN §3.1: no white-on-white, no dark flash in the light theme). */
-html:root, html:root > body, html:root #root { background: var(--bg-0); color: var(--text-1); }
-
-/* Frameless window (titleBarOverlay): only the workspace toolbar is the drag region (ws/shell.css). */
-html[data-chromeless] .app { --header-h: 44px; }
-
-/* Old icon SVGs stay inline in text (ui.css makes svg block-level for the new kit). */
+/* SVGs inside the workspace sit inline in text (ui.css makes svg block-level for the kit). */
 .app svg { display: inline-block; }
 .app .g-icon, .app .g-mark { display: inline-block; }
 
@@ -24,3 +21,4 @@ html[data-chromeless] .app { --header-h: 44px; }
   color: var(--text-1);
   font: var(--t-read);
 }
+.shell-crash p { margin: 0; }

@@ -11,6 +11,7 @@ import {
   DEFAULT_TEXT_STYLE,
   EFFECT_CATALOG,
   EXPORT_PRESETS,
+  cappedVideoKbps,
   evenSize,
   type ActivityEntry,
   type Clip,
@@ -152,6 +153,8 @@ export class Engine extends EventEmitter {
   /** Bumped by every top-level edit (edits are serialized), so reports never outlive their command. */
   private editSeq = 0;
   private children = new Set<ChildProcess>();
+  /** Transcript cache file each media's current transcript came from (media.transcriptEdit saves there). */
+  private transcriptFiles = new Map<string, string>();
   readonly cacheDir: string;
   readonly sttPython: string | null;
   readonly sttScript: string | null;
@@ -242,17 +245,19 @@ export class Engine extends EventEmitter {
     const snapshot = def.mutates ? JSON.stringify(this.project) : null;
     try {
       const result = await def.handler(params, ctx);
+      let pushed = false;
       if (snapshot !== null && snapshot !== JSON.stringify(this.project)) {
         this.project.modifiedAt = Date.now();
         if (!def.noUndo) {
           this.undoStack.push(snapshot);
           if (this.undoStack.length > 100) this.undoStack.shift();
           this.redoStack = [];
+          pushed = true;
         }
         this.pruneSelection();
         this.emitChange();
       }
-      this.log(ctx, method, def.summary ? def.summary(params, result) : method, true, params);
+      this.log(ctx, method, def.summary ? def.summary(params, result) : method, true, params, { result, undoable: pushed });
       return result;
     } catch (e: any) {
       if (snapshot !== null && snapshot !== JSON.stringify(this.project)) {
@@ -425,13 +430,48 @@ export class Engine extends EventEmitter {
     this.sortTrack(t);
   }
 
-  private log(ctx: CommandContext, method: string, summary: string, ok: boolean, params?: any) {
+  private log(ctx: CommandContext, method: string, summary: string, ok: boolean, params?: any, extra: { result?: any; undoable?: boolean } = {}) {
     if (method === "playback.state" || method === "playback.report" || method === "project.get" || method === "project.summary" || method === "media.list" || method === "export.status" || method === "export.presets" || method === "editor.capabilities") return;
-    const target = params && typeof params === "object" ? { clipId: params.clipId || (Array.isArray(params.clipIds) ? params.clipIds[0] : undefined), trackId: params.trackId, mediaId: params.mediaId } : undefined;
-    const entry: ActivityEntry = { id: uid(), at: Date.now(), source: ctx.source, client: ctx.client, method, summary, ok, target: target && (target.clipId || target.trackId || target.mediaId) ? target : undefined };
+    const q = params && typeof params === "object" ? params : {};
+    const r = ok && extra.result && typeof extra.result === "object" && !Array.isArray(extra.result) ? extra.result : null;
+    const str = (v: any) => (typeof v === "string" && v ? v : undefined);
+    // A clip that exists now (ids in results may be markers, effects, shots...: only real clips count).
+    const liveClip = (v: any) => (typeof v === "string" && v && this.hasClip(v) ? v : undefined);
+    const paramClips: string[] = Array.isArray(q.clipIds) ? q.clipIds.filter((x: any) => typeof x === "string" && x).slice(0, 50) : [];
+    // Commands that create a clip name it in their result (the clip itself, { clip }, { clipId }, { clipIds }).
+    const madeClips: string[] = r
+      ? [liveClip(r.clipId), liveClip(r.clip?.id), liveClip(r.id), liveClip(r.left?.id), liveClip(r.right?.id), ...(Array.isArray(r.clipIds) ? r.clipIds.slice(0, 50).map(liveClip) : [])].filter((x): x is string => !!x)
+      : [];
+    const clipIds = [...new Set([str(q.clipId), ...paramClips, ...madeClips].filter((x): x is string => !!x))];
+    const clipId = clipIds[0];
+    let trackId = str(q.trackId) || (r ? str(r.trackId) || str(r.track?.id) : undefined);
+    if (!trackId && clipId && !str(q.clipId) && !paramClips.length) {
+      // A new clip: the track it landed on (motion overlays and defaults pick one themselves).
+      for (const t of this.project.tracks) if (t.clips.some((c) => c.id === clipId)) trackId = t.id;
+    }
+    const mediaId = str(q.mediaId) || (r ? str(r.mediaId) || str(r.media?.id) : undefined);
+    const target = clipId || trackId || mediaId ? { clipId, trackId, mediaId } : undefined;
+    const entry: ActivityEntry = { id: uid(), at: Date.now(), source: ctx.source, client: ctx.client, method, summary, ok, target };
+    if (extra.undoable) entry.undoable = true;
+    if (clipIds.length > 1) entry.clipIds = clipIds.slice(0, 50);
+    // DESIGN §6.4: the time the command is about (cut point, look time, playhead target, marker or note).
+    const time = isNum(q.time) ? q.time : r && isNum(r.time) ? r.time : undefined;
+    if (time !== undefined) entry.time = Math.max(0, time);
+    if (Array.isArray(q.times)) {
+      const times = q.times.filter(isNum).slice(0, 24);
+      if (times.length) entry.times = times;
+    }
+    const ps = q.planStep;
+    if (ps && typeof ps === "object" && isNum(ps.index) && isNum(ps.total) && ps.total > 0) entry.planStep = { index: Math.round(ps.index), total: Math.round(ps.total) };
     this.activity.push(entry);
     if (this.activity.length > 500) this.activity.shift();
     this.emit("activity", entry);
+  }
+
+  /** Whether a clip with this id is on the timeline now. */
+  hasClip(id: string): boolean {
+    for (const t of this.project.tracks) if (t.clips.some((c) => c.id === id)) return true;
+    return false;
   }
 
   emitChange() {
@@ -546,6 +586,15 @@ export class Engine extends EventEmitter {
     throw new Error(`Clip not found: ${id}`);
   }
 
+  /** A new effect of a catalog type, its params clamped to the catalog ranges (missing ones get defaults). */
+  makeEffect(type: any, raw?: any): Effect {
+    const cat = EFFECT_CATALOG[type as EffectType];
+    if (!cat) throw new Error(`Unknown effect ${type}. Available: ${Object.keys(EFFECT_CATALOG).join(", ")}`);
+    const params: Record<string, number> = {};
+    for (const [k, d] of Object.entries(cat.params)) params[k] = isNum(raw?.[k]) ? clamp(raw[k], d.min, d.max) : d.default;
+    return { id: uid(), type: type as EffectType, params };
+  }
+
   defaultTrack(kind: TrackKind): Track {
     // The captions track belongs to captions.generate (regenerating replaces what is on it).
     let t = this.project.tracks.find((t) => t.kind === kind && !t.locked && !isCaptionsTrack(t));
@@ -632,6 +681,36 @@ export class Engine extends EventEmitter {
     t.clips = next;
     this.sortTrack(t);
     return hit;
+  }
+
+  /**
+   * «Заменить…»: put other media under a clip in place. Position, length, speed, volume, fades and
+   * effects stay; the in-point is kept when the new source is long enough, else moved back (and the
+   * clip shortened only when the whole source is shorter than the clip). The name follows the media
+   * unless the creator renamed the clip. Text clips have no media.
+   */
+  private replaceMedia(clip: Clip, track: Track, mediaId: string, keepName: boolean) {
+    if (clip.kind === "text" || track.kind === "text") throw new Error("A text clip has no media to replace: change its text instead");
+    const m = this.media(mediaId);
+    if (track.kind === "video" && !m.hasVideo) throw new Error(`${m.name} has no picture: audio-only media must go on an audio track`);
+    if (track.kind === "audio" && !m.hasAudio) throw new Error(`${m.name} has no sound: it cannot go on an audio track`);
+    const old = clip.mediaId ? this.project.media.find((x) => x.id === clip.mediaId) : undefined;
+    if (!keepName && (!old || clip.name === old.name || !clip.name)) clip.name = m.name;
+    clip.mediaId = m.id;
+    if (m.kind === "image") {
+      clip.inPoint = 0;
+      clip.speed = 1;
+    } else {
+      const need = clip.duration * clip.speed; // source seconds the clip plays
+      if (m.duration >= need) clip.inPoint = clamp(clip.inPoint, 0, Math.max(0, m.duration - need));
+      else {
+        clip.inPoint = 0;
+        clip.duration = Math.max(MIN_CLIP, m.duration / clip.speed);
+        clip.fadeIn = Math.min(clip.fadeIn, clip.duration);
+        clip.fadeOut = Math.min(clip.fadeOut, clip.duration);
+      }
+    }
+    this.report(clip, { replaced: { from: old?.id || null, to: m.id } });
   }
 
   /** resolveOverlaps + tell the caller (through dispatch) which clips were overwritten. */
@@ -1089,7 +1168,23 @@ export class Engine extends EventEmitter {
         if (track.kind === "text") throw new Error("Cannot add media to a text track");
         if (track.kind === "video" && !m.hasVideo) throw new Error("Audio-only media must go on an audio track");
         const start = Math.max(0, num(q.start, this.trackEnd(track)));
-        const clip: Clip = { id: uid(), kind: track.kind === "audio" ? "audio" : "video", name: q.name || m.name, mediaId: m.id, start, duration, inPoint, speed, volume: 1, fadeIn: 0, fadeOut: 0, effects: [] };
+        // Paste, duplicate and replace carry the clip's look in the same step (one undo): volume,
+        // fades and effects (validated like timeline.addEffect, with fresh ids).
+        const effects = Array.isArray(q.effects) ? q.effects.map((x: any) => this.makeEffect(x?.type, x?.params)) : [];
+        const clip: Clip = {
+          id: uid(),
+          kind: track.kind === "audio" ? "audio" : "video",
+          name: typeof q.name === "string" && q.name ? q.name : m.name,
+          mediaId: m.id,
+          start,
+          duration,
+          inPoint,
+          speed,
+          volume: isNum(q.volume) ? clamp(q.volume, 0, 4) : 1,
+          fadeIn: isNum(q.fadeIn) ? clamp(q.fadeIn, 0, duration) : 0,
+          fadeOut: isNum(q.fadeOut) ? clamp(q.fadeOut, 0, duration) : 0,
+          effects,
+        };
         track.clips.push(clip);
         this.placeOn(track, clip);
         this.report(clip, { trackId: track.id, trackName: track.name });
@@ -1112,6 +1207,21 @@ export class Engine extends EventEmitter {
         return clip;
       },
       summary: (q, r) => `Added text "${String(q.content).slice(0, 30)}" at ${fmt(r.start)}`,
+    });
+    R("timeline.addClips", {
+      mutates: true,
+      handler: async (q) => {
+        // Several clips in ONE undo step (Ctrl+D on a selection, Ctrl+V): each item is a timeline.addClip
+        // call, or a timeline.addText call when it has `content`. If one item fails nothing is placed
+        // (run() rolls the whole command back).
+        const items: any[] = Array.isArray(q.items) ? q.items.filter((x: any) => x && typeof x === "object") : [];
+        if (!items.length) throw new Error("items must list at least one clip");
+        if (items.length > 200) throw new Error("Too many clips in one call (200 max)");
+        const clips: Clip[] = [];
+        for (const it of items) clips.push(await this.dispatchInner(typeof it.content === "string" ? "timeline.addText" : "timeline.addClip", it));
+        return { clips, clipIds: clips.map((c) => c.id) };
+      },
+      summary: (_q, r) => `Added ${r.clips.length} clip${r.clips.length === 1 ? "" : "s"} at ${fmt(Math.min(...r.clips.map((c: Clip) => c.start)))}`,
     });
     R("timeline.splitClip", {
       mutates: true,
@@ -1255,6 +1365,7 @@ export class Engine extends EventEmitter {
         const { clip, track } = this.findClip(q.clipId);
         this.editable(track);
         const patch = q.patch || q;
+        if (typeof patch.mediaId === "string" && patch.mediaId && patch.mediaId !== clip.mediaId) this.replaceMedia(clip, track, patch.mediaId, typeof patch.name === "string");
         if (typeof patch.name === "string") clip.name = patch.name;
         if (isNum(patch.volume)) clip.volume = clamp(patch.volume, 0, 4);
         if (isNum(patch.fadeIn)) clip.fadeIn = clamp(patch.fadeIn, 0, clip.duration);
@@ -1298,12 +1409,7 @@ export class Engine extends EventEmitter {
       handler: (q) => {
         const { clip, track } = this.findClip(q.clipId);
         this.editable(track);
-        const type = q.type as EffectType;
-        const cat = EFFECT_CATALOG[type];
-        if (!cat) throw new Error(`Unknown effect ${q.type}. Available: ${Object.keys(EFFECT_CATALOG).join(", ")}`);
-        const params: Record<string, number> = {};
-        for (const [k, d] of Object.entries(cat.params)) params[k] = typeof q.params?.[k] === "number" ? clamp(q.params[k], d.min, d.max) : d.default;
-        const e: Effect = { id: uid(), type, params };
+        const e = this.makeEffect(q.type, q.params);
         clip.effects.push(e);
         return e;
       },
@@ -1404,6 +1510,8 @@ export class Engine extends EventEmitter {
           a.transcript = t;
           fs.writeFileSync(cacheFile, JSON.stringify(a.transcript));
         }
+        // Corrections (media.transcriptEdit) are written back to this file, so they survive a reopen.
+        this.transcriptFiles.set(m.id, cacheFile);
         this.emit("analysis", { mediaId: m.id, analysis: a });
         const t = a.transcript!;
         const hint = !language && UZBEK_LOOKALIKES.includes(t.language) ? `Auto-detection says "${t.language}". If the speech is Uzbek, transcribe again with language "uz" (Gargona then uses its Uzbek model).` : undefined;
@@ -1418,6 +1526,86 @@ export class Engine extends EventEmitter {
         if (!t) throw new Error("Not transcribed yet: call media.transcribe first");
         return q.words ? t : { ...t, segments: t.segments.map((s) => ({ start: s.start, end: s.end, text: s.text })) };
       },
+    });
+    R("media.transcriptEdit", {
+      // Analysis lives outside the project document, so this is not an undo step: the result carries
+      // `previous`, and calling it again with that text puts the word back.
+      mutates: false,
+      handler: (q) => {
+        const m = this.media(q.mediaId);
+        const a = this.getAnalysis(m.id);
+        const t = a.transcript;
+        if (!t) throw new Error("Not transcribed yet: call media.transcribe first");
+        const text = String(q.text ?? "").replace(/\s+/g, " ").trim();
+        if (!text) throw new Error("text required (to cut a word out of the video use timeline.removeRanges)");
+        if (text.length > 200) throw new Error("text is too long for one word (200 characters at most)");
+        let si = -1;
+        let wi = -1;
+        if (Number.isInteger(q.segment) && Number.isInteger(q.word)) {
+          si = q.segment;
+          wi = q.word;
+        } else if (isNum(q.time)) {
+          // By source time (media_find_text / timeline_transcript give times): the word playing then,
+          // else the nearest one within half a second.
+          let best = Infinity;
+          t.segments.forEach((s, i) =>
+            s.words.forEach((w, j) => {
+              const dist = q.time < w.start ? w.start - q.time : q.time > w.end ? q.time - w.end : 0;
+              if (dist < best) {
+                best = dist;
+                si = i;
+                wi = j;
+              }
+            }),
+          );
+          if (best > 0.5) si = wi = -1;
+        } else throw new Error("segment and word (indexes), or time (source seconds), required");
+        const seg = t.segments[si];
+        const w = seg?.words[wi];
+        if (!seg || !w) throw new Error(`No word at ${isNum(q.time) ? `${fmt(q.time)}` : `segment ${q.segment}, word ${q.word}`} in ${m.name}`);
+        const previous = w.word;
+        if (previous === text) return { mediaId: m.id, segment: si, word: wi, previous, text, changed: false, undoable: false, persisted: false };
+        // Keep the segment text in step: align the words with the text in order to find this word's
+        // place (a neighbour like "wrld," must not be taken for "wrld"), else rebuild it from the words.
+        let at = -1;
+        for (let k = 0, from = 0; k <= wi; k++) {
+          const idx = seg.text.indexOf(seg.words[k].word, from);
+          if (idx < 0) {
+            at = -1;
+            break;
+          }
+          at = idx;
+          from = idx + seg.words[k].word.length;
+        }
+        const heard = w.edited ? w.heard : previous;
+        w.word = text;
+        // Putting the model's own word back clears the mark.
+        if (heard !== undefined && heard !== text) {
+          w.edited = true;
+          w.heard = heard;
+        } else {
+          delete w.edited;
+          delete w.heard;
+        }
+        seg.text = at >= 0 ? seg.text.slice(0, at) + text + seg.text.slice(at + previous.length) : seg.words.map((x) => x.word).join(" ");
+        let persisted = false;
+        const stored = this.transcriptFiles.get(m.id);
+        // Only the cache of this very file (a duplicated project may point the same media id elsewhere).
+        const file = stored && path.dirname(stored) === this.mediaCacheDir(m) ? stored : undefined;
+        if (file) {
+          try {
+            const tmp = `${file}.${process.pid}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(t));
+            fs.renameSync(tmp, file);
+            persisted = true;
+          } catch (e: any) {
+            this.emit("warn", `Could not save the transcript correction: ${e?.message || e}`);
+          }
+        }
+        this.emit("analysis", { mediaId: m.id, analysis: a });
+        return { mediaId: m.id, segment: si, word: wi, start: w.start, end: w.end, previous, text, changed: true, undoable: false, persisted };
+      },
+      summary: (_q, r) => (r.changed ? `Corrected a transcript word: "${r.previous}" → "${r.text}"` : "Transcript word unchanged"),
     });
     R("media.findText", {
       mutates: false,
@@ -1513,6 +1701,29 @@ export class Engine extends EventEmitter {
         return { occurrences: found, removedSeconds: r.removedSeconds, cuts: r.cuts, rippled: r.rippled, beds: r.beds, untouched: r.untouched };
       },
       summary: (_q, r) => `Removed ${r.occurrences} filler word(s), ${fmt(r.removedSeconds)} cut`,
+    });
+    R("timeline.removeRanges", {
+      mutates: true,
+      handler: async (q) => {
+        // Several pieces cut out of the program in ONE undo step (the transcript's «Применить», Claude
+        // cutting by content), with the same ripple model as removeWords / autoCutSilence.
+        const ranges = (Array.isArray(q.ranges) ? q.ranges : [])
+          .map((r: any) => ({ start: Math.max(0, num(Number(r?.start), NaN)), end: num(Number(r?.end), NaN) }))
+          .filter((r: { start: number; end: number }) => isNum(r.start) && isNum(r.end) && r.end > r.start);
+        if (!ranges.length) throw new Error("ranges required: [{ start, end }] in timeline seconds, end > start");
+        let speech: string[];
+        if (Array.isArray(q.trackIds) && q.trackIds.length) {
+          speech = q.trackIds.map((id: any) => this.track(String(id)).id);
+        } else {
+          // The speech tracks: those holding transcribed clips. Without transcripts every unlocked
+          // picture or sound track is cut (like timeline.removeRange on each piece).
+          const transcribed = this.project.tracks.filter((t) => t.kind !== "text" && t.clips.some((c) => c.mediaId && this.analysis.get(c.mediaId)?.transcript));
+          speech = (transcribed.length ? transcribed : this.project.tracks.filter((t) => t.kind !== "text")).map((t) => t.id);
+        }
+        const r = await this.applyCuts(speech, ranges, q.rippleTracks === "speech" ? "speech" : "all");
+        return { ranges: ranges.length, ...r };
+      },
+      summary: (_q, r) => `Removed ${r.cuts} range(s), ${fmt(r.removedSeconds)} cut`,
     });
 
     // --- markers / selection / playback ---
@@ -1766,7 +1977,8 @@ export class Engine extends EventEmitter {
     const outputPath = job.outputPath;
     const prepared = await this.prepareMotion(project, range || { start: 0, end: o.total }, () => job.status !== "running");
     if (job.status !== "running") throw new Error("cancelled");
-    const graph = buildRenderGraph(prepared, { ...size, range, loudness });
+    // The draft is composed at project size and scaled down at the end (titles keep their proportions).
+    const graph = buildRenderGraph(prepared, { ...size, range, loudness, ...(preset === "fast" ? { maxShortSide: 720 } : {}) });
     let encoders: Set<string>;
     try {
       encoders = await ff.availableEncoders();
@@ -1792,6 +2004,12 @@ export class Engine extends EventEmitter {
       case "social":
         codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "20"];
         break;
+      case "telegram": {
+        // Quality-first (crf 21) with a bitrate ceiling from the length, so the file stays under 2 GB.
+        const kbps = cappedVideoKbps(graph.duration);
+        codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "21", "-maxrate", `${kbps}k`, "-bufsize", `${kbps * 2}k`, "-profile:v", "high"];
+        break;
+      }
       default:
         codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"];
     }

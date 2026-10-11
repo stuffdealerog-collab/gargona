@@ -1,7 +1,7 @@
 /* Viewer island «Взгляд» (DESIGN §5.5, §5.14, §3.8, §3.9, §4.13). Tokens only — no raw colours.
    The island keeps the old class names tests query (.preview, .viewer-head, .preview-stage,
-   .preview-box, .transport, .tc, .note-box, .note-capture, .note-form); every rule here is scoped to
-   .preview.v-island so the frozen Folio rules (styles.css, studio.css) never win.
+   .preview-box, .transport, .tc, .note-box, .note-capture, .note-form) and scopes its rules to
+   .preview.v-island. The engine's own layers inside the frame box are in legacy.css.
 
    Layers inside the stage (isolation: isolate, so nothing here can paint over a modal):
      frame box [data-frame]  — the engine's surfaces, text layers, then .v-frame-ui (zones, notes, ink)
@@ -11,9 +11,7 @@
 
 /* The shell's island section (.ws-viewer: g-island, bg-1, r-l) hosts this root; the root fills it.
    The ambient glow is portaled into the workspace grid (.app) at z-index −1, behind every island:
-   the grid has to be a stacking context so the void's own background is painted under it
-   (zero specificity: the shell may own this rule). */
-:where(.app:has(> .v-glow)) { isolation: isolate; }
+   the grid is a stacking context (shell.css, .app.ws-app) so the void's background is painted under it. */
 
 /* ───────────────────────── root ───────────────────────── */
 .preview.v-island {
@@ -25,9 +23,6 @@
   min-height: 0;
   padding: 0 var(--sp-2) var(--sp-2);
   overflow: hidden;
-  /* the old rule made the island a size container */
-  container-type: normal;
-  background: transparent;
   color: var(--text-1);
   anchor-name: --gargona-viewer;
 }
@@ -113,9 +108,6 @@
 .v-head .v-notes-btn > .g-icon { color: var(--note); }
 .v-head .v-notes-btn[data-on] { background: var(--note-soft); color: var(--note); }
 .v-head .v-notes-btn .g-count { margin-right: -2px; }
-/* the old Folio rule (styles.css `:focus-visible { outline … offset 2px }`) would draw a second,
-   clipped ring around every control here: the island uses the «Взгляд» ring only */
-.preview.v-island :focus-visible { outline: none; }
 /* the 24 px controls sit in a 28 px row at the island's edge: an inset ring is never clipped */
 .preview.v-island .v-head :is(.g-btn, .g-iconbtn, .v-format, .v-eye):focus-visible { box-shadow: inset 0 0 0 1.5px var(--focus); }
 :root[data-contrast="high"] .preview.v-island .v-head :is(.g-btn, .g-iconbtn, .v-format, .v-eye):focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
@@ -160,9 +152,7 @@
   overflow: hidden;
   isolation: isolate;
   background: var(--stage);
-  outline: 0;
 }
-.preview.v-island .preview-box[data-loading]::after { content: none; display: none; }
 
 /* overlays drawn over the picture: above the text layers (inline z 100) inside the isolated frame */
 .preview.v-island .v-frame-ui {
@@ -343,10 +333,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: calc(100% - 24px);
-  height: 30px;
-  padding: 0 14px 0 12px;
-  border-radius: var(--r-pill);
+  /* a narrow 9:16 frame: the hint wraps to two lines (§7.2: never cut without an ellipsis) */
+  width: max-content;
+  max-width: min(calc(100% - 24px), 360px);
+  min-height: 30px;
+  padding: 6px 14px 6px 12px;
+  border-radius: var(--r-xl);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
@@ -355,12 +347,19 @@
   color: var(--text-1);
   font: var(--t-caption);
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   pointer-events: none;
 }
-.v-note-hint > .g-icon { color: var(--note); }
+.v-note-hint > .g-icon { flex: none; color: var(--note); }
+.v-note-hint-t {
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  text-wrap: balance;
+  text-align: center;
+}
 
 .preview.v-island .note-form {
   position: absolute;

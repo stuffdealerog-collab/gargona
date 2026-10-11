@@ -13,6 +13,7 @@ import { getState, projectDuration, rpc, setPrefs, setState, toast, useStore } f
 import { xm } from "../ws/dialogs.messages";
 import * as X from "../ws/export-model";
 import { openSettings } from "./SettingsDialog";
+import { mediaName, useTemplates } from "../ws/side-templates";
 import "../ws/dialogs.css";
 
 X.installExportWatch();
@@ -54,7 +55,7 @@ function pickMotion(media: MediaItem[]): string | null {
   return onTl?.mediaId || motion[0].id;
 }
 
-const shortPath = (p: string) => p.replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");
+const shortPath = X.middlePath;
 
 export default function ExportDialog() {
   const t = useT();
@@ -71,6 +72,10 @@ export default function ExportDialog() {
 
   const media = project?.media || [];
   const motionMedia = useMemo(() => media.filter((m) => m.kind === "motion"), [media]);
+  // compositions by the name the creator reads («Кинетический титр», not the engine's «Kinetic title»)
+  const tpls = useTemplates();
+  /** export.start refused at once (folder gone, no rights, disk full, file open): shown under «Папка». */
+  const [startErr, setStartErr] = useState<{ text: string; raw: string } | null>(null);
   const [card, setCard] = useState<X.CardId>(() => X.defaultCard(getState().project));
   const [codec, setCodec] = useState<X.Codec>("h264");
   const [alphaFmt, setAlphaFmt] = useState<X.AlphaFormat>("mov");
@@ -105,11 +110,13 @@ export default function ExportDialog() {
   useEffect(() => {
     if (!nameTouched.current) {
       const m = card === "alpha" ? getState().project?.media.find((x) => x.id === motionId) : null;
-      setName(X.fileFor(m?.name.replace(/\.html?$/i, "") || getState().project?.name || "export", card, alphaFmt));
+      setName(X.fileFor((m ? mediaName(m, tpls) : "").replace(/\.html?$/i, "") || getState().project?.name || "export", card, alphaFmt));
       return;
     }
     setName((n) => (X.hasSep(n) ? n : X.fileFor(n.replace(/\.(mp4|m4v|mov|mkv|webm)$/i, ""), card, alphaFmt)));
-  }, [card, alphaFmt, motionId]);
+  }, [card, alphaFmt, motionId, tpls]);
+  // a new folder, file or preset is a new try: the old refusal goes
+  useEffect(() => setStartErr(null), [card, folder, name]);
 
   const duration = projectDuration(project);
   const motion = motionMedia.find((m) => m.id === motionId) || null;
@@ -239,7 +246,14 @@ export default function ExportDialog() {
           return;
         }
       }
-      const j = await rpc<ExportJob>("export.start", { outputPath: path, preset });
+      const r = await window.gargona.rpc("export.start", { outputPath: path, preset });
+      if (r.error) {
+        // never a raw English toast: a human line under «Папка», the engine text under «Подробнее»
+        const code = (r as { errorCode?: string }).errorCode;
+        setStartErr({ text: X.startErrorText(r.error, X.dirName(path), code), raw: r.error });
+        return;
+      }
+      const j = r.result as ExportJob | undefined;
       if (j) setFocus({ kind: "job", id: j.id });
     } finally {
       startingRef.current = false;
@@ -448,15 +462,24 @@ export default function ExportDialog() {
           />
 
           <span className="xp-label">{tx("folder")}</span>
-          <div className="xp-folder">
-            <Icon name="folder" size={16} />
+          <div className="xp-folder" data-error={startErr ? "" : undefined}>
+            <Icon name={startErr ? "error" : "folder"} size={16} />
             <span className="xp-folder-path" title={folder}>
               {folder ? shortPath(folder) : "—"}
             </span>
-            <Button size="s" variant="ghost" onClick={() => void changeFolder()}>
+            <Button size="s" variant={startErr ? "secondary" : "ghost"} data-main={startErr ? "" : undefined} onClick={() => void changeFolder()}>
               {tx("folder.change")}
             </Button>
           </div>
+          {startErr && (
+            <div className="xp-start-err" role="alert">
+              <p>{startErr.text}</p>
+              <details>
+                <summary>{tx("details")}</summary>
+                <code>{startErr.raw}</code>
+              </details>
+            </div>
+          )}
         </div>
 
         <div className="xp-details">
@@ -484,7 +507,7 @@ export default function ExportDialog() {
                   {motionMedia.length > 1 && (
                     <>
                       <span className="xp-label">{tx("composition")}</span>
-                      <Select label={tx("composition")} value={motionId} onChange={setMotionId} options={motionMedia.map((m) => ({ value: m.id, label: m.name }))} />
+                      <Select label={tx("composition")} value={motionId} onChange={setMotionId} options={motionMedia.map((m) => ({ value: m.id, label: mediaName(m, tpls) }))} />
                     </>
                   )}
                 </>
@@ -867,7 +890,8 @@ function Cards({ value, onChange, hasMotion, project }: { value: X.CardId; onCha
     youtube: X.resLabel(w, h),
     social: "1080×1920",
     telegram: tx("card.telegram.sub"),
-    draft: tx("card.draft.sub", { res: X.resLabel(w, h) }),
+    // the engine's draft is 720p on the short side («быстро · 720p»), never larger than the project
+    draft: tx("card.draft.sub", { res: ((d) => X.resLabel(d.w, d.h))(X.draftSize(w, h)) }),
     alpha: hasMotion ? tx("card.alpha.sub") : tx("card.alpha.none"),
   };
   const enabled = X.CARDS.filter((c) => c !== "alpha" || hasMotion);

@@ -311,12 +311,14 @@ export function DossierCard({ r, path, version, fallbackTitle }: { r?: Reference
         >
           <StyleDossier
             data={data}
+            hideHeader
             onUse={use}
             onRhythmOnly={() => {
               setOpen(false);
               void askClaudeNow(t("p.rhythmOnly", { id: dnaId }), t("dossier.rhythm"));
             }}
-            onSave={r ? () => gToast({ text: t("dossier.saved"), tone: "ok" }) : () => void saveLoose()}
+            // already a project reference: no «Сохранить в референсы» at all; a loose dossier saves itself
+            onSave={r ? undefined : () => void saveLoose()}
           />
         </Dialog>
       )}

@@ -41,7 +41,11 @@ await client.connect(transport);
 const tools = await client.listTools();
 const names = tools.tools.map((t) => t.name);
 assert(names.length >= 35, `bridge exposes ${names.length} tools`);
-for (const n of ["editor_status", "media_import", "timeline_add_clip", "timeline_look", "media_frames", "timeline_auto_cut_silence", "export_start", "history_undo", "motion_create", "storyboard_set", "notes_list", "media_beats", "heads_list", "gargona_guide"]) assert(names.includes(n), `tool ${n} present`);
+for (const n of ["editor_status", "media_import", "timeline_add_clip", "timeline_look", "media_frames", "timeline_auto_cut_silence", "export_start", "history_undo", "motion_create", "storyboard_set", "notes_list", "media_beats", "heads_list", "gargona_guide", "timeline_remove_ranges", "media_transcript_edit", "project_duplicate"]) assert(names.includes(n), `tool ${n} present`);
+const exportTool = tools.tools.find((t) => t.name === "export_start");
+assert(JSON.stringify(exportTool.inputSchema).includes("telegram"), "export_start offers the telegram preset");
+const setClipTool = tools.tools.find((t) => t.name === "timeline_set_clip");
+assert(!!setClipTool.inputSchema.properties.mediaId && !!tools.tools.find((t) => t.name === "timeline_add_clip").inputSchema.properties.effects, "timeline_set_clip takes mediaId, timeline_add_clip takes effects");
 
 const call = async (name, args = {}) => {
   const r = await client.callTool({ name, arguments: args });
@@ -73,6 +77,10 @@ const st2 = await call("editor_status");
 assert(/From Claude/.test(st2.txt) && /\[\w+\]/.test(st2.txt), "status lists new text clip with ids");
 const bad = await client.callTool({ name: "timeline_split_clip", arguments: { clipId: "nope", time: 1 } });
 assert(bad.isError === true, "errors are reported as isError, not thrown");
+const ranges = (await call("timeline_remove_ranges", { ranges: [{ start: 0.2, end: 0.4 }, { start: 1, end: 1.5 }] })).json;
+assert(ranges && ranges.cuts === 2 && Math.abs(ranges.removedSeconds - 0.7) < 1e-6, `timeline_remove_ranges cut 2 ranges (${ranges?.removedSeconds}s)`);
+const undoRanges = (await call("history_undo")).json;
+assert(undoRanges.ok, "one history_undo restores both ranges");
 await call("history_undo");
 const out = path.join(os.tmpdir(), `gargona-mcp-${process.pid}.mp4`);
 const job = (await call("export_start", { outputPath: out, preset: "fast" })).json;
@@ -84,6 +92,8 @@ while (s.status === "running") {
 assert(s.status === "done" && fs.existsSync(out), `export via MCP done → ${out}`);
 const act = (await call("editor_recent_activity", { limit: 5 })).json;
 assert(Array.isArray(act) && act.some((a) => a.source === "claude"), "activity log attributes actions to the external client");
+const actAll = (await call("editor_recent_activity", { limit: 100 })).json;
+assert(actAll.some((a) => a.method === "timeline.addClip" && a.target?.clipId === clip.id && a.undoable === true), "activity names the clip timeline_add_clip created and marks it undoable");
 await client.close();
 console.log("\nALL MCP E2E TESTS PASSED");
 process.exit(0);

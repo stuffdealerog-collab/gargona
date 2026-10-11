@@ -80,6 +80,52 @@ export function useFloatingPosition(
   return pos;
 }
 
+/** Things that sit above the dialog scrim: menus, popovers and tooltips opened from inside them. */
+const MODAL_HOST = '[aria-modal="true"], .g-scrim, .g-dialog, [data-layer="modal"]';
+
+/**
+ * "modal" when `el` lives in a dialog or sheet (or in a menu opened from one): the floating layer
+ * then takes --z-modal-popover so it renders above the scrim (§3.8). undefined otherwise.
+ */
+export function layerOf(el: Element | null | undefined): "modal" | undefined {
+  return el?.closest?.(MODAL_HOST) ? "modal" : undefined;
+}
+
+/**
+ * Where floating layers portal to: the fullscreen element while one is up (anything portalled to
+ * <body> would be invisible outside it), else <body>.
+ */
+export function portalTarget(): HTMLElement {
+  const fs = typeof document !== "undefined" ? document.fullscreenElement : null;
+  return fs instanceof HTMLElement && fs !== document.documentElement && fs !== document.body ? fs : document.body;
+}
+
+/**
+ * Scroll the user-scrollable ancestors (overflow auto/scroll, never hidden/clip) just enough to
+ * bring `el` into view, so a menu opened from a trigger scrolled out of its island attaches to the
+ * trigger instead of a clamped spot at the window edge. Cheap no-op when it is already visible.
+ */
+export function revealAnchor(el: Element): void {
+  const scrolls = (v: string) => v === "auto" || v === "scroll" || v === "overlay";
+  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    const sy = scrolls(cs.overflowY) && p.scrollHeight > p.clientHeight;
+    const sx = scrolls(cs.overflowX) && p.scrollWidth > p.clientWidth;
+    if (!sy && !sx) continue;
+    const r = el.getBoundingClientRect(), b = p.getBoundingClientRect();
+    if (sy) {
+      const top = b.top + p.clientTop, bottom = top + p.clientHeight;
+      if (r.top < top) p.scrollTop -= top - r.top + 4;
+      else if (r.bottom > bottom) p.scrollTop += Math.min(r.bottom - bottom + 4, r.top - top);
+    }
+    if (sx) {
+      const left = b.left + p.clientLeft, right = left + p.clientWidth;
+      if (r.left < left) p.scrollLeft -= left - r.left + 4;
+      else if (r.right > right) p.scrollLeft += Math.min(r.right - right + 4, r.left - left);
+    }
+  }
+}
+
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
 }

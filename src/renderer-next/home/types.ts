@@ -128,6 +128,10 @@ export interface HeadLite {
   id: string;
   label?: string;
   status: "ready" | "connected" | "needs-auth" | "failed" | "configured" | "missing";
+  /** heads.get: where the head comes from ("suggested" = not connected, only proposed) */
+  source?: "built-in" | "claude-code" | "claude.ai" | "claude-desktop" | "suggested" | string;
+  /** heads.get: false for connected tools that are not creative (mail, deploy, files…) */
+  creative?: boolean;
   /** UI extra: a job is running on this head */
   working?: { jobs: number; progress: number };
 }
@@ -143,6 +147,8 @@ export interface TemplateItem {
   poster?: string;
   /** looping preview (WebM path or URL), played on hover only */
   loop?: string;
+  /** UI extra: the poster's own aspect when it differs from the format (a 16:9 preview of a 9:16 template) */
+  posterAspect?: number;
   badge?: "new" | "popular";
   /** prompt Claude gets with the template */
   prompt?: string;

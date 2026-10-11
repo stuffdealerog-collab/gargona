@@ -22,6 +22,7 @@ fs.writeFileSync(
     `export { parseSeconds } from ${JSON.stringify(comp("Board.tsx"))};`,
     `export { humanActivity, isLookup } from ${JSON.stringify(comp("ActivityPopover.tsx"))};`,
     `export { timelineFillerCount } from ${JSON.stringify(comp("Transcript.tsx"))};`,
+    `export { setLang } from ${JSON.stringify(path.join(root, "src", "renderer-next", "i18n", "index.ts").replace(/\\/g, "/"))};`,
   ].join("\n"),
 );
 await build({
@@ -33,6 +34,8 @@ await build({
 });
 const outFile = fs.readdirSync(path.join(tmp, "out")).find((f) => /\.m?js$/.test(f));
 const m = await import(pathToFileURL(path.join(tmp, "out", outFile)).href);
+// Node reports the OS locale (e.g. ru-RU) as navigator.language: every block pins the UI language it checks.
+m.setLang("ru");
 
 let failed = 0;
 const eq = (name, got, want) => {
@@ -56,6 +59,12 @@ eq("pro 29.97 nominal 30", m.fmtPro(1, 29.97), "00:00:01:00");
 eq("pro hours", m.fmtPro(3600 * 2 + 3, 24), "02:00:03:00");
 eq("clock picks the mode", [m.fmtClock(3, 30, "human"), m.fmtClock(3, 30, "pro")], ["0:03,0", "00:00:03:00"]);
 eq("seconds", [m.fmtSeconds(1.234), m.fmtSeconds(4)], ["1,2\u00a0s", "4\u00a0s"]);
+// the decimal sign follows the UI language (RU / UZ comma, EN point)
+m.setLang("en");
+eq("human EN uses a point", [m.fmtHuman(12.34), m.fmtClock(3, 30, "human"), m.fmtSeconds(1.234)], ["0:12.3", "0:03.0", "1.2\u00a0s"]);
+m.setLang("uz");
+eq("human UZ uses a comma", m.fmtHuman(12.34), "0:12,3");
+m.setLang("ru");
 
 // CB-4 / CB-24 typed numbers
 eq("number: intermediate states are not numbers", ["", "-", ".", "1.2.3", "abc"].map(m.parseNumber), [null, null, null, null, null]);
@@ -70,21 +79,36 @@ const project = {
   storyboard: { shots: [] },
 };
 const act = (method, summary, target, ok = true) => m.humanActivity({ id: "x", at: 0, source: "claude", method, summary, ok, target }, project);
-eq("add effect", act("timeline.addEffect", "Added effect kenburns to cccccccccccc", { clipId: "cccccccccccc" }), "Added Ken Burns (slow zoom & pan) to “hero.png”");
+// the activity feed reads like the Brain's steps (brain-steps.ts), checked in the English UI
+m.setLang("en");
+eq("add effect", act("timeline.addEffect", "Added effect kenburns to cccccccccccc", { clipId: "cccccccccccc" }), "Added Ken Burns to “hero.png”");
 eq("set clip", act("timeline.setClip", 'Updated clip cccccccccccc: {"speed":0.5,"volume":1.2}', { clipId: "cccccccccccc" }), "Changed speed, volume of “hero.png”");
-eq("set effect", act("timeline.setEffect", "Updated effect eeeeeeeeeeee", { clipId: "cccccccccccc" }), "Adjusted Ken Burns (slow zoom & pan) on “hero.png”");
+eq("set effect", act("timeline.setEffect", "Updated effect eeeeeeeeeeee", { clipId: "cccccccccccc" }), "Adjusted Ken Burns on “hero.png”");
 eq("transcribe", act("media.transcribe", "Transcribed bbbbbbbbbbbb: 5 segments (en, cuda)", { mediaId: "bbbbbbbbbbbb" }), "Transcribed “talk.wav” (English)");
 eq("export path", act("export.start", "Export started → C:\\Users\\me\\Videos\\cut.mp4 (job 0123456789ab)"), "Export started: cut.mp4");
-eq("engine times", act("timeline.removeRange", "Removed range 0:12.30–0:15.00 (ripple)"), "Removed range 0:12,3–0:15,0 (ripple)");
-eq("deleted ids", act("timeline.moveClip", "Moved clip 999999999999 to 0:01.00"), "Moved clip a deleted item to 0:01,0");
+eq("engine times", act("timeline.removeRange", "Removed range 0:12.30–0:15.00 (ripple)"), "Cut out 0:12.3–0:15.0");
+eq("deleted ids", act("timeline.moveClip", "Moved clip 999999999999 to 0:01.00"), "Moved a clip to 0:01.0");
+eq("log time without a target", m.humanActivity({ id: "y", at: 0, source: "ui", method: "timeline.splitClip", summary: "Split clip 999999999999", ok: true, time: 2 }, project), "Cut a clip at 0:02.0");
 eq("failure", act("timeline.setClip", "timeline.setClip failed: Clip not found: cccccccccccc", { clipId: "cccccccccccc" }, false), "Failed: Clip not found: “hero.png”");
-eq("links", act("refs.add", "References added: https://www.youtube.com/watch?v=abc, hero.png"), "References added: youtube.com, hero.png");
+eq("links", act("refs.add", "References added: https://www.youtube.com/watch?v=abc, hero.png"), "Added references");
 // Ids are names; hex inside paths, UUIDs and hashed file names is left alone.
 const uuidPath = String.raw`C:\Windows\TEMP\claude\C--Users-me\4090ae97-a61f-4763-b69d-561a146dac05\scratch\cut.mp4`;
 eq("uuid in a path", act("export.start", `export.start failed: An export to ${uuidPath} is already running`, undefined, false), `Failed: An export to ${uuidPath} is already running`);
-eq("hash in a file name", act("media.import", "Imported /tmp/render-0123456789ab.mp4 and 0123456789abcdef"), "Imported /tmp/render-0123456789ab.mp4 and 0123456789abcdef");
-eq("id at the end of a sentence", act("timeline.removeClip", "Removed clip cccccccccccc."), "Removed clip “hero.png”.");
-eq("id before a colon", act("timeline.moveClip", "Moved cccccccccccc: to V2"), "Moved “hero.png”: to V2");
+eq("hash in a file name", act("media.import", "Imported /tmp/render-0123456789ab.mp4, 0123456789abcdef.png"), "Imported render-0123456789ab.mp4, 0123456789abcdef.png");
+eq("id at the end of a sentence", act("timeline.removeClip", "Removed clip cccccccccccc."), "Removed hero.png");
+eq("id before a colon", act("timeline.moveClip", "Moved cccccccccccc: to V2"), "Moved hero.png");
+// S4b engine commands: never the engine's English summary in a RU / UZ feed
+eq("remove ranges", act("timeline.removeRanges", "Removed 2 range(s), 0:01.50 cut"), "Cut 1.5\u00a0s");
+eq("duplicate project", act("project.duplicate", 'Duplicated the project as "Untitled 2"'), "Made a copy of the project “Untitled 2”");
+eq("create project", act("projects.create", 'Created project "Reel" (1080x1920)'), "Created the project “Reel”");
+eq("transcript word", act("media.transcriptEdit", 'Corrected a transcript word: "welcome" → "hello"'), "Fixed a word: “hello”");
+m.setLang("ru");
+eq("RU: remove ranges", act("timeline.removeRanges", "Removed 1 range(s), 0:00.50 cut"), "Вырезал 0,5\u00a0с");
+eq("RU: duplicate project", act("project.duplicate", 'Duplicated the project as "QA Журнал 2"'), "Сделал копию проекта «QA Журнал 2»");
+eq("RU: create project", act("projects.create", 'Created project "Untitled" (1280x720)'), "Создал проект «Без названия»");
+m.setLang("uz");
+eq("UZ: transcript word", act("media.transcriptEdit", 'Corrected a transcript word: "a" → "salom"'), "Soʻz tuzatildi: «salom»");
+m.setLang("en");
 
 // UI-25 the Transcript tab badge counts fillers of what is on the timeline only (trimmed range too)
 const words = (list) => ({ segments: [{ start: 0, end: 9, text: "", words: list.map(([word, start, end]) => ({ word, start, end })) }] });

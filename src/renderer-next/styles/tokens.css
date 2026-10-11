@@ -139,6 +139,34 @@
   color-scheme: dark;
 }
 
+/* Extension of .on-stage: surfaces and tints of cards, inputs and note/agent chips that sit ON the
+   stage (viewer HUD fields, note cards, stage-mode panels) stay dark-room in the light theme, so
+   light text never lands on a light fill. Composite tokens (--e-*) are re-declared because they
+   were resolved on :root with the light values. */
+.on-stage {
+  --bg-1: #0F0F12; --bg-2: #16161A;
+  --hi: inset 0 1px 0 rgba(255, 255, 255, .05);
+  --text-4: #50505A;
+  --agent-core: #8E74FF; --agent-deep: #4B3BB0;
+  --agent-soft: rgba(182, 168, 255, .12); --agent-line: rgba(182, 168, 255, .55); --agent-glow: rgba(142, 116, 255, .42);
+  --note: #FF5F45; --note-soft: rgba(255, 95, 69, .16);
+  --ok: #3DD68C; --ok-soft: rgba(61, 214, 140, .12);
+  --warn: #FFA24A; --warn-soft: rgba(255, 162, 74, .12);
+  --danger: #FF4D6A; --danger-soft: rgba(255, 77, 106, .12);
+  --scrim: rgba(0, 0, 0, .62);
+  --e-1: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .06);
+  --e-2: 0 12px 32px -8px rgba(0,0,0,.60), 0 0 0 1px rgba(255, 255, 255, .10), inset 0 1px 0 rgba(255,255,255,.06);
+  --e-agent: 0 0 0 1px #8E74FF, 0 0 28px -6px rgba(142, 116, 255, .42);
+  color: var(--text-1); /* text inherited onto the stage is the dark-room ink, not the page's */
+}
+:root[data-contrast="high"] .on-stage {
+  --line-1: rgba(255,255,255,.22); --line-2: rgba(255,255,255,.32); --line-3: rgba(255,255,255,.45);
+  --text-3: #A6A6B0;
+  --e-1: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .22);
+  --e-2: 0 12px 32px -8px rgba(0,0,0,.60), 0 0 0 1px rgba(255, 255, 255, .32);
+  --focus-ring: 0 0 0 2px #08080A, 0 0 0 4px #EDEDF0;
+}
+
 /* Extension of .on-stage: small overlays drawn on footage thumbnails (media tile badges,
    type glyphs, the Claude coil dot) are dark-room in both themes too. */
 .on-footage, .g-tile-badge, .g-tile-type, .g-tile-coil {
@@ -227,6 +255,7 @@
   --z-popover: 40;    /* menus, popovers, tooltips */
   --z-palette: 45;    /* Ctrl+K */
   --z-modal: 50;      /* dialogs, sheets */
+  --z-modal-popover: 55; /* menus, popovers, tooltips opened from a dialog or sheet: above its scrim */
   --z-toast: 60;      /* toasts */
   --z-intro: 100;     /* intro and onboarding */
 }

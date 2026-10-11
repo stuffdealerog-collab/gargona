@@ -1,8 +1,9 @@
 // Sheets of the Brain ⋯ menu (DESIGN §5.6): studio instructions (sent with every request), the
-// conversation history of this project, and the Claude connection (Claude Code, Claude Desktop).
+// conversation history of this project (and its earlier conversations, which History can bring
+// back), and the Claude connection (Claude Code, Claude Desktop).
 import { useEffect, useState } from "react";
 import { Button, Chip, Dialog, Icon, Pill, fmt, toast, useLang } from "../../renderer-next";
-import { STUDIO_INSTRUCTIONS_MAX, brainLogin, getStudioInstructions, setStudioInstructions, useBrain, type BrainMessage } from "../brain";
+import { STUDIO_INSTRUCTIONS_MAX, brainArchives, brainLogin, brainRestoreArchive, getStudioInstructions, setStudioInstructions, useBrain, type BrainMessage } from "../brain";
 import { setPrefs, setState, useStore } from "../store";
 import { bm } from "./brain.messages";
 import { hhmm } from "./brain-parts";
@@ -82,8 +83,29 @@ export function InstructionsDialog({ open, onClose }: { open: boolean; onClose: 
 export function HistoryDialog({ open, onClose, onJump, canRestore, onRestore }: { open: boolean; onClose: () => void; onJump: (m: BrainMessage) => void; canRestore: boolean; onRestore: () => void }) {
   const lang = useLang();
   const messages = useBrain((s) => s.messages);
+  const running = useBrain((s) => s.running);
   const project = useStore((s) => s.project);
   const asks = messages.filter((m) => m.role === "user" && m.text);
+  // Earlier conversations of this project (New thread keeps them on disk): read when the sheet opens.
+  const [archives, setArchives] = useState<BrainArchive[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void brainArchives().then((list) => live && setArchives(list));
+    return () => {
+      live = false;
+    };
+  }, [open, project?.id]);
+  const restore = async (a: BrainArchive) => {
+    setBusy(a.file);
+    const r = await brainRestoreArchive(a.file);
+    setBusy(null);
+    if (r.ok) {
+      toast({ text: bm.t("hist.restored", { date: dayTime(a.updatedAt, lang) }), tone: "agent", icon: "clock" });
+      onClose();
+    } else toast({ text: r.errorKind === "busy" ? bm.t("hist.busy") : bm.t("hist.restoreFail"), tone: "error" });
+  };
   return (
     <Dialog open={open} onClose={onClose} title={bm.t("hist.title")} subtitle={project?.name ? `${project.name} · ${bm.t("hist.sub")}` : bm.t("hist.sub")} size="np" closeLabel={bm.t("close")}>
       {asks.length ? (
@@ -107,6 +129,25 @@ export function HistoryDialog({ open, onClose, onJump, canRestore, onRestore }: 
         </ol>
       ) : (
         <p className="gb-dialog-p gb-dim">{bm.t("hist.empty")}</p>
+      )}
+      {archives.length > 0 && (
+        <section className="gb-hist-earlier" aria-label={bm.t("hist.earlier")}>
+          <h3 className="gb-hist-head">{bm.t("hist.earlier")}</h3>
+          <ol className="gb-hist">
+            {archives.map((a) => (
+              <li key={a.file} className="gb-hist-arch">
+                <time className="g-tc">{dayTime(a.updatedAt, lang)}</time>
+                <span className="gb-hist-text" title={a.firstText}>
+                  {a.firstText || a.lastText || "—"}
+                </span>
+                <span className="gb-hist-count g-num">{bm.t("hist.turns", { n: a.turns })}</span>
+                <Button size="s" variant="ghost" icon="undo" title={bm.t("hist.openTip")} loading={busy === a.file} disabled={running || (!!busy && busy !== a.file)} onClick={() => void restore(a)}>
+                  {bm.t("hist.open")}
+                </Button>
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
       <div className="gb-hist-foot">
         <Icon name="info" size={14} />

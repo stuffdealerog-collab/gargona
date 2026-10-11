@@ -139,7 +139,8 @@ try {
   const chips = await js(`[...document.querySelectorAll('.gb-thread [data-turn-id=\"t_tools\"] .gb-step')].map(c => ({ cls: c.dataset.status, label: c.querySelector('.gb-step-label')?.textContent, el: (c.querySelector('.gb-step-time')?.textContent || '').replace(/\\u00a0/g, ' ') }))`);
   const look = chips.find((c) => /Looking at/.test(c.label));
   ok(look && /running/.test(look.cls) && parseFloat(look.el) < 5, `running chip times its own tool, not the turn (${look?.el})`);
-  ok(/0:01,0|00:00:01:00/.test(look?.label || ""), `step time in the editor's format (${look?.label})`);
+  // DESIGN §3.5: the decimal sign follows the UI language (EN «0:01.0», RU/UZ «0:01,0»).
+  ok((env.GARGONA_LANG === "en" ? /0:01\.0|00:00:01:00/ : /0:01,0|00:00:01:00/).test(look?.label || ""), `step time in the editor's format (${look?.label})`);
   const gm = chips.find((c) => /Gmail/.test(c.label));
   ok(gm && gm.cls === "denied" && (await js(`!!document.querySelector('.gb-step[data-status="denied"] .gb-st-fail')`)), "denied tool shown as not allowed");
   const bar = await js(`document.querySelector('.gb-now')?.textContent || ''`);

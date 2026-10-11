@@ -1,26 +1,10 @@
 /* Timeline island · «Взгляд» (DESIGN §3.2, §3.6, §4.10, §5.5). Tokens only: no raw colours.
-   Every rule is scoped under .tl so the legacy styles.css (frozen until the end of S4) cannot leak in;
-   the old class names that tests and other modules query (.tl-bar, .tl-ruler, .ruler-lane, .tl-content,
-   .tl-lane, .tl-playhead, .tl-ghost, .drop-ghost, .timeline) are restyled here at higher specificity.
-   Clip and tile visuals never use ::before/::after (presence FLIP clones copy computed styles only). */
+   Every rule is scoped under .tl; the old class names that tests and other modules query (.tl-bar,
+   .tl-ruler, .ruler-lane, .tl-content, .tl-lane, .tl-playhead, .tl-ghost, .drop-ghost, .timeline) keep
+   working as hooks. Clip and tile visuals never use ::before/::after (presence FLIP clones copy
+   computed styles only). */
 
-/* ── migration shim: the legacy :root in styles.css re-declares these tokens; re-pin the «Взгляд»
-      values for the island (delete together with the legacy :root block after S4) ── */
-.tl {
-  --font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono Variable", "Cascadia Mono", Consolas, monospace;
-  --num: "tnum" 1, "zero" 0;
-  --ease-out: cubic-bezier(.16, 1, .3, 1);
-  --ease-in: cubic-bezier(.4, 0, 1, 1);
-  --t-micro: 550 11px/14px var(--font-ui);
-  --t-caption: 450 12px/16px var(--font-ui);
-  --t-body: var(--w-body) 13px/18px var(--font-ui);
-  --t-title: 600 14px/20px var(--font-ui);
-  --t-tc: 500 12px/16px var(--font-mono);
-  --t-ruler: 500 11px/14px var(--font-mono);
-  --tl-ruler-h: 28px;
-  --tl-bar-h: 36px;
-}
+.tl { --tl-ruler-h: var(--ruler-h); }
 
 /* ── root: fills the timeline island the workspace provides (App.tsx .ws-tl, data-island="timeline") ── */
 .tl.timeline {
@@ -41,7 +25,6 @@
   container: tl / inline-size;
   isolation: isolate;
 }
-.tl :focus-visible { outline: none; }
 .tl svg { display: block; }
 
 /* ── toolbar row ── */
@@ -139,11 +122,13 @@
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
-.tl-agentbar-btn:hover { background: var(--bg-4); color: var(--text-1); }
+.tl-agentbar-btn:hover:not(:disabled) { background: var(--bg-4); color: var(--text-1); }
 .tl-agentbar-btn:focus-visible { box-shadow: var(--focus-ring); }
+/* «Пауза» while Claude is already stopping: the disabled state of DESIGN §4 (40 %, not-allowed, no hover) */
+.tl-agentbar-btn:disabled { opacity: .4; cursor: not-allowed; }
 .tl-agentbar-btn[data-strong] { color: var(--text-1); }
 .tl-agentbar-btn .g-kbd { height: 16px; min-width: 16px; padding: 0 4px; background: var(--bg-4); color: var(--text-3); }
-.tl-agentbar-btn:hover .g-kbd { background: var(--bg-5); }
+.tl-agentbar-btn:hover:not(:disabled) .g-kbd { background: var(--bg-5); }
 .tl-agentbar-x { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-3); cursor: pointer; }
 .tl-agentbar-x:hover { background: var(--bg-4); color: var(--text-1); }
 .tl-agentbar-x:focus-visible { box-shadow: var(--focus-ring); }

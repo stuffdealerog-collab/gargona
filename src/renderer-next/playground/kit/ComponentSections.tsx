@@ -507,6 +507,22 @@ export function MenusSection() {
               <IconButton icon="more" label={t("common.more")} tooltip={false} />
             </MenuButton>
           </div>
+          <Sub>Nesting · small</Sub>
+          <div className="kit-row" data-kit="compose">
+            {/* the wrappers forward to each other either way round */}
+            <Tooltip label={t("common.more")} kbd="Shift+F10">
+              <MenuButton items={clip} label="Clip">
+                <Button size="s" iconEnd="chevronDown" data-kit="tip-menu">Tooltip › Menu</Button>
+              </MenuButton>
+            </Tooltip>
+            <MenuButton items={view} label="Project">
+              <Tooltip label={t("common.open")}>
+                <Button size="s" iconEnd="chevronDown" data-kit="menu-tip">Menu › Tooltip</Button>
+              </Tooltip>
+            </MenuButton>
+            <IconButton icon="more" size="s" label={t("common.more")} data-kit="icon-s" />
+            <IconButton icon="more" label={t("common.more")} data-kit="icon-m" />
+          </div>
           <ContextMenu items={clip} label="Clip">
             <div className="g-card" data-interactive="" tabIndex={0} style={{ width: 280, display: "grid", gap: 8 }}>
               <div className="g-caption g-text-3">Right-click · Shift+F10</div>
@@ -528,6 +544,7 @@ export function DialogsSection() {
   const [confirm, setConfirm] = useState(false);
   const [np, setNp] = useState(false);
   const [name, setName] = useState("");
+  const [fmtSel, setFmtSel] = useState<"16x9" | "9x16" | "1x1">("16x9");
   return (
     <Sec id="dialogs" title="Dialogs and sheets" note="Centred, --bg-1, --r-xl, --e-3 over a plain scrim. Focus is trapped and returns to the trigger. Unsaved input asks before closing — inline, never a second modal.">
       <div className="kit-row" style={{ alignItems: "flex-start", gap: 20 }}>
@@ -589,6 +606,19 @@ export function DialogsSection() {
           </Field>
           <Field label={t("mode.idea")}>
             <TextArea agent placeholder={t("np.idea.ph")} />
+          </Field>
+          {/* a menu opened from a dialog renders above its scrim (z-modal-popover) */}
+          <Field label={t("np.format")}>
+            <Select
+              label={t("np.format")}
+              value={fmtSel}
+              onChange={setFmtSel}
+              options={[
+                { value: "16x9", label: "16:9" },
+                { value: "9x16", label: "9:16" },
+                { value: "1x1", label: "1:1" },
+              ]}
+            />
           </Field>
           <Checkbox label={t("np.pickFiles")} />
         </div>

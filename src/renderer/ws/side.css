@@ -1,7 +1,7 @@
 /* Side island «Взгляд» (DESIGN §5.5 side island, §5.10 Create gallery, §4.9 Inspector rows, §4.4 tiles).
-   Tokens only. Classes are prefixed sd-; a few old names stay on elements the UI tests query
-   (.bin, .inspector, .row, .lbl, input.num, .name-input, .grid2, .menu, .create-btn, .create-pop),
-   so the rules below are one step more specific than the old Folio ones they replace. */
+   Tokens only. Classes are prefixed sd-; a few old names stay on elements as hooks the UI tests and
+   other modules query (.bin, .inspector, .row, .lbl, input.num, .name-input, .grid2, .menu, .create-btn,
+   .create-pop). */
 
 /* ───────────────────────── the column inside the shell's side island ───────────────────────── */
 /* With no clip selected and Медиа / Создать unfolded above, the Inspector keeps only its hint and the
@@ -12,7 +12,6 @@
 .ws-side:has(.sd-insp[data-empty]) .ws-side-media:not([data-folded]) { flex: 1 1 0; }
 .ws-side:has(.sd-insp[data-empty]) .ws-side-split { display: none; }
 
-:is(.sd-bin, .sd-insp, .sd-create-pop) :focus-visible { outline: none; }
 :is(.sd-bin, .sd-insp, .sd-create-pop) { color: var(--text-1); font: var(--t-body); }
 .sd-flex { flex: 1; min-width: 0; }
 .sd-ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -376,7 +375,9 @@
 .sd-agent-btn > .g-icon { color: var(--agent); }
 
 /* footer */
-.sd-ifoot { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 12px 4px; border-top: 1px solid var(--line-1); }
+/* the danger buttons never hide under the island's bottom edge: the footer sticks to the scroll bottom */
+.sd-ifoot { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 10px; border-top: 1px solid var(--line-1); background: var(--bg-1); }
+.sd-name-multi { flex: 1; min-width: 0; padding: 0 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); }
 
 /* empty inspector (§4.9, §4.13). Alone in the island (Моушн, media folded, standalone): a 32 px glyph,
    an h3 headline, one line, actions, then the shortcuts — centred. Under unfolded Медиа / Создать:
@@ -389,15 +390,17 @@
 .sd-iempty-head > .g-icon.sd-iempty-mini { display: none; }
 .sd-iempty-text { max-width: 34ch; margin: 0; font: var(--t-body); color: var(--text-2); text-wrap: pretty; }
 .sd-iempty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; }
-.sd-keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 8px; width: 100%; max-width: 340px; margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--line-1); text-align: left; }
-.sd-key { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* two columns sized by their content (Inter is wider than the system UI font: equal halves cut «Пуск / пауза»
+   and «Commands» at 1440 px); they still shrink, with an ellipsis, in a narrower island */
+.sd-keys { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); justify-content: space-between; gap: 8px; width: 100%; max-width: 340px; margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--line-1); text-align: left; }
+.sd-key { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sd-key dt { flex: none; margin: 0; }
 .sd-key dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-caption); color: var(--text-3); }
 @container (max-width: 250px) { .sd-keys { grid-template-columns: minmax(0, 1fr); } }
 
 /* under unfolded Медиа / Создать */
 .ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] { justify-content: flex-start; overflow: hidden; }
-.ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] .sd-iempty { align-items: stretch; gap: 12px; margin: 0; padding: 12px 14px 14px; text-align: left; }
+.ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] .sd-iempty { align-items: stretch; gap: 12px; margin: 0; padding: 12px 12px 14px 14px; text-align: left; }
 .ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] :is(.sd-iempty-glyph, .sd-iempty-text, .sd-iempty-actions) { display: none; }
 .ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] .sd-iempty-head { justify-content: flex-start; max-width: none; font: var(--t-body); letter-spacing: normal; color: var(--text-2); text-wrap: wrap; }
 .ws-side-media:not([data-folded]) ~ .ws-side-insp > .sd-insp[data-empty] .sd-iempty-head > .g-icon.sd-iempty-mini { display: block; flex: none; color: var(--text-3); }

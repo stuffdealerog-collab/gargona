@@ -142,6 +142,21 @@ export function nameFromPrompt(prompt: string): string {
   return out.charAt(0).toUpperCase() + out.slice(1);
 }
 
+/** The engine's name for a project nobody named (src/engine/engine.ts project.new). */
+export const ENGINE_UNTITLED = "Untitled";
+
+/**
+ * A project name as the creator reads it: the engine's English default shows as «Без названия» /
+ * «Nomsiz» / «Untitled» (`untitled`, already translated). Any other name stays as it is.
+ */
+export function projectTitle(name: string | null | undefined, untitled: string): string {
+  const n = (name || "").trim();
+  if (!n) return untitled;
+  // «Untitled», and its copies «Untitled 2» (project.duplicate) → «Без названия», «Без названия 2»
+  const m = /^Untitled(?: (\d+))?$/.exec(n);
+  return m ? (m[1] ? `${untitled} ${m[1]}` : untitled) : n;
+}
+
 /** Next free «Без названия N» number among existing names. */
 export function nextUntitledNumber(names: readonly string[], base: string): number {
   let max = 0;

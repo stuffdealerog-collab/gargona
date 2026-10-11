@@ -1,9 +1,11 @@
 // #presence — the Snake presence engine (DESIGN §6) over a fake «Монтаж» workspace, with a
 // scripted loop: import → move ×2 → strike ×2 + swallow → read → ink caption → look → fork ×2 →
 // coil home → hatch. Hash params:
-//   mode=snake|cursor|highlights|off · tempo=calm|normal|fast · script=demo|verbs · follow=0
+//   mode=snake|cursor|highlights|off · tempo=calm|normal|fast · script=demo|verbs|none · follow=0
+//   (script=none: no loop; drive it from outside through window.__presence.presence.dispatch)
 //   clock=virtual (frames are stepped by window.__presence.stepTo(ms) for exact captures)
 //   chrome=0 (hide the playground controls in the toolbar) · perf=1 (draw-time readout)
+//   avoid=app (the label also keeps off the nest and the project title cluster, as in the editor)
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import "../presence/workspace.css";
@@ -21,6 +23,9 @@ function query(): URLSearchParams {
 }
 
 const STOP = Symbol("stop");
+
+/** The editor's label-avoid list (ws/presence-host.tsx AVOID) mapped onto this mock toolbar. */
+const APP_AVOID = '[data-playhead], [data-selected], .is-selected, [aria-selected="true"][data-clip-id], [data-presence-nest], .pw-bar-left > :not(.pw-nest)';
 
 declare global {
   interface Window {
@@ -55,6 +60,7 @@ export default function PresenceRoute() {
     follow,
     clock,
     size: Number(q.get("size") ?? 1) || 1,
+    avoidSelector: q.get("avoid") === "app" ? APP_AVOID : undefined,
     onState: setPs,
     timeToClientX: (t) => {
       const el = lanesRef.current;
@@ -70,7 +76,7 @@ export default function PresenceRoute() {
 
   // the scripted loop: apply the edit, then dispatch (the snake only illustrates)
   useEffect(() => {
-    if (!presence) return;
+    if (!presence || script === "none") return;
     let alive = true;
     const ctx: DemoCtx = {
       presence,

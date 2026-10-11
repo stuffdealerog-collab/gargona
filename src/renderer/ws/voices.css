@@ -1,8 +1,7 @@
 /* «Взгляд» voices panels: Board (+ research cards, Style Dossier), Heads, Transcript (DESIGN §5.7–5.9,
    §5.4, §4.4–4.5). Tokens only: no raw colours. Class prefix vo-. A few old class names stay on the
    markup as test hooks (.transcript, .transcript-body, .w, .range-tools, .stt-hint, .speech-lang,
-   .shot-dur, .heads, .head-card, .head-name, .head-pill, .head-other): the rules below override the old
-   Folio rules for them with two-class selectors, so nothing of the old look leaks in. */
+   .shot-dur, .heads, .head-card, .head-name, .head-pill, .head-other). */
 
 /* ───────────────────────── roots ───────────────────────── */
 .vo-board,
@@ -19,9 +18,6 @@
   container: vo / inline-size;
   scrollbar-gutter: stable;
 }
-.vo-board :focus-visible,
-.vo-heads :focus-visible,
-.vo-tr :focus-visible { outline: none; }
 
 .vo-spacer { flex: 1 1 auto; min-width: 4px; }
 .vo-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
@@ -386,6 +382,7 @@
 .vo-head-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @container vo (max-width: 289px) { .vo-head-grid { grid-template-columns: minmax(0, 1fr); } }
 @container vo (min-width: 620px) { .vo-head-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container vo (min-width: 920px) { .vo-head-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .vo-head.head-card {
   position: relative;
   display: flex; flex-direction: column; gap: 3px;

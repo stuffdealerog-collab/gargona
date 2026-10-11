@@ -127,6 +127,24 @@ export interface HistoryEntry {
   threadResetAt?: number;
 }
 
+/** An earlier conversation kept on disk by New thread (see Brain.archives). */
+export interface ArchiveInfo {
+  /** File name inside history/archive: pass it to restoreArchive. */
+  file: string;
+  projectId: string;
+  projectName?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** Messages the creator sent. */
+  turns: number;
+  firstText: string;
+  lastText: string;
+  costUsd: number;
+}
+
+/** history/archive/<projectId>-<createdAt>.json */
+const ARCHIVE_FILE = /^([A-Za-z0-9_-]+)-(\d+)\.json$/;
+
 interface Thread {
   version: 1;
   projectId: string;
@@ -153,6 +171,8 @@ const SYSTEM_PROMPT = [
   "Only Gargona and creative heads are available here. If a tool call is denied, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it.",
   "File paths the creator mentions are on this machine. Read/Glob/Grep work in the project's folders (project, media, workspace) and on paths the creator wrote; for other files use media_import (any path) or ask the creator to switch the Brain to Full access. Web pages: the creator's links, web search results and reference docs open; other addresses need Full access. Save generated files into project_workspace.",
   "Transcription: pass the spoken language when known; for Uzbek ALWAYS media_transcribe with language 'uz' (Gargona's dedicated Uzbek model). Auto-detection mistakes Uzbek for az/tr/kk/tk/hy.",
+  // Reply style (the Brain panel renders these lines as a verification footer and answer chips).
+  "Optional last lines of a reply, in the creator's language: '✓ <what you verified>', '~ <assumption you made>', '✕ <what did not work>'. To let the creator choose, end with the question followed by a short list of 2–5 options (mark your default with (recommended) in their language). When the editor context says mode: plan, change nothing yet (looking and reading are fine): reply with a short numbered plan, one line per step, and wait for the creator's go-ahead («Запускай», «Boshla», “Go ahead”).",
 ].join(" ");
 
 const AUTH_RE = /authentication|oauth token|not logged in|please run \/login|invalid api key|unauthorized|credential/i;
@@ -223,6 +243,12 @@ const FALLBACK_MODELS: ModelInfo[] = [
 
 // ---------------------------------------------------------------------------------------------------
 // Pure helpers (exported for tests)
+
+/** The renderer's «План» instruction line (renderer/brain.ts PLAN_PREFIX) and the older Russian one. */
+const PLAN_PREFIX_RE = /^(?:\[Plan mode\][^\n]*|Режим «План»:[^\n]*)\n\n/;
+function withoutPlanPrefix(text: string): string {
+  return text.replace(PLAN_PREFIX_RE, "");
+}
 
 const CTX_OPEN = "<editor_context>";
 const CTX_CLOSE = "</editor_context>";
@@ -848,6 +874,104 @@ export class Brain extends EventEmitter {
       for (const e of t.entries.slice(-150)) out.push({ ...e, projectId: t.projectId, threadResetAt: t.resetAt, items: e.items?.map((i: any) => (i.type === "tool" && typeof i.result === "string" && i.result.length > 1500 ? { ...i, result: `${i.result.slice(0, 1500)}…` } : i)) });
     }
     return out;
+  }
+
+  private archiveDir() {
+    return path.join(this.historyDir, "archive");
+  }
+
+  /**
+   * Earlier conversations kept by New thread (history/archive/<projectId>-<createdAt>.json), newest
+   * first: the project's when `projectId` is given, else every project's. Summaries only.
+   */
+  archives(projectId?: string): ArchiveInfo[] {
+    const want = projectId === undefined ? null : safeId(projectId);
+    if (want === "") return [];
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.archiveDir()).filter((f) => ARCHIVE_FILE.test(f));
+    } catch {
+      return [];
+    }
+    const out: ArchiveInfo[] = [];
+    for (const file of names) {
+      const m = ARCHIVE_FILE.exec(file)!;
+      if (want !== null && m[1] !== want) continue;
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(this.archiveDir(), file), "utf8"));
+        const entries: HistoryEntry[] = Array.isArray(j?.entries) ? j.entries : [];
+        const users = entries.filter((e) => e && e.role === "user" && typeof e.text === "string");
+        const lastReply = [...entries].reverse().find((e) => e && e.role === "assistant" && typeof e.text === "string" && e.text);
+        out.push({
+          file,
+          projectId: m[1],
+          projectName: typeof j.projectName === "string" ? j.projectName : undefined,
+          createdAt: Number(j.createdAt) || Number(m[2]),
+          updatedAt: Number(j.updatedAt) || Number(m[2]),
+          turns: users.length,
+          // the «План» instruction the renderer puts before a plan-mode request is not the creator's words
+          // (stripped before the cut, so old archives read right too)
+          firstText: users[0] ? withoutPlanPrefix(users[0].text).slice(0, 200) : "",
+          lastText: lastReply ? withoutPlanPrefix(lastReply.text).slice(0, 200) : "",
+          costUsd: Number(j.costTotal) || 0,
+        });
+      } catch {
+        /* unreadable archive: skip */
+      }
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /**
+   * Make an archived conversation its project's current one again. The current conversation (when it
+   * has turns) is archived first, so nothing is lost; the restored one resumes its Claude session on
+   * the next message (or starts a new session if Claude Code no longer has it).
+   */
+  restoreArchive(file: string): { ok: boolean; message?: string; errorKind?: ErrorKind; projectId?: string; turns?: number } {
+    const name = path.basename(String(file || ""));
+    const m = ARCHIVE_FILE.exec(name);
+    if (!m || name !== file) return { ok: false, message: "Unknown conversation file" };
+    const src = path.join(this.archiveDir(), name);
+    let j: any;
+    try {
+      j = JSON.parse(fs.readFileSync(src, "utf8"));
+    } catch {
+      return { ok: false, message: "That conversation is no longer on disk" };
+    }
+    if (!j || !Array.isArray(j.entries)) return { ok: false, message: "That conversation file is damaged" };
+    const projectId = m[1];
+    if (this.turn && this.turn.thread.projectId === projectId) return { ok: false, message: "Claude is working in this project's conversation. Stop it or wait, then try again.", errorKind: "busy" };
+    const cur = this.loadThread(projectId);
+    if (cur.entries.length) {
+      try {
+        fs.mkdirSync(this.archiveDir(), { recursive: true });
+        const keep = path.join(this.archiveDir(), `${cur.projectId}-${cur.createdAt}.json`);
+        if (keep.toLowerCase() !== src.toLowerCase()) fs.writeFileSync(keep, JSON.stringify(cur));
+      } catch (e: any) {
+        return { ok: false, message: `Could not keep the current conversation: ${e?.message || e}` };
+      }
+    }
+    const restored: Thread = {
+      version: 1,
+      projectId,
+      projectName: typeof j.projectName === "string" ? j.projectName : cur.projectName,
+      sessionId: typeof j.sessionId === "string" ? j.sessionId : null,
+      confirmed: !!j.confirmed,
+      createdAt: Number(j.createdAt) || Number(m[2]) || Date.now(),
+      updatedAt: Date.now(),
+      costTotal: Number(j.costTotal) || 0,
+      entries: j.entries.filter((e: any) => e && (e.role === "user" || e.role === "assistant")).map((e: any) => ({ ...e, projectId })),
+      resetAt: Number(j.resetAt) || undefined,
+    };
+    this.threads.set(projectId, restored);
+    this.saveThread(restored);
+    try {
+      fs.rmSync(src, { force: true });
+    } catch {
+      /* a stale copy in the archive is harmless */
+    }
+    this.emitInfo();
+    return { ok: true, projectId, turns: restored.entries.filter((e) => e.role === "user").length };
   }
 
   // ---------------------------------------------------------------- the CLI process

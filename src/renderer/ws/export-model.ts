@@ -1,11 +1,11 @@
 // Export model (DESIGN §5.11): the five preset cards and how they map onto the engine's presets
-// (youtube · social · fast · hevc · nvenc, src/engine/engine.ts startExport), size and time estimates,
+// (youtube · social · telegram · fast · hevc · nvenc, src/engine/engine.ts startExport), size and time estimates,
 // output paths, human failure reasons, the live frame preview, and a small module store for what
 // the engine does not track as a job: «Проверить кадры» (Claude checks, then starts the export) and
 // the alpha export (motion.export → ProRes 4444 / WebM with alpha). It also toasts when an export
 // finishes while the dialog is closed (minimised), with «Показать в папке».
 import { useSyncExternalStore } from "react";
-import type { ExportJob, MediaAnalysis, MediaItem, Project } from "../../shared/types";
+import { cappedVideoKbps, type ExportJob, type MediaAnalysis, type MediaItem, type Project } from "../../shared/types";
 import { dismissToast, fmt, getLang, t as coreT, toast as uiToast } from "../../renderer-next";
 import { getState, projectDuration, setState } from "../store";
 import { xm } from "./dialogs.messages";
@@ -18,10 +18,14 @@ export const CARDS: readonly CardId[] = ["youtube", "social", "telegram", "draft
 /** Telegram's upload limit for a file. */
 export const TELEGRAM_LIMIT = 2 * 1024 ** 3;
 
-/** The engine preset a card + codec choice renders with. */
+/**
+ * The engine preset a card + codec choice renders with. Telegram with H.264 has its own preset (crf 21
+ * with a bitrate cap from the length, so the file stays under 2 GB); the draft is «fast» (720p).
+ */
 export function enginePreset(card: CardId, codec: Codec): string {
   if (card === "social") return "social";
   if (card === "draft") return "fast";
+  if (card === "telegram" && codec === "h264") return "telegram";
   if (codec === "hevc") return "hevc";
   if (codec === "gpu") return "nvenc";
   return "youtube";
@@ -29,12 +33,13 @@ export function enginePreset(card: CardId, codec: Codec): string {
 
 /**
  * The card and codec that render with an engine preset (a failed job back in the setup view). The
- * current card wins when it maps onto the same preset (Telegram renders with «youtube»).
+ * current card wins when it maps onto the same preset (Telegram in HEVC renders with «hevc»).
  */
 export function cardOf(preset: string, current: CardId, codec: Codec): { card: CardId; codec: Codec } {
   if (current !== "alpha" && enginePreset(current, codec) === preset) return { card: current, codec };
   if (preset === "social") return { card: "social", codec: "h264" };
   if (preset === "fast") return { card: "draft", codec: "h264" };
+  if (preset === "telegram") return { card: "telegram", codec: "h264" };
   if (preset === "hevc") return { card: current === "telegram" ? "telegram" : "youtube", codec: "hevc" };
   if (preset === "nvenc") return { card: current === "telegram" ? "telegram" : "youtube", codec: "gpu" };
   return { card: current === "telegram" ? "telegram" : "youtube", codec: "h264" };
@@ -55,7 +60,17 @@ export function defaultCard(p: Project | null): CardId {
 export function outputSize(card: CardId, p: Project | null, motion?: MediaItem | null): { w: number; h: number } {
   if (card === "social") return { w: 1080, h: 1920 };
   if (card === "alpha" && motion?.width && motion?.height) return { w: motion.width, h: motion.height };
-  return { w: p?.width || 1920, h: p?.height || 1080 };
+  const w = p?.width || 1920;
+  const h = p?.height || 1080;
+  return card === "draft" ? draftSize(w, h) : { w, h };
+}
+
+/** The draft (engine preset «fast») is 720p on the short side, never larger than the project. */
+export function draftSize(w: number, h: number): { w: number; h: number } {
+  if (Math.min(w, h) <= 720) return { w, h };
+  const k = 720 / Math.min(w, h);
+  const even = (n: number) => Math.max(2, Math.round((n * k) / 2) * 2);
+  return w <= h ? { w: 720, h: even(h) } : { w: even(w), h: 720 };
 }
 
 /** «1080p» for landscape, «4K», or «1080×1920» for vertical and square. */
@@ -64,9 +79,9 @@ export function resLabel(w: number, h: number): string {
   return `${w}×${h}`;
 }
 
-const MBPS: Record<string, number> = { youtube: 10, hevc: 5, nvenc: 9, social: 8, fast: 7 };
+const MBPS: Record<string, number> = { youtube: 10, hevc: 5, nvenc: 9, social: 8, fast: 7, telegram: 8 };
 /** Seconds of encoding per second of video at 1080p (a mid-range PC; it is an estimate, shown with «~»). */
-const SPEED: Record<string, number> = { youtube: 0.9, hevc: 2.2, nvenc: 0.35, social: 0.8, fast: 0.3 };
+const SPEED: Record<string, number> = { youtube: 0.9, hevc: 2.2, nvenc: 0.35, social: 0.8, fast: 0.3, telegram: 0.85 };
 
 /** Video + audio bitrate in Mbit/s for an engine preset at a size and frame rate. */
 export function bitrateMbps(preset: string, w: number, h: number, fps: number): number {
@@ -91,7 +106,8 @@ export function estimate(card: CardId, codec: Codec, alpha: AlphaFormat, p: Proj
   }
   const dur = projectDuration(p);
   const preset = enginePreset(card, codec);
-  const mbps = bitrateMbps(preset, w, h, fps);
+  // Telegram's own preset caps the bitrate from the length, so the file stays under 2 GB
+  const mbps = preset === "telegram" ? Math.min(bitrateMbps(preset, w, h, fps), cappedVideoKbps(dur) / 1000) : bitrateMbps(preset, w, h, fps);
   const px = (w * h) / (1920 * 1080);
   const motionClips = p ? p.tracks.flatMap((t) => t.clips).filter((c) => p.media.find((m) => m.id === c.mediaId)?.kind === "motion").length : 0;
   return { bytes: (dur * (mbps + 0.192) * 1e6) / 8, seconds: 2 + dur * (SPEED[preset] ?? 1) * px + motionClips * 4, mbps };
@@ -217,6 +233,33 @@ export function reasonText(r: Reason): { reason: string; fix: string } {
   return { reason: xm.t(`reason.${r}`), fix: xm.t(`fix.${r}`) };
 }
 
+/**
+ * export.start refused before any encoding (the folder is gone, read-only, full, the file is open):
+ * one human line in the creator's language for under the «Папка» row (§5.11). The raw engine text
+ * goes to «Подробнее». Works on the engine's errorCode when it sends one, else on the message.
+ */
+export function startErrorText(error: string, dir: string, code?: string): string {
+  const c = code || /\b(E[A-Z]{3,})\b/.exec(error)?.[1] || "";
+  if (c === "ENOENT" || c === "ENOTDIR" || /no such file or directory|cannot find the path/i.test(error)) return xm.t("startErr.folder", { path: middlePath(dir) });
+  if (c === "EACCES" || c === "EPERM" || c === "EROFS" || /permission denied|access is denied|read-only/i.test(error)) return xm.t("startErr.access");
+  if (c === "ENOSPC" || /no space left|disk full/i.test(error)) return xm.t("startErr.space");
+  if (c === "EBUSY" || /being used by another process|resource busy/i.test(error)) return xm.t("startErr.busy");
+  const r = reasonText(reasonOf(error));
+  return `${xm.t("failed.title")}: ${r.reason} ${r.fix}`;
+}
+
+/**
+ * A long path cut in the middle so the folder's own name stays visible: the drive (or ~) … the last
+ * two folders. «C:\Windows\…\s4b\projroot». The full path goes into the title.
+ */
+export function middlePath(p: string): string {
+  const home = p.replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/i, "~");
+  const sep = home.includes("\\") ? "\\" : "/";
+  const parts = home.split(/[\\/]+/).filter((x, i) => x !== "" || i === 0);
+  if (parts.length <= 4 || home.length <= 40) return home;
+  return [parts[0], "…", ...parts.slice(-2)].join(sep);
+}
+
 // ---------------------------------------------------------------- live frame
 
 /** Thumbnail of the timeline at `t` (the frame being encoded), from filmstrips and thumbnails. */
@@ -295,13 +338,20 @@ export async function shareToTelegram(path: string, projectName: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** «Открыть» needs a shell.openPath bridge (main process); the dialog hides the button without it. */
+/** «Открыть» needs the shell.openPath bridge (main process); the dialog hides the button without it. */
 export function canOpenFile(): boolean {
   return typeof (window.gargona as unknown as { openPath?: unknown }).openPath === "function";
 }
-export function openFile(path: string) {
-  const g = window.gargona as unknown as { openPath?: (p: string) => Promise<unknown> };
-  void g.openPath?.(path);
+/** Open the finished file in its app; the main process answers "" or why it could not. */
+export async function openFile(path: string) {
+  if (!canOpenFile()) return;
+  let reason = "";
+  try {
+    reason = await window.gargona.openPath(path);
+  } catch (e) {
+    reason = String((e as Error)?.message || e);
+  }
+  if (reason) uiToast({ tone: "error", text: xm.t("open.fail", { reason }), action: { label: xm.t("open.folder"), onClick: () => void window.gargona.showItem(path) } });
 }
 
 // ---------------------------------------------------------------- local jobs (Claude check, alpha)
