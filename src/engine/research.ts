@@ -2777,6 +2777,11 @@ export async function youtubeWatch(st: GazeState, q: WatchParams, j: JobCtl): Pr
     }
     Object.assign(a, await measureWatch(st, a, probes, plan.sections, transcript, hm, dir, maxSheets, j, warnings));
   }
+  // A music-only launch film can come back with an empty transcript (local whisper hears no words).
+  if (transcript && !transcript.segments?.length) {
+    warnings.push("no speech found (music only?)");
+    transcript = null;
+  }
   if (transcript) {
     const tFile = path.join(dir, `transcript-${transcript.source}-${transcript.lang || "x"}.json`);
     writeJson(tFile, transcript);

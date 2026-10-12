@@ -34,6 +34,9 @@ export async function launch(opts = {}) {
   if (opts.lang) env.GARGONA_LANG = opts.lang;
   if (opts.rendererDir) env.GARGONA_RENDERER_DIR = path.resolve(opts.rendererDir);
   if (opts.env) Object.assign(env, opts.env);
+  // A reused home keeps the previous run's bridge.json: without this the harness would talk to its dead port.
+  // Never for the creator's own ~/.gargona, whose running app owns that file.
+  if (path.resolve(home) !== path.resolve(os.homedir(), ".gargona")) fs.rmSync(path.join(home, "bridge.json"), { force: true });
   const app = spawn(require("electron"), [root], { env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   app.stdout.on("data", (d) => (log += d));

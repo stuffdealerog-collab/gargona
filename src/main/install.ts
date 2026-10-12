@@ -387,6 +387,8 @@ function runClaudeCli(args: string[]): { status: number | null; out: string } {
 /** Resolve the Claude Code CLI to something spawnable without a shell (a .exe, or node + cli.js for npm installs). */
 export function findClaudeCli(): { script: string; node?: string } | null {
   const env = process.env.GARGONA_CLAUDE;
+  // A stand-in CLI written in JavaScript (tests, scripted product footage: GARGONA_CLAUDE=<fake>.mjs) runs on Node.
+  if (env && /\.(mjs|cjs|js)$/i.test(env) && fs.existsSync(env)) return { script: path.resolve(env), node: findNode() };
   const home = os.homedir();
   const cands = [env, ...(process.platform === "win32" ? [path.join(home, ".local", "bin", "claude.exe"), path.join(home, ".claude", "local", "claude.exe")] : [path.join(home, ".local", "bin", "claude"), "/usr/local/bin/claude", "/opt/homebrew/bin/claude", path.join(home, ".claude", "local", "claude")])].filter(Boolean) as string[];
   for (const c of cands) if (fs.existsSync(c) && !/\.(cmd|bat)$/i.test(c)) return { script: c };

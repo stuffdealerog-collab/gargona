@@ -16,6 +16,8 @@ import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths"
 import { appId, flavorHome, product, unpackedPath } from "./product";
 import { initUpdater, registerUpdaterIpc, scheduleUpdateChecks, stopUpdater } from "./updater";
 import { applyToEngine, initComponents, registerComponentsIpc, removeAllComponents, shutdownComponents } from "./components";
+import { WindowRecorder } from "./recorder";
+import { findBinaries } from "../engine/ffmpeg";
 
 // resources/app.asar in a packaged build. Files other programs must read (Python reads
 // tools/stt/transcribe.py) come from its real-file twin, app.asar.unpacked (see electron-builder.yml).
@@ -78,6 +80,12 @@ if (app.isPackaged && !process.env.GARGONA_HOME?.trim()) {
 app.setPath("userData", dataDir());
 // Shortcuts carry the appId as their AppUserModelID: the taskbar groups the window with them.
 if (app.isPackaged) app.setAppUserModelId(appId());
+
+// Development only, for product-footage instances (recorder.ts): GARGONA_OFFSCREEN=1 renders the window
+// offscreen, so it never appears on the desktop (its "paint" frames feed the recorder), at the device
+// scale GARGONA_CAPTURE_SCALE (e.g. 2: a 1920×1080 layout in 3840×2160 frames, for sharp close-ups).
+const OFFSCREEN = !app.isPackaged && process.env.GARGONA_OFFSCREEN === "1";
+const CAPTURE_SCALE = Math.max(1, Math.min(4, Number(process.env.GARGONA_CAPTURE_SCALE) || 1));
 
 protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
 
@@ -158,7 +166,7 @@ function serveFile(filePath: string, req: Request): Response {
 }
 
 function showWindow() {
-  if (!win || win.isDestroyed()) return;
+  if (!win || win.isDestroyed() || OFFSCREEN) return;
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.show();
   win.focus();
@@ -196,13 +204,14 @@ async function createWindow() {
     // Opened by the Setup: show the window only once its first frame is painted (the G on the void,
     // exactly where the Setup's last frame has it), so the Setup dissolves into the intro, not into an
     // empty window. Other launches show at once (the dark background is the fastest first frame).
-    show: !FROM_INSTALLER,
+    show: !FROM_INSTALLER && !OFFSCREEN,
     icon: path.join(appRoot, "assets", "icon.ico"),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      ...(OFFSCREEN ? { offscreen: { deviceScaleFactor: CAPTURE_SCALE } } : {}),
       additionalArguments: [`--gargona-media-key=${MEDIA_KEY}`, `--gargona-app=${Buffer.from(JSON.stringify(APP_INFO), "utf8").toString("base64url")}`],
     },
   });
@@ -332,7 +341,7 @@ async function start() {
   ctl.extra["editor.screenshot"] = async (q: any) => {
     if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
     // A minimized/hidden window has no compositor frame to capture.
-    if (win.isMinimized() || !win.isVisible()) {
+    if (!OFFSCREEN && (win.isMinimized() || !win.isVisible())) {
       showWindow();
       await new Promise((r) => setTimeout(r, 400));
     }
@@ -383,6 +392,19 @@ async function start() {
       if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
       const result = await win.webContents.executeJavaScript(String(q?.code || ""), true);
       return result === undefined ? null : result;
+    };
+    // Development only: product footage. Records the window's own frames (never the desktop) to a
+    // video, with marks for the edit; editor.zoom re-lays the UI out larger for crisp close-ups.
+    const recorder = new WindowRecorder(() => win, () => findBinaries().ffmpeg);
+    ctl.extra["editor.record.start"] = async (q: any) => recorder.start(q || {});
+    ctl.extra["editor.record.mark"] = async (q: any) => recorder.mark(String(q?.label || ""), Number(q?.at) || undefined);
+    ctl.extra["editor.record.stop"] = async () => recorder.stop();
+    ctl.extra["editor.record.status"] = async () => recorder.status();
+    ctl.extra["editor.zoom"] = async (q: any) => {
+      if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+      const factor = Math.max(0.5, Math.min(3, Number(q?.factor) || 1));
+      win.webContents.setZoomFactor(factor);
+      return { factor };
     };
   }
 
