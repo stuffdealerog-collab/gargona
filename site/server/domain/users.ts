@@ -11,6 +11,12 @@ export type IdentityProvider = "telegram" | "email";
  */
 export type IdentityVia = "login" | "payment" | "mock";
 
+/** Signed in with something that proves the person: Telegram or e-mail (dev logins only under MOCK_AUTH). */
+export function hasLoginIdentity(deps: Pick<BaseDeps, "db" | "config">, userId: number): boolean {
+  const rows = deps.db.prepare("SELECT via FROM identities WHERE user_id = ?").all(userId) as Array<{ via: IdentityVia }>;
+  return rows.some((r) => r.via === "login" || (r.via === "mock" && deps.config.MOCK_AUTH));
+}
+
 export interface UserRow {
   id: number;
   created_at: number;

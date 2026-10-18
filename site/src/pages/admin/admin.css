@@ -66,3 +66,19 @@
   overflow-x: auto;
   font: 500 13px/20px var(--font-mono);
 }
+
+/* К0b: the admin's own frame, session bar, recovery codes; E19.8 visits */
+.a-shell .m-body { margin-inline: auto; max-inline-size: 1200px; inline-size: 100%; }
+.a-sessionbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 10px 14px; border: 1px solid var(--line, rgba(127, 127, 127, 0.25)); border-radius: 12px; }
+.a-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 16px; padding-inline-start: 1.5em; font-size: 1.05em; letter-spacing: 0.04em; }
+.a-wrap { overflow-wrap: anywhere; }
+.a-bars { display: flex; align-items: flex-end; gap: 2px; block-size: 120px; list-style: none; margin: 0; padding: 0; }
+.a-bars li { flex: 1 1 0; min-inline-size: 2px; background: currentColor; opacity: 0.55; border-radius: 2px 2px 0 0; }
+.a-twocol { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.a-twocol caption { text-align: start; font-weight: 600; padding-block-end: 6px; }
+
+/* «Founders и регион»: the «Я не в России — проверить» requests */
+.a-reviews { list-style: none; margin: 0; padding: 0; }
+.a-review { display: grid; gap: var(--sp-2); padding: 10px 0; border-top: 1px solid var(--line-1); }
+.a-review p { margin: 0; overflow-wrap: anywhere; }
+.a-review .input { max-inline-size: 7ch; text-transform: uppercase; }

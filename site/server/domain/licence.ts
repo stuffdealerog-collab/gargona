@@ -36,7 +36,7 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
   const state = entitlementState(ent, now);
   if (!ent || (state !== "active" && state !== "grace")) throw new HttpError(403, "no_entitlement");
   const expMs = Math.min(ent.valid_until, now + deps.config.LICENCE_TTL_DAYS * DAY_MS);
-  const iat = Math.floor(now / 1000);
+  const iat = Math.max(Math.floor(now / 1000), revokedThroughSec(deps, device.user_id) + 1);
   const exp = Math.floor(expMs / 1000);
   if (exp <= iat) throw new HttpError(403, "no_entitlement");
   if (ent.source === "trial") {
@@ -54,6 +54,7 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     valid_until: Math.floor(ent.valid_until / 1000),
     fph: machineBinding(device),
     region: regionOf(deps, device.user_id),
+    cohort: cohortOf(deps, device.user_id),
   };
   const token = await new SignJWT({ ...claims })
     .setProtectedHeader({ alg: "EdDSA", kid: deps.licenceKeys.kid, typ: "JWT" })
@@ -77,6 +78,31 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     expiresAt: new Date(exp * 1000).toISOString(),
     deviceId: device.id,
   };
+}
+
+/**
+ * The gateway refuses every token of an account with `iat` ≤ `before` (seconds, domain/revocations.ts). A token
+ * issued in the same second as the revocation, just after it, must not fall under it: its `iat` is the next second
+ * (at most one second ahead; the gateway accepts `iat` up to 60 s in the future, the app does not check it).
+ * -1 when the account has no revocation.
+ */
+function revokedThroughSec(deps: Pick<BaseDeps, "db">, userId: number): number {
+  const row = deps.db.prepare("SELECT MAX(before_at) AS t FROM licence_revocations WHERE kind = 'user' AND subject = ?").get(String(userId)) as { t: number | null };
+  return row.t == null ? -1 : Math.floor(row.t / 1000);
+}
+
+/**
+ * «wave2» while access from a «Тестеры, волна 2» code is running (E19.3): the cloud side (gateway, cloud brain)
+ * lets this licence use our cloud brain within the beta's personal limit; null otherwise.
+ */
+function cohortOf(deps: Pick<BaseDeps, "db" | "now">, userId: number): "wave2" | null {
+  const row = deps.db
+    .prepare(
+      `SELECT 1 FROM grant_redemptions r JOIN grant_batches b ON b.id = r.batch_id JOIN subscriptions s ON s.id = r.subscription_id
+       WHERE r.user_id = ? AND r.ended_at IS NULL AND b.cohort = 'wave2' AND s.current_period_end > ? LIMIT 1`,
+    )
+    .get(userId, deps.now());
+  return row ? "wave2" : null;
 }
 
 /** Region profile for routing our own cloud accounts (Obsidian «23» §3.1); never a feature switch. */

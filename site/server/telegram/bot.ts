@@ -17,7 +17,9 @@ import { formatUserCode, normalizeUserCode } from "../../src/shared/codes.ts";
 import type { Deps } from "../deps.ts";
 import { describeBrowser, findBotLogin, setBotLoginResult } from "../auth/bot-login.ts";
 import { approveDeviceLink, denyDeviceLink, findLinkByUserCode } from "../domain/devices.ts";
+import { audit } from "../domain/audit.ts";
 import { entitlementState, getEntitlement } from "../domain/entitlements.ts";
+import { accountCheckoutBlock } from "../domain/regions.ts";
 import { findIdentity, findOrCreateUserByIdentity, linkIdentity, setUserLocale } from "../domain/users.ts";
 import { uuid } from "../lib/crypto.ts";
 import { sendAlert } from "../lib/alerts.ts";
@@ -238,6 +240,13 @@ async function sendStarsInvoice(deps: Deps, chatId: number, from: TgUser, plan: 
   const stars = PLANS[plan].stars;
   if (!deps.providers.get("stars") || !stars) return send(deps, chatId, escapeHtml(t.starsUnavailable));
   const user = userFromTelegram(deps, from);
+  // R0.4: Stars are a checkout too — not for a declared country or profile in Russia, Belarus or a closed territory
+  // (Telegram tells us no IP; the site's own checkout also checks that)
+  const block = accountCheckoutBlock(deps, user.id);
+  if (block) {
+    audit(deps, "checkout.region_refused", { actor: user.id, meta: { detail: block.detail, provider: "stars" } });
+    return send(deps, chatId, escapeHtml(t.checkoutRegion));
+  }
   const checkoutId = uuid();
   deps.db
     .prepare(
@@ -259,10 +268,17 @@ async function handlePreCheckout(deps: Deps, q: TgPreCheckoutQuery) {
   const t = botText(botLocale(q.from.language_code));
   const id = q.invoice_payload.startsWith(STARS_PAYLOAD_PREFIX) ? q.invoice_payload.slice(STARS_PAYLOAD_PREFIX.length) : "";
   const checkout = id
-    ? (deps.db.prepare("SELECT provider, amount_minor, status FROM checkouts WHERE id = ?").get(id) as
-        | { provider: string; amount_minor: number; status: string }
+    ? (deps.db.prepare("SELECT provider, amount_minor, status, user_id FROM checkouts WHERE id = ?").get(id) as
+        | { provider: string; amount_minor: number; status: string; user_id: number }
         | undefined)
     : undefined;
+  // R0.4 at the last step too: the profile may have changed since the invoice (or the link came from the site)
+  const block = checkout ? accountCheckoutBlock(deps, checkout.user_id) : null;
+  if (checkout && block) {
+    audit(deps, "checkout.region_refused", { actor: checkout.user_id, meta: { detail: block.detail, provider: "stars" } });
+    await deps.telegram!.call("answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok: false, error_message: t.checkoutRegion });
+    return;
+  }
   const ok =
     Boolean(deps.providers.get("stars")) &&
     q.currency === "XTR" &&

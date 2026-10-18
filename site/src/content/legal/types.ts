@@ -4,8 +4,8 @@
  * missing locale or document fail the typecheck; test/marketing.test.ts checks that every locale has
  * the same sections in the same order.
  */
-export type LegalDocId = "offer" | "privacy" | "refunds";
-export const LEGAL_DOCS: readonly LegalDocId[] = ["offer", "privacy", "refunds"];
+export type LegalDocId = "offer" | "privacy" | "refunds" | "content" | "ai";
+export const LEGAL_DOCS: readonly LegalDocId[] = ["offer", "privacy", "refunds", "content", "ai"];
 
 /** A paragraph, or a bulleted list. */
 export type LegalBlock = string | { list: string[] };

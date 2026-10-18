@@ -18,7 +18,7 @@ import { createLogger, redact } from "../server/lib/log.ts";
 import { parseNetList } from "../server/lib/net.ts";
 import { createEphemeralLicenceKeys } from "../server/lib/secrets.ts";
 import { adminNetworkAllowed, isAdminPath } from "../server/security.ts";
-import { cliEnv, createHarness, DAY, T0, type Harness } from "./helpers.ts";
+import { cliEnv, createHarness, DAY, ownerHarness, T0, type Harness } from "./helpers.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TG = "900000001";
@@ -34,7 +34,8 @@ async function adminHarness(env: Record<string, string> = {}): Promise<Harness> 
 // ── admin network ─────────────────────────────────────────────────────────────
 
 test("admin answers 404 outside the admin network and opens from the tunnel (IPv4, mapped IPv6)", async () => {
-  const h = await adminHarness({ ADMIN_ALLOWED_NETS: "10.66.66.0/24 fd00:66::/64", TRUST_PROXY: "1" });
+  // the owner bootstraps and signs in to the admin from the tunnel (К0b: a passkey admin session)
+  const h = await ownerHarness({ ADMIN_ALLOWED_NETS: "10.66.66.0/24 fd00:66::/64", TRUST_PROXY: "1" }, { headers: TUNNEL });
   const pub = await h.json("/api/admin/stats", { as: "admin", headers: PUBLIC });
   assert.equal(pub.status, 404);
   assert.equal(pub.body.error, "not_found");
@@ -83,14 +84,16 @@ test("without a configured network the admin is closed for everyone in productio
 // ── the old direct issue is gone (К0a) ──────────────────────────────────────────
 
 test("К0a removed the old direct issue: POST /api/admin/keys answers 404; issuing goes through batches and a passkey", async () => {
+  // the owner signed in to the admin with his passkey: the old route simply does not exist any more
+  const owner = await ownerHarness();
+  assert.equal((await owner.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 1, days: 30 } })).status, 404);
+  assert.equal((await owner.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 51, days: 91 } })).status, 404);
+  // a Telegram admin without the passkey admin session gets nothing at all (К0b; batches and caps: test/k0a.test.ts)
   const h = await adminHarness();
-  const old = await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 1, days: 30 } });
-  assert.equal(old.status, 404);
-  assert.equal((await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 51, days: 91 } })).status, 404);
-  // without the owner's passkey nothing is issued (the caps, batches and passkey flow: test/k0a.test.ts)
+  assert.equal((await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 1, days: 30 } })).status, 403);
   const grant = await h.json("/api/admin/grants", { method: "POST", as: "admin", json: { kind: "licence", accessDays: 30, count: 1, series: "x", purpose: "friend", redeemWithinDays: 30 } });
   assert.equal(grant.status, 403);
-  assert.equal(grant.body.error, "passkey_required");
+  assert.equal(grant.body.error, "admin_only", "К0b: a Telegram admin without a passkey admin session opens nothing");
 });
 
 test("no script mints working keys: keys:create is retired, grants:create makes a pending batch without codes", () => {
@@ -313,22 +316,22 @@ test("a first payment for one of our orders must carry the order's amount and cu
   const h = await createHarness({ ALERT_EMAIL: "alerts@example.com" });
   await h.login();
   const { signMockWebhook } = await import("../server/payments/mock.ts");
-  const co = (await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_year", currency: "RUB" } })).body.checkoutId;
+  const co = (await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_year", currency: "USD" } })).body.checkoutId;
   const send = (body: Record<string, unknown>) => {
     const ts = Math.floor(h.clock.now / 1000);
     const raw = JSON.stringify({ created: ts, type: "checkout.paid", checkoutId: co, plan: "pro_year", ...body });
     return h.json("/api/webhooks/mock", { method: "POST", as: "provider", headers: { "content-type": "application/json", "x-mock-signature": signMockWebhook("mock_test_secret", raw, ts) }, body: raw });
   };
-  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "RUB" })).status, 400);
+  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "USD" })).status, 400);
   // provider retries of a refused event: refused again, journaled and alarmed only once
-  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "RUB" })).status, 400);
-  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "RUB" })).status, 400);
+  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "USD" })).status, 400);
+  assert.equal((await send({ id: "evt_cheap_00001", amount: 100, currency: "USD" })).status, 400);
   await new Promise((r) => setImmediate(r));
   assert.equal((h.deps.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'payment.mismatch'").get() as { n: number }).n, 1);
   assert.equal(h.mails.filter((m) => /does not match its order/.test(m.subject)).length, 1);
-  assert.equal((await send({ id: "evt_usd_000001", amount: 949000, currency: "USD" })).status, 400);
+  assert.equal((await send({ id: "evt_uzs_000001", amount: 11500, currency: "UZS" })).status, 400);
   assert.equal((await h.json("/api/me")).body.entitlement.state, "none");
-  assert.equal((await send({ id: "evt_right_00001", amount: 949000, currency: "rub" })).status, 200);
+  assert.equal((await send({ id: "evt_right_00001", amount: 11500, currency: "usd" })).status, 200);
   assert.equal((await h.json("/api/me")).body.entitlement.plan, "pro_year");
 });
 

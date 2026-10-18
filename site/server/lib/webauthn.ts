@@ -232,7 +232,7 @@ interface ClientData {
   crossOrigin?: boolean;
 }
 
-function checkClientData(raw: Buffer, type: "webauthn.create" | "webauthn.get", expected: { challenge: string; origin: string }): void {
+function checkClientData(raw: Buffer, type: "webauthn.create" | "webauthn.get", expected: { challenge: string; origin: string | readonly string[] }): void {
   let cd: ClientData;
   try {
     cd = JSON.parse(raw.toString("utf8")) as ClientData;
@@ -241,7 +241,9 @@ function checkClientData(raw: Buffer, type: "webauthn.create" | "webauthn.get", 
   }
   if (cd.type !== type) throw new WebAuthnError(`clientData: type is not ${type}`);
   if (typeof cd.challenge !== "string" || cd.challenge !== expected.challenge) throw new WebAuthnError("clientData: challenge mismatch");
-  if (cd.origin !== expected.origin) throw new WebAuthnError("clientData: origin mismatch");
+  // exact origins only (24 §4.10): the site and, with К0b, the admin host — never a pattern
+  const origins: readonly string[] = typeof expected.origin === "string" ? [expected.origin] : expected.origin;
+  if (typeof cd.origin !== "string" || !origins.includes(cd.origin)) throw new WebAuthnError("clientData: origin mismatch");
   if (cd.crossOrigin === true) throw new WebAuthnError("clientData: cross-origin call");
 }
 
@@ -260,8 +262,8 @@ export interface RelyingParty {
   /** Exact rpID (the site's host name), no wildcards (24 §4.10). */
   id: string;
   name: string;
-  /** Exact expected origin, e.g. https://gargona.uz. */
-  origin: string;
+  /** Exact expected origin(s), e.g. https://gargona.uz and https://admin.gargona.uz (no wildcards). */
+  origin: string | readonly string[];
 }
 
 /** What the browser returns from navigator.credentials.create(), JSON-encoded (base64url fields). */

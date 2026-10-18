@@ -4,7 +4,7 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import type { z } from "zod";
 import { isLocale, parseAcceptLanguage, pickLocale, type Locale } from "../src/i18n/locales.ts";
 import type { Deps } from "./deps.ts";
-import { isAdmin } from "./domain/users.ts";
+import type { AdminCtx } from "./domain/admin-auth.ts";
 import { HttpError } from "./lib/errors.ts";
 import type { LimitRule } from "./lib/ratelimit.ts";
 
@@ -13,6 +13,8 @@ export type AppEnv = {
     ip: string;
     userId: number | null;
     sessionId: number | null;
+    /** The admin session (К0b: passkey sign-in, its own cookie) on /api/admin/* requests; null otherwise. */
+    admin: AdminCtx | null;
     /** An admin write already told the owner (with the journal anchor); otherwise a short anchor follows. */
     ownerNotified?: boolean;
   };
@@ -67,10 +69,21 @@ export function requireUser(c: Ctx): number {
   return id;
 }
 
-export function requireAdmin(deps: Deps, c: Ctx): number {
-  const id = requireUser(c);
-  if (!isAdmin(deps, id)) throw new HttpError(403, "admin_only");
-  return id;
+/**
+ * К0b (24 §8 criterion 1): the admin answers only to an admin session that a passkey assertion (or a recovery
+ * code) started. A cabinet session — even of an account in ADMIN_TELEGRAM_IDS — gives nothing: 403 admin_only.
+ */
+export function requireStaff(c: Ctx): AdminCtx {
+  const admin = c.get("admin");
+  if (!admin) throw new HttpError(403, "admin_only");
+  return admin;
+}
+
+/** Owner-only: every operation, the journal export, webhook bodies. A «support» helper gets 403 owner_only. */
+export function requireOwner(c: Ctx): AdminCtx {
+  const admin = requireStaff(c);
+  if (admin.role !== "owner") throw new HttpError(403, "owner_only");
+  return admin;
 }
 
 export function rateLimit(deps: Deps, rule: LimitRule, key: string): void {

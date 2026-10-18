@@ -72,7 +72,7 @@ test("no line starts with a dash: Russian and Uzbek em dashes are bound to the p
 });
 
 test("pricing config: yearly is cheaper than 12 monthly payments in every currency", () => {
-  for (const c of ["RUB", "UZS", "USD"] as const) {
+  for (const c of ["UZS", "USD"] as const) {
     assert.ok(yearlySavingPercent(c) > 0, `${c} saving`);
     assert.ok((PLANS.pro_year.prices?.[c] ?? 0) < (PLANS.pro_month.prices?.[c] ?? 0) * 12, `${c} yearly < 12 × monthly`);
   }

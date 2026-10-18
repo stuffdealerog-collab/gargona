@@ -14,7 +14,7 @@ const SECRET = "mock_test_secret";
 const nowS = (h: Harness) => Math.floor(h.clock.now / 1000);
 
 function postMock(h: Harness, body: Record<string, unknown>) {
-  const raw = JSON.stringify({ created: nowS(h), plan: "pro_month", amount: 99000, currency: "RUB", ...body });
+  const raw = JSON.stringify({ created: nowS(h), plan: "pro_month", amount: 1200, currency: "USD", ...body });
   return h.json("/api/webhooks/mock", {
     method: "POST",
     as: "provider",
@@ -26,7 +26,7 @@ function postMock(h: Harness, body: Record<string, unknown>) {
 test("a refunded payment is not granted again when the success is redelivered under a new event id", async () => {
   const h = await createHarness();
   await h.login();
-  const co = (await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_month", currency: "RUB" } })).body.checkoutId;
+  const co = (await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_month", currency: "USD" } })).body.checkoutId;
   assert.equal((await postMock(h, { id: "evt_paid_0001", type: "checkout.paid", checkoutId: co, paymentId: "pay_1111" })).status, 200);
   assert.equal((await h.json("/api/me")).body.entitlement.state, "active");
   assert.equal((await postMock(h, { id: "evt_refund_001", type: "payment.refunded", checkoutId: co, paymentId: "pay_1111" })).status, 200);
@@ -43,8 +43,8 @@ test("a webhook cannot move one member's subscription to another, nor re-grant a
   const h = await createHarness();
   await h.login({ as: "u", telegramId: "100000011", name: "U" });
   await h.login({ as: "v", telegramId: "100000022", name: "V" });
-  const coU = await mockPurchase(h, "pro_month", "RUB", "u");
-  const coV = (await h.json("/api/checkout/mock", { method: "POST", as: "v", json: { plan: "pro_year", currency: "RUB" } })).body.checkoutId;
+  const coU = await mockPurchase(h, "pro_month", "USD", "u");
+  const coV = (await h.json("/api/checkout/mock", { method: "POST", as: "v", json: { plan: "pro_year", currency: "USD" } })).body.checkoutId;
   const uBefore = (await h.json("/api/me", { as: "u" })).body.entitlement;
 
   // V's checkout id with U's subscription id

@@ -28,6 +28,8 @@ const EXACT: Record<string, RouteSeo> = {
   "/legal/offer": { title: "meta.legal.offer.title", description: "meta.legal.description", index: true },
   "/legal/privacy": { title: "meta.legal.privacy.title", description: "meta.legal.description", index: true },
   "/legal/refunds": { title: "meta.legal.refunds.title", description: "meta.legal.description", index: true },
+  "/legal/content": { title: "meta.legal.content.title", description: "meta.legal.description", index: true },
+  "/legal/ai": { title: "meta.legal.ai.title", description: "meta.legal.description", index: true },
 };
 
 const PREFIX: Array<[string, RouteSeo]> = [

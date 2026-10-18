@@ -1,5 +1,5 @@
 /**
- * /legal/:doc (offer | privacy | refunds): trilingual DRAFTS from src/content/legal, clearly marked
+ * /legal/:doc (offer | privacy | refunds | content | ai — «Правила контента», «Как мы используем ИИ», E9.3): trilingual DRAFTS from src/content/legal, clearly marked
  * as drafts for the owner and a lawyer. Placeholders in [square brackets] are highlighted.
  */
 import { Fragment, type ReactNode } from "react";
@@ -42,7 +42,7 @@ export default function Legal() {
   if (!(LEGAL_DOCS as readonly string[]).includes(doc)) return <Navigate to="/legal/offer" replace />;
   const id = doc as LegalDocId;
   const d = LEGAL[locale][id];
-  const navLabel: Record<LegalDocId, string> = { offer: t("footer.offer"), privacy: t("footer.privacy"), refunds: t("footer.refunds") };
+  const navLabel: Record<LegalDocId, string> = { offer: t("footer.offer"), privacy: t("footer.privacy"), refunds: t("footer.refunds"), content: t("footer.content"), ai: t("footer.ai") };
 
   return (
     <div className="mk mk-page mk-legal">

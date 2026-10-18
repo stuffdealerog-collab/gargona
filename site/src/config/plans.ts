@@ -10,7 +10,10 @@
  * This module is isomorphic (browser + Node): no DOM, no node: imports,
  * and relative imports must keep their `.ts` extension.
  *
- * Amounts are integers in MINOR units (kopecks, tiyin, cents) to avoid float maths.
+ * No rubles until gate R (R0.4; Obsidian «23 Пользователи из России» §3.8, «04» §7.3): RUB is not a currency of
+ * this file — no price, no switch, no checkout. Rubles return after gate R with their own price table.
+ *
+ * Amounts are integers in MINOR units (tiyin, cents) to avoid float maths.
  * `stars` is the price in Telegram Stars (XTR, whole stars). Telegram Stars subscriptions
  * only support a 30-day period, so only `pro_month` renews automatically via Stars;
  * the other plans are sold as one-off Stars invoices.
@@ -18,11 +21,10 @@
 
 export const PRICES_ARE_PLACEHOLDERS = true;
 
-export const CURRENCIES = ["RUB", "UZS", "USD"] as const;
+export const CURRENCIES = ["UZS", "USD"] as const;
 export type Currency = (typeof CURRENCIES)[number];
 
 export const CURRENCY_INFO: Record<Currency, { minorUnits: number; displayFractionDigits: number }> = {
-  RUB: { minorUnits: 2, displayFractionDigits: 0 },
   UZS: { minorUnits: 2, displayFractionDigits: 0 },
   USD: { minorUnits: 2, displayFractionDigits: 2 },
 };
@@ -80,7 +82,7 @@ export const PLANS: Record<PlanId, PlanDef> = {
     months: 1,
     recurring: true,
     showOnPricing: true,
-    prices: { RUB: 990_00, UZS: 149_000_00, USD: 12_00 }, // PLACEHOLDER
+    prices: { UZS: 149_000_00, USD: 12_00 }, // PLACEHOLDER
     stars: 600, // PLACEHOLDER
     features: FEATURES,
   },
@@ -91,7 +93,7 @@ export const PLANS: Record<PlanId, PlanDef> = {
     months: 3,
     recurring: true,
     showOnPricing: false,
-    prices: { RUB: 2_690_00, UZS: 399_000_00, USD: 32_00 }, // PLACEHOLDER
+    prices: { UZS: 399_000_00, USD: 32_00 }, // PLACEHOLDER
     stars: 1_600, // PLACEHOLDER
     features: FEATURES,
   },
@@ -102,7 +104,7 @@ export const PLANS: Record<PlanId, PlanDef> = {
     months: 12,
     recurring: true,
     showOnPricing: true,
-    prices: { RUB: 9_490_00, UZS: 1_429_000_00, USD: 115_00 }, // PLACEHOLDER (about −20% vs monthly)
+    prices: { UZS: 1_429_000_00, USD: 115_00 }, // PLACEHOLDER (about −20% vs monthly)
     stars: 5_800, // PLACEHOLDER
     badge: "best_value",
     features: FEATURES,
@@ -144,20 +146,32 @@ export function monthlyEquivalent(plan: PaidPlanId, currency: Currency): number 
 }
 
 /**
- * The «per month» figure of a longer plan, rounded the way people say prices: to 1 000 soʻm, to a whole
- * ruble, to the cent. `approx` is true when rounding changed it (show «≈»).
+ * The «per month» figure of a longer plan, rounded the way people say prices: to 1 000 soʻm, to the cent. `approx` is true when rounding changed it (show «≈»).
  */
 export function monthlyEquivalentRounded(plan: PaidPlanId, currency: Currency): { minor: number; approx: boolean } {
   const def = PLANS[plan];
   const exact = (planPrice(plan, currency) ?? 0) / Math.max(1, def.months);
-  const step = currency === "UZS" ? 1_000_00 : currency === "RUB" ? 1_00 : 1;
+  const step = currency === "UZS" ? 1_000_00 : 1;
   const minor = Math.round(exact / step) * step;
   return { minor, approx: minor !== exact };
 }
 
-/** Default display currency for a UI locale (the visitor can switch). */
+/**
+ * Default display currency for a UI locale (the visitor can switch). A Russian interface sees dollars: the
+ * currency follows the way of paying, never the language (24 К1 criterion 4), and there are no rubles before gate R.
+ */
 export function defaultCurrencyForLocale(locale: string): Currency {
   if (locale.startsWith("uz")) return "UZS";
-  if (locale.startsWith("ru")) return "RUB";
   return "USD";
 }
+
+// ── Founders (E8.2; Obsidian «04 Экономика» §3.6, 13 №10) ─────────────────────────
+// Lifetime: №1–100 at $249, №101–300 at $299 (run of 300); «Год» $129 (its own number series, no run). Sold in
+// dollars only, in the site cabinet only. PLACEHOLDERS like every price here until G1–G3 (22.11).
+
+export type FoundersSeries = "lifetime" | "year";
+
+export const FOUNDERS = {
+  lifetime: { firstTierUsd: 249_00, priceUsd: 299_00, bonusCredits: 1_000, offlineDays: 60 }, // PLACEHOLDER prices
+  year: { priceUsd: 129_00, bonusCredits: 500, offlineDays: 60 }, // PLACEHOLDER price
+} as const;

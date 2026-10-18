@@ -37,6 +37,7 @@ import { findKey, isKeyOnlyUser } from "../domain/keys.ts";
 import { afterRedeem, checkCodeAnonymous, previewCode, redeemKey, refuse } from "../domain/redeem.ts";
 import { findPersonalKeyOwner } from "../domain/personal-keys.ts";
 import { issueLicence } from "../domain/licence.ts";
+import { requestGeo } from "../domain/regions.ts";
 import { cleanName, createUser } from "../domain/users.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
@@ -221,7 +222,7 @@ export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
     }
     const body = await jsonBody(c, z.object({ code: z.string().min(1).max(64) }));
     const userId = sessionUser ?? authenticateDevice(deps, token as string, c.req.header("x-app-version") ?? null).user_id;
-    const out = withRedeemLimits(deps, c.get("ip"), userId, () => redeemKey(deps, userId, body.code));
+    const out = withRedeemLimits(deps, c.get("ip"), userId, () => redeemKey(deps, userId, body.code, { ipCountry: requestGeo(deps, c).country }));
     afterRedeem(deps, out, userId);
     return c.json({ ok: true, days: out.days, credits: out.credits, entitlement: entitlementView(deps, userId) } satisfies KeyRedeemResponse);
   });

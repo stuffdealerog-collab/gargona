@@ -1,0 +1,11 @@
+# /etc/systemd/system/gargona-geo.service — refreshes the local geo database once (the timer triggers it).
+[Unit]
+Description=Gargona site: DB-IP Lite geo database refresh (R0.4 checkout rules)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=GARGONA_DIR=/opt/gargona/site
+ExecStart=/bin/sh /opt/gargona/site/deploy/geo/geo-update.sh
+Nice=10

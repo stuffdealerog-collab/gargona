@@ -254,6 +254,8 @@ export interface LicenceClaims {
    * switches features off; the app and the gateway use it only to route our own cloud accounts (R0.5, R1.4).
    */
   region: "std" | "ru_by";
+  /** «wave2»: a tester of the cloud-brain group (E19.3) — the cloud side lets this licence use our cloud brain. */
+  cohort?: "wave2" | null;
   iat: number;
   exp: number;
   jti: string;
@@ -403,6 +405,11 @@ export interface GrantParams {
   recipients: GrantRecipient[];
   /** Needed above a soft cap; written into the journal. */
   overrideReason: string | null;
+  /**
+   * «Тестеры, волна 2» (E19.3, 23.11): the cloud-brain group — beta only, std region, sign-in required; nobody
+   * located in Russia or Belarus activates it (R0.5); the licence carries `cohort` for the cloud side.
+   */
+  cohort: "wave2" | null;
   /** Send each code to its recipient through the bot (only those who wrote /start). */
   deliverTelegram: boolean;
 }
@@ -452,7 +459,24 @@ export interface AdminOpView {
   expiresAt: string;
 }
 
-export type AdminOpKind = "grant.create" | "grant.approve" | "grant.revoke" | "code.revoke" | "limits.change" | "passkey.add" | "passkey.remove";
+export type AdminOpKind =
+  | "grant.create"
+  | "grant.approve"
+  | "grant.pause"
+  | "grant.resume"
+  | "grant.revoke"
+  | "code.revoke"
+  | "code.rebind"
+  | "limits.change"
+  | "limits.cancel"
+  | "passkey.add"
+  | "passkey.remove"
+  | "flags.set"
+  | "recovery.regenerate"
+  | "staff.invite"
+  | "staff.revoke"
+  | "sessions.revoke"
+  | "region.resolve";
 
 /** JSON options for navigator.credentials.get() (binary fields base64url). */
 export interface PasskeyRequestOptions {
@@ -500,6 +524,14 @@ export interface AdminOpResult {
   creation?: PasskeyCreationOptions;
   /** limits.change: when it takes effect (a raise of a hard cap: in 48 hours). */
   effectiveAt?: string;
+  /** recovery.regenerate: the ten new recovery codes, once. */
+  recoveryCodes?: string[];
+  /** staff.invite: the one-time invitation link (10 minutes) for the helper. */
+  inviteUrl?: string;
+  /** code.rebind: devices unlinked; sessions.revoke: admin sessions ended. */
+  count?: number;
+  /** flags.set: the switches after the change. */
+  flags?: AppFlags;
 }
 
 export interface AdminBatchRow {
@@ -579,7 +611,40 @@ export interface AdminOwnerView {
   passkeys: AdminPasskeyView[];
   quarantineUntil: string | null;
   lockedUntil: string | null;
+  /** Closed by «Это не я» after a recovery sign-in: only a new owner:bootstrap opens it. */
+  closed: boolean;
+  /** Unused recovery codes of the signed-in owner. */
+  recoveryCodesLeft: number;
   rp: { id: string; origin: string };
+}
+
+/** The admin's own session (К0b): who, which role, how it started and when it ends. */
+export interface AdminSessionView {
+  userId: number;
+  displayName: string;
+  role: "owner" | "support";
+  via: "passkey" | "recovery";
+  createdAt: string;
+  /** 12 hours after the sign-in at most. */
+  expiresAt: string;
+  /** 30 minutes after the last request. */
+  idleExpiresAt: string;
+  quarantineUntil: string | null;
+  /** A recovery session may register one new passkey (24 §4.10). */
+  canAddRecoveryPasskey: boolean;
+}
+
+/** Bootstrap register: the owner view, plus the ten recovery codes once (after the first key). */
+export interface AdminBootstrapResult extends AdminOwnerView {
+  recoveryCodes: string[] | null;
+}
+
+export interface AdminStaffRow {
+  userId: number;
+  displayName: string;
+  role: "owner" | "support";
+  grantedAt: string;
+  passkeys: number;
 }
 
 export interface AdminBotContact {

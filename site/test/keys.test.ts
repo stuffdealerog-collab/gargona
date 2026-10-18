@@ -59,7 +59,7 @@ test("the owner issues codes with a passkey; only hashes are stored; users redee
 
   // revoked codes stop working (unredeemed revocation needs no passkey)
   const id = (h.deps.db.prepare("SELECT id FROM license_keys WHERE redemptions = 0 ORDER BY id DESC LIMIT 1").get() as { id: number }).id;
-  assert.equal((await h.json(`/api/admin/codes/${id}/revoke`, { method: "POST", as: "admin", json: { mode: "unredeemed", reason: "test" } })).status, 200);
+  assert.equal((await h.signed(`/api/admin/codes/${id}/revoke`, { json: { mode: "unredeemed", reason: "test" } })).status, 200);
   const revoked = await h.json("/api/keys/redeem", { method: "POST", as: "user", json: { code: keys[2] } });
   assert.equal(revoked.status, 400);
   assert.equal(revoked.body.error, "key_invalid");
@@ -118,7 +118,10 @@ test("the desktop app activates with an anonymous code alone: one device slot; t
 
   // «перепривязать компьютер»: the owner frees the slot, the tester activates the new computer
   const codeId = (h.deps.db.prepare("SELECT id FROM license_keys WHERE redemptions = 1").get() as { id: number }).id;
-  assert.equal((await h.json(`/api/admin/codes/${codeId}/rebind`, { method: "POST", as: "admin" })).status, 200);
+  // rebinding frees a device slot: an operation signed by the passkey (К0b parity)
+  const asked = await h.json(`/api/admin/codes/${codeId}/rebind`, { method: "POST", as: "admin" });
+  assert.equal(asked.body.op.kind, "code.rebind");
+  assert.equal((await h.confirm(asked.body)).body.count, 1);
   assert.equal((await h.json("/api/license", { as: "app", headers: { authorization: `Bearer ${again.body.refreshToken}` } })).body.error, "device_revoked");
   assert.equal((await redeem("PC-B", "fingerprint-bbbb")).status, 200, "after the rebind the new computer takes the slot");
   assert.equal((await redeem("PC-A", "fingerprint-aaaa")).status, 409, "and holds it");

@@ -22,7 +22,7 @@ import { grantPeriod, type SubscriptionRow } from "./entitlements.ts";
 import { batchSummaryLine, getBatch, pauseBatch, personalUsage, VELOCITY_PER_HOUR, type CodeRow, type GrantBatchRow } from "./grants.ts";
 import { findKey } from "./keys.ts";
 import { readLimits } from "./limits.ts";
-import { normalizeEmail, type IdentityVia } from "./users.ts";
+import { hasLoginIdentity, normalizeEmail, type IdentityVia } from "./users.ts";
 
 type D = Pick<BaseDeps, "db" | "now" | "config" | "appSecret">;
 
@@ -60,11 +60,7 @@ export function overriddenCaps(b: Pick<GrantBatchRow, "override_reason" | "overr
   }
 }
 
-/** Signed in with something that proves the person: Telegram or e-mail (dev logins only under MOCK_AUTH). */
-export function hasLoginIdentity(deps: Pick<BaseDeps, "db" | "config">, userId: number): boolean {
-  const rows = deps.db.prepare("SELECT via FROM identities WHERE user_id = ?").all(userId) as Array<{ via: IdentityVia }>;
-  return rows.some((r) => r.via === "login" || (r.via === "mock" && deps.config.MOCK_AUTH));
-}
+export { hasLoginIdentity };
 
 function recipientMatches(deps: Pick<BaseDeps, "db" | "config">, code: CodeRow, userId: number): boolean {
   const ids = deps.db.prepare("SELECT provider, provider_uid, verified_at, via FROM identities WHERE user_id = ?").all(userId) as Array<{
@@ -83,7 +79,7 @@ function recipientMatches(deps: Pick<BaseDeps, "db" | "config">, code: CodeRow, 
 }
 
 /** Everything that can refuse a code for this account, in the order the person should hear it. */
-function checkCode(deps: D, code: CodeRow | null, userId: number | null): { batch: GrantBatchRow; code: CodeRow } {
+function checkCode(deps: D, code: CodeRow | null, userId: number | null, ipCountry: string | null = null): { batch: GrantBatchRow; code: CodeRow } {
   if (!code || code.revoked_at || code.batch_id == null) throw refuse(null);
   const batch = getBatch(deps, code.batch_id);
   if (!batch || batch.status === "pending_approval" || batch.status === "revoked") throw refuse(null);
@@ -97,6 +93,13 @@ function checkCode(deps: D, code: CodeRow | null, userId: number | null): { batc
   const needsIdentity = Boolean(batch.identity_required || code.recipient_tg_id || code.recipient_email);
   if (needsIdentity && !hasLoginIdentity(deps, userId)) throw refuse("identity_required", batch.id);
   if (!recipientMatches(deps, code, userId)) throw refuse("recipient_mismatch", batch.id);
+  // «Тестеры, волна 2» (R0.5): nobody located in Russia or Belarus joins the cloud-brain group — declared country,
+  // profile or IP (our own proxy's header); the person keeps every feature with his own brain, as everyone
+  if (batch.cohort === "wave2") {
+    const u = deps.db.prepare("SELECT declared_country, region_profile FROM users WHERE id = ?").get(userId) as { declared_country: string | null; region_profile: string } | undefined;
+    const ruBy = (v: string | null | undefined) => v === "RU" || v === "BY";
+    if (ruBy(u?.declared_country) || u?.region_profile === "ru_by" || u?.region_profile === "closed" || ruBy(ipCountry)) throw refuse("cohort_region", batch.id);
+  }
   // one code per person per batch: someone who already activated this batch is not attacking it
   if (!isSystemBatch(batch) && deps.db.prepare("SELECT 1 FROM grant_redemptions WHERE batch_id = ? AND user_id = ?").get(batch.id, userId)) throw used(null);
   // a reason lifts only the personal caps it was given for (stored with the batch), not every cap
@@ -125,9 +128,9 @@ export interface RedeemOutcome {
  * Activate `input` for `userId`. `deviceFph`: the computer an anonymous activation occupies (the app's
  * fingerprint hash; the slot, not the hardware). Runs in its own IMMEDIATE transaction (nested: savepoint).
  */
-export function redeemKey(deps: D, userId: number, input: string, opts: { deviceFph?: string | null } = {}): RedeemOutcome {
+export function redeemKey(deps: D, userId: number, input: string, opts: { deviceFph?: string | null; ipCountry?: string | null } = {}): RedeemOutcome {
   return deps.db.transaction(() => {
-    const { batch, code } = checkCode(deps, findKey(deps, input), userId);
+    const { batch, code } = checkCode(deps, findKey(deps, input), userId, opts.ipCountry ?? null);
     const now = deps.now();
     const res = deps.db.prepare("UPDATE license_keys SET redemptions = redemptions + 1, redeemed_by = COALESCE(redeemed_by, ?), redeemed_at = COALESCE(redeemed_at, ?) WHERE id = ? AND redemptions < ?").run(userId, now, code.id, batch.max_redemptions);
     if (res.changes !== 1) throw used(batch.id);

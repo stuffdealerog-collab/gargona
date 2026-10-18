@@ -13,6 +13,7 @@ import type { EntitlementView, GrantSource, SubscriptionView } from "../../src/s
 import { DAY_MS, type BaseDeps } from "../deps.ts";
 import { HttpError, WebhookPayloadError } from "../lib/errors.ts";
 import { audit } from "./audit.ts";
+import { recordUserRevocation } from "./revocations.ts";
 
 type D = Pick<BaseDeps, "db" | "now" | "config">;
 
@@ -56,6 +57,24 @@ export function getEntitlement(deps: Pick<BaseDeps, "db">, userId: number): Enti
 
 /** Recompute the cached entitlement of one user from all live subscription rows. */
 export function recomputeEntitlement(deps: D, userId: number): EntitlementRow | null {
+  const prev = deps.db.prepare("SELECT plan, valid_until FROM entitlements WHERE user_id = ?").get(userId) as { plan: string; valid_until: number } | undefined;
+  const next = computeEntitlement(deps, userId);
+  // access that shrank before its time (refund, «end of access», a lower plan): the gateway must stop accepting
+  // the licence tokens issued until now (domain/revocations.ts); an extension changes nothing
+  if (prev && prev.valid_until > deps.now() && (!next || next.valid_until < prev.valid_until || lostFeatures(prev.plan, next.plan))) {
+    recordUserRevocation(deps, userId, "entitlement_shrunk");
+  }
+  return next;
+}
+
+/** A plan change that takes a feature away (an upgrade or a renewal does not). */
+function lostFeatures(from: string, to: string): boolean {
+  const before = (isPlanId(from) ? PLANS[from].features : []) as readonly string[];
+  const after = new Set<string>(isPlanId(to) ? PLANS[to].features : []);
+  return before.some((f) => !after.has(f));
+}
+
+function computeEntitlement(deps: D, userId: number): EntitlementRow | null {
   const rows = deps.db
     .prepare(`SELECT * FROM subscriptions WHERE user_id = ? AND status IN ${LIVE}`)
     .all(userId) as SubscriptionRow[];

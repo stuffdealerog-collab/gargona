@@ -158,3 +158,97 @@ export function verifyAuditChain(rows: readonly AuditRow[], prev: string = AUDIT
   const last = rows[rows.length - 1];
   return { ok: true, checked: rows.length, head: last ? { id: last.id, hash: last.hash as string } : null };
 }
+
+// ── monthly segments (24 §4.9 «Хранение — закрытыми месячными сегментами») ─────────────────
+
+/** Five years of journal (24 §4.9; check the Uzbek accounting rules before shortening). */
+export const AUDIT_RETENTION_MONTHS = 60;
+
+export interface AuditSegmentInfo {
+  segment: string;
+  rows: number;
+  firstId: number;
+  lastId: number;
+  lastHash: string;
+  /** When the month was closed with its own anchor (null: the open month, or not closed yet). */
+  closedAt: number | null;
+}
+
+export function auditSegments(deps: Pick<BaseDeps, "db">): AuditSegmentInfo[] {
+  const rows = deps.db
+    .prepare(
+      `SELECT g.segment, g.rows, g.first_id, g.last_id, l.hash AS last_hash,
+         (SELECT MIN(created_at) FROM audit_anchors a WHERE a.segment = g.segment AND a.reason = 'segment_close') AS closed_at
+       FROM (SELECT segment, COUNT(*) AS rows, MIN(id) AS first_id, MAX(id) AS last_id FROM audit_log GROUP BY segment) g
+       JOIN audit_log l ON l.id = g.last_id ORDER BY g.segment`,
+    )
+    .all() as Array<{ segment: string; rows: number; first_id: number; last_id: number; last_hash: string | null; closed_at: number | null }>;
+  return rows.map((r) => ({ segment: r.segment, rows: r.rows, firstId: r.first_id, lastId: r.last_id, lastHash: r.last_hash ?? "", closedAt: r.closed_at }));
+}
+
+/** One month of the journal by the (segment, id) index: its size, first and last row and the last hash. */
+function segmentInfo(deps: Pick<BaseDeps, "db">, segment: string): AuditSegmentInfo | null {
+  const g = deps.db.prepare("SELECT COUNT(*) AS rows, MIN(id) AS first_id, MAX(id) AS last_id FROM audit_log WHERE segment = ?").get(segment) as {
+    rows: number;
+    first_id: number | null;
+    last_id: number | null;
+  };
+  if (!g.rows || g.last_id == null || g.first_id == null) return null;
+  const last = deps.db.prepare("SELECT hash FROM audit_log WHERE id = ?").get(g.last_id) as { hash: string | null };
+  return { segment, rows: g.rows, firstId: g.first_id, lastId: g.last_id, lastHash: last.hash ?? "", closedAt: null };
+}
+
+/**
+ * Close every past month that has no close anchor yet: one journal row «audit.segment_closed» (it opens the new
+ * month and carries the old month's last id and hash) and one anchor row for the closed month. The caller sends
+ * the owner the returned lines (both channels): that letter is what a later segment export is checked against.
+ *
+ * Runs every 5 minutes, so it never groups the whole journal: months close in order, so only the months after the
+ * newest closed one can be open, and each is found by the (segment, id) index (migration 11). Once last month has
+ * its anchor this is two index lookups.
+ */
+export function closeAuditSegments(deps: AuditDeps): AuditSegmentInfo[] {
+  const current = auditSegment(deps.now());
+  const closed: AuditSegmentInfo[] = [];
+  let seg = (deps.db.prepare("SELECT MAX(segment) AS s FROM audit_anchors WHERE reason = 'segment_close'").get() as { s: string | null }).s ?? "";
+  for (;;) {
+    const next = (deps.db.prepare("SELECT MIN(segment) AS s FROM audit_log WHERE segment > ?").get(seg) as { s: string | null }).s;
+    if (!next || next >= current) break;
+    seg = next;
+    if (deps.db.prepare("SELECT 1 FROM audit_anchors WHERE segment = ? AND reason = 'segment_close'").get(next)) continue;
+    const s = segmentInfo(deps, next);
+    if (!s) continue;
+    deps.db.transaction(() => {
+      audit(deps, "audit.segment_closed", { actor: "system", target: s.segment, meta: { rows: s.rows, firstId: s.firstId, lastId: s.lastId, lastHash: s.lastHash } });
+      deps.db
+        .prepare("INSERT INTO audit_anchors (segment, last_id, last_hash, reason, created_at) VALUES (?, ?, ?, 'segment_close', ?)")
+        .run(s.segment, s.lastId, s.lastHash, deps.now());
+    })();
+    closed.push({ ...s, closedAt: deps.now() });
+  }
+  return closed;
+}
+
+/**
+ * Drop whole closed months older than the retention period (never a single row): the open-segment trigger guards
+ * everything from `min_open` on, so the boundary moves first, then the old months go. Returns the rows removed.
+ */
+export function purgeOldAuditSegments(deps: AuditDeps, months = AUDIT_RETENTION_MONTHS): { before: string; rows: number } {
+  const d = new Date(deps.now());
+  const keepFrom = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - months, 1)).toISOString().slice(0, 7);
+  const old = deps.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM audit_log l WHERE segment < ?
+         AND EXISTS (SELECT 1 FROM audit_anchors a WHERE a.segment = l.segment AND a.reason = 'segment_close')`,
+    )
+    .get(keepFrom) as { n: number };
+  const open = deps.db.prepare("SELECT COUNT(*) AS n FROM audit_log l WHERE segment < ? AND NOT EXISTS (SELECT 1 FROM audit_anchors a WHERE a.segment = l.segment AND a.reason = 'segment_close')").get(keepFrom) as { n: number };
+  if (!old.n || open.n) return { before: keepFrom, rows: 0 };
+  return deps.db.transaction(() => {
+    const cur = (deps.db.prepare("SELECT min_open FROM audit_retention WHERE id = 1").get() as { min_open: string }).min_open;
+    if (keepFrom > cur) deps.db.prepare("UPDATE audit_retention SET min_open = ? WHERE id = 1").run(keepFrom);
+    const res = deps.db.prepare("DELETE FROM audit_log WHERE segment < ?").run(keepFrom);
+    audit(deps, "audit.segments_purged", { actor: "system", meta: { before: keepFrom, rows: res.changes, retentionMonths: months } });
+    return { before: keepFrom, rows: res.changes };
+  })();
+}

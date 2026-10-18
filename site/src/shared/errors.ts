@@ -72,6 +72,18 @@ export const ERROR_CODES = [
   "admin_locked",
   "quarantine",
   "bootstrap_invalid",
+  "owner_only",
+  "admin_closed",
+  "recovery_invalid",
+  "invite_invalid",
+  // Founders (E8.2) and the checkout rules (R0.4)
+  "founders_closed",
+  "founders_taken",
+  "founders_identity",
+  "founders_busy",
+  "checkout_region",
+  // «Тестеры, волна 2» (R0.5): the cloud-brain group does not take accounts located in Russia or Belarus
+  "cohort_region",
   // waitlist and price survey
   "survey_ticket_invalid",
   "prices_out_of_order",
@@ -101,4 +113,6 @@ export interface ApiErrorBody {
   reason?: ErrorCode;
   /** The cap that refused (grant_cap, reason_required). */
   cap?: string;
+  /** A short machine word behind a code that is not itself an error code (founders_closed: off | ended | sold_out; checkout_region: declared | profile | ip). */
+  detail?: string;
 }

@@ -51,8 +51,9 @@ test("a passkey assertion runs exactly its own operation: not another one, not t
   assert.equal(late.status, 410);
   assert.equal(late.body.error, "op_expired");
 
-  // another browser session of the same owner cannot confirm this session's operation
+  // another admin session of the same owner (signed in with the same passkey) cannot confirm this session's operation
   await h.login({ telegramId: ADMIN_TG, as: "admin-phone", name: "Owner", username: "owner_admin" });
+  assert.equal((await h.adminLogin({ as: "admin-phone" })).status, 200);
   const mine = await h.json("/api/admin/grants", { method: "POST", as: "admin", json: licence(1) });
   assert.equal((await h.confirm(mine.body, { as: "admin-phone" })).status, 404);
   // a passkey of someone else
@@ -76,7 +77,7 @@ test("5 failed confirmations in a row close the operations for 15 minutes and al
   assert.equal(locked.body.error, "admin_locked");
   assert.equal((await h.json("/api/admin/grants", { method: "POST", as: "admin", json: licence(1) })).body.error, "admin_locked");
   await new Promise((r) => setImmediate(r));
-  assert.ok(h.mails.some((m) => m.to === "alerts@example.com" && /5 неудачных подтверждений/.test(m.subject)));
+  assert.ok(h.mails.some((m) => m.to === "alerts@example.com" && /5 неудачных проверок/.test(m.subject)));
   h.clock.advance(15 * 60_000 + 1);
   const again = await h.json("/api/admin/grants", { method: "POST", as: "admin", json: licence(1) });
   assert.equal((await h.confirm(again.body)).status, 200);
@@ -116,15 +117,25 @@ test("an anchor follows every admin action that moved the journal: a refused con
   assert.equal((h.deps.db.prepare("SELECT COUNT(*) AS n FROM audit_anchors").get() as { n: number }).n, before);
 });
 
-test("without the owner's passkey nothing is issued, whoever is in ADMIN_TELEGRAM_IDS", async () => {
+test("without a passkey nothing opens, whoever is in ADMIN_TELEGRAM_IDS (К0b criterion 1)", async () => {
   const h = await ownerHarness({ ADMIN_TELEGRAM_IDS: `${ADMIN_TG} 900000002` });
   await h.login({ telegramId: "900000002", as: "admin2", name: "Second", username: "second" });
-  assert.equal((await h.json("/api/admin/stats", { as: "admin2" })).status, 200, "reading is allowed before К0b");
+  // a Telegram admin without an admin session: not even reading
+  for (const path of ["/api/admin/stats", "/api/admin/owner", "/api/admin/audit", "/api/admin/grants"]) {
+    const r = await h.json(path, { as: "admin2" });
+    assert.deepEqual([r.status, r.body.error], [403, "admin_only"], path);
+  }
   const r = await h.json("/api/admin/grants", { method: "POST", as: "admin2", json: licence(1) });
-  assert.equal(r.status, 403);
-  assert.equal(r.body.error, "passkey_required");
-  const view = await h.json("/api/admin/owner", { as: "admin2" });
-  assert.deepEqual([view.body.isOwner, view.body.ownerExists, view.body.passkeys.length], [false, true, 0]);
+  assert.deepEqual([r.status, r.body.error], [403, "admin_only"]);
+  // his own (unregistered) passkey does not sign in
+  const opts = await h.json("/api/admin/login/options", { method: "POST", as: "admin2" });
+  const own = new SoftAuthenticator();
+  const login = await h.json("/api/admin/login/verify", { method: "POST", as: "admin2", json: { credential: own.get(opts.body, h.deps.config.publicOrigin) } });
+  assert.deepEqual([login.status, login.body.error], [403, "webauthn_failed"]);
+  assert.equal((await h.json("/api/admin/stats", { as: "admin2" })).status, 403);
+  // even the owner's own cabinet session without the admin session: nothing
+  await h.login({ telegramId: ADMIN_TG, as: "owner-cabinet", name: "Owner", username: "owner_admin" });
+  assert.equal((await h.json("/api/admin/stats", { as: "owner-cabinet" })).status, 403);
 });
 
 test("the bootstrap link: one session, 10 minutes, Telegram admins only; a second bootstrap revokes every passkey, alarms and quarantines", async () => {
@@ -148,6 +159,12 @@ test("the bootstrap link: one session, 10 minutes, Telegram admins only; a secon
   assert.equal(reg.status, 200, JSON.stringify(reg.body));
   assert.equal(reg.body.isOwner, true);
   assert.ok(reg.body.quarantineUntil, "quarantine after a repeated bootstrap");
+  assert.equal(reg.body.recoveryCodes.length, 10, "the reset revoked the old recovery codes: a new sheet, once");
+  // the reset ended every admin session: sign in again with the new key
+  h.autoRelogin = false;
+  assert.equal((await h.json("/api/admin/stats", { as: "admin" })).status, 403, "the old admin session died with the reset");
+  assert.equal((await h.adminLogin({ auth: h.auth })).status, 403, "the revoked key no longer signs in");
+  assert.equal((await h.adminLogin({ auth: key })).status, 200);
   // in quarantine the link registers one new key only (24 §4.10), even with options asked for beforehand
   const early = await h.json("/api/admin/owner/bootstrap/options", { method: "POST", as: "admin", json: { token: second.token } });
   assert.equal(early.body.error, "bootstrap_invalid", "no options for a second key");
@@ -166,6 +183,7 @@ test("the bootstrap link: one session, 10 minutes, Telegram admins only; a secon
 
   // the old passkey is dead; after 72 hours the new one issues
   h.clock.advance(72 * 3_600_000 + 1);
+  assert.equal((await h.adminLogin({ auth: key })).status, 200);
   const op = await h.json("/api/admin/grants", { method: "POST", as: "admin", json: licence(1) });
   assert.equal((await h.confirm(op.body)).body.error, "webauthn_failed", "the revoked passkey no longer signs");
   assert.equal((await h.confirm(op.body, { auth: key })).status, 200);
@@ -202,7 +220,7 @@ test("the journal is a hash chain: UPDATE and DELETE fail, every admin action se
   const h = await ownerHarness({ ALERT_EMAIL: "alerts@example.com" });
   const done = await h.signed("/api/admin/grants", { json: licence(2) });
   assert.equal(done.status, 200);
-  await h.json(`/api/admin/grants/${done.body.batch.id}/pause`, { method: "POST", as: "admin" });
+  assert.equal((await h.signed(`/api/admin/grants/${done.body.batch.id}/pause`)).body.batch.status, "paused");
   await new Promise((r) => setImmediate(r));
 
   assert.throws(() => h.deps.db.prepare("UPDATE audit_log SET action = 'x' WHERE id = 1").run(), /append-only/);

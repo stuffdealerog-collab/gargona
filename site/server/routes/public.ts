@@ -7,8 +7,13 @@ import type { PublicConfig, ReleaseInfo } from "../../src/shared/api-types.ts";
 import type { Deps } from "../deps.ts";
 import { readAppFlags } from "../domain/app-flags.ts";
 import { publicKeyResponse } from "../domain/licence.ts";
+import { revocationList, signedRevocationList } from "../domain/revocations.ts";
+import { countVisit } from "../domain/visits.ts";
+import { RULES } from "../lib/ratelimit.ts";
+import { safeEqual } from "../lib/crypto.ts";
+import { HttpError } from "../lib/errors.ts";
 import { robotsTxt, sitemapXml } from "../html.ts";
-import type { AppEnv } from "../http.ts";
+import { rateLimit, type AppEnv } from "../http.ts";
 
 const releaseSchema = z.object({
   version: z.string().min(1).max(40),
@@ -71,6 +76,28 @@ export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
   app.get("/api/release", (c) => c.json(readRelease(deps)));
   app.get("/api/license/public-key", (c) => c.json(publicKeyResponse(deps)));
   app.get("/api/license/jwks.json", (c) => c.json({ keys: [deps.licenceKeys.publicJwk] }));
+  // The cookie-less visit counter (E19.8, domain/visits.ts): page, day, source — nothing about the visitor.
+  app.post("/api/hit", async (c) => {
+    rateLimit(deps, RULES.pageHit, `hit:${c.get("ip")}`);
+    let body: { path?: unknown; ref?: unknown } = {};
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.body(null, 204);
+    }
+    countVisit(deps, { path: body?.path, ref: body?.ref }, { dnt: c.req.header("dnt"), gpc: c.req.header("sec-gpc"), ua: c.req.header("user-agent") });
+    return c.body(null, 204);
+  });
+  // The licence-token revocation list for the gateway (domain/revocations.ts): bearer token, signed body.
+  app.get("/api/license/revocations", async (c) => {
+    const expected = deps.config.GATEWAY_REVOCATIONS_TOKEN;
+    if (!expected) throw new HttpError(404, "not_found");
+    const auth = c.req.header("authorization") ?? "";
+    const given = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!given || !safeEqual(given, expected)) throw new HttpError(401, "unauthorized");
+    const list = revocationList(deps);
+    return c.json({ ...list, jwt: await signedRevocationList(deps, list) });
+  });
   // The app's server switches for an app without a licence (a licensed one gets them with /api/license).
   app.get("/api/app/flags", (c) => c.json({ flags: readAppFlags(deps) }));
   app.get("/sitemap.xml", (c) => c.body(sitemapXml(deps.config.publicOrigin), 200, { "Content-Type": "application/xml; charset=utf-8" }));

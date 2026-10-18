@@ -9,6 +9,7 @@ import { configSecrets, type Config } from "./config.ts";
 import { openDb, type DB } from "./db/index.ts";
 import type { BaseDeps, Deps } from "./deps.ts";
 import { readSession } from "./auth/session.ts";
+import { readAdminSession } from "./domain/admin-auth.ts";
 import { clientIp, type AppEnv } from "./http.ts";
 import { HttpError, WebhookAuthError, WebhookPayloadError } from "./lib/errors.ts";
 import { createLogger, type Logger } from "./lib/log.ts";
@@ -20,12 +21,13 @@ import type { PaymentProvider } from "./payments/types.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { deviceRoutes } from "./routes/device.ts";
+import { foundersAdminRoutes, foundersRoutes } from "./routes/founders.ts";
 import { hubRoutes } from "./routes/hub.ts";
 import { meRoutes } from "./routes/me.ts";
 import { paymentRoutes } from "./routes/payments.ts";
 import { publicConfig, publicRoutes } from "./routes/public.ts";
 import { waitlistRoutes } from "./routes/waitlist.ts";
-import { adminNetworkGate, csrfGuard, securityHeaders } from "./security.ts";
+import { adminHostGate, adminNetworkGate, csrfGuard, isAdminPath, securityHeaders } from "./security.ts";
 import type { StaticSite } from "./static.ts";
 import { createTelegramClient, type TelegramClient } from "./telegram/client.ts";
 
@@ -85,6 +87,7 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
     c.set("ip", clientIp(c, deps.config.TRUST_PROXY));
     c.set("userId", null);
     c.set("sessionId", null);
+    c.set("admin", null);
     if (c.req.path.startsWith("/api/")) {
       const s = readSession(deps, c);
       if (s) {
@@ -95,6 +98,12 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
     await next();
   });
   app.use("*", adminNetworkGate(deps.config));
+  app.use("*", adminHostGate(deps.config));
+  // К0b: the admin session (its own cookie, passkey sign-in), read only for the admin API behind both gates
+  app.use("/api/admin/*", async (c, next) => {
+    if (isAdminPath(c.req.path)) c.set("admin", readAdminSession(deps, c));
+    await next();
+  });
   app.use("/api/*", async (c, next) => {
     if (c.req.path.startsWith("/api/webhooks/") || c.req.path === "/api/telegram/webhook") return next();
     return bodyLimit({ maxSize: 64 * 1024, onError: (cc) => cc.json({ error: "payload_too_large" }, 413) })(c, next);
@@ -104,11 +113,15 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
   publicRoutes(app, deps);
   authRoutes(app, deps);
   meRoutes(app, deps);
+  // before paymentRoutes: its /api/webhooks/:provider would otherwise answer for /api/webhooks/freemius
+  foundersRoutes(app, deps);
   paymentRoutes(app, deps, selfRequest);
   deviceRoutes(app, deps);
   waitlistRoutes(app, deps);
   hubRoutes(app, deps);
   adminRoutes(app, deps);
+  // after adminRoutes: its admin guard and anchor middleware also cover the two /api/admin/* lists here
+  foundersAdminRoutes(app, deps);
 
   app.all("/api/*", () => {
     throw new HttpError(404, "not_found");

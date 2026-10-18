@@ -592,4 +592,157 @@ export const legalUz: LegalSet = {
       },
     ],
   },
+  content: {
+    title: "Kontent qoidalari",
+    summary: "Gargona yordamida nimani yaratish va eʼlon qilish mumkin emas va qoidabuzarlik haqida qanday shikoyat qilish mumkin.",
+    sections: [
+      {
+        id: "scope",
+        title: "Qoidalar nimaga tegishli",
+        body: [
+          "Qoidalar Foydalanuvchi Gargona yordamida yaratadigan, yuklaydigan va eʼlon qiladigan hamma narsaga tegishli: bulutli generatsiyalar va vazifalar, bulutdagi fayllar, Hub sahifalari, bot va platformalarga yuklashlar. Ijrochi Foydalanuvchining kompyuteridagi loyihalarni koʻrib chiqmaydi.",
+        ],
+      },
+      {
+        id: "prohibited",
+        title: "Nimalar taqiqlangan",
+        body: [
+          {
+            list: [
+              "voyaga yetmaganlar ishtirokidagi har qanday jinsiy xarakterdagi materiallar, jumladan, generatsiya qilinganlari;",
+              "real odamlar ishtirokidagi ularning roziligisiz jinsiy materiallar va aldash yoki zarar yetkazish uchun real odamlarning tashqi koʻrinishi yoki ovozini soxtalashtirish;",
+              "zoʻravonlikka chaqiriqlar, terrorizm, ekstremizm va nafratni qoʻzgʻatish;",
+              "firibgarlik, fishing, haqiqiy deb koʻrsatiladigan soxta hujjatlar va sharhlar;",
+              "mualliflik va turdosh huquqlar, tovar belgilari va inson tasviriga boʻlgan huquqlarni buzish;",
+              "taʼqib qilish va boshqalarning shaxsiy maʼlumotlarini oshkor qilish;",
+              "ommaviy zarar yetkazishga qodir qurol yasash boʻyicha koʻrsatmalar;",
+              "Foydalanuvchi mamlakati yoki eʼlon qilish mamlakati qonuni bilan taqiqlangan materiallar.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "providers",
+        title: "Yetkazib beruvchilar qoidalari",
+        body: [
+          "Gargona shlyuzi orqali generatsiyalar model yetkazib beruvchilarining foydalanish qoidalari va moderatsiyasiga ham boʻysunadi. Yetkazib beruvchi soʻrovni rad etishi mumkin; bunda Gargona rad javobini koʻrsatadi, kreditlar esa yetkazib beruvchi xatosidagi kabi qaytariladi.",
+        ],
+      },
+      {
+        id: "ai-label",
+        title: "Sunʼiy intellekt belgisi",
+        body: [
+          "Gargona har bir generatsiya qilingan klipning kelib chiqishini klip pasportiga yozadi. Sunʼiy intellekt yaratgan yoki oʻzgartirgan realistik materiallarni Foydalanuvchi platforma qoidalari yoki qonun talab qilgan joyda belgilaydi.",
+        ],
+      },
+      {
+        id: "sources",
+        title: "Begona materiallar",
+        body: [
+          "Begona roliklar, musiqa va tasvirlardan faqat ularga huquq boʻlganda foydalanish mumkin. YouTube roligi fayl sifatida emas, rasmiy pleerga havola-belgi sifatida qoʻshiladi. Fayl manbai va asosini (litsenziya, ruxsat, iqtibos) Foydalanuvchining oʻzi koʻrsatadi.",
+        ],
+      },
+      {
+        id: "complaints",
+        title: "Huquq egalarining shikoyatlari",
+        body: [
+          {
+            list: [
+              "Shikoyat [huquq egalari shikoyatlari uchun manzil] manziliga yuboriladi.",
+              "Shikoyatda koʻrsating: kimsiz va kimning nomidan harakat qilyapsiz; qaysi asar buzilgan; bahsli material qayerda (havola yoki identifikator); undan foydalanish nima uchun huquqlarni buzadi; aloqa maʼlumotlaringiz; maʼlumotlar toʻgʻri va vijdonan harakat qilayotganingiz haqida bayonot.",
+              "Biz 2 ish kuni ichida javob beramiz. Asosli shikoyat boʻyicha Hub havolalari, bulutdagi fayllar va fayl uzatish sahifasidagi yuklashlarni oʻchiramiz va Foydalanuvchiga xabar beramiz, u asoslangan eʼtiroz yuborishi mumkin.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "repeat",
+        title: "Takroriy qoidabuzarlar",
+        body: [
+          "Agar Foydalanuvchiga nisbatan [12 oy] ichida huquq egalaridan [3] ta asosli shikoyat kelib tushsa, Ijrochi uning bulutli xizmatlari va Hub sahifalarini bloklaydi va shartnomani bekor qilishi mumkin (oferta, «Toʻxtatib turish va bekor qilish» boʻlimi).",
+        ],
+      },
+      {
+        id: "moderation",
+        title: "Qanday tekshiramiz",
+        body: [
+          "Generatsiya modellariga soʻrovlarni yetkazib beruvchilar moderatsiyasi tekshiradi. Shikoyat kelib tushgan materiallarni inson tekshiradi. Foydalanuvchining kompyuteridagi loyihalarni koʻrib chiqmaymiz.",
+        ],
+      },
+      {
+        id: "report",
+        title: "Qoidabuzarlik haqida qanday xabar berish",
+        body: [
+          "Ushbu qoidalar buzilishi haqida [pochta manzili] manziliga yoki qoʻllab-quvvatlash botiga [@yordam] yozish mumkin.",
+        ],
+      },
+    ],
+  },
+  ai: {
+    title: "Sunʼiy intellektdan qanday foydalanamiz",
+    summary: "Gargonada qaysi modellar ishlaydi, ular nimani koʻradi va qarorlarni kim qabul qiladi.",
+    sections: [
+      {
+        id: "brain",
+        title: "Gargona miyasi",
+        body: [
+          "Gargonada montaj, motion va ovoz boʻyicha qarorlarni sunʼiy intellekt miyasi — Claude (Anthropic) yoki Foydalanuvchi ulagan boshqa model qabul qiladi. Miya Gargona vositalari orqali ishlaydi: uning har bir oʻzgarishi loyihada koʻrinadi va bekor qilinadi.",
+        ],
+      },
+      {
+        id: "modes",
+        title: "Oʻz miya va bulutli miya",
+        body: [
+          {
+            list: [
+              "Oʻz miya — Foydalanuvchining Claude obunasi, sunʼiy intellekt yetkazib beruvchisi kaliti yoki lokal modeli. Soʻrovlar Foydalanuvchi hisobi boʻyicha toʻgʻridan-toʻgʻri yetkazib beruvchiga boradi, Ijrochi ularni koʻrmaydi.",
+              "Bulutli miya — Ijrochi oʻz hisoblari orqali taqdim etadigan model: Anthropic orqali Claude, Anthropic ishlamaydigan joylarda esa — u paydo boʻlganda, belgi bilan boshqa model.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "what-sees",
+        title: "Miya nimani koʻradi",
+        body: [
+          "Miya vazifa uchun keraklisini oladi: taymlayn, transkripsiyalar, oʻzi soʻragan kadrlar, media haqidagi maʼlumotlar va loyiha eslatmalari. U faqat loyiha papkasida yoza oladi; undan tashqaridagi fayllarni oʻzgartirish, pul sarflash yoki internetga murojaat qiladigan kodni ishga tushirish uchun Foydalanuvchidan soʻraydi.",
+        ],
+      },
+      {
+        id: "generation",
+        title: "Generatsiyalar",
+        body: [
+          "Tasvir, video, ovoz, musiqa va 3D ni Gargonada yetkazib beruvchisi va narxi bilan birga koʻrsatilgan modellar yaratadi. Har bir generatsiyaning modeli, yetkazib beruvchisi va prompti klip pasportiga yoziladi.",
+        ],
+      },
+      {
+        id: "judge",
+        title: "«Usta nigohi»",
+        body: [
+          "Gargona roliklarni nuqsonlarga tekshiradi: kadr chetidan chiqqan matn, ovozdagi chertishlar va haddan tashqari yuklanish, qora va qotib qolgan kadrlar va boshqalar. Oddiy tekshiruvlar kompyuterda ishlaydi, batafsil tahlilni miya qiladi. Hisobotlar avtomatik deb belgilanadi, har qanday izohni esa «Bu ataylab» deb belgilash mumkin.",
+        ],
+      },
+      {
+        id: "training",
+        title: "Modellarni oʻqitish",
+        body: [
+          "Ijrochi Foydalanuvchi loyihalaridan modellarni oʻqitish uchun foydalanmaydi va ularni bu maqsadda bermaydi. Bulutli miya va generatsiya yetkazib beruvchilarining API shartlariga koʻra, soʻrovlar maʼlumotlari ularning modellarini oʻqitish uchun ishlatilmaydi ([eʼlon qilishdan oldin har bir yetkazib beruvchida tekshirish]).",
+        ],
+      },
+      {
+        id: "limits",
+        title: "Cheklovlar",
+        body: [
+          "Sunʼiy intellekt xato qiladi. Natijani eʼlon qilishdan oldin tekshiring: eʼlon qilingan narsa uchun Foydalanuvchi javob beradi. Gargona shablon va presetlarni faqat soʻrov boʻyicha yoki «Tezkor» rejimida taklif qiladi.",
+        ],
+      },
+      {
+        id: "human",
+        title: "Qarorlar inson qoʻlida qoladi",
+        body: [
+          "Rolikni faqat inson eʼlon qiladi: platformaga har bir yuklashni Foydalanuvchi tasdiqlaydi. Begona materialning manbai va asosini ham inson koʻrsatadi — miya ularni taklif qilishi mumkin, lekin yozib qoʻya olmaydi.",
+        ],
+      },
+    ],
+  },
 };

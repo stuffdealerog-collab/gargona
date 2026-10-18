@@ -6,7 +6,8 @@
  * - CSRF: cookies are SameSite=Lax, and every state-changing cookie-authenticated request must be
  *   same-origin (Origin / Sec-Fetch-Site) and JSON. Webhooks and the desktop-app endpoints do not use
  *   cookies and are exempt.
- * - The admin answers only from the admin network (adminNetworkGate).
+ * - The admin answers only from the admin network (adminNetworkGate) and, with ADMIN_URL, only on its own
+ *   host, which serves nothing else (adminHostGate, К0b).
  */
 import type { MiddlewareHandler } from "hono";
 import type { Config } from "./config.ts";
@@ -82,15 +83,56 @@ export function adminNetworkGate(config: Config): MiddlewareHandler<AppEnv> {
   };
 }
 
+/**
+ * What the site host still answers under /admin when the admin has its own host (К0b): the page and the two
+ * passkey registrations that need the Telegram-proven cabinet session — the owner bootstrap and a helper
+ * invitation — plus their status. Everything else under /api/admin/* lives only on ADMIN_URL.
+ */
+const SITE_ADMIN_PATHS = /^\/(?:admin\/?$|api\/admin\/(?:setup$|owner\/bootstrap\/|staff\/invite\/))/;
+/** What the admin host serves besides the admin: the SPA assets and the public config the SPA boots with. */
+const ADMIN_HOST_EXTRA = /^\/(?:assets\/|favicon\.svg$|api\/(?:config|health)$)/;
+
+export function requestHost(c: { req: { url: string; header: (name: string) => string | undefined } }): string {
+  try {
+    return new URL(c.req.url).host.toLowerCase();
+  } catch {
+    return (c.req.header("host") ?? "").toLowerCase();
+  }
+}
+
+/** Is this request on the admin host (always false without ADMIN_URL)? */
+export function onAdminHost(config: Pick<Config, "adminHost">, c: { req: { url: string; header: (name: string) => string | undefined } }): boolean {
+  return config.adminHost != null && requestHost(c) === config.adminHost;
+}
+
+/**
+ * К0b (24 §4.10, criterion 8): with ADMIN_URL the admin answers only on admin.<domain> (its own cookie, the
+ * cabinet cookie never reaches it), and admin.<domain> serves nothing but the admin. Both still behind the
+ * admin network gate.
+ */
+export function adminHostGate(config: Config): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!config.adminHost) return next();
+    const path = c.req.path;
+    const allowed = onAdminHost(config, c) ? isAdminPath(path) || ADMIN_HOST_EXTRA.test(path) : !isAdminPath(path) || SITE_ADMIN_PATHS.test(path);
+    if (allowed) return next();
+    if (path.startsWith("/api/")) throw new HttpError(404, "not_found");
+    return c.text("Not Found", 404);
+  };
+}
+
 /** Paths that never use the session cookie (called by providers, Telegram or the desktop app). */
 const CSRF_EXEMPT = [/^\/api\/webhooks\//, /^\/api\/telegram\/webhook$/, /^\/api\/device\/(start|poll|redeem|release)$/, /^\/api\/license/];
 
+/**
+ * Each host accepts only its own origin (К0b): the admin host only ADMIN_URL's, the site host only PUBLIC_URL's
+ * (plus the local dev server outside production). A browser without Sec-Fetch-Site still sends Origin, so a POST
+ * from the cabinet origin never passes on the admin host, nor one from the admin origin on the site.
+ */
 export function csrfGuard(config: Config): MiddlewareHandler<AppEnv> {
-  const allowed = new Set([config.publicOrigin]);
-  if (!config.isProd) {
-    allowed.add(`http://localhost:${config.PORT}`);
-    allowed.add(`http://127.0.0.1:${config.PORT}`);
-  }
+  const dev = config.isProd ? [] : [`http://localhost:${config.PORT}`, `http://127.0.0.1:${config.PORT}`];
+  const siteAllowed = new Set([config.publicOrigin, ...dev]);
+  const adminAllowed = new Set([config.adminOrigin ?? config.publicOrigin, ...dev]);
   return async (c, next) => {
     const method = c.req.method;
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return next();
@@ -99,7 +141,7 @@ export function csrfGuard(config: Config): MiddlewareHandler<AppEnv> {
     const site = c.req.header("sec-fetch-site");
     if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "csrf");
     const origin = c.req.header("origin");
-    if (origin && !allowed.has(origin)) throw new HttpError(403, "csrf");
+    if (origin && !(onAdminHost(config, c) ? adminAllowed : siteAllowed).has(origin)) throw new HttpError(403, "csrf");
     const ct = (c.req.header("content-type") ?? "").toLowerCase();
     const hasBody = (c.req.header("content-length") ?? "0") !== "0" || c.req.header("transfer-encoding");
     if (hasBody && !ct.startsWith("application/json")) throw new HttpError(403, "csrf");

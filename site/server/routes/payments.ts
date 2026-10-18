@@ -7,6 +7,7 @@ import type { CheckoutResponse, CheckoutView } from "../../src/shared/api-types.
 import type { Deps } from "../deps.ts";
 import { audit } from "../domain/audit.ts";
 import { getEntitlement } from "../domain/entitlements.ts";
+import { assertCheckoutOpen } from "../domain/regions.ts";
 import { emailOf, getUser, telegramIdOf } from "../domain/users.ts";
 import { randomToken, uuid } from "../lib/crypto.ts";
 import { sendAlert } from "../lib/alerts.ts";
@@ -62,6 +63,8 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
     if (!isPaidPlanId(body.plan) || !provider.plans().includes(body.plan)) throw new HttpError(400, "plan_unavailable");
     const user = getUser(deps, userId);
     if (!user) throw new HttpError(401, "unauthorized");
+    // R0.4: no checkout for Russia, Belarus or a closed territory (declared, profile or IP) — text (з)
+    assertCheckoutOpen(deps, c, userId);
     const display = isCurrency(body.currency) ? body.currency : defaultCurrencyForLocale(user.locale);
     if (!provider.currencies().includes(display)) throw new HttpError(400, "currency_unsupported");
     const plan = body.plan;

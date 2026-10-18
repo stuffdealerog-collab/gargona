@@ -116,7 +116,7 @@ export function Limits() {
                 <span>
                   {t("limits.pending", { cap: tDynamic(`limit.${p.name}`, "limit.codes_day"), from: p.from, to: p.to, date: fmt.dateTime(p.effectiveAt) })}
                 </span>
-                <button type="button" className="btn btn--ghost btn--s" onClick={() => void api<AdminLimitsView>(`/api/admin/limits/changes/${p.id}/cancel`, { method: "POST" }).then(setView, setError)}>
+                <button type="button" className="btn btn--ghost btn--s" onClick={() => void api<AdminOpCreated>(`/api/admin/limits/changes/${p.id}/cancel`, { method: "POST" }).then(setOp, setError)}>
                   {t("limits.cancel")}
                 </button>
               </li>

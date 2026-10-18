@@ -9,6 +9,10 @@
 #   - the access log drops secrets: the webhook secret and provider key headers, payment signatures,
 #     the Referer (it can carry a sign-in link) and secret query parameters. Caddy already leaves out
 #     Cookie, Set-Cookie, Authorization and Proxy-Authorization.
+#   - К0b: admin.{$SITE_DOMAIN} (ADMIN_URL in .env) serves only the admin, also only from the admin network;
+#     its block lives in deploy/caddy/admin-host.caddy and is switched on with ADMIN_URL (import at the end).
+#   - geo headers: whatever a client sends as X-Gargona-Geo-Country / -Region is removed before the site sees
+#     it; the site trusts them only with TRUST_GEO_HEADERS=1, once a geo module sets them here (R0.4).
 # SITE_DOMAIN and ADMIN_NETS come from .env through docker-compose.yml. Check after editing:
 #   docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile
 
@@ -23,6 +27,7 @@
 				request>headers>Trbt-Signature delete
 				request>headers>Crypto-Pay-Api-Signature delete
 				request>headers>X-Mock-Signature delete
+				request>headers>X-Signature delete
 				request>headers>Referer delete
 				request>uri query {
 					delete deviceCode
@@ -38,6 +43,8 @@
 {$SITE_DOMAIN} {
 	encode zstd gzip
 	import secret_free_log
+	request_header -X-Gargona-Geo-Country
+	request_header -X-Gargona-Geo-Region
 
 	# Windows installers: put files into ./downloads next to docker-compose.yml.
 	# release.json "url" then points to https://<domain>/downloads/<file>.
@@ -73,3 +80,8 @@ www.{$SITE_DOMAIN} {
 	import secret_free_log
 	redir https://{$SITE_DOMAIN}{uri} permanent
 }
+
+# Sites switched on by the owner: deploy/caddy/*.caddy copied into ./caddy-sites (mounted here). Today: the admin's
+# own host (К0b), enabled together with ADMIN_URL once its DNS record exists — an always-on block would keep
+# failing ACME for a name that does not resolve yet (deploy/README.md §12). No file: Caddy logs a warning, no error.
+import /etc/caddy/sites-enabled/*.caddy

@@ -19,5 +19,6 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["vite/client"]
   },
-  "include": ["src"]
+  // the admin SSR smoke fixture (test/admin-ssr.test.ts bundles it with Vite) is browser code: checked here
+  "include": ["src", "test/fixtures/*.tsx"]
 }

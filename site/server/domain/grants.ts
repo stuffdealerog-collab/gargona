@@ -96,6 +96,8 @@ export interface GrantBatchRow {
   paused_at: number | null;
   pause_reason: string | null;
   revoked_at: number | null;
+  /** «wave2» (migration 10): the cloud-brain group of the beta. */
+  cohort: "wave2" | null;
 }
 
 export interface CodeRow {
@@ -147,6 +149,7 @@ export const grantParamsSchema = z.object({
   recipients: z.array(recipientSchema).max(MAX_CODES_PER_BATCH).default([]),
   overrideReason: z.string().trim().max(300).nullish(),
   deliverTelegram: z.boolean().default(false),
+  cohort: z.enum(["wave2"]).nullish(),
 });
 
 function fail(fields: Record<string, string>): never {
@@ -176,6 +179,12 @@ export function normalizeGrantParams(input: unknown): GrantParams {
     if (kind === "licence" && p.credits) fail({ credits: "a licence batch gives no credits (use beta or credits)" });
   }
   if (p.region === "ru_by" && p.credits) fail({ credits: "no bonus credits for ru_by until R1.4 (Obsidian 23 §3.10)" });
+  // «Тестеры, волна 2» (E19.3; R0.5): the cloud-brain group — beta, std, signed-in people we can check at activation
+  if (p.cohort === "wave2") {
+    if (kind !== "beta") fail({ cohort: "wave 2 is a beta batch" });
+    if (p.region !== "std") fail({ cohort: "wave 2 has no testers located in Russia or Belarus (R0.5)" });
+    if (!p.identityRequired) fail({ cohort: "wave 2 codes need a sign-in (the activation checks the tester's country)" });
+  }
   if (p.maxRedemptions > 1) {
     const small = (kind === "credits" && p.credits <= MULTI_MAX_CREDITS) || (kind === "licence" && accessDays <= MULTI_MAX_DAYS);
     if (!small) fail({ maxRedemptions: `more than one activation only for credits ≤ ${MULTI_MAX_CREDITS} or a licence ≤ ${MULTI_MAX_DAYS} days` });
@@ -210,6 +219,7 @@ export function normalizeGrantParams(input: unknown): GrantParams {
     recipients,
     overrideReason: p.overrideReason ? p.overrideReason.slice(0, 300) : null,
     deliverTelegram: p.deliverTelegram,
+    cohort: p.cohort ?? null,
   };
 }
 
@@ -232,6 +242,7 @@ export function paramsOfBatch(b: GrantBatchRow): GrantParams {
     recipients: [],
     overrideReason: b.override_reason,
     deliverTelegram: false,
+    cohort: b.cohort ?? null,
   };
 }
 
@@ -452,8 +463,8 @@ function insertBatch(
       .prepare(
         `INSERT INTO grant_batches (kind, plan, access_days, credits, credits_ttl_days, code_count, max_redemptions,
            reserved_activations, reserved_credits, reserved_days, redeem_by, identity_required, region, series, purpose, note,
-           cost_estimate_cents, override_reason, override_caps, status, created_by, created_at, approved_by, approved_at, approved_op_id, codes_minted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           cost_estimate_cents, override_reason, override_caps, status, created_by, created_at, approved_by, approved_at, approved_op_id, codes_minted, cohort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         p.kind,
@@ -482,6 +493,7 @@ function insertBatch(
         opts.status === "active" ? now : null,
         opts.approvedOpId ?? null,
         opts.codesMinted ? 1 : 0,
+        p.cohort ?? null,
       ).lastInsertRowid,
   );
   return getBatch(deps, id)!;
@@ -601,6 +613,7 @@ export function approvalRecord(b: GrantBatchRow): Record<string, unknown> {
     overrideReason: b.override_reason,
     note: b.note,
     createdBy: b.created_by,
+    cohort: b.cohort ?? null,
   };
 }
 

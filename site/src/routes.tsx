@@ -48,6 +48,7 @@ const Devices = page(() => import("./pages/app/Devices.tsx"), member);
 const Billing = page(() => import("./pages/app/Billing.tsx"), member);
 const Help = page(() => import("./pages/app/Help.tsx"), member);
 const Admin = page(() => import("./pages/Admin.tsx"), member);
+const AdminShell = page(() => import("./pages/admin/AdminShell.tsx"), member);
 
 /** Pages the production server prerenders per locale (public, the same for every visitor). */
 export const PRERENDERED_PATHS = ["/", "/pricing", "/download", "/hub"] as const;
@@ -85,8 +86,17 @@ export const routes: RouteObject[] = [
       { path: "/app/billing", element: <Billing /> },
       { path: "/app/payments", element: <Navigate to="/app/billing" replace /> },
       { path: "/app/help", element: <Help /> },
-      { path: "/admin", element: <Admin /> },
     ],
+  },
+  {
+    // К0b: the admin has its own frame and session (a passkey sign-in), not the member shell's cabinet session
+    element: (
+      <Suspense fallback={<div className="m-boot" />}>
+        <AdminShell />
+      </Suspense>
+    ),
+    errorElement: <RouteError />,
+    children: [{ path: "/admin", element: <Admin /> }],
   },
 ];
 
@@ -106,7 +116,7 @@ const PAGES_BY_PATH: Array<[RegExp, PageComponent[]]> = [
   [/^\/app\/devices\/?$/, [MemberLayout, Devices]],
   [/^\/app\/(billing|payments)\/?$/, [MemberLayout, Billing]],
   [/^\/app\/help\/?$/, [MemberLayout, Help]],
-  [/^\/admin\/?$/, [MemberLayout, Admin]],
+  [/^\/admin\/?$/, [AdminShell, Admin]],
 ];
 
 /** Load the code (and dictionary parts) of the page at `pathname` before rendering it. */

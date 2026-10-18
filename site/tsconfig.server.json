@@ -19,5 +19,7 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["server", "scripts/**/*.ts", "test", "src/config", "src/shared", "src/i18n/ru.ts", "src/i18n/uz.ts", "src/i18n/en.ts", "src/i18n/types.ts", "src/i18n/locales.ts", "src/i18n/dicts.ts"]
+  "include": ["server", "scripts/**/*.ts", "test", "src/config", "src/shared", "src/i18n/ru.ts", "src/i18n/uz.ts", "src/i18n/en.ts", "src/i18n/types.ts", "src/i18n/locales.ts", "src/i18n/dicts.ts"],
+  // browser code bundled by Vite in a test (tsconfig.json checks it)
+  "exclude": ["test/fixtures/*.tsx"]
 }

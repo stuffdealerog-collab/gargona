@@ -1,24 +1,36 @@
 /**
- * Owner console API (Obsidian «24 Кабинет, оплата и ключи» §4, §5.3; К0a with passkeys per operation).
+ * Owner console API (Obsidian «24 Кабинет, оплата и ключи» §4, §5.3; К0a passkeys per operation; К0b sign-in).
  *
- * Access: every /api/admin/* request comes from the admin network only (security.ts, 404 elsewhere) and from
- * a signed-in admin (ADMIN_TELEGRAM_IDS). Reading needs nothing more until К0b. Every operation that issues
- * or ends access, changes caps or passkeys is two calls: the request creates an operation record (shown in
- * full) and a passkey challenge bound to it; POST /api/admin/ops/:id/confirm with the assertion executes
- * exactly that record (domain/owner.ts). Codes leave the server once, in that response.
+ * Access (К0b): every /api/admin/* request comes from the admin network only (security.ts, 404 elsewhere), on
+ * the admin host when ADMIN_URL is set, and with an admin session that a passkey assertion started
+ * (domain/admin-auth.ts; its own SameSite=Strict cookie, 12 hours, 30 minutes idle). A cabinet session of an
+ * account in ADMIN_TELEGRAM_IDS opens nothing (403 admin_only): that list only marks who may run the first
+ * setup. The «support» role reads (e-mail masked, sensitive reads journaled) and never operates.
+ *
+ * **Every mutating admin route is an operation** (the parity rule, test/admin-parity.test.ts): the request only
+ * creates an `admin_ops` record (shown in full) and a passkey challenge bound to it; POST /api/admin/ops/:id/confirm
+ * with a fresh assertion executes exactly that record (executeOp below). That holds for issuing and for resuming a
+ * batch the system paused, rebinding a computer, revoking, cap changes and their cancellation, the app switches,
+ * keys, recovery codes, helper roles and admin sessions alike. The only POSTs that are not operations are the
+ * ones that ARE the factor or only read: the sign-in (passkey / recovery code), sign-out, the bootstrap and the
+ * helper invitation (one-time tokens from the server or an owner operation), registering the key a confirmed
+ * passkey.add operation or a recovery session allows, the confirmation itself, and the issuing preview.
+ *
  * After every admin action that wrote the journal — refused or failed ones and reads that journal themselves
- * (an export) included — the owner gets a message with the journal head (anchor) in Telegram and by letter
- * (lib/notify.ts).
+ * (an export, a search, «show e-mail») included — the owner gets a message with the journal head (anchor) in
+ * Telegram and by letter (lib/notify.ts).
  */
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type {
   AdminAuditRow,
   AdminBatchDetail,
+  AdminBootstrapResult,
   AdminBotContact,
   AdminKeyRow,
   AdminLimitsView,
   AdminOpCreated,
+  AdminOpKind,
   AdminOpResult,
   AdminPaymentRow,
   AdminStats,
@@ -33,8 +45,27 @@ import type {
 import { maskLicenceKey } from "../../src/shared/codes.ts";
 import type { Locale } from "../../src/i18n/locales.ts";
 import { DAY_MS, type Deps } from "../deps.ts";
+import {
+  adminSessionView,
+  closeAdminByToken,
+  closeTokenState,
+  createInvite,
+  endAdminSession,
+  inviteOptions,
+  inviteRegister,
+  listStaff,
+  loginOptions,
+  loginRecovery,
+  loginVerify,
+  recoveryPasskeyOptions,
+  recoveryPasskeyRegister,
+  revokeAdminSessions,
+  revokeStaff,
+  staffRole,
+  type AdminCtx,
+} from "../domain/admin-auth.ts";
 import { readAppFlags, setAppFlags, VERSION_RE } from "../domain/app-flags.ts";
-import { audit, auditHead, type AuditRow } from "../domain/audit.ts";
+import { audit, auditHead, auditSegments, type AuditRow } from "../domain/audit.ts";
 import { entitlementView } from "../domain/entitlements.ts";
 import {
   approvalRecord,
@@ -61,28 +92,37 @@ import {
   type EndedAccess,
   type GrantBatchRow,
 } from "../domain/grants.ts";
-import { cancelLimitChange, checkLimitChange, executeLimitChange, LIMIT_NAMES, pendingLimitChanges, readLimits } from "../domain/limits.ts";
+import { cancelLimitChange, checkLimitChange, executeLimitChange, LIMIT_NAMES, pendingLimitChanges, readLimits, type LimitChangeRow } from "../domain/limits.ts";
 import {
+  adminState,
   bootstrapOptions,
   bootstrapRegister,
+  canonicalJson,
   confirmOp,
   createOp,
   finishOp,
+  isTelegramAdmin,
+  issueRecoveryCodes,
   opView,
+  ownerId,
   ownerView,
   passkeyAddOptions,
   passkeyAddRegister,
+  relyingParty,
   removePasskey,
   requireOwnerPasskeys,
   type AdminOpRow,
 } from "../domain/owner.ts";
+import { regionResolveRecord, resolveRegionReview, type RegionOutcome } from "../domain/regions.ts";
+import { maskEmail } from "../domain/users.ts";
+import { visitsSummary } from "../domain/visits.ts";
 import { surveyCsv, waitlistCsv, waitlistSummary } from "../domain/waitlist.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import { notifyLater, notifyOwner } from "../lib/notify.ts";
 import { RULES } from "../lib/ratelimit.ts";
 import { escapeHtml } from "../telegram/client.ts";
-import { jsonBody, queryParams, rateLimit, requireAdmin, type AppEnv } from "../http.ts";
+import { jsonBody, queryParams, rateLimit, requireOwner, requireStaff, requireUser, type AppEnv } from "../http.ts";
 
 const page = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -98,6 +138,12 @@ const idParam = (c: Context<AppEnv>, name = "id") => {
 };
 const credentialSchema = z.object({ credential: z.record(z.string(), z.unknown()) });
 const revokeSchema = z.object({ mode: z.enum(["unredeemed", "end_access"]), reason: z.string().trim().max(200).nullish() });
+const flagsSchema = z.object({
+  youtube: z.boolean().optional(),
+  reason: z.string().max(300).nullable().optional(),
+  minVersion: z.string().regex(VERSION_RE).nullable().optional(),
+  telegramAi: z.boolean().optional(),
+});
 
 /** Telegram text for a person whose access a code gave was ended (24 §4.7: the reason in general words). */
 const ENDED_TEXT: Record<Locale, (mask: string) => string> = {
@@ -117,6 +163,42 @@ function localeOf(code: string | null | undefined): Locale {
   return c.startsWith("uz") ? "uz" : c.startsWith("ru") ? "ru" : c ? "en" : "ru";
 }
 
+/** Admin paths that answer without an admin session (each checks its own factor or one-time token). */
+const OPEN_ADMIN_PATHS = /^\/api\/admin\/(?:login\/(?:options|verify|recovery)$|logout$|setup$|owner\/bootstrap\/|staff\/invite\/)/;
+
+const baseUrl = (deps: Deps) => deps.config.PUBLIC_URL.replace(/\/+$/, "");
+const adminBase = (deps: Deps) => (deps.config.adminOrigin ?? deps.config.publicOrigin).replace(/\/+$/, "");
+
+// ── the records an operation signs (shown to the owner before the passkey; checked again at execution) ──
+
+function pauseRecord(b: GrantBatchRow): Record<string, unknown> {
+  return { batchId: b.id, series: b.series, kind: b.kind, status: b.status, count: b.code_count, redeemBy: new Date(b.redeem_by).toISOString() };
+}
+
+/** Resuming shows what the batch gives and why it was paused (a system pause after failures or velocity). */
+function resumeRecord(b: GrantBatchRow): Record<string, unknown> {
+  return { ...approvalRecord(b), status: b.status, pausedAt: iso(b.paused_at), pauseReason: b.pause_reason };
+}
+
+function activeDevices(deps: Deps, userId: number | null): number {
+  if (!userId) return 0;
+  return (deps.db.prepare("SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND revoked_at IS NULL").get(userId) as { n: number }).n;
+}
+
+function rebindRecord(deps: Deps, code: CodeRow): Record<string, unknown> {
+  return { codeId: code.id, code: maskLicenceKey(code.code_last4), batchId: code.batch_id, redeemedBy: code.redeemed_by, devices: activeDevices(deps, code.redeemed_by) };
+}
+
+function limitCancelRecord(ch: LimitChangeRow): Record<string, unknown> {
+  return { changeId: ch.id, name: ch.name, from: ch.old_value, to: ch.new_value, effectiveAt: new Date(ch.effective_at).toISOString() };
+}
+
+/** The stored record must still describe the target: anything changed since the passkey prompt → 409. */
+function assertSameRecord(signed: Record<string, unknown>, current: Record<string, unknown>): void {
+  const strip = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "kind"));
+  if (canonicalJson(strip(signed)) !== canonicalJson(strip(current))) throw new HttpError(409, "op_invalid");
+}
+
 export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
   // ── the anchor after every admin action that wrote the journal (24 §4.9) ─────────────────
   // whatever the method and the status: a refused passkey confirmation (admin.op_refused), a confirmed
@@ -132,9 +214,140 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     }
   });
 
+  // ── the guard before every handler (defence in depth: a new route that forgets its own check still gets it) ──
+  // Only the sign-in, sign-out, the setup status and the one-time-token registrations answer without an admin
+  // session; anything that changes something needs the owner (a «support» helper only reads). Checked before
+  // the body is parsed, so a refusal never depends on what was sent.
+  app.use("/api/admin/*", async (c, next) => {
+    if (!OPEN_ADMIN_PATHS.test(c.req.path)) {
+      if (c.req.method === "GET" || c.req.method === "HEAD") requireStaff(c);
+      else requireOwner(c);
+    }
+    await next();
+  });
+
+  /** Create an operation for the signed-in owner (403 owner_only for a helper). */
+  const op = (c: Context<AppEnv>, kind: AdminOpKind, payload: Record<string, unknown>): AdminOpCreated => {
+    const admin = requireOwner(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${admin.userId}`);
+    return createOp(deps, { userId: admin.userId, sessionId: admin.sessionId, kind, payload });
+  };
+  const lockAlarm = (c: Context<AppEnv>) => () => {
+    // the alarm carries the journal head itself: no second anchor for this request
+    c.set("ownerNotified", true);
+    notifyLater(deps, { kind: "alarm", alarm: true, text: "Админка закрыта на 15 минут: 5 неудачных проверок passkey или кода восстановления подряд" });
+  };
+
+  // ── sign-in (К0b): the passkey or a recovery code IS the factor ─────────────
+  app.post("/api/admin/login/options", (c) => {
+    rateLimit(deps, RULES.adminLogin, `admin-login:${c.get("ip")}`);
+    return c.json(loginOptions(deps));
+  });
+
+  app.post("/api/admin/login/verify", async (c) => {
+    rateLimit(deps, RULES.adminLogin, `admin-login:${c.get("ip")}`);
+    const body = await jsonBody(c, credentialSchema);
+    const { ctx, passkey } = loginVerify(deps, c, { credential: body.credential as never, ip: c.get("ip") }, lockAlarm(c));
+    c.set("ownerNotified", true);
+    notifyLater(deps, { kind: "login", text: `Вход в админку: ${ctx.role === "owner" ? "владелец" : "поддержка"} #${ctx.userId}, passkey «${passkey.label ?? `#${passkey.id}`}»` });
+    return c.json(adminSessionView(deps, ctx));
+  });
+
+  app.post("/api/admin/login/recovery", async (c) => {
+    rateLimit(deps, RULES.adminLogin, `admin-login:${c.get("ip")}`);
+    const body = await jsonBody(c, z.object({ code: z.string().max(40) }));
+    const r = loginRecovery(deps, c, { code: body.code, ip: c.get("ip") }, lockAlarm(c));
+    c.set("ownerNotified", true);
+    // the token travels in the fragment: no access log, proxy or link preview ever sees it (24 §4.13)
+    const close = `${baseUrl(deps)}/security/close-admin#${r.closeToken}`;
+    notifyLater(deps, {
+      kind: "alarm",
+      alarm: true,
+      text: [
+        "Вход в админку по коду восстановления",
+        `Карантин до ${new Date(r.quarantineUntil).toISOString().slice(0, 16)} UTC: выдача, потолки и смена passkey закрыты. Осталось кодов: ${r.codesLeft}.`,
+        `Если это были не вы — закройте админку: ${close}`,
+      ].join("\n"),
+    });
+    return c.json(adminSessionView(deps, r.ctx));
+  });
+
+  app.post("/api/admin/logout", (c) => {
+    endAdminSession(deps, c, c.get("admin"));
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/admin/session", (c) => c.json(adminSessionView(deps, requireStaff(c))));
+
+  // one new passkey in a recovery session (the owner lost his keys): allowed during the quarantine, once
+  app.post("/api/admin/recovery/passkey/options", (c) => c.json(recoveryPasskeyOptions(deps, requireStaff(c))));
+
+  app.post("/api/admin/recovery/passkey/register", async (c) => {
+    const admin = requireStaff(c);
+    const body = await jsonBody(c, z.object({ credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
+    const pk = recoveryPasskeyRegister(deps, admin, { credential: body.credential as never, label: body.label, ip: c.get("ip") });
+    c.set("ownerNotified", true);
+    notifyLater(deps, { kind: "passkey", alarm: true, text: `Добавлен passkey владельца в сессии по коду восстановления: «${pk.label ?? `#${pk.id}`}»` });
+    return c.json(ownerView(deps, admin.userId));
+  });
+
+  // ── first setup and helper invitations: on the site host, with the cabinet (Telegram) session ──
+  app.get("/api/admin/setup", (c) => {
+    const userId = requireUser(c);
+    const s = adminState(deps);
+    const now = deps.now();
+    return c.json({
+      telegramAdmin: isTelegramAdmin(deps, userId),
+      ownerExists: ownerId(deps) != null,
+      isOwner: ownerId(deps) === userId,
+      role: staffRole(deps, userId),
+      adminUrl: `${adminBase(deps)}/admin`,
+      quarantineUntil: s.quarantine_until && s.quarantine_until > now ? new Date(s.quarantine_until).toISOString() : null,
+      closed: Boolean(s.closed_at),
+      rp: { id: relyingParty(deps.config).id },
+    });
+  });
+
+  app.post("/api/admin/owner/bootstrap/options", async (c) => {
+    const userId = requireUser(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
+    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100) }));
+    return c.json(bootstrapOptions(deps, { token: body.token, userId, sessionId: c.get("sessionId") }));
+  });
+
+  app.post("/api/admin/owner/bootstrap/register", async (c) => {
+    const userId = requireUser(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
+    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
+    const { pk, recoveryCodes } = bootstrapRegister(deps, { token: body.token, userId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
+    c.set("ownerNotified", true);
+    notifyLater(deps, {
+      kind: "passkey",
+      text: `Добавлен passkey владельца (первая настройка): «${pk.label ?? `#${pk.id}`}»${pk.backed_up ? ", синхронизируемый" : ", привязан к устройству"}${recoveryCodes ? `\nВыданы ${recoveryCodes.length} кодов восстановления (показаны один раз)` : ""}`,
+    });
+    return c.json({ ...ownerView(deps, userId), recoveryCodes } satisfies AdminBootstrapResult);
+  });
+
+  app.post("/api/admin/staff/invite/options", async (c) => {
+    const userId = requireUser(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
+    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100) }));
+    return c.json(inviteOptions(deps, { token: body.token, userId, sessionId: c.get("sessionId") }));
+  });
+
+  app.post("/api/admin/staff/invite/register", async (c) => {
+    const userId = requireUser(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
+    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
+    const pk = inviteRegister(deps, { token: body.token, userId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
+    c.set("ownerNotified", true);
+    notifyLater(deps, { kind: "passkey", text: `Помощник #${userId} получил роль «поддержка» и passkey «${pk.label ?? `#${pk.id}`}»` });
+    return c.json({ ok: true, role: "support", adminUrl: `${adminBase(deps)}/admin` });
+  });
+
   // ── overview ───────────────────────────────────────────────────────────────
   app.get("/api/admin/stats", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const now = deps.now();
     const one = (sql: string, ...args: unknown[]) => (deps.db.prepare(sql).get(...args) as { n: number }).n;
     const revenue = deps.db
@@ -156,8 +369,9 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     } satisfies AdminStats);
   });
 
+  // users: e-mail masked for every role (24 §4.1); a search is a sensitive read and is journaled
   app.get("/api/admin/users", (c) => {
-    requireAdmin(deps, c);
+    const admin = requireStaff(c);
     const { limit, offset, q } = queryParams(c, page);
     const like = q ? `%${q.replace(/^@/, "").toLowerCase()}%` : null;
     const rows = deps.db
@@ -172,6 +386,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
          ORDER BY u.id DESC LIMIT ? OFFSET ?`,
       )
       .all(like, like, like, like, limit, offset) as Array<{ id: number; display_name: string; created_at: number; telegram: string | null; email: string | null; devices: number }>;
+    if (q) audit(deps, "admin.users_searched", { actor: admin.userId, ip: c.get("ip"), meta: { role: admin.role, results: rows.length } });
     return c.json(
       rows.map(
         (r): AdminUserRow => ({
@@ -179,7 +394,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
           displayName: r.display_name,
           createdAt: new Date(r.created_at).toISOString(),
           telegram: r.telegram,
-          email: r.email,
+          email: r.email ? maskEmail(r.email) : null,
           entitlement: entitlementView(deps, r.id),
           devices: r.devices,
         }),
@@ -187,8 +402,18 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     );
   });
 
+  // «Показать почту»: the full address, journaled (24 §4.1, §4.9)
+  app.get("/api/admin/users/:id/email", (c) => {
+    const admin = requireStaff(c);
+    const id = idParam(c);
+    const row = deps.db.prepare("SELECT provider_uid FROM identities WHERE user_id = ? AND provider = 'email' ORDER BY id LIMIT 1").get(id) as { provider_uid: string } | undefined;
+    if (!row) throw new HttpError(404, "not_found");
+    audit(deps, "admin.email_revealed", { actor: admin.userId, target: id, ip: c.get("ip"), meta: { role: admin.role } });
+    return c.json({ email: row.provider_uid });
+  });
+
   app.get("/api/admin/payments", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const { limit, offset } = queryParams(c, page);
     const rows = deps.db
       .prepare(
@@ -227,7 +452,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
 
   // ── codes (masked) ─────────────────────────────────────────────────────────
   app.get("/api/admin/keys", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const { limit, offset } = queryParams(c, page);
     const rows = deps.db
       .prepare(`SELECT k.*, b.status AS batch_status FROM license_keys k LEFT JOIN grant_batches b ON b.id = k.batch_id ORDER BY k.id DESC LIMIT ? OFFSET ?`)
@@ -235,142 +460,143 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     return c.json(rows.map(codeView));
   });
 
-  // ── the owner and his passkeys ─────────────────────────────────────────────
-  app.get("/api/admin/owner", (c) => c.json(ownerView(deps, requireAdmin(deps, c))));
-
-  app.post("/api/admin/owner/bootstrap/options", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100) }));
-    return c.json(bootstrapOptions(deps, { token: body.token, userId: adminId, sessionId: c.get("sessionId") }));
-  });
-
-  app.post("/api/admin/owner/bootstrap/register", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
-    const pk = bootstrapRegister(deps, { token: body.token, userId: adminId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
-    c.set("ownerNotified", true);
-    notifyLater(deps, { kind: "passkey", text: `Добавлен passkey владельца (первая настройка): «${pk.label ?? `#${pk.id}`}»${pk.backed_up ? ", синхронизируемый" : ", привязан к устройству"}` });
-    return c.json(ownerView(deps, adminId));
-  });
+  // ── the owner, his passkeys, recovery codes, helpers, admin sessions ────────
+  app.get("/api/admin/owner", (c) => c.json(ownerView(deps, requireStaff(c).userId)));
 
   app.post("/api/admin/passkeys", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
     const body = await jsonBody(c, z.object({ label: z.string().trim().max(40).nullish() }));
-    return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "passkey.add", payload: { label: body.label || null } }) satisfies AdminOpCreated);
+    return c.json(op(c, "passkey.add", { label: body.label || null }));
   });
 
+  // registers the key a confirmed passkey.add operation allows (bound to that op and this admin session)
   app.post("/api/admin/passkeys/register", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    const admin = requireOwner(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${admin.userId}`);
     const body = await jsonBody(c, z.object({ opId: z.number().int().positive(), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
-    const pk = passkeyAddRegister(deps, { opId: body.opId, userId: adminId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
+    const pk = passkeyAddRegister(deps, { opId: body.opId, userId: admin.userId, sessionId: admin.sessionId, credential: body.credential as never, label: body.label, ip: c.get("ip") });
     c.set("ownerNotified", true);
     notifyLater(deps, { kind: "passkey", text: `Добавлен passkey владельца: «${pk.label ?? `#${pk.id}`}»` });
-    return c.json(ownerView(deps, adminId));
+    return c.json(ownerView(deps, admin.userId));
   });
 
-  app.delete("/api/admin/passkeys/:id", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "passkey.remove", payload: { passkeyId: idParam(c) } }) satisfies AdminOpCreated);
+  app.delete("/api/admin/passkeys/:id", (c) => c.json(op(c, "passkey.remove", { passkeyId: idParam(c) })));
+
+  app.post("/api/admin/recovery-codes", (c) => c.json(op(c, "recovery.regenerate", { count: 10, revokesUnused: true })));
+
+  app.get("/api/admin/staff", (c) => {
+    requireOwner(c);
+    return c.json(listStaff(deps));
+  });
+
+  app.post("/api/admin/staff/support", async (c) => {
+    const body = await jsonBody(c, z.object({ userId: z.number().int().positive() }));
+    const user = deps.db.prepare("SELECT id, display_name FROM users WHERE id = ?").get(body.userId) as { id: number; display_name: string } | undefined;
+    if (!user) throw new HttpError(404, "not_found");
+    if (staffRole(deps, user.id) === "owner") throw new HttpError(409, "op_invalid");
+    return c.json(op(c, "staff.invite", { userId: user.id, displayName: user.display_name, role: "support" }));
+  });
+
+  app.delete("/api/admin/staff/:userId", (c) => {
+    const userId = idParam(c, "userId");
+    if (staffRole(deps, userId) !== "support") throw new HttpError(404, "not_found");
+    return c.json(op(c, "staff.revoke", { userId, role: "support" }));
+  });
+
+  app.post("/api/admin/sessions/revoke", (c) => {
+    const admin = requireOwner(c);
+    const others = (deps.db.prepare("SELECT COUNT(*) AS n FROM admin_sessions WHERE revoked_at IS NULL AND id <> ?").get(admin.sessionId) as { n: number }).n;
+    return c.json(op(c, "sessions.revoke", { keep: "this session", others }));
   });
 
   // ── issuing (24 §4.5) ──────────────────────────────────────────────────────
+  // a dry run: computes the cost and the caps, writes nothing (not an operation)
   app.post("/api/admin/grants/preview", async (c) => {
-    requireAdmin(deps, c);
+    requireOwner(c);
     return c.json(previewGrant(deps, await jsonBody(c, z.unknown())));
   });
 
   app.post("/api/admin/grants", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    requireOwnerPasskeys(deps, adminId);
+    const admin = requireOwner(c);
+    requireOwnerPasskeys(deps, admin.userId);
     const params = normalizeGrantParams(await jsonBody(c, z.unknown()));
     const report = assertCaps(deps, params);
     const redeemBy = new Date(deps.now() + params.redeemWithinDays * DAY_MS).toISOString();
-    return c.json(
-      createOp(deps, {
-        userId: adminId,
-        sessionId: c.get("sessionId"),
-        kind: "grant.create",
-        payload: { params, redeemBy, reserve: report.reserve, costCents: report.costCents },
-      }) satisfies AdminOpCreated,
-    );
+    return c.json(op(c, "grant.create", { params, redeemBy, reserve: report.reserve, costCents: report.costCents }));
   });
 
   app.get("/api/admin/grants", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     return c.json(listBatches(deps));
   });
 
   app.get("/api/admin/grants/:id", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const b = getBatch(deps, idParam(c));
     if (!b) throw new HttpError(404, "not_found");
     return c.json({ batch: batchView(deps, b), codes: batchCodes(deps, b.id) } satisfies AdminBatchDetail);
   });
 
   app.post("/api/admin/grants/:id/approve", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    requireOwner(c);
     const batch = assertApprovable(deps, idParam(c));
-    return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "grant.approve", payload: approvalRecord(batch) }) satisfies AdminOpCreated);
+    return c.json(op(c, "grant.approve", approvalRecord(batch)));
   });
 
   app.post("/api/admin/grants/:id/pause", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    return c.json(batchView(deps, pauseBatch(deps, idParam(c), adminId, "owner", c.get("ip"))));
+    requireOwner(c);
+    const b = getBatch(deps, idParam(c));
+    if (!b) throw new HttpError(404, "not_found");
+    if (b.status !== "active") throw new HttpError(409, "batch_not_pending");
+    return c.json(op(c, "grant.pause", pauseRecord(b)));
   });
 
+  // resuming re-opens activations — after a system pause (failures, velocity) too: never without a passkey
   app.post("/api/admin/grants/:id/resume", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    return c.json(batchView(deps, resumeBatch(deps, idParam(c), adminId, c.get("ip"))));
+    requireOwner(c);
+    const b = getBatch(deps, idParam(c));
+    if (!b) throw new HttpError(404, "not_found");
+    if (b.status !== "paused" || b.redeem_by <= deps.now()) throw new HttpError(409, "batch_not_pending");
+    return c.json(op(c, "grant.resume", resumeRecord(b)));
   });
 
   app.post("/api/admin/grants/:id/revoke", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    requireOwner(c);
     const id = idParam(c);
     const body = await jsonBody(c, revokeSchema);
-    if (body.mode === "end_access") {
-      if (!getBatch(deps, id)) throw new HttpError(404, "not_found");
-      return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "grant.revoke", payload: { batchId: id, mode: "end_access", reason: body.reason ?? null } }) satisfies AdminOpCreated);
-    }
-    const r = revokeBatch(deps, { batchId: id, mode: "unredeemed", reason: body.reason, actor: adminId, ip: c.get("ip") });
-    c.set("ownerNotified", true);
-    notifyLater(deps, { kind: "revoke", text: `Партия #${r.batch.id} «${r.batch.series}» ${r.batch.approved_at ? "отозвана" : "отклонена"}: ${r.codes} неактивированных кодов больше не работают` });
-    return c.json(batchView(deps, r.batch));
+    const b = getBatch(deps, id);
+    if (!b) throw new HttpError(404, "not_found");
+    if (b.status === "revoked" && body.mode === "unredeemed") throw new HttpError(409, "batch_not_pending");
+    return c.json(op(c, "grant.revoke", { batchId: id, series: b.series, mode: body.mode, reason: body.reason ?? null }));
   });
 
   app.post("/api/admin/codes/:id/revoke", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    requireOwner(c);
     const id = idParam(c);
     const body = await jsonBody(c, revokeSchema);
-    if (!getCode(deps, id)) throw new HttpError(404, "not_found");
-    if (body.mode === "end_access") {
-      return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "code.revoke", payload: { codeId: id, mode: "end_access", reason: body.reason ?? null } }) satisfies AdminOpCreated);
-    }
-    const r = revokeCode(deps, { codeId: id, mode: "unredeemed", reason: body.reason, actor: adminId, ip: c.get("ip") });
-    c.set("ownerNotified", true);
-    notifyLater(deps, { kind: "revoke", text: `Код ${maskLicenceKey(r.code.code_last4)} (партия #${r.code.batch_id}) отозван: больше не активируется` });
-    return c.json(codeView(r.code));
+    const code = getCode(deps, id);
+    if (!code) throw new HttpError(404, "not_found");
+    return c.json(op(c, "code.revoke", { codeId: id, code: maskLicenceKey(code.code_last4), batchId: code.batch_id, mode: body.mode, reason: body.reason ?? null }));
   });
 
+  // «перепривязать компьютер» frees the device slot of an anonymous code: a new machine can activate it
   app.post("/api/admin/codes/:id/rebind", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    const r = rebindCode(deps, { codeId: idParam(c), actor: adminId, ip: c.get("ip") });
-    return c.json({ ok: true, devices: r.devices });
+    requireOwner(c);
+    const code = getCode(deps, idParam(c));
+    if (!code || !code.redeemed_by) throw new HttpError(404, "not_found");
+    if (deps.db.prepare("SELECT 1 FROM identities WHERE user_id = ? LIMIT 1").get(code.redeemed_by)) throw new HttpError(409, "op_invalid");
+    return c.json(op(c, "code.rebind", rebindRecord(deps, code)));
+  });
+
+  // «Я не в России — проверить» (23 §2.5 (з)): the owner confirms the country (the checkout opens) or refuses
+  app.post("/api/admin/region-reviews/:id/resolve", async (c) => {
+    requireOwner(c);
+    const id = idParam(c);
+    const body = await jsonBody(c, z.object({ outcome: z.enum(["cleared", "refused"]), country: z.string().max(4).nullable().optional() }));
+    return c.json(op(c, "region.resolve", regionResolveRecord(deps, id, body.outcome, body.country ?? null)));
   });
 
   app.get("/api/admin/bot-contacts", (c) => {
-    requireAdmin(deps, c);
+    requireOwner(c);
     const rows = deps.db.prepare("SELECT tg_id, username, last_seen_at FROM bot_contacts ORDER BY last_seen_at DESC LIMIT 200").all() as Array<{
       tg_id: string;
       username: string | null;
@@ -381,39 +607,33 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
 
   // ── caps (24 §4.4) ─────────────────────────────────────────────────────────
   app.get("/api/admin/limits", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     return c.json(limitsView(deps));
   });
 
   app.post("/api/admin/limits/changes", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    requireOwner(c);
     const body = await jsonBody(c, z.object({ name: z.string().max(40), value: z.number() }));
     const ch = checkLimitChange(deps, body.name, body.value);
-    return c.json(createOp(deps, { userId: adminId, sessionId: c.get("sessionId"), kind: "limits.change", payload: { name: ch.name, from: ch.from, to: ch.to } }) satisfies AdminOpCreated);
+    return c.json(op(c, "limits.change", { name: ch.name, from: ch.from, to: ch.to }));
   });
 
   app.post("/api/admin/limits/changes/:id/cancel", (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    const ch = cancelLimitChange(deps, { id: idParam(c), actor: adminId });
-    c.set("ownerNotified", true);
-    notifyLater(deps, { kind: "limits", text: `Повышение потолка ${ch.name} до ${ch.new_value} отменено в админке` });
-    return c.json(limitsView(deps));
+    requireOwner(c);
+    const ch = deps.db.prepare("SELECT * FROM limit_changes WHERE id = ?").get(idParam(c)) as LimitChangeRow | undefined;
+    if (!ch) throw new HttpError(404, "not_found");
+    if (ch.applied_at || ch.cancelled_at) throw new HttpError(409, "op_invalid");
+    return c.json(op(c, "limits.cancel", limitCancelRecord(ch)));
   });
 
   // ── the passkey confirmation: execute exactly the signed record ────────────
   app.post("/api/admin/ops/:id/confirm", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    const admin = requireOwner(c);
+    rateLimit(deps, RULES.adminWrite, `admin:${admin.userId}`);
     const body = await jsonBody(c, credentialSchema);
-    const row = confirmOp(deps, { opId: idParam(c), userId: adminId, sessionId: c.get("sessionId"), credential: body.credential as never, ip: c.get("ip") }, () => {
-      // the alarm carries the journal head itself: no second anchor for this request
-      c.set("ownerNotified", true);
-      notifyLater(deps, { kind: "alarm", alarm: true, text: "Админка закрыта на 15 минут: 5 неудачных подтверждений passkey подряд" });
-    });
+    const row = confirmOp(deps, { opId: idParam(c), userId: admin.userId, sessionId: admin.sessionId, credential: body.credential as never, ip: c.get("ip") }, lockAlarm(c));
     try {
-      const result = await executeOp(deps, row, adminId, c.get("ip"));
+      const result = await executeOp(deps, row, admin, c.get("ip"));
       finishOp(deps, row.id, { ref: result.ref });
       c.set("ownerNotified", true);
       return c.json(result.body satisfies AdminOpResult);
@@ -425,20 +645,30 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
 
   // ── the journal ────────────────────────────────────────────────────────────
   app.get("/api/admin/audit", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const { limit, offset } = queryParams(c, page);
     const rows = deps.db.prepare("SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?").all(limit, offset) as AuditRow[];
     return c.json(rows.map((r): AdminAuditRow => ({ id: r.id, at: new Date(r.at).toISOString(), actor: r.actor ?? "system", action: r.action, target: r.target, meta: r.meta_json, hash: r.hash ?? "" })));
   });
 
-  // the full chain for scripts/audit-verify.ts on the owner's computer (JSON lines)
+  // monthly segments (24 §4.9): which months exist, which are closed with their own anchor
+  app.get("/api/admin/audit/segments", (c) => {
+    requireStaff(c);
+    return c.json(auditSegments(deps).map((s) => ({ segment: s.segment, rows: s.rows, firstId: s.firstId, lastId: s.lastId, lastHash: s.lastHash, closedAt: iso(s.closedAt) })));
+  });
+
+  // the chain for scripts/audit-verify.ts on the owner's computer (JSON lines): everything kept, or one monthly
+  // segment (?segment=2026-11) whose first row links to the close anchor of the month before
   app.get("/api/admin/audit/export", (c) => {
-    const adminId = requireAdmin(deps, c);
+    const admin = requireOwner(c);
+    const segment = c.req.query("segment");
+    if (segment !== undefined && !/^\d{4}-\d{2}$/.test(segment)) throw new HttpError(400, "validation");
     // journaled first, so the export ends with its own row and matches the anchor this request sends
-    const before = (deps.db.prepare("SELECT COUNT(*) AS n FROM audit_log").get() as { n: number }).n;
-    audit(deps, "audit.exported", { actor: adminId, ip: c.get("ip"), meta: { rows: before + 1 } });
-    const rows = deps.db.prepare("SELECT * FROM audit_log ORDER BY id").all() as AuditRow[];
-    const stamp = new Date(deps.now()).toISOString().slice(0, 10);
+    const count = () => (segment ? (deps.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE segment = ?").get(segment) as { n: number }).n : (deps.db.prepare("SELECT COUNT(*) AS n FROM audit_log").get() as { n: number }).n);
+    const before = count();
+    audit(deps, "audit.exported", { actor: admin.userId, ip: c.get("ip"), meta: { rows: before + 1, segment: segment ?? null } });
+    const rows = (segment ? deps.db.prepare("SELECT * FROM audit_log WHERE segment = ? ORDER BY id").all(segment) : deps.db.prepare("SELECT * FROM audit_log ORDER BY id").all()) as AuditRow[];
+    const stamp = segment ?? new Date(deps.now()).toISOString().slice(0, 10);
     return c.body(rows.map((r) => JSON.stringify(r)).join("\n") + "\n", 200, {
       "Content-Type": "application/x-ndjson; charset=utf-8",
       "Content-Disposition": `attachment; filename="gargona-audit-${stamp}.jsonl"`,
@@ -447,35 +677,28 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
 
   // ── the app's server switches (note 22 §4.9): YouTube functions, minimum version, Telegram data for Claude ──
   app.get("/api/admin/app-flags", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     return c.json(readAppFlags(deps) satisfies AppFlags);
   });
 
   app.patch("/api/admin/app-flags", async (c) => {
-    const adminId = requireAdmin(deps, c);
-    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
-    const body = await jsonBody(
-      c,
-      z.object({
-        youtube: z.boolean().optional(),
-        reason: z.string().max(300).nullable().optional(),
-        minVersion: z.string().regex(VERSION_RE).nullable().optional(),
-        telegramAi: z.boolean().optional(),
-      }),
-    );
-    return c.json(setAppFlags(deps, body, adminId) satisfies AppFlags);
+    requireOwner(c);
+    const body = await jsonBody(c, flagsSchema);
+    return c.json(op(c, "flags.set", { ...body, current: readAppFlags(deps) }));
   });
 
   // ── waitlist and price survey (E8.7, R0.2) ───────────────────────────────────
   app.get("/api/admin/waitlist", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     return c.json(waitlistSummary(deps) satisfies AdminWaitlistSummary);
   });
 
+  // an export of personal data: owner only, journaled (24 §4.9)
   app.get("/api/admin/waitlist/export", (c) => {
-    requireAdmin(deps, c);
+    const admin = requireOwner(c);
     const kind = c.req.query("kind") === "survey" ? "survey" : "entries";
     const body = kind === "survey" ? surveyCsv(deps) : waitlistCsv(deps);
+    audit(deps, "waitlist.exported", { actor: admin.userId, ip: c.get("ip"), meta: { kind } });
     const stamp = new Date(deps.now()).toISOString().slice(0, 10);
     return c.body(body, 200, {
       "Content-Type": "text/csv; charset=utf-8",
@@ -483,8 +706,15 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     });
   });
 
+  // the cookie-less visit counter (E19.8): days × pages × sources, nothing about visitors
+  app.get("/api/admin/visits", (c) => {
+    requireStaff(c);
+    const days = Math.min(365, Math.max(1, Number(c.req.query("days") ?? 30) || 30));
+    return c.json(visitsSummary(deps, days));
+  });
+
   app.get("/api/admin/webhooks", (c) => {
-    requireAdmin(deps, c);
+    requireStaff(c);
     const { limit, offset } = queryParams(c, page);
     const rows = deps.db
       .prepare("SELECT id, provider, event_id, received_at, processed_at, error FROM webhook_events ORDER BY id DESC LIMIT ? OFFSET ?")
@@ -503,52 +733,101 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     );
   });
 
+  // a provider notification body carries e-mails and Telegram ids: owner only, journaled; never for «support»
+  app.get("/api/admin/webhooks/:id/raw", (c) => {
+    const admin = requireOwner(c);
+    const id = idParam(c);
+    const row = deps.db.prepare("SELECT raw_body FROM webhook_events WHERE id = ?").get(id) as { raw_body: string | null } | undefined;
+    if (!row) throw new HttpError(404, "not_found");
+    audit(deps, "webhook.raw_viewed", { actor: admin.userId, target: id, ip: c.get("ip") });
+    return c.json({ rawBody: row.raw_body });
+  });
+
   // ── cancel a pending cap raise from the owner's letter (public: cancelling only lowers risk) ──
   // The letter links to /limits/cancel#<token>: the token sits in the fragment, so no access log, proxy or
   // link preview ever sees it (24 §4.13 «секретов в адресах нет»). A same-origin script moves it into the
   // form and strips it from the address bar; the token reaches the server only in the POST body.
   app.get("/limits/cancel", (c) =>
     c.html(
-      cancelPage(
+      tokenPage(
+        "потолок",
         `<p id="state">Отменить ожидающее повышение потолка? Отмена только снижает риск.</p>
-<form id="cancel" method="post" action="/limits/cancel" hidden><input type="hidden" name="token" id="token"><button type="submit">Отменить повышение</button></form>
+<form id="tokenform" method="post" action="/limits/cancel" hidden><input type="hidden" name="token" id="token"><button type="submit">Отменить повышение</button></form>
 <noscript><p>Для отмены нужен JavaScript: ключ ссылки не передаётся в адресе.</p></noscript>`,
-        true,
+        "/limits/cancel.js",
       ),
     ),
   );
 
-  app.get("/limits/cancel.js", (c) => c.body(CANCEL_JS, 200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }));
+  app.get("/limits/cancel.js", (c) => c.body(TOKEN_FORM_JS, 200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }));
 
   app.post("/limits/cancel", async (c) => {
-    const site = c.req.header("sec-fetch-site");
-    const origin = c.req.header("origin");
-    if ((site && site !== "same-origin") || (origin && origin !== deps.config.publicOrigin)) throw new HttpError(403, "csrf");
-    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
-    const token = typeof form.token === "string" && /^[A-Za-z0-9_-]{20,64}$/.test(form.token) ? form.token : null;
+    sameOriginForm(deps, c);
+    const token = await formToken(c);
     const row = token ? (deps.db.prepare("SELECT cancelled_at, applied_at FROM limit_changes WHERE cancel_hash = ?").get(sha256Hex(token)) as { cancelled_at: number | null; applied_at: number | null } | undefined) : undefined;
-    if (!token || !row) return c.html(cancelPage("<p>Ссылка недействительна.</p>"), 404);
-    if (row.cancelled_at) return c.html(cancelPage("<p>Это повышение уже отменено.</p>"));
-    if (row.applied_at) return c.html(cancelPage("<p>Это повышение уже вступило в силу. Понизить потолок можно в админке, это действует сразу.</p>"));
+    if (!token || !row) return c.html(tokenPage("потолок", "<p>Ссылка недействительна.</p>"), 404);
+    if (row.cancelled_at) return c.html(tokenPage("потолок", "<p>Это повышение уже отменено.</p>"));
+    if (row.applied_at) return c.html(tokenPage("потолок", "<p>Это повышение уже вступило в силу. Понизить потолок можно в админке, это действует сразу.</p>"));
     const ch = cancelLimitChange(deps, { token });
     notifyLater(deps, { kind: "limits", text: `Повышение потолка ${ch.name} до ${ch.new_value} отменено по ссылке из письма` });
-    return c.html(cancelPage(`<p>Повышение потолка <b>${escapeHtml(ch.name)}</b> до ${ch.new_value} отменено.</p>`));
+    return c.html(tokenPage("потолок", `<p>Повышение потолка <b>${escapeHtml(ch.name)}</b> до ${ch.new_value} отменено.</p>`));
+  });
+
+  // ── «Это не я — закрыть админку» from the recovery alarm (public: closing only lowers risk, К0b criterion 3) ──
+  app.get("/security/close-admin", (c) =>
+    c.html(
+      tokenPage(
+        "админка",
+        `<p id="state">Закрыть админку? Все сессии админки завершатся, оставшиеся коды восстановления и ключ, добавленный по коду, будут отозваны. Открыть админку снова можно только новой первой настройкой с сервера (npm run owner:bootstrap).</p>
+<form id="tokenform" method="post" action="/security/close-admin" hidden><input type="hidden" name="token" id="token"><button type="submit">Это не я — закрыть админку</button></form>
+<noscript><p>Нужен JavaScript: ключ ссылки не передаётся в адресе.</p></noscript>`,
+        "/security/close-admin.js",
+      ),
+    ),
+  );
+
+  app.get("/security/close-admin.js", (c) => c.body(TOKEN_FORM_JS, 200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" }));
+
+  app.post("/security/close-admin", async (c) => {
+    sameOriginForm(deps, c);
+    const token = await formToken(c);
+    const state = token ? closeTokenState(deps, token) : "invalid";
+    if (!token || state === "invalid") return c.html(tokenPage("админка", "<p>Ссылка недействительна.</p>"), 404);
+    if (state === "used") return c.html(tokenPage("админка", "<p>Админка уже закрыта по этой ссылке.</p>"));
+    const r = closeAdminByToken(deps, token);
+    notifyLater(deps, {
+      kind: "alarm",
+      alarm: true,
+      text: `Админка закрыта по ссылке «Это не я»: завершено сессий ${r.sessions}, отозвано кодов восстановления ${r.codes}, ключей ${r.passkeys}. Открыть снова — npm run owner:bootstrap на сервере.`,
+    });
+    return c.html(tokenPage("админка", "<p>Админка закрыта. Сессии завершены, коды восстановления отозваны. Чтобы открыть её снова, выполните на сервере <code>npm run owner:bootstrap</code>.</p>"));
   });
 }
 
-/** Moves the cancel token from the fragment into the form and out of the address bar (served from 'self': CSP). */
-const CANCEL_JS = `(function () {
+function sameOriginForm(deps: Deps, c: Context<AppEnv>): void {
+  const site = c.req.header("sec-fetch-site");
+  const origin = c.req.header("origin");
+  if ((site && site !== "same-origin") || (origin && origin !== deps.config.publicOrigin)) throw new HttpError(403, "csrf");
+}
+
+async function formToken(c: Context<AppEnv>): Promise<string | null> {
+  const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+  return typeof form.token === "string" && /^[A-Za-z0-9_-]{20,64}$/.test(form.token) ? form.token : null;
+}
+
+/** Moves a one-time token from the fragment into the form and out of the address bar (served from 'self': CSP). */
+const TOKEN_FORM_JS = `(function () {
   var token = location.hash.slice(1);
   try { history.replaceState(null, "", location.pathname); } catch (e) {}
   var state = document.getElementById("state");
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) { state.textContent = "Ссылка недействительна: откройте её из письма ещё раз."; return; }
   document.getElementById("token").value = token;
-  document.getElementById("cancel").hidden = false;
+  document.getElementById("tokenform").hidden = false;
 })();
 `;
 
-function cancelPage(body: string, script = false): string {
-  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gargona · потолок</title>${script ? '<script src="/limits/cancel.js" defer></script>' : ""}</head><body>${body}</body></html>`;
+function tokenPage(title: string, body: string, script: string | null = null): string {
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gargona · ${escapeHtml(title)}</title>${script ? `<script src="${script}" defer></script>` : ""}</head><body>${body}</body></html>`;
 }
 
 function limitsView(deps: Deps): AdminLimitsView {
@@ -625,9 +904,10 @@ async function tellEnded(deps: Deps, ended: EndedAccess[]): Promise<void> {
 }
 
 /** Execute a confirmed operation: exactly its stored record. */
-async function executeOp(deps: Deps, row: AdminOpRow, actor: number, ip: string): Promise<{ ref: string | null; body: AdminOpResult }> {
+async function executeOp(deps: Deps, row: AdminOpRow, admin: AdminCtx, ip: string): Promise<{ ref: string | null; body: AdminOpResult }> {
   const p = JSON.parse(row.payload) as Record<string, unknown>;
   const op = opView(row);
+  const actor = admin.userId;
   switch (row.kind) {
     case "grant.create": {
       const before = currentUsage(deps);
@@ -645,23 +925,60 @@ async function executeOp(deps: Deps, row: AdminOpRow, actor: number, ip: string)
       halfCapAlarm(deps, before);
       return { ref: `batch:${res.batch.id}`, body: { op, codes: res.codes, batch: batchView(deps, res.batch) } };
     }
+    case "grant.pause": {
+      const b = getBatch(deps, Number(p.batchId));
+      if (!b) throw new HttpError(404, "not_found");
+      assertSameRecord(p, pauseRecord(b));
+      const paused = pauseBatch(deps, b.id, actor, "owner", ip);
+      await notifyOwner(deps, { kind: "batch", text: `Партия #${paused.id} «${paused.series}» поставлена на паузу владельцем` });
+      return { ref: `batch:${paused.id}`, body: { op, batch: batchView(deps, paused) } };
+    }
+    case "grant.resume": {
+      const b = getBatch(deps, Number(p.batchId));
+      if (!b) throw new HttpError(404, "not_found");
+      if (b.redeem_by <= deps.now()) throw new HttpError(409, "batch_not_pending");
+      assertSameRecord(p, resumeRecord(b));
+      const resumed = resumeBatch(deps, b.id, actor, ip);
+      await notifyOwner(deps, { kind: "batch", text: `Партия #${resumed.id} «${resumed.series}» снята с паузы (была: ${b.pause_reason ?? "—"})` });
+      return { ref: `batch:${resumed.id}`, body: { op, batch: batchView(deps, resumed) } };
+    }
     case "grant.revoke": {
       const res = revokeBatch(deps, { batchId: Number(p.batchId), mode: p.mode as RevokeMode, reason: (p.reason as string | null) ?? null, actor, opId: row.id, ip });
-      await notifyOwner(deps, { kind: "revoke", text: `Партия #${res.batch.id} «${res.batch.series}» отозвана с окончанием доступа: закрыто ${res.ended.length} периодов` });
+      await notifyOwner(deps, {
+        kind: "revoke",
+        text:
+          p.mode === "end_access"
+            ? `Партия #${res.batch.id} «${res.batch.series}» отозвана с окончанием доступа: закрыто ${res.ended.length} периодов`
+            : `Партия #${res.batch.id} «${res.batch.series}» ${res.batch.approved_at ? "отозвана" : "отклонена"}: ${res.codes} неактивированных кодов больше не работают`,
+      });
       await tellEnded(deps, res.ended);
       return { ref: `batch:${res.batch.id}`, body: { op, batch: batchView(deps, res.batch) } };
     }
     case "code.revoke": {
       const res = revokeCode(deps, { codeId: Number(p.codeId), mode: p.mode as RevokeMode, reason: (p.reason as string | null) ?? null, actor, opId: row.id, ip });
-      await notifyOwner(deps, { kind: "revoke", text: `Код ${maskLicenceKey(res.code.code_last4)} (партия #${res.code.batch_id}) отозван с окончанием доступа: закрыто ${res.ended.length} периодов` });
+      await notifyOwner(deps, {
+        kind: "revoke",
+        text:
+          p.mode === "end_access"
+            ? `Код ${maskLicenceKey(res.code.code_last4)} (партия #${res.code.batch_id}) отозван с окончанием доступа: закрыто ${res.ended.length} периодов`
+            : `Код ${maskLicenceKey(res.code.code_last4)} (партия #${res.code.batch_id}) отозван: больше не активируется`,
+      });
       await tellEnded(deps, res.ended);
       return { ref: `code:${res.code.id}`, body: { op } };
+    }
+    case "code.rebind": {
+      const code = getCode(deps, Number(p.codeId));
+      if (!code) throw new HttpError(404, "not_found");
+      assertSameRecord(p, rebindRecord(deps, code));
+      const res = rebindCode(deps, { codeId: code.id, actor, ip });
+      await notifyOwner(deps, { kind: "revoke", text: `Код ${maskLicenceKey(code.code_last4)}: компьютер перепривязан (отключено устройств: ${res.devices})` });
+      return { ref: `code:${code.id}`, body: { op, count: res.devices } };
     }
     case "limits.change": {
       const res = executeLimitChange(deps, { name: p.name as never, from: Number(p.from), to: Number(p.to), opId: row.id, actor });
       // the token travels in the fragment: no access log, proxy or link preview ever sees it (24 §4.13)
-      const cancel = res.cancelToken ? `${deps.config.PUBLIC_URL.replace(/\/+$/, "")}/limits/cancel#${res.cancelToken}` : null;
-      const superseded = res.superseded.map((p) => `\nОтменено ожидавшее повышение до ${p.new_value} (изменение #${p.id}).`).join("");
+      const cancel = res.cancelToken ? `${baseUrl(deps)}/limits/cancel#${res.cancelToken}` : null;
+      const superseded = res.superseded.map((x) => `\nОтменено ожидавшее повышение до ${x.new_value} (изменение #${x.id}).`).join("");
       await notifyOwner(deps, {
         kind: "limits",
         alarm: res.delayed,
@@ -671,12 +988,58 @@ async function executeOp(deps: Deps, row: AdminOpRow, actor: number, ip: string)
       });
       return { ref: `limit_change:${res.change.id}`, body: { op, effectiveAt: new Date(res.change.effective_at).toISOString() } };
     }
+    case "limits.cancel": {
+      const ch = deps.db.prepare("SELECT * FROM limit_changes WHERE id = ?").get(Number(p.changeId)) as LimitChangeRow | undefined;
+      if (!ch) throw new HttpError(404, "not_found");
+      assertSameRecord(p, limitCancelRecord(ch));
+      const done = cancelLimitChange(deps, { id: ch.id, actor });
+      await notifyOwner(deps, { kind: "limits", text: `Повышение потолка ${done.name} до ${done.new_value} отменено в админке` });
+      return { ref: `limit_change:${ch.id}`, body: { op } };
+    }
+    case "flags.set": {
+      const { current: _current, ...patch } = p;
+      const flags = setAppFlags(deps, flagsSchema.parse(patch), actor);
+      await notifyOwner(deps, { kind: "flags", text: `Переключатели приложения: YouTube ${flags.youtube ? "вкл" : "выкл"}, минимальная версия ${flags.minVersion ?? "—"}, данные Telegram для Claude ${flags.telegramAi ? "вкл" : "выкл"}` });
+      return { ref: "app_flags", body: { op, flags } };
+    }
     case "passkey.add":
       return { ref: null, body: { op, creation: passkeyAddOptions(deps, row) } };
     case "passkey.remove": {
       removePasskey(deps, { userId: actor, passkeyId: Number(p.passkeyId), opId: row.id });
       await notifyOwner(deps, { kind: "passkey", text: `Удалён passkey владельца #${Number(p.passkeyId)}` });
       return { ref: `passkey:${Number(p.passkeyId)}`, body: { op } };
+    }
+    case "recovery.regenerate": {
+      const codes = deps.db.transaction(() => issueRecoveryCodes(deps, actor, actor, "op")).immediate();
+      await notifyOwner(deps, { kind: "passkey", alarm: true, text: `Выданы новые коды восстановления (${codes.length}); прежние неиспользованные отозваны` });
+      return { ref: `recovery:${actor}`, body: { op, recoveryCodes: codes } };
+    }
+    case "staff.invite": {
+      const inv = createInvite(deps, { userId: Number(p.userId), opId: row.id, actor });
+      await notifyOwner(deps, { kind: "passkey", text: `Приглашение в роль «поддержка» для #${Number(p.userId)}: ссылка живёт 10 минут` });
+      return { ref: `user:${Number(p.userId)}`, body: { op, inviteUrl: `${baseUrl(deps)}/admin#invite=${inv.token}` } };
+    }
+    case "staff.revoke": {
+      const res = revokeStaff(deps, { userId: Number(p.userId), actor, opId: row.id });
+      await notifyOwner(deps, { kind: "passkey", text: `Роль «поддержка» у #${Number(p.userId)} снята: ключей ${res.passkeys}, сессий ${res.sessions}` });
+      return { ref: `user:${Number(p.userId)}`, body: { op, count: res.sessions } };
+    }
+    case "region.resolve": {
+      const outcome = p.outcome as RegionOutcome;
+      const country = (p.country as string | null) ?? null;
+      assertSameRecord(p, regionResolveRecord(deps, Number(p.reviewId), outcome, country));
+      const res = resolveRegionReview(deps, { reviewId: Number(p.reviewId), outcome, country, actor, opId: row.id, ip });
+      await notifyOwner(deps, {
+        kind: "region",
+        text: `Заявка «Я не в России» №${Number(p.reviewId)} (аккаунт #${res.userId}): ${outcome === "cleared" ? `страна ${country}, касса для него открыта` : "отклонена"}`,
+      });
+      return { ref: `region_review:${Number(p.reviewId)}`, body: { op } };
+    }
+    case "sessions.revoke": {
+      const n = revokeAdminSessions(deps, "op", admin.sessionId);
+      audit(deps, "admin.sessions_revoked", { actor, meta: { count: n, op: row.id } });
+      await notifyOwner(deps, { kind: "passkey", text: `Завершены все остальные сессии админки: ${n}` });
+      return { ref: null, body: { op, count: n } };
     }
     default:
       throw new HttpError(409, "op_invalid");

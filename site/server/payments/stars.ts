@@ -91,7 +91,7 @@ export function createStarsProvider(deps: Pick<BaseDeps, "config" | "telegram">)
     test: false,
     recurring: true,
     plans: () => plans,
-    currencies: () => ["RUB", "UZS", "USD"],
+    currencies: () => ["UZS", "USD"],
     chargeCurrency: () => "XTR",
     amountFor: (plan) => PLANS[plan].stars ?? 0,
 

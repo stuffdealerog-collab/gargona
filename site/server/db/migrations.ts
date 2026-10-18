@@ -731,4 +731,160 @@ CREATE TABLE youtube_connections (
 ALTER TABLE grant_batches ADD COLUMN override_caps TEXT;
 `,
   },
+  {
+    version: 9,
+    name: "k0b_admin_sessions",
+    // К0b (Obsidian «24 Кабинет, оплата и ключи» §4.1, §4.9–4.11, §8 К0b) and the sprint-3 site tasks:
+    // - admin_sessions: the admin's own session after a passkey assertion (or a recovery code), a separate
+    //   SameSite=Strict cookie, 12 hours at most and 30 minutes of inactivity; role owner | support.
+    // - recovery_codes: 10 one-time codes (HMAC only) the owner keeps on paper; one turns on the quarantine.
+    // - admin_tokens: one-time links — «Это не я — закрыть админку» after a recovery sign-in, and the
+    //   invitation of a «support» helper to register a passkey (10 minutes, one browser session).
+    // - webauthn_challenges gains the 'login' purpose (a transient table: rebuilt empty).
+    // - admin_state.closed_at: the admin closed by that link until a new owner:bootstrap.
+    // - webauthn_credentials.added_via: bootstrap | op | invite | recovery:<admin session> (the close link
+    //   revokes keys a recovery session added).
+    // - licence_revocations: what the gateway must stop accepting before a token's exp (users whose access
+    //   ended early); unlinked devices come from devices.revoked_at.
+    // - ops_state: small monitor state (the Telegram webhook address seen last, the last SSH alert).
+    // - page_counts: the cookie-less visit counter (E19.8): day × path × source, no IP, no identifiers.
+    steps: [
+      /* sql */ `
+CREATE TABLE admin_sessions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id),
+  role          TEXT    NOT NULL CHECK (role IN ('owner','support')),
+  token_hash    TEXT    NOT NULL UNIQUE,
+  via           TEXT    NOT NULL CHECK (via IN ('passkey','recovery')),
+  credential_id INTEGER,
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  last_seen_at  INTEGER NOT NULL,
+  revoked_at    INTEGER,
+  revoke_reason TEXT,
+  passkey_added INTEGER NOT NULL DEFAULT 0 CHECK (passkey_added IN (0, 1))
+);
+CREATE INDEX admin_sessions_user ON admin_sessions(user_id, revoked_at);
+
+CREATE TABLE recovery_codes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  code_hash  TEXT    NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  used_at    INTEGER,
+  revoked_at INTEGER
+);
+
+CREATE TABLE admin_tokens (
+  token_hash TEXT    PRIMARY KEY,
+  kind       TEXT    NOT NULL CHECK (kind IN ('close','invite')),
+  user_id    INTEGER NOT NULL,
+  ref        INTEGER,
+  session_id INTEGER,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+);
+
+DROP TABLE webauthn_challenges;
+CREATE TABLE webauthn_challenges (
+  challenge  TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  purpose    TEXT    NOT NULL CHECK (purpose IN ('register','login')),
+  ref        TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+);
+
+ALTER TABLE admin_state ADD COLUMN closed_at INTEGER;
+ALTER TABLE webauthn_credentials ADD COLUMN added_via TEXT;
+
+CREATE TABLE licence_revocations (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT    NOT NULL CHECK (kind IN ('user','device')),
+  subject    TEXT    NOT NULL,
+  before_at  INTEGER NOT NULL,
+  reason     TEXT    NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX licence_revocations_created ON licence_revocations(created_at);
+
+CREATE TABLE ops_state (
+  key        TEXT    PRIMARY KEY,
+  value      TEXT,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE page_counts (
+  day    TEXT    NOT NULL,
+  path   TEXT    NOT NULL,
+  source TEXT    NOT NULL,
+  n      INTEGER NOT NULL,
+  PRIMARY KEY (day, path, source)
+);
+`,
+    ],
+  },
+  {
+    version: 10,
+    name: "wave2_founders_regions",
+    // - grant_batches.cohort: «Тестеры, волна 2» (E19.3, 23.11) — the cloud-brain group; R0.5: nobody located in
+    //   Russia or Belarus activates it; the licence carries the cohort so the cloud side can tell its testers.
+    // - founders_seats (E8.2, 24 §2.11, 04 §13): the Founders run — its own member numbers in order (not the
+    //   account id), 300 lifetime seats at most, «Год» its own series; a seat is reserved (plan B of gate K: the
+    //   number and the price are fixed, payment when the checkout is ready), paid, gifted or refunded.
+    // - region_reviews: «Я не в России — проверить» (23 §2.5 (з), 24 К1 criterion 11) — a request the owner reviews.
+    sql: /* sql */ `
+ALTER TABLE grant_batches ADD COLUMN cohort TEXT CHECK (cohort IS NULL OR cohort IN ('wave2'));
+
+CREATE TABLE founders_seats (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  series      TEXT    NOT NULL CHECK (series IN ('lifetime','year')),
+  number      INTEGER NOT NULL CHECK (number >= 1),
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  status      TEXT    NOT NULL CHECK (status IN ('reserved','paid','gift','refunded','released')),
+  price_minor INTEGER,
+  currency    TEXT,
+  provider    TEXT,
+  payment_ref TEXT,
+  created_at  INTEGER NOT NULL,
+  paid_at     INTEGER,
+  cloud_until INTEGER,
+  ended_at    INTEGER,
+  UNIQUE (series, number)
+);
+CREATE UNIQUE INDEX founders_one_live_seat ON founders_seats(user_id, series) WHERE status IN ('reserved','paid','gift');
+CREATE UNIQUE INDEX founders_payment ON founders_seats(provider, payment_ref) WHERE payment_ref IS NOT NULL;
+
+CREATE TABLE region_reviews (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  declared_country TEXT,
+  ip_country       TEXT,
+  created_at       INTEGER NOT NULL,
+  resolved_at      INTEGER,
+  outcome          TEXT
+);
+CREATE INDEX region_reviews_open ON region_reviews(resolved_at, created_at);
+`,
+  },
+  {
+    version: 11,
+    name: "founders_expiry_audit_segment_index",
+    // Review of 18.10:
+    // - founders_seats.expires_at: a plan-B reservation costs nothing, so it lapses after 7 days (the jobs and every
+    //   write that assigns a number release lapsed ones: their number goes to the next taker). NULL for paid,
+    //   gifted and refunded seats.
+    // - audit_log(segment, id): the 5-minute segment job finds a month's first and last row by index instead of
+    //   grouping the whole journal.
+    // - licence_revocations(kind, subject, before_at): every licence refresh looks up its account's last revocation
+    //   (a token issued in the second of a revocation gets the next second as iat, domain/licence.ts).
+    sql: /* sql */ `
+ALTER TABLE founders_seats ADD COLUMN expires_at INTEGER;
+CREATE INDEX founders_reserved_expiry ON founders_seats(expires_at) WHERE status = 'reserved';
+CREATE INDEX audit_log_segment ON audit_log(segment, id);
+CREATE INDEX licence_revocations_subject ON licence_revocations(kind, subject, before_at);
+`,
+  },
 ];

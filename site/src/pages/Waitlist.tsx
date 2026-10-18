@@ -24,6 +24,9 @@ import { pricesInOrder } from "../shared/van-westendorp.ts";
 import "./focus.css";
 import "./Waitlist.css";
 
+/** The survey asks in the currency a respondent thinks in (R0.2) — rubles included; it never sells. */
+const SURVEY_CURRENCIES = ["RUB", "UZS", "USD"] as const;
+
 const ROLES: WaitlistRole[] = ["editor", "creator", "smm", "other"];
 const CLAUDE: HasClaude[] = ["yes", "no", "unsure"];
 const QUICK: QuickPrice[] = ["1200", "1600", "1950", "no"];
@@ -297,7 +300,7 @@ function PriceSurvey({ joined }: { joined: WaitlistResponse }) {
       </div>
       <div className="wl-survey__currency">
         <span className="field__label">{t("waitlist.survey.currency")}</span>
-        <CurrencySwitch value={currency} onChange={setCurrency} size="s" />
+        <CurrencySwitch value={currency} onChange={setCurrency} size="s" options={SURVEY_CURRENCIES} />
       </div>
       <ol className="wl-questions">
         {QUESTIONS.map((q) => (

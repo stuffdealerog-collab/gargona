@@ -57,6 +57,18 @@ const schema = z.object({
    */
   WEBAUTHN_RP_ID: opt,
   WEBAUTHN_ORIGIN: opt.pipe(z.string().url().nullable()),
+  /**
+   * The admin's own address (24 §4.10, К0b): e.g. https://admin.gargona.uz, reached through the tunnel
+   * like the rest of the admin. Its own SameSite=Strict cookie; the cabinet cookie never reaches it. Unset:
+   * the admin lives under PUBLIC_URL/admin (still with its own cookie and a passkey sign-in). When the host
+   * differs from PUBLIC_URL's, WEBAUTHN_RP_ID must name the parent domain both hosts share.
+   */
+  ADMIN_URL: opt.pipe(z.string().url().nullable()),
+  /**
+   * Bearer token the gateway sends to GET /api/license/revocations (≥ 32 characters). Unset: the list is
+   * not served (404).
+   */
+  GATEWAY_REVOCATIONS_TOKEN: opt.pipe(z.string().min(32).nullable()),
 
   // Google sign-in for the Hub (E15.1): the creator connects their own YouTube channel (read-only).
   GOOGLE_OAUTH_CLIENT_ID: opt,
@@ -111,6 +123,33 @@ const schema = z.object({
   /** Currency lava.top charges when the visitor does not pick rubles. */
   LAVA_CURRENCY: z.enum(["USD", "EUR"]).default("USD"),
   STARS_ENABLED: flag,
+  /**
+   * Rubles (Tribute; CryptoPay or lava.top in RUB) — only after gate R (R0.4, Obsidian «23» §3.8). Production
+   * refuses it until the gate is recorded in 13 and this check is lifted in code.
+   */
+  RUB_PAYMENTS: flag,
+  /**
+   * Founders sale (E8.2) by the outcome of gate K (22.11): off (default) | reserve (plan B: number and price
+   * fixed for 7 days, payment later) | lava | freemius (the paid checkout, week 7 — production refuses both until
+   * it lands).
+   */
+  FOUNDERS_SALE: z.enum(["off", "reserve", "lava", "freemius"]).default("off"),
+  /** Freemius (24 §5.5): the secret key signs webhooks (x-signature = HMAC-SHA256 of the raw body). */
+  FREEMIUS_SECRET_KEY: opt,
+  FREEMIUS_PLAN_LIFETIME: opt,
+  FREEMIUS_PLAN_YEAR: opt,
+  /**
+   * Read the IP country from X-Gargona-Geo-Country / X-Gargona-Geo-Region (set by our Caddy from a local geo
+   * database, after removing whatever the client sent). Off: the IP location is unknown (checkout rules then use
+   * the declared country and the profile only).
+   */
+  TRUST_GEO_HEADERS: flag,
+  /**
+   * The local geo database (R0.4, К1 criterion 11): a MaxMind DB file — DB-IP «IP to Country Lite» (CC BY 4.0, no
+   * sign-up), refreshed monthly by deploy/geo/geo-update.sh. The site reads the country of the client IP itself;
+   * with it, TRUST_GEO_HEADERS is not needed. Unset: the IP location is unknown (or comes from the headers).
+   */
+  GEO_DB_PATH: opt,
   CRYPTOPAY_TOKEN: opt,
   CRYPTOPAY_TESTNET: flag,
   CRYPTOPAY_FIAT: z.string().default("USD"),
@@ -139,6 +178,12 @@ export interface Config extends Env {
   sessionCookie: string;
   secureCookies: boolean;
   releaseFile: string;
+  /** Origin and host of ADMIN_URL; null when the admin lives under PUBLIC_URL. */
+  adminOrigin: string | null;
+  adminHost: string | null;
+  /** The admin session cookie (`__Host-grg_admin` over https): never the cabinet's. */
+  adminCookie: string;
+  adminSecureCookie: boolean;
 }
 
 export class ConfigError extends Error {}
@@ -156,6 +201,8 @@ export function configSecrets(c: Env): string[] {
     c.LAVA_WEBHOOK_KEY,
     c.CRYPTOPAY_TOKEN,
     c.MOCK_WEBHOOK_SECRET,
+    c.GATEWAY_REVOCATIONS_TOKEN,
+    c.FREEMIUS_SECRET_KEY,
   ];
   if (c.SMTP_URL) {
     try {
@@ -213,7 +260,28 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     // not yet re-checked with getStarTransactions. Until it is, Stars stay off on a real server.
     if (e.STARS_ENABLED)
       problems.push("STARS_ENABLED must stay off in production until Stars charges are re-checked with getStarTransactions (24 §3.3)");
+    // R0.4: no rubles before gate R (Obsidian «23» §3.8); lift this check only when 13 records the gate
+    if (e.RUB_PAYMENTS) problems.push("RUB_PAYMENTS must stay off until gate R (R0.4, Obsidian 23 §3.8)");
+    if (e.CRYPTOPAY_FIAT.toUpperCase() === "RUB") problems.push("CRYPTOPAY_FIAT=RUB is a ruble rail: off until gate R (R0.4)");
+    // E8.2: neither a paid Founders checkout nor its licence exists yet (week 7); until it lands a paid event would
+    // take a run number for nothing. Lift this check together with the paid checkout.
+    if (e.FOUNDERS_SALE === "lava" || e.FOUNDERS_SALE === "freemius")
+      problems.push(`FOUNDERS_SALE=${e.FOUNDERS_SALE} needs the paid Founders checkout of week 7 (E8.2): use off or reserve until it lands`);
     if (problems.length) throw new ConfigError(`Unsafe production config:\n  ${problems.join("\n  ")}`);
+  }
+
+  // the admin's own host (К0b): its passkeys must work on both hosts, so the rpID is the shared parent domain
+  const adminUrl = e.ADMIN_URL ? new URL(e.ADMIN_URL) : null;
+  if (adminUrl) {
+    const problems: string[] = [];
+    if (isProd && adminUrl.protocol !== "https:") problems.push("ADMIN_URL must be https:// in production");
+    if (adminUrl.hostname !== publicUrl.hostname) {
+      const rp = e.WEBAUTHN_RP_ID?.toLowerCase();
+      const under = (host: string) => rp != null && (host === rp || host.endsWith(`.${rp}`));
+      if (!rp) problems.push("WEBAUTHN_RP_ID is required when ADMIN_URL has its own host (the parent domain both hosts share)");
+      else if (!under(adminUrl.hostname) || !under(publicUrl.hostname)) problems.push(`WEBAUTHN_RP_ID (${rp}) must be the host of both PUBLIC_URL and ADMIN_URL or a parent domain of both`);
+    }
+    if (problems.length) throw new ConfigError(`Invalid environment:\n  ${problems.join("\n  ")}`);
   }
 
   let adminNets: NetList;
@@ -245,5 +313,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sessionCookie: secureCookies ? "__Host-grg_sid" : "grg_sid",
     secureCookies,
     releaseFile: e.RELEASE_FILE ? path.resolve(rootDir, e.RELEASE_FILE) : path.join(dataDir, "release.json"),
+    adminOrigin: adminUrl ? adminUrl.origin : null,
+    adminHost: adminUrl ? adminUrl.host.toLowerCase() : null,
+    adminCookie: (adminUrl ? adminUrl.protocol === "https:" : secureCookies) ? "__Host-grg_admin" : "grg_admin",
+    adminSecureCookie: adminUrl ? adminUrl.protocol === "https:" : secureCookies,
   };
 }

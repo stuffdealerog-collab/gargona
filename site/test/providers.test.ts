@@ -46,6 +46,8 @@ test("Tribute: signed new/renewed/cancelled subscription events", async () => {
     TRIBUTE_CHECKOUT_URL: "https://t.me/tribute/app?startapp=sNZ",
     TRIBUTE_SUBSCRIPTION_ID: "1644",
     SESSION_TTL_DAYS: "365",
+    // rubles only after gate R (R0.4): without the switch Tribute does not exist at all (checked below)
+    RUB_PAYMENTS: "1",
   });
   const sign = (raw: string) => createHmac("sha256", TRIBUTE_KEY).update(raw).digest("hex");
   const send = (raw: string, sig: string) =>
@@ -53,7 +55,7 @@ test("Tribute: signed new/renewed/cancelled subscription events", async () => {
 
   // checkout just points to the Tribute page; the site user must have Telegram (mock users do)
   await h.login({ telegramId: "12321321", username: "durov_fan" });
-  const co = await h.json("/api/checkout/tribute", { method: "POST", json: { plan: "pro_month", currency: "RUB" } });
+  const co = await h.json("/api/checkout/tribute", { method: "POST", json: { plan: "pro_month", currency: "USD" } });
   assert.equal(co.status, 200);
   assert.equal(co.body.url, "https://t.me/tribute/app?startapp=sNZ");
 
@@ -107,15 +109,15 @@ test("Crypto Pay: createInvoice request and signed invoice_paid webhook", async 
     Response.json({ ok: true, result: { invoice_id: 777, hash: "IVabc", bot_invoice_url: "https://t.me/CryptoTestnetBot?start=IVabc", status: "active" } }),
   );
   await h.login();
-  const co = await h.json("/api/checkout/cryptopay", { method: "POST", json: { plan: "pro_quarter", currency: "RUB" } });
+  const co = await h.json("/api/checkout/cryptopay", { method: "POST", json: { plan: "pro_quarter", currency: "USD" } });
   assert.equal(co.status, 200, JSON.stringify(co.body));
   assert.equal(co.body.url, "https://t.me/CryptoTestnetBot?start=IVabc");
   const call = h.fetchCalls.find((c) => c.url.endsWith("/createInvoice"))!;
   assert.equal(call.headers.get("crypto-pay-api-token"), CP_TOKEN);
   const sent = JSON.parse(call.body);
   assert.equal(sent.currency_type, "fiat");
-  assert.equal(sent.fiat, "RUB");
-  assert.equal(sent.amount, "2690.00");
+  assert.equal(sent.fiat, "USD");
+  assert.equal(sent.amount, "32.00");
   assert.equal(sent.payload, co.body.checkoutId);
   assert.equal(sent.paid_btn_name, "callback");
 
@@ -127,8 +129,8 @@ test("Crypto Pay: createInvoice request and signed invoice_paid webhook", async 
       invoice_id: 777,
       hash: "IVabc",
       currency_type: "fiat",
-      fiat: "RUB",
-      amount: "2690.00",
+      fiat: "USD",
+      amount: "32.00",
       paid_asset: "USDT",
       paid_amount: "28.71",
       status: "paid",
@@ -149,8 +151,8 @@ test("Crypto Pay: createInvoice request and signed invoice_paid webhook", async 
   assert.equal(Date.parse(me.body.entitlement.periodEnd), T0 + 90 * DAY);
   assert.equal(me.body.entitlement.renews, false, "Crypto Pay is one-off");
   const pay = (await h.json("/api/me/payments")).body[0];
-  assert.equal(pay.amountMinor, 269000);
-  assert.equal(pay.currency, "RUB");
+  assert.equal(pay.amountMinor, 3200);
+  assert.equal(pay.currency, "USD");
   assert.equal((await h.json(`/api/checkout/${co.body.checkoutId}`)).body.status, "completed");
 });
 
@@ -170,7 +172,7 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   // what GET /api/v1/invoices/{id} answers (InvoiceResponseV2)
   const api: Record<string, Record<string, unknown>> = {};
   h.route("POST", "https://gate.lava.top/api/v3/invoice", () =>
-    Response.json({ id: CONTRACT, status: "new", amountTotal: { currency: "RUB", amount: 990 }, paymentUrl: "https://app.lava.top/pay/xyz" }, { status: 201 }),
+    Response.json({ id: CONTRACT, status: "new", amountTotal: { currency: "USD", amount: 12 }, paymentUrl: "https://app.lava.top/pay/xyz" }, { status: 201 }),
   );
   h.route("GET", "https://gate.lava.top/api/v1/invoices/", (call) => {
     const id = call.url.split("/").pop()!;
@@ -179,21 +181,21 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   h.route("DELETE", "https://gate.lava.top/api/v1/subscriptions", () => new Response(null, { status: 204 }));
 
   await h.login();
-  const noEmail = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_month", currency: "RUB" } });
+  const noEmail = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_month", currency: "USD" } });
   assert.equal(noEmail.status, 409);
   assert.equal(noEmail.body.error, "email_required");
-  const yearNotOffered = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_year", currency: "RUB" } });
+  const yearNotOffered = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_year", currency: "USD" } });
   assert.equal(yearNotOffered.body.error, "plan_unavailable");
 
   const me0 = await h.json("/api/me");
   linkIdentity(h.deps, me0.body.user.id, "email", "buyer@example.com", { verified: true });
-  const co = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_month", currency: "RUB" } });
+  const co = await h.json("/api/checkout/lava", { method: "POST", json: { plan: "pro_month", currency: "USD" } });
   assert.equal(co.status, 200, JSON.stringify(co.body));
   assert.equal(co.body.url, "https://app.lava.top/pay/xyz");
   const sent = JSON.parse(h.fetchCalls.find((c) => c.url.endsWith("/api/v3/invoice"))!.body);
   assert.equal(sent.email, "buyer@example.com");
   assert.equal(sent.offerId, OFFER);
-  assert.equal(sent.currency, "RUB");
+  assert.equal(sent.currency, "USD");
   assert.equal(sent.periodicity, "MONTHLY");
   assert.equal(sent.buyerLanguage, "RU");
   assert.equal(sent.clientUtm.utm_content, co.body.checkoutId);
@@ -204,8 +206,8 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
       product: { id: "72d53efb-3696-469f-b856-f0d815748dd6", title: "Gargona Pro" },
       buyer: { email: "buyer@example.com" },
       contractId,
-      amount: 990,
-      currency: "RUB",
+      amount: 12,
+      currency: "USD",
       timestamp: iso(h.clock.now),
       status: "subscription-active",
       errorMessage: "",
@@ -213,7 +215,7 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
     });
   const send = (raw: string, headers: Record<string, string> = { "x-api-key": "lava_webhook_key_test" }) =>
     h.json("/api/webhooks/lava", { method: "POST", as: "lava", headers: { "content-type": "application/json", ...headers }, body: raw });
-  const first = { id: CONTRACT, status: "IN_PROGRESS", receipt: { amount: 990, currency: "RUB" }, buyer: { email: "buyer@example.com" }, clientUtm: { utm_content: co.body.checkoutId } };
+  const first = { id: CONTRACT, status: "IN_PROGRESS", receipt: { amount: 12, currency: "USD" }, buyer: { email: "buyer@example.com" }, clientUtm: { utm_content: co.body.checkoutId } };
   api[CONTRACT] = first;
 
   const success = purchase("payment.success", CONTRACT);
@@ -222,12 +224,12 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   assert.equal((await h.json("/api/me")).body.entitlement.state, "none");
 
   // a leaked webhook key: a cheap completed contract of another product cannot pay for this checkout
-  api[CHEAP] = { id: CHEAP, status: "COMPLETED", receipt: { amount: 10, currency: "RUB" }, buyer: { email: "buyer@example.com" } };
+  api[CHEAP] = { id: CHEAP, status: "COMPLETED", receipt: { amount: 10, currency: "USD" }, buyer: { email: "buyer@example.com" } };
   assert.equal((await send(purchase("payment.success", CHEAP, { clientUtm: { utm_content: co.body.checkoutId } }))).status, 401);
   // …nor can the real contract with a different amount than the checkout
   // …nor can the real contract with a different amount than the checkout: the API itself contradicts
   // the order, so it is a payment mismatch (24 §3.3): 400, journaled once, the owner alarmed once
-  api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 10, currency: "RUB" } };
+  api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 10, currency: "USD" } };
   const cheap = await send(success);
   assert.equal(cheap.status, 400, "amount must match the checkout");
   assert.equal(cheap.body.error, "webhook_invalid");
@@ -237,7 +239,7 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   const journal = h.deps.db.prepare("SELECT target, meta_json FROM audit_log WHERE action = 'payment.mismatch'").all() as Array<{ target: string; meta_json: string }>;
   assert.equal(journal.length, 1, "one payment.mismatch row per event");
   assert.equal(journal[0].target, `payment.success:${CONTRACT}`);
-  assert.match(journal[0].meta_json, /"expected":"99000 RUB","got":"1000 RUB"/);
+  assert.match(journal[0].meta_json, /"expected":"1200 USD","got":"1000 USD"/);
   assert.equal(h.mails.filter((m) => m.to === "alerts@example.com" && /does not match its order/.test(m.subject)).length, 1);
   const refused = h.deps.db.prepare("SELECT error, processed_at FROM webhook_events WHERE provider = 'lava' AND event_id = ?").get(`payment.success:${CONTRACT}`) as {
     error: string;
@@ -246,8 +248,8 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   assert.match(refused.error, /^payment mismatch: lava\.top: amount differs from the checkout/);
   assert.equal(refused.processed_at, null);
   // a currency other than the checkout's is the same refusal
-  api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 990, currency: "USD" } };
-  assert.equal((await send(purchase("payment.success", CONTRACT, { currency: "USD" }))).status, 400);
+  api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 12, currency: "EUR" } };
+  assert.equal((await send(purchase("payment.success", CONTRACT, { currency: "EUR" }))).status, 400);
 
   api[CONTRACT] = { ...first, status: "COMPLETED" };
   const basic = `Basic ${Buffer.from("lava:lava_webhook_key_test").toString("base64")}`;
@@ -265,7 +267,7 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
 
   // recurring payment (second contract, parent = first)
   h.clock.set(T0 + 29 * DAY);
-  api[RENEWAL] = { id: RENEWAL, status: "COMPLETED", parentInvoice: { id: CONTRACT }, receipt: { amount: 990, currency: "RUB" }, buyer: { email: "buyer@example.com" } };
+  api[RENEWAL] = { id: RENEWAL, status: "COMPLETED", parentInvoice: { id: CONTRACT }, receipt: { amount: 12, currency: "USD" }, buyer: { email: "buyer@example.com" } };
   const recurring = purchase("subscription.recurring.payment.success", RENEWAL, { parentContractId: CONTRACT });
   assert.equal((await send(recurring)).status, 200);
   me = await h.json("/api/me");
@@ -289,17 +291,17 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
       event_id: id,
       event_type: "refund.success",
       created_at: iso(h.clock.now),
-      data: { refund_id: id, refund_type: "full", initiator: "creator", amount, currency: "RUB", customer_email: email, subscription_cancelled: true },
+      data: { refund_id: id, refund_type: "full", initiator: "creator", amount, currency: "USD", customer_email: email, subscription_cancelled: true },
     });
-  const stranger = await send(refund("someone@else.example", 990, "7ea82675-0000-4133-95a7-a6efbaf165cc"));
+  const stranger = await send(refund("someone@else.example", 12, "7ea82675-0000-4133-95a7-a6efbaf165cc"));
   assert.equal(stranger.status, 200);
   assert.equal(stranger.body.ignored, true, "an unmatched refund is logged and ignored");
   assert.equal((await h.json("/api/me")).body.entitlement.state, "active");
-  // two paid payments of 990 RUB → ambiguous → ignored as well
-  assert.equal((await send(refund("buyer@example.com", 990, "7ea82675-1111-4133-95a7-a6efbaf165cc"))).body.ignored, true);
+  // two paid payments of 12 USD → ambiguous → ignored as well
+  assert.equal((await send(refund("buyer@example.com", 12, "7ea82675-1111-4133-95a7-a6efbaf165cc"))).body.ignored, true);
   // after the first one is refunded in the DB, the remaining match is unique
   h.deps.db.prepare("UPDATE payments SET status = 'refunded' WHERE provider_payment_id = ?").run(CONTRACT);
-  assert.equal((await send(refund("buyer@example.com", 990, "7ea82675-2222-4133-95a7-a6efbaf165cc"))).status, 200);
+  assert.equal((await send(refund("buyer@example.com", 12, "7ea82675-2222-4133-95a7-a6efbaf165cc"))).status, 200);
   const statuses = ((await h.json("/api/me/payments")).body as Array<{ status: string }>).map((p) => p.status);
   assert.deepEqual(statuses.sort(), ["refunded", "refunded"]);
 });

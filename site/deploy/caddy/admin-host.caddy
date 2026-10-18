@@ -1,0 +1,21 @@
+# admin.{$SITE_DOMAIN} (К0b): the admin's own host. Enable it together with ADMIN_URL, after the DNS record
+# admin.<domain> points to this VPS (deploy/README.md §12):
+#   mkdir -p caddy-sites && cp deploy/caddy/admin-host.caddy caddy-sites/ && docker compose restart caddy
+# Serves only the admin, only from the admin network (the site checks both again). Its certificate comes by the
+# TLS-ALPN challenge on 443 (Let's Encrypt connects from outside; Caddy answers the challenge before the routes).
+admin.{$SITE_DOMAIN} {
+	encode zstd gzip
+	import secret_free_log
+	request_header -X-Gargona-Geo-Country
+	request_header -X-Gargona-Geo-Region
+
+	@outside {
+		not remote_ip {$ADMIN_NETS:127.0.0.1/32}
+	}
+	handle @outside {
+		respond 404
+	}
+	handle {
+		reverse_proxy site:8787
+	}
+}

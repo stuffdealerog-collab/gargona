@@ -35,7 +35,7 @@ const updateSchema = z.object({
 });
 
 /** Fiat currencies Crypto Pay accepts that we also display. */
-const FIAT: Currency[] = ["RUB", "UZS", "USD"];
+const FIAT: Currency[] = ["UZS", "USD"]; // no rubles before gate R (R0.4)
 
 export function createCryptoPayProvider(deps: Pick<BaseDeps, "config" | "fetch" | "log">): PaymentProvider {
   const token = deps.config.CRYPTOPAY_TOKEN;

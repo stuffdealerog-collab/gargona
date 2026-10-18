@@ -5,12 +5,12 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHarness, linkDevice, mockPurchase } from "./helpers.ts";
+import { linkDevice, mockPurchase, ownerHarness } from "./helpers.ts";
 
 const ADMIN_TG = "900000001";
 
 test("app flags: public endpoint and licence answer carry the defaults; the admin switches them, audited", async () => {
-  const h = await createHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG });
+  const h = await ownerHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG });
   const pub = await h.json("/api/app/flags", { as: "app" });
   assert.equal(pub.status, 200);
   assert.deepEqual(pub.body, { flags: { youtube: true, reason: null, minVersion: "0.2.0", telegramAi: false } });
@@ -25,11 +25,14 @@ test("app flags: public endpoint and licence answer carry the defaults; the admi
   // a member cannot change them
   assert.equal((await h.json("/api/admin/app-flags", { method: "PATCH", json: { youtube: false } })).status, 403);
 
-  await h.login({ telegramId: ADMIN_TG, as: "admin", name: "Owner", username: "owner_admin" });
   assert.deepEqual((await h.json("/api/admin/app-flags", { as: "admin" })).body, { youtube: true, reason: null, minVersion: "0.2.0", telegramAi: false });
-  const off = await h.json("/api/admin/app-flags", { method: "PATCH", as: "admin", json: { youtube: false, reason: "  YouTube API review  " } });
+  // a switch is an operation signed by the passkey (К0b parity): the request alone changes nothing
+  const asked = await h.json("/api/admin/app-flags", { method: "PATCH", as: "admin", json: { youtube: false, reason: "  YouTube API review  " } });
+  assert.equal(asked.body.op.kind, "flags.set");
+  assert.equal((await h.json("/api/app/flags", { as: "app" })).body.flags.youtube, true);
+  const off = await h.confirm(asked.body);
   assert.equal(off.status, 200);
-  assert.deepEqual(off.body, { youtube: false, reason: "YouTube API review", minVersion: "0.2.0", telegramAi: false }, "only the given switches change");
+  assert.deepEqual(off.body.flags, { youtube: false, reason: "YouTube API review", minVersion: "0.2.0", telegramAi: false }, "only the given switches change");
   assert.equal((await h.json("/api/admin/app-flags", { method: "PATCH", as: "admin", json: { minVersion: "latest" } })).status, 400, "a version looks like 0.2.0");
   assert.deepEqual((await h.json("/api/app/flags", { as: "app" })).body.flags, { youtube: false, reason: "YouTube API review", minVersion: "0.2.0", telegramAi: false });
 

@@ -175,9 +175,9 @@ test("revocation: unredeemed codes stop working; «end of access» (passkey) clo
   const token = await linkDevice(h, "PC", "machine-k0a-rev", "user");
   assert.equal((await h.json("/api/license", { as: "app", headers: { authorization: `Bearer ${token}` } })).status, 200);
 
-  // unredeemed revocation of the other code: no passkey needed
+  // unredeemed revocation of the other code: an operation too (К0b parity), allowed even in quarantine
   const codeIds = (h.deps.db.prepare("SELECT id, redemptions FROM license_keys WHERE batch_id = ? ORDER BY id").all(b.batch.id) as Array<{ id: number; redemptions: number }>);
-  assert.equal((await h.json(`/api/admin/codes/${codeIds[1].id}/revoke`, { method: "POST", as: "admin", json: { mode: "unredeemed" } })).status, 200);
+  assert.equal((await h.signed(`/api/admin/codes/${codeIds[1].id}/revoke`, { json: { mode: "unredeemed" } })).status, 200);
   await h.login({ telegramId: "100000002", as: "other" });
   assert.equal((await h.json("/api/keys/redeem", { method: "POST", as: "other", json: { code: b.codes[1].code } })).body.error, "key_invalid");
 
@@ -289,7 +289,7 @@ test("a CLI batch has no codes until the owner approves it with a passkey; then 
 
   // a rejected pending batch never gets codes; one past its deadline cannot be approved
   const rejected = createPendingBatch(h.deps, licence(1, 30, { series: "Отклонить" }), "cli");
-  assert.equal((await h.json(`/api/admin/grants/${rejected.id}/revoke`, { method: "POST", as: "admin", json: { mode: "unredeemed" } })).body.status, "revoked");
+  assert.equal((await h.signed(`/api/admin/grants/${rejected.id}/revoke`, { json: { mode: "unredeemed" } })).body.batch.status, "revoked");
   const late = createPendingBatch(h.deps, licence(1, 30, { series: "Поздно", redeemWithinDays: 1 }), "cli");
   h.clock.advance(2 * DAY);
   assert.equal((await h.json(`/api/admin/grants/${late.id}/approve`, { method: "POST", as: "admin" })).body.error, "batch_not_pending");
@@ -366,7 +366,7 @@ test("«Тестеры, волна 1»: beta codes, recipients by Telegram id, R
   assert.ok(h.mails.some((m) => /Активация/.test(m.subject)));
   // revocations are told
   h.tgCalls.length = 0;
-  await h.json(`/api/admin/grants/${ru.batch.id}/revoke`, { method: "POST", as: "admin", json: { mode: "unredeemed" } });
+  await h.signed(`/api/admin/grants/${ru.batch.id}/revoke`, { json: { mode: "unredeemed" } });
   await new Promise((r) => setImmediate(r));
   assert.ok(h.tgCalls.some((c) => c.params.chat_id === Number(ADMIN_TG) && /отозвана/.test(String(c.params.text))));
 });
@@ -392,7 +392,12 @@ test("a multi-use code activated too fast from different accounts pauses its bat
   await h.login({ telegramId: "300000001", as: "late" });
   assert.deepEqual((await h.json("/api/keys/redeem", { method: "POST", as: "late", json: { code: g.codes[0].code } })).body, { error: "key_invalid", reason: "key_paused" }, "old builds read key_invalid; new ones say the batch is on hold");
   assert.ok(h.mails.some((m) => /на паузе/.test(m.subject)));
-  assert.equal((await h.json(`/api/admin/grants/${g.batch.id}/resume`, { method: "POST", as: "admin" })).body.status, "active");
+  // resuming a batch the system paused needs the passkey (К0b parity): the request alone changes nothing
+  const asked = await h.json(`/api/admin/grants/${g.batch.id}/resume`, { method: "POST", as: "admin" });
+  assert.equal(asked.body.op.kind, "grant.resume");
+  assert.match(String(asked.body.op.payload.pauseReason), /velocity/, "the owner sees why it was paused before he signs");
+  assert.equal((await h.json(`/api/admin/grants/${g.batch.id}`, { as: "admin" })).body.batch.status, "paused");
+  assert.equal((await h.confirm(asked.body)).body.batch.status, "active");
 });
 
 test("the preview tells what a code gives and whether this account can use it, without activating it", async () => {

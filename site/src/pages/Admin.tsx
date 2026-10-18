@@ -2,16 +2,17 @@
  * /admin — the owner console inside the member shell (Obsidian «24 Кабинет, оплата и ключи» §4): summary,
  * issuing (batches with caps that reserve the full value, signed with the owner's passkey — К0a), codes,
  * caps, the owner's passkeys, the hash-chained journal, users, payments, the waitlist with the price survey,
- * provider notifications and the app's server switches (note 22 §4.9). Visible only to ADMIN_TELEGRAM_IDS
- * from the admin network; the API enforces both (403 admin_only, 404 outside) and every issuing operation
- * needs the passkey.
+ * provider notifications, the app's server switches (note 22 §4.9) and the cookie-less visit counter (E19.8).
+ * К0b: its own frame and session — a passkey sign-in (or a recovery code: quarantine), 12 hours, 30 idle minutes;
+ * the API enforces it (403 admin_only, 404 outside the admin network) and every change is a passkey operation.
+ * The «support» role sees the reading tabs only. On the site host the page also runs the one-time setup links;
+ * with ADMIN_URL the rest of the admin lives on admin.<domain>, and the site host shows the way there.
  */
 import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ErrorNote, Notice, Slit } from "../components/Feedback.tsx";
 import { IconRefresh } from "../components/member/icons.tsx";
 import { useI18n } from "../i18n/index.tsx";
 import { api } from "../lib/api.ts";
-import { useSession } from "../lib/session.tsx";
 import type {
   AdminKeyRow,
   AdminOpCreated,
@@ -20,6 +21,7 @@ import type {
   AdminUserRow,
   AdminWaitlistSummary,
   AdminWebhookRow,
+  AdminOpResult,
   AppFlags,
   EntitlementView,
 } from "../shared/api-types.ts";
@@ -30,32 +32,45 @@ import { entKind } from "./app/model.ts";
 import { CodesTable, Grants } from "./admin/Grants.tsx";
 import { Journal } from "./admin/Journal.tsx";
 import { Limits } from "./admin/Limits.tsx";
-import { bootstrapToken, OwnerKeys } from "./admin/Owner.tsx";
+import { OwnerKeys } from "./admin/Owner.tsx";
+import { FoundersAdmin } from "./admin/Founders.tsx";
+import { AdminElsewhere, AdminLogin, fragmentToken, SessionBar, SetupFlow, useAdminSession } from "./admin/Session.tsx";
+import { Visits } from "./admin/Visits.tsx";
 import { PasskeySheet } from "./admin/PasskeySheet.tsx";
 import "../components/member/segmented.css";
 import "./app/member.css";
 
-type Tab = "grants" | "codes" | "limits" | "owner" | "journal" | "users" | "payments" | "waitlist" | "webhooks" | "app";
+type Tab = "grants" | "codes" | "limits" | "owner" | "journal" | "users" | "payments" | "founders" | "waitlist" | "visits" | "webhooks" | "app";
+/** What a «support» helper sees (24 §4.1): reading only. */
+const SUPPORT_TABS = new Set<Tab>(["codes", "limits", "journal", "users", "payments", "founders", "waitlist", "visits", "webhooks"]);
 
 export default function Admin() {
+  const [bootstrap] = useState(() => fragmentToken("bootstrap"));
+  const [invite] = useState(() => fragmentToken("invite"));
+  const [state, , setSession] = useAdminSession();
+  if (bootstrap) return <SetupFlow kind="bootstrap" token={bootstrap} />;
+  if (invite) return <SetupFlow kind="invite" token={invite} />;
+  if (state.status === "loading") return <Slit label="…" />;
+  if (state.status === "elsewhere") return <AdminElsewhere />;
+  if (state.status === "out") return <AdminLogin onIn={(s) => setSession(s)} />;
+  return (
+    <div className="m-stack">
+      <SessionBar session={state.session} onChange={setSession} />
+      <Console role={state.session.role} />
+    </div>
+  );
+}
+
+export function Console({ role }: { role: "owner" | "support" }) {
   const { t } = useI18n();
-  const { me } = useSession();
-  const [tab, setTab] = useState<Tab>(() => (bootstrapToken() ? "owner" : "grants"));
+  const [tab, setTab] = useState<Tab>(role === "owner" ? "grants" : "codes");
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const isAdmin = Boolean(me?.user.isAdmin);
 
   useEffect(() => {
-    if (isAdmin) api<AdminStats>("/api/admin/stats").then(setStats, () => undefined);
-  }, [isAdmin, tab]);
+    api<AdminStats>("/api/admin/stats").then(setStats, () => undefined);
+  }, [tab]);
 
-  if (!isAdmin)
-    return (
-      <Notice tone="warn">
-        <span>{t("err.admin_only")}</span>
-      </Notice>
-    );
-
-  const tabs: Array<[Tab, string]> = [
+  const all: Array<[Tab, string]> = [
     ["grants", t("grant.tab")],
     ["codes", t("admin.keys")],
     ["limits", t("limits.tab")],
@@ -63,10 +78,13 @@ export default function Admin() {
     ["journal", t("journal.tab")],
     ["users", t("admin.users")],
     ["payments", t("admin.payments")],
+    ["founders", t("adminx.founders.tab")],
     ["waitlist", t("console.waitlist")],
+    ["visits", t("adminx.visits.tab")],
     ["webhooks", t("admin.webhooks")],
     ["app", t("console.app")],
   ];
+  const tabs = role === "owner" ? all : all.filter(([id]) => SUPPORT_TABS.has(id));
   const onTabKey = (e: KeyboardEvent, i: number) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
@@ -104,7 +122,9 @@ export default function Admin() {
         {tab === "journal" && <Journal />}
         {tab === "users" && <Users />}
         {tab === "payments" && <Payments />}
+        {tab === "founders" && <FoundersAdmin role={role} />}
         {tab === "waitlist" && <WaitlistAdmin />}
+        {tab === "visits" && <Visits />}
         {tab === "webhooks" && <Webhooks />}
         {tab === "app" && <AppFlagsAdmin />}
       </div>
@@ -136,13 +156,14 @@ function StatsRow({ stats }: { stats: AdminStats }) {
   );
 }
 
-function useList<T>(url: string) {
-  const [rows, setRows] = useState<T[] | null>(null);
+/** `initial`: rows to show before (or instead of) the first load — the server-side smoke test renders with them. */
+function useList<T>(url: string, initial?: T[]) {
+  const [rows, setRows] = useState<T[] | null>(initial ?? null);
   const [error, setError] = useState<unknown>(null);
   const reload = useCallback(() => api<T[]>(url).then(setRows, setError), [url]);
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    if (!initial) void reload();
+  }, [reload, initial]);
   return { rows, error, reload };
 }
 
@@ -159,11 +180,23 @@ function EntCell({ ent }: { ent: EntitlementView }) {
   );
 }
 
-function Users() {
+export function Users({ initial }: { initial?: AdminUserRow[] } = {}) {
   const { t, fmt } = useI18n();
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
-  const { rows, error } = useList<AdminUserRow>(`/api/admin/users?limit=100${query ? `&q=${encodeURIComponent(query)}` : ""}`);
+  // «Показать почту» (24 §4.1): the full address of one account, on request — each reveal goes to the journal
+  const [shown, setShown] = useState<Record<number, string>>({});
+  const [revealError, setRevealError] = useState<unknown>(null);
+  const reveal = async (id: number) => {
+    setRevealError(null);
+    try {
+      const r = await api<{ email: string }>(`/api/admin/users/${id}/email`);
+      setShown((m) => ({ ...m, [id]: r.email }));
+    } catch (err) {
+      setRevealError(err);
+    }
+  };
+  const { rows, error } = useList<AdminUserRow>(`/api/admin/users?limit=100${query ? `&q=${encodeURIComponent(query)}` : ""}`, query ? undefined : initial);
   return (
     <Card title={t("admin.users")}>
       <form
@@ -206,7 +239,17 @@ function Users() {
                   <td className="num">{u.id}</td>
                   <td>{u.displayName}</td>
                   <td>{u.telegram ?? "—"}</td>
-                  <td>{u.email ?? "—"}</td>
+                  <td>
+                    {shown[u.id] ?? u.email ?? "—"}
+                    {u.email && !shown[u.id] && (
+                      <>
+                        {" "}
+                        <button type="button" className="btn btn--ghost btn--s" onClick={() => void reveal(u.id)}>
+                          {t("adminx.users.showEmail")}
+                        </button>
+                      </>
+                    )}
+                  </td>
                   <td>
                     <EntCell ent={u.entitlement} />
                   </td>
@@ -218,7 +261,7 @@ function Users() {
           </table>
         </div>
       )}
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? revealError} />
     </Card>
   );
 }
@@ -315,9 +358,7 @@ function Codes() {
         onClose={() => setActing(null)}
         onConfirm={async () => {
           if (!acting) return;
-          if (acting.action === "revoke") await api(`/api/admin/codes/${acting.code.id}/revoke`, { json: { mode: "unredeemed" } });
-          else await api(`/api/admin/codes/${acting.code.id}/rebind`, { method: "POST" });
-          await reload();
+          setOp(await api<AdminOpCreated>(`/api/admin/codes/${acting.code.id}/${acting.action}`, { json: acting.action === "revoke" ? { mode: "unredeemed" } : {} }));
         }}
       />
       <PasskeySheet
@@ -498,6 +539,7 @@ function AppFlagsAdmin() {
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [op, setOp] = useState<AdminOpCreated | null>(null);
   useEffect(() => {
     api<AppFlags>("/api/admin/app-flags").then(setFlags, setError);
   }, []);
@@ -508,8 +550,7 @@ function AppFlagsAdmin() {
     setSaved(false);
     setError(null);
     try {
-      setFlags(await api<AppFlags>("/api/admin/app-flags", { method: "PATCH", json: { ...flags, reason: flags.reason || null, minVersion: flags.minVersion || null } }));
-      setSaved(true);
+      setOp(await api<AdminOpCreated>("/api/admin/app-flags", { method: "PATCH", json: { ...flags, reason: flags.reason || null, minVersion: flags.minVersion || null } }));
     } catch (err) {
       setError(err);
     } finally {
@@ -547,6 +588,15 @@ function AppFlagsAdmin() {
         </form>
       )}
       <ErrorNote error={error} />
+      <PasskeySheet
+        created={op}
+        onClose={() => setOp(null)}
+        onDone={(r: AdminOpResult) => {
+          setOp(null);
+          if (r.flags) setFlags(r.flags);
+          setSaved(true);
+        }}
+      />
     </Card>
   );
 }

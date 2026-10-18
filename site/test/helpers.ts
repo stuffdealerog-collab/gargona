@@ -183,7 +183,7 @@ export async function createHarness(env: Record<string, string> = {}, opts: { te
 }
 
 /** Pay for a plan through the MockProvider end to end; returns the checkout id. */
-export async function mockPurchase(h: Harness, plan = "pro_month", currency = "RUB", as?: string): Promise<string> {
+export async function mockPurchase(h: Harness, plan = "pro_month", currency = "USD", as?: string): Promise<string> {
   const co = await h.json("/api/checkout/mock", { method: "POST", json: { plan, currency }, as });
   if (co.status !== 200) throw new Error(`checkout failed ${co.status} ${JSON.stringify(co.body)}`);
   const pay = await h.json(`/api/mock/checkout/${co.body.checkoutId}/complete`, { method: "POST", json: { outcome: "paid" }, as });
@@ -219,6 +219,12 @@ export const ADMIN_TG = "900000001";
 export interface OwnerHarness extends Harness {
   /** The owner's passkey (a software authenticator). */
   auth: SoftAuthenticator;
+  /** The ten recovery codes the bootstrap showed once. */
+  recoveryCodes: string[];
+  /** Sign in to the admin with a passkey (К0b): an admin session cookie in jar `as` (default "admin"). */
+  adminLogin: (opts?: { as?: string; auth?: SoftAuthenticator; origin?: string; base?: string }) => Promise<{ status: number; body: any; res: Response }>;
+  /** Default true: the "admin" jar signs in again after the clock moved past the session's idle or total limit. */
+  autoRelogin: boolean;
   /** Confirm an operation the API created ({op, options}) with the owner's passkey. */
   confirm: (created: { op: { id: number }; options: { challenge: string; rpId: string } }, opts?: { as?: string; auth?: SoftAuthenticator }) => Promise<{ status: number; body: any; res: Response }>;
   /** Create an operation (POST) and confirm it in one go. */
@@ -227,18 +233,54 @@ export interface OwnerHarness extends Harness {
 
 /**
  * A harness with the owner signed in as "admin" (ADMIN_TELEGRAM_IDS) and one passkey registered through the
- * bootstrap link, like `npm run owner:bootstrap` → /admin#bootstrap=… does in production.
+ * bootstrap link, like `npm run owner:bootstrap` → /admin#bootstrap=… does in production, then signed in to the
+ * admin itself with that passkey (К0b: the admin session cookie sits in the same "admin" jar).
  */
-export async function ownerHarness(env: Record<string, string> = {}, opts: { telegram?: boolean; alg?: "ES256" | "EdDSA" | "RS256" } = {}): Promise<OwnerHarness> {
+export async function ownerHarness(env: Record<string, string> = {}, opts: { telegram?: boolean; alg?: "ES256" | "EdDSA" | "RS256"; headers?: Record<string, string> } = {}): Promise<OwnerHarness> {
+  // headers of the setup requests (e.g. a tunnel address when ADMIN_ALLOWED_NETS is set)
+  const headers = opts.headers ?? {};
   const h = await createHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG, ...env }, opts);
   await h.login({ telegramId: ADMIN_TG, as: "admin", name: "Owner", username: "owner_admin" });
   const auth = new SoftAuthenticator({ alg: opts.alg ?? "ES256" });
   const origin = h.deps.config.publicOrigin;
   const { token } = createBootstrap(h.deps);
-  const options = await h.json("/api/admin/owner/bootstrap/options", { method: "POST", as: "admin", json: { token } });
+  const options = await h.json("/api/admin/owner/bootstrap/options", { method: "POST", as: "admin", headers, json: { token } });
   if (options.status !== 200) throw new Error(`bootstrap options failed: ${options.status} ${JSON.stringify(options.body)}`);
-  const reg = await h.json("/api/admin/owner/bootstrap/register", { method: "POST", as: "admin", json: { token, credential: auth.create(options.body, origin), label: "phone" } });
+  const reg = await h.json("/api/admin/owner/bootstrap/register", { method: "POST", as: "admin", headers, json: { token, credential: auth.create(options.body, origin), label: "phone" } });
   if (reg.status !== 200) throw new Error(`bootstrap register failed: ${reg.status} ${JSON.stringify(reg.body)}`);
+  const adminLogin: OwnerHarness["adminLogin"] = async (o = {}) => {
+    const base = o.base ?? "";
+    const options = await h.json(`${base}/api/admin/login/options`, { method: "POST", as: o.as ?? "admin", headers });
+    if (options.status !== 200) return options;
+    return h.json(`${base}/api/admin/login/verify`, { method: "POST", as: o.as ?? "admin", headers, json: { credential: (o.auth ?? auth).get(options.body, o.origin ?? origin) } });
+  };
+  const login = await adminLogin();
+  if (login.status !== 200) throw new Error(`admin login failed: ${login.status} ${JSON.stringify(login.body)}`);
+  // Tests that move the clock by days still act as the owner: like the owner coming back after a pause, the
+  // "admin" jar signs in again with the passkey when its session would have ended (30 minutes idle, 12 hours).
+  // The К0b session tests use other jars (or set autoRelogin = false) to see the expiry itself.
+  let loginAt = h.clock.now;
+  let lastAdminAt = h.clock.now;
+  const state = { autoRelogin: true };
+  const rawJson = h.json;
+  const rawReq = h.req;
+  const ensure = async (as: string | undefined) => {
+    if (as !== "admin" || !state.autoRelogin) return;
+    if (h.clock.now - lastAdminAt >= 30 * 60_000 || h.clock.now - loginAt >= 12 * 3_600_000 - 60_000) {
+      lastAdminAt = h.clock.now;
+      loginAt = h.clock.now;
+      await adminLogin();
+    }
+    lastAdminAt = h.clock.now;
+  };
+  h.json = async (path, init = {}) => {
+    await ensure(init.as);
+    return rawJson(path, init);
+  };
+  h.req = async (path, init = {}) => {
+    await ensure(init.as);
+    return rawReq(path, init);
+  };
   const confirm: OwnerHarness["confirm"] = (created, o = {}) =>
     h.json(`/api/admin/ops/${created.op.id}/confirm`, { method: "POST", as: o.as ?? "admin", json: { credential: (o.auth ?? auth).get(created.options, origin) } });
   const signed: OwnerHarness["signed"] = async (path, init = {}) => {
@@ -246,7 +288,16 @@ export async function ownerHarness(env: Record<string, string> = {}, opts: { tel
     if (created.status !== 200 || !created.body?.op) return created;
     return confirm(created.body, { as: init.as });
   };
-  return { ...h, auth, confirm, signed };
+  const owner = Object.assign(h, { auth, recoveryCodes: reg.body.recoveryCodes as string[], adminLogin, confirm, signed });
+  // an accessor (Object.assign would copy a getter's value, not the getter)
+  Object.defineProperty(owner, "autoRelogin", {
+    get: () => state.autoRelogin,
+    set: (v: boolean) => {
+      state.autoRelogin = v;
+    },
+    enumerable: true,
+  });
+  return owner as OwnerHarness;
 }
 
 /** Variables a spawned script must never inherit: real bots, mail and Google clients (tests mock everything). */

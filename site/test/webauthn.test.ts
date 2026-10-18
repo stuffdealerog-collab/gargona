@@ -15,7 +15,7 @@ import {
 } from "../server/lib/webauthn.ts";
 import { cborEncode, SoftAuthenticator, type SoftAlg } from "./soft-authenticator.ts";
 
-const RP: RelyingParty = { id: "gargona.example", name: "Gargona", origin: "https://gargona.example" };
+const RP = { id: "gargona.example", name: "Gargona", origin: "https://gargona.example" } satisfies RelyingParty;
 const CHALLENGE = Buffer.alloc(64, 7).toString("base64url");
 
 function register(auth: SoftAuthenticator, challenge = CHALLENGE) {

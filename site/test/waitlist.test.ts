@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { countryOptions, COUNTRY_CODES, surveyCurrencyFor } from "../src/shared/countries.ts";
 import { pricesInOrder, surveySegment, vanWestendorp } from "../src/shared/van-westendorp.ts";
-import { createHarness, DAY, linkDevice, type Harness } from "./helpers.ts";
+import { createHarness, DAY, linkDevice, ownerHarness, type Harness } from "./helpers.ts";
 
 const ADMIN_TG = "900000001";
 
@@ -141,15 +141,14 @@ test("Van Westendorp maths: intersections on a known set; segments", () => {
 });
 
 test("admin: counts by country, RU/BY price answers, survey points and CSV export (from the admin network)", async () => {
-  const h = await createHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG });
-  await h.login({ telegramId: ADMIN_TG, as: "admin" });
+  const h = await ownerHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG });
   await join(h, { country: "RU", quickPrice: "1600" });
   await join(h, { country: "RU", quickPrice: "1600" });
   await join(h, { country: "BY", quickPrice: "no" });
   const uz = (await join(h, { country: "UZ", email: "=cmd|calc@example.uz", consent: true, role: "smm", hasClaude: "no" })).body;
   await h.json("/api/waitlist/survey", { method: "POST", json: { ticket: uz.ticket, currency: "USD", tooCheap: 5, cheap: 10, expensive: 20, tooExpensive: 30 } });
 
-  assert.equal((await h.json("/api/admin/waitlist", { as: "visitor" })).status, 401);
+  assert.equal((await h.json("/api/admin/waitlist", { as: "visitor" })).status, 403);
   const s = await h.json("/api/admin/waitlist", { as: "admin" });
   assert.equal(s.status, 200);
   assert.equal(s.body.total, 4);

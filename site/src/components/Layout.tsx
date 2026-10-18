@@ -2,6 +2,7 @@
 import { Suspense, useEffect, useRef } from "react";
 import { Outlet, ScrollRestoration, useLocation } from "react-router";
 import { useI18n } from "../i18n/index.tsx";
+import { usePageCounter } from "../lib/visits.ts";
 import { Slit } from "./Feedback.tsx";
 import { Footer } from "./Footer.tsx";
 import { Header } from "./Header.tsx";
@@ -13,6 +14,7 @@ export function Layout() {
   const { pathname, hash } = useLocation();
   const mainRef = useRef<HTMLElement>(null);
   const first = useRef(true);
+  usePageCounter();
 
   // Move focus to the new page for keyboard and screen-reader users (not on first load, not for #anchors).
   useEffect(() => {

@@ -95,7 +95,8 @@ export function createLavaProvider(deps: Pick<BaseDeps, "config" | "fetch" | "lo
   const apiKey = c.LAVA_API_KEY;
   const enabled = Boolean(apiKey && c.LAVA_WEBHOOK_KEY && Object.keys(offers).length);
 
-  const charge = (display: Currency): string => (display === "RUB" ? "RUB" : c.LAVA_CURRENCY === "EUR" ? "EUR" : "USD");
+  // no rubles before gate R (R0.4): lava.top charges dollars (or euros), whatever the display currency
+  const charge = (_display: Currency): string => (c.LAVA_CURRENCY === "EUR" ? "EUR" : "USD");
 
   async function fetchInvoice(id: string): Promise<LavaInvoice | null> {
     const res = await deps.fetch(`${base}/api/v1/invoices/${encodeURIComponent(id)}`, {
@@ -203,13 +204,9 @@ export function createLavaProvider(deps: Pick<BaseDeps, "config" | "fetch" | "lo
     test: false,
     recurring: true,
     plans: () => Object.keys(offers) as PaidPlanId[],
-    currencies: () => ["RUB", "USD", "UZS"],
+    currencies: () => ["USD", "UZS"],
     chargeCurrency: charge,
-    amountFor: (plan, display) => {
-      const cur = charge(display);
-      const p = PLANS[plan].prices;
-      return cur === "RUB" ? (p?.RUB ?? 0) : (p?.USD ?? 0);
-    },
+    amountFor: (plan) => PLANS[plan].prices?.USD ?? 0,
 
     async createCheckout(user, plan, req) {
       if (!user.email) throw new HttpError(409, "email_required");

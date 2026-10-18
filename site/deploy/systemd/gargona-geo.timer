@@ -1,0 +1,11 @@
+# /etc/systemd/system/gargona-geo.timer — on the 3rd of every month (sudo systemctl enable --now gargona-geo.timer).
+[Unit]
+Description=Monthly Gargona geo database refresh
+
+[Timer]
+OnCalendar=*-*-03 04:10:00
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

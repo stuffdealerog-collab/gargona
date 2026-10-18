@@ -2,8 +2,9 @@
  * «Выдача» (Obsidian «24 Кабинет» §4.3–4.8, К0a): the owner fills in a batch, checks it (cost, reserve,
  * caps — nothing written), signs it with a passkey, and gets the codes once: copy, CSV built in the browser,
  * or straight to recipients who wrote /start to the bot. Below: batches with their reserve and actions
- * (approve a CLI batch with a passkey, pause, revoke unused codes, end access with a passkey) and the codes
- * of a batch (masked; revoke, rebind an anonymous computer).
+ * (approve a CLI batch, pause, resume, revoke unused codes, end access) and the codes of a batch (masked; revoke,
+ * rebind an anonymous computer). К0b: every one of these is an operation — the request returns its record and the
+ * passkey sheet signs exactly that record.
  * Testers from Russia and Belarus: a beta batch with region ru_by, «анонимно», a pseudonymous label, no
  * bonus credits until R1.4 (23 §3.10) — the form sets these when the region is switched.
  */
@@ -82,6 +83,8 @@ interface FormState {
   recipients: string;
   overrideReason: string;
   deliverTelegram: boolean;
+  /** «Тестеры, волна 2» (E19.3): the cloud-brain group. */
+  wave2: boolean;
 }
 
 const INITIAL: FormState = {
@@ -101,6 +104,25 @@ const INITIAL: FormState = {
   recipients: "",
   overrideReason: "",
   deliverTelegram: true,
+  wave2: false,
+};
+
+/** «Тестеры, волна 2» (23.11): 15 beta codes for the cloud-brain group, recipients by Telegram id, sign-in required. */
+const WAVE2: Partial<FormState> = {
+  kind: "beta",
+  region: "std",
+  plan: "pro_quarter",
+  accessDays: 90,
+  credits: 200,
+  creditsTtlDays: 90,
+  count: 15,
+  maxRedemptions: 1,
+  redeemWithinDays: 30,
+  anonymous: false,
+  series: "Тестеры, волна 2",
+  purpose: "tester",
+  deliverTelegram: true,
+  wave2: true,
 };
 
 function toParams(f: FormState): GrantParams {
@@ -122,6 +144,7 @@ function toParams(f: FormState): GrantParams {
     recipients: parseRecipients(f.recipients),
     overrideReason: f.overrideReason || null,
     deliverTelegram: f.deliverTelegram,
+    cohort: f.wave2 && f.kind === "beta" && f.region === "std" && !f.anonymous ? "wave2" : null,
   };
 }
 
@@ -155,8 +178,8 @@ function IssueForm({ onIssued }: { onIssued: (r: { codes: IssuedCode[]; batch: A
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => {
     setF((prev) => {
       const next = { ...prev, [k]: v };
-      // 23 §3.10: testers from Russia and Belarus — anonymous, no bonus credits until R1.4
-      if (k === "region" && v === "ru_by") Object.assign(next, { anonymous: true, credits: 0 });
+      // 23 §3.10: testers from Russia and Belarus — anonymous, no bonus credits until R1.4; never in wave 2 (R0.5)
+      if (k === "region" && v === "ru_by") Object.assign(next, { anonymous: true, credits: 0, wave2: false });
       if (k === "kind" && v === "beta") Object.assign(next, { plan: "pro_quarter", accessDays: 90, credits: prev.region === "ru_by" ? 0 : 200, maxRedemptions: 1 });
       if (k === "kind" && v === "licence") Object.assign(next, { plan: "pro_month", accessDays: 30, credits: 0 });
       if (k === "kind" && v === "credits") Object.assign(next, { region: "std", credits: 200 });
@@ -209,6 +232,15 @@ function IssueForm({ onIssued }: { onIssued: (r: { codes: IssuedCode[]; batch: A
 
   return (
     <Card title={t("grant.title")}>
+      <div className="m-actions">
+        <button type="button" className="btn btn--ghost btn--s" onClick={() => setF({ ...INITIAL })}>
+          {t("adminx.preset.wave1")}
+        </button>
+        <button type="button" className="btn btn--ghost btn--s" onClick={() => setF({ ...INITIAL, ...WAVE2 })}>
+          {t("adminx.preset.wave2")}
+        </button>
+      </div>
+      {f.wave2 && <p className="m-meta">{t("adminx.preset.wave2.note")}</p>}
       <form className="m-stack" onSubmit={(e) => void issue(e)}>
         <fieldset className="a-fieldset">
           <legend className="field__label">{t("grant.kind")}</legend>
@@ -583,9 +615,8 @@ function Batches({ onCodes }: { onCodes: (r: { codes: IssuedCode[]; batch: Admin
         onClose={() => setActing(null)}
         onConfirm={async () => {
           if (!acting) return;
-          if (acting.action === "revoke") await api(`/api/admin/grants/${acting.batch.id}/revoke`, { json: { mode: "unredeemed" } });
-          else await api(`/api/admin/grants/${acting.batch.id}/${acting.action}`, { method: "POST" });
-          await reload();
+          const path = `/api/admin/grants/${acting.batch.id}/${acting.action}`;
+          setOp(await api<AdminOpCreated>(path, { json: acting.action === "revoke" ? { mode: "unredeemed" } : {} }));
         }}
       />
       <PasskeySheet
@@ -626,10 +657,8 @@ function BatchCodes({ id, onChanged }: { id: number; onChanged: () => void }) {
         onClose={() => setActing(null)}
         onConfirm={async () => {
           if (!acting) return;
-          if (acting.action === "revoke") await api(`/api/admin/codes/${acting.code.id}/revoke`, { json: { mode: "unredeemed" } });
-          else await api(`/api/admin/codes/${acting.code.id}/rebind`, { method: "POST" });
-          await reload();
-          onChanged();
+          const path = `/api/admin/codes/${acting.code.id}/${acting.action}`;
+          setOp(await api<AdminOpCreated>(path, { json: acting.action === "revoke" ? { mode: "unredeemed" } : {} }));
         }}
       />
       <PasskeySheet

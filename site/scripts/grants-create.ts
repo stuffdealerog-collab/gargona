@@ -18,7 +18,7 @@ import { notifyOwner } from "../server/lib/notify.ts";
 import { args, cliDeps } from "./cli.ts";
 
 const USAGE = `Usage: npm run grants:create -- --kind licence|credits|beta --count N --series "<series>" --purpose <${BATCH_PURPOSES.join("|")}> --redeem-within DAYS
-  [--plan pro_month|pro_quarter|pro_year] [--days N] [--credits N] [--credits-ttl N] [--activations N] [--region std|ru_by] [--anonymous] [--note text] [--reason text]`;
+  [--plan pro_month|pro_quarter|pro_year] [--days N] [--credits N] [--credits-ttl N] [--activations N] [--region std|ru_by] [--anonymous] [--cohort wave2] [--note text] [--reason text]`;
 
 const opts = args();
 const str = (k: string) => (typeof opts[k] === "string" ? (opts[k] as string) : undefined);
@@ -45,6 +45,8 @@ const input = {
   purpose: str("purpose"),
   note: str("note") ?? null,
   overrideReason: str("reason") ?? null,
+  // «Тестеры, волна 2» (E19.3): the cloud-brain group — beta, std, sign-in (R0.5 checked at activation)
+  cohort: str("cohort") === "wave2" ? "wave2" : null,
 };
 
 const deps = await cliDeps();

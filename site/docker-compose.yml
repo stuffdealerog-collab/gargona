@@ -19,6 +19,8 @@ services:
       ADMIN_ALLOWED_NETS: ${ADMIN_ALLOWED_NETS:-}
     volumes:
       - site-data:/data
+      # the local geo database for the checkout rules (R0.4): deploy/geo/geo-update.sh refreshes it monthly
+      - ./geo:/geo:ro
     expose:
       - "8787"
     cap_drop:
@@ -46,6 +48,8 @@ services:
       ADMIN_NETS: ${ADMIN_ALLOWED_NETS:-127.0.0.1/32}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # sites the owner switches on (deploy/caddy/*.caddy copied here): admin.<domain> with ADMIN_URL (К0b)
+      - ./caddy-sites:/etc/caddy/sites-enabled:ro
       - ./downloads:/srv/downloads:ro
       - caddy-data:/data
       - caddy-config:/config

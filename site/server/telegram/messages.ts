@@ -39,6 +39,8 @@ export interface BotText {
   invoiceDescription: (plan: PaidPlanId) => string;
   precheckoutError: string;
   starsUnavailable: string;
+  /** R0.4 text (з): no checkout for a declared country or profile in Russia, Belarus or a closed territory. */
+  checkoutRegion: string;
   error: string;
   commands: { start: string; status: string; buy: string; help: string };
 }
@@ -80,6 +82,7 @@ const ru: BotText = {
     `Подписка на студию Gargona: монтаж, моушн и генерация с Claude. ${({ pro_month: "30 дней", pro_quarter: "90 дней", pro_year: "365 дней" })[p]}.`,
   precheckoutError: "Счёт устарел. Создайте новый на сайте.",
   starsUnavailable: "Оплата звёздами сейчас недоступна.",
+  checkoutRegion: "Оплата из России и Беларуси пока недоступна. Бесплатная версия и все функции на вашем компьютере работают. Если вы не в России и не в Беларуси, нажмите на сайте «Я не в России — проверить».",
   error: "Что-то пошло не так. Попробуйте ещё раз чуть позже.",
   commands: { start: "Начать", status: "Состояние подписки", buy: "Оплатить звёздами", help: "Помощь" },
 };
@@ -121,6 +124,7 @@ const uz: BotText = {
     `Gargona studiyasiga obuna: Claude bilan montaj, motion-dizayn va generatsiya. ${({ pro_month: "30 kun", pro_quarter: "90 kun", pro_year: "365 kun" })[p]}.`,
   precheckoutError: "Hisob eskirgan. Saytda yangisini yarating.",
   starsUnavailable: "Stars bilan toʻlov hozir mavjud emas.",
+  checkoutRegion: "Rossiya va Belarusdan toʻlov hozircha mavjud emas. Bepul versiya va kompyuteringizdagi barcha funksiyalar ishlaydi. Agar siz Rossiya yoki Belarusda boʻlmasangiz, saytda «Men Rossiyada emasman — tekshirish» tugmasini bosing.",
   error: "Nimadir xato ketdi. Birozdan keyin qayta urinib koʻring.",
   commands: { start: "Boshlash", status: "Obuna holati", buy: "Stars bilan toʻlash", help: "Yordam" },
 };
@@ -160,6 +164,7 @@ const en: BotText = {
     `Gargona studio subscription: editing, motion and generation with Claude. ${({ pro_month: "30 days", pro_quarter: "90 days", pro_year: "365 days" })[p]}.`,
   precheckoutError: "This invoice is out of date. Create a new one on the website.",
   starsUnavailable: "Paying with Stars isn't available right now.",
+  checkoutRegion: "Payment from Russia and Belarus is not available yet. The free version and every feature on your computer work. If you are not in Russia or Belarus, press «I am not in Russia — check» on the website.",
   error: "Something went wrong. Try again a little later.",
   commands: { start: "Start", status: "Subscription status", buy: "Pay with Stars", help: "Help" },
 };

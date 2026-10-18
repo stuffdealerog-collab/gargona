@@ -592,4 +592,157 @@ export const legalEn: LegalSet = {
       },
     ],
   },
+  content: {
+    title: "Content Rules",
+    summary: "What may not be created or published with Gargona, and how to report an infringement.",
+    sections: [
+      {
+        id: "scope",
+        title: "Scope",
+        body: [
+          "These rules apply to everything the User creates, uploads and publishes with Gargona: cloud generations and tasks, files in the cloud, Hub pages, the bot and uploads to platforms. The Provider does not look at projects on the User's computer.",
+        ],
+      },
+      {
+        id: "prohibited",
+        title: "What is prohibited",
+        body: [
+          {
+            list: [
+              "any sexual material involving minors, including generated material;",
+              "sexual material with real people without their consent, and imitations of real people's appearance or voice made to deceive or harm;",
+              "calls for violence, terrorism, extremism and incitement to hatred;",
+              "fraud, phishing, fake documents and reviews presented as genuine;",
+              "infringement of copyright and related rights, trademarks and a person's right to their image;",
+              "harassment and disclosure of other people's personal data;",
+              "instructions for making weapons capable of mass harm;",
+              "material prohibited by the law of the User's country or the country of publication.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "providers",
+        title: "Providers' rules",
+        body: [
+          "Generations through the Gargona gateway are also subject to the model providers' usage policies and moderation. A provider may reject a request; Gargona then shows the refusal and the credits are refunded as for a provider error.",
+        ],
+      },
+      {
+        id: "ai-label",
+        title: "AI labels",
+        body: [
+          "Gargona records the origin of every generated clip in the clip's passport. The User labels realistic material created or altered by AI wherever platform rules or the law require it.",
+        ],
+      },
+      {
+        id: "sources",
+        title: "Other people's material",
+        body: [
+          "Other people's videos, music and images may be used only with the rights to them. A YouTube video is added as a link marker to the official player, not as a file. The User states the source of a file and the legal basis (licence, permission, quotation).",
+        ],
+      },
+      {
+        id: "complaints",
+        title: "Copyright complaints",
+        body: [
+          {
+            list: [
+              "Send complaints to [address for copyright complaints].",
+              "Include: who you are and on whose behalf you act; which work is infringed; where the disputed material is (a link or ID); why its use infringes rights; your contact details; a statement that the information is accurate and that you act in good faith.",
+              "We reply within 2 business days. On a substantiated complaint we remove Hub links, cloud files and uploads on the file transfer page, and notify the User, who may send a reasoned objection.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "repeat",
+        title: "Repeat infringers",
+        body: [
+          "If [3] substantiated copyright complaints against a User are received within [12 months], the Provider blocks their cloud services and Hub pages and may terminate the contract (offer, section \"Suspension and termination\").",
+        ],
+      },
+      {
+        id: "moderation",
+        title: "How we review",
+        body: [
+          "Requests to generation models are checked by the providers' moderation. Material that has been reported is reviewed by a person. We do not look at projects on the User's computer.",
+        ],
+      },
+      {
+        id: "report",
+        title: "How to report a violation",
+        body: [
+          "Violations of these rules can be reported to [email address] or the support bot [@support].",
+        ],
+      },
+    ],
+  },
+  ai: {
+    title: "How We Use AI",
+    summary: "Which models work in Gargona, what they see and who makes the decisions.",
+    sections: [
+      {
+        id: "brain",
+        title: "Gargona's brain",
+        body: [
+          "Decisions about editing, motion and sound in Gargona are made by an AI brain — Claude (Anthropic) or another model the User connected. The brain works through Gargona's tools: every change it makes is visible in the project and can be undone.",
+        ],
+      },
+      {
+        id: "modes",
+        title: "Own brain and cloud brain",
+        body: [
+          {
+            list: [
+              "Own brain — the User's Claude subscription, AI provider key or local model. Requests go directly to the provider under the User's account; the Provider does not see them.",
+              "Cloud brain — a model the Provider supplies through its own accounts: Claude through Anthropic and, where Anthropic does not operate, another model with a note once it is available.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "what-sees",
+        title: "What the brain sees",
+        body: [
+          "The brain receives what the task needs: the timeline, transcripts, frames it asked for, media details and project notes. It can write only inside the project folder; to change files outside it, spend money or run code that goes online, it asks the User.",
+        ],
+      },
+      {
+        id: "generation",
+        title: "Generations",
+        body: [
+          "Images, video, voice, music and 3D are created by models listed in Gargona together with their provider and price. The model, provider and prompt of every generation are recorded in the clip's passport.",
+        ],
+      },
+      {
+        id: "judge",
+        title: "\"Master's Eye\"",
+        body: [
+          "Gargona checks videos for defects: text outside the frame, clicks and clipping in the sound, black and frozen frames and more. Simple checks run on the computer; a detailed review is done by the brain. Reports are marked as automatic, and any finding can be marked \"This is intentional\".",
+        ],
+      },
+      {
+        id: "training",
+        title: "Model training",
+        body: [
+          "The Provider does not use the User's projects to train models and does not pass them on for that. Under the API terms of the cloud brain and generation providers, request data is not used to train their models ([check with each provider before publishing]).",
+        ],
+      },
+      {
+        id: "limits",
+        title: "Limitations",
+        body: [
+          "AI makes mistakes. Check the result before publishing: the User is responsible for what they publish. Gargona offers templates and presets only on request or in the \"Fast\" mode.",
+        ],
+      },
+      {
+        id: "human",
+        title: "Decisions stay with people",
+        body: [
+          "Only a person publishes a video: the User confirms each upload to a platform. The source and legal basis of other people's material are also stated by a person — the brain may suggest them but cannot record them.",
+        ],
+      },
+    ],
+  },
 };

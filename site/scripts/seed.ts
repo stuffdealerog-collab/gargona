@@ -67,7 +67,7 @@ if (!deps.config.ADMIN_TELEGRAM_IDS.includes(adminTg)) {
 if (opts.subscription) {
   const checkoutId = `seed-${Date.now()}`;
   deps.db
-    .prepare("INSERT INTO checkouts (id, user_id, provider, plan, currency, amount_minor, status, created_at) VALUES (?, ?, 'mock', 'pro_month', 'RUB', 99000, 'pending', ?)")
+    .prepare("INSERT INTO checkouts (id, user_id, provider, plan, currency, amount_minor, status, created_at) VALUES (?, ?, 'mock', 'pro_month', 'USD', 1200, 'pending', ?)")
     .run(checkoutId, user.user.id, deps.now());
   processEvent(deps, {
     provider: "mock",
@@ -76,8 +76,8 @@ if (opts.subscription) {
     userRef: { checkoutId },
     plan: "pro_month",
     periodEnd: null,
-    amount: 99000,
-    currency: "RUB",
+    amount: 1200,
+    currency: "USD",
     subscriptionRef: `sub_${checkoutId}`,
     paymentRef: `seed_${checkoutId}`,
     renews: true,

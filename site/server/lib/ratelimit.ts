@@ -29,6 +29,10 @@ export const RULES = {
   authStart: { limit: 30, windowMs: 10 * 60_000 },
   checkout: { limit: 20, windowMs: 10 * 60_000 },
   adminWrite: { limit: 60, windowMs: 10 * 60_000 },
+  // admin sign-in (passkey or recovery code), per IP inside the tunnel: failures also count toward the lock
+  adminLogin: { limit: 20, windowMs: 10 * 60_000 },
+  // the cookie-less visit counter (E19.8), per IP: a page view or two a second is plenty
+  pageHit: { limit: 120, windowMs: 60_000 },
   // public waitlist and survey, per IP: generous for CGNAT, enough to slow a script down
   waitlist: { limit: 30, windowMs: 60 * 60_000 },
   waitlistSurvey: { limit: 60, windowMs: 60 * 60_000 },

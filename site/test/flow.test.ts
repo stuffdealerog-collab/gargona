@@ -26,13 +26,13 @@ test("end-to-end: pay with MockProvider, link the app, get and verify a licence,
   assert.equal(me0.body.trialAvailable, true);
 
   // checkout → mock pay page
-  const co = await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_month", currency: "RUB" } });
+  const co = await h.json("/api/checkout/mock", { method: "POST", json: { plan: "pro_month", currency: "USD" } });
   assert.equal(co.status, 200, JSON.stringify(co.body));
   assert.match(co.body.url, /^http:\/\/localhost:5173\/mock-pay\/[0-9a-f-]{36}$/);
   const view = await h.json(`/api/checkout/${co.body.checkoutId}`);
   assert.equal(view.body.status, "pending");
-  assert.equal(view.body.amountMinor, 99000);
-  assert.equal(view.body.currency, "RUB");
+  assert.equal(view.body.amountMinor, 1200);
+  assert.equal(view.body.currency, "USD");
 
   // a "success" page is not proof: before the webhook there is still no access
   assert.equal((await h.json("/api/me")).body.entitlement.state, "none");
@@ -57,7 +57,7 @@ test("end-to-end: pay with MockProvider, link the app, get and verify a licence,
   const payments = await h.json("/api/me/payments");
   assert.equal(payments.body.length, 1);
   assert.equal(payments.body[0].status, "paid");
-  assert.equal(payments.body[0].amountMinor, 99000);
+  assert.equal(payments.body[0].amountMinor, 1200);
 
   // the desktop app starts a link
   const start = await h.json("/api/device/start", {

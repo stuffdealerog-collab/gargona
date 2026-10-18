@@ -46,19 +46,26 @@ const bodySchema = z.object({
   payload: z.unknown(),
 });
 
+/**
+ * Tribute charges rubles only, so it stays off until gate R (R0.4; Obsidian «23» §3.8): RUB_PAYMENTS, which the
+ * production config refuses until the gate is recorded. The ruble amounts live here, not in plans.ts (no RUB
+ * there before gate R); they are placeholders like every price until the owner sets the gate-R table (04 §7.3).
+ */
+export const RUB_PRICES_AFTER_GATE_R: Record<"pro_month" | "pro_quarter" | "pro_year", number> = { pro_month: 990_00, pro_quarter: 2_690_00, pro_year: 9_490_00 }; // PLACEHOLDER
+
 export function createTributeProvider(deps: Pick<BaseDeps, "config" | "log">): PaymentProvider {
   const key = deps.config.TRIBUTE_API_KEY;
   const checkoutUrl = deps.config.TRIBUTE_CHECKOUT_URL;
   const onlySubscription = deps.config.TRIBUTE_SUBSCRIPTION_ID;
   return {
     id: "tribute",
-    enabled: Boolean(key && checkoutUrl),
+    enabled: Boolean(key && checkoutUrl && deps.config.RUB_PAYMENTS),
     test: false,
     recurring: true,
     plans: () => ["pro_month", "pro_quarter", "pro_year"],
     currencies: () => [...CURRENCIES],
     chargeCurrency: () => "RUB",
-    amountFor: (plan) => PLANS[plan].prices?.RUB ?? 0,
+    amountFor: (plan) => RUB_PRICES_AFTER_GATE_R[plan],
 
     async createCheckout(user) {
       if (!user.telegramId) throw new HttpError(409, "telegram_required");

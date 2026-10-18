@@ -10,7 +10,7 @@ import { isCurrency, isPaidPlanId, PLANS, planPrice, PRICES_ARE_PLACEHOLDERS, ty
 import { ErrorNote, Notice, Slit } from "../components/Feedback.tsx";
 import { IconArrowRight, IconLock } from "../components/member/icons.tsx";
 import { Rich, useI18n } from "../i18n/index.tsx";
-import { api } from "../lib/api.ts";
+import { api, ApiError } from "../lib/api.ts";
 import { useConfig } from "../lib/config.tsx";
 import { useCurrency } from "../lib/pricing.ts";
 import { useSession } from "../lib/session.tsx";
@@ -236,10 +236,27 @@ function PaidCheckout({ plan }: { plan: PaidPlanId }) {
                 <Rich text={t("checkout.agree")} tags={{ offer: (s) => <Link to="/legal/offer">{s}</Link> }} />
               </p>
               <ErrorNote error={error} />
+              {error instanceof ApiError && error.code === "checkout_region" && <RegionReview />}
             </>
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+/** «Я не в России — проверить» (23 §2.5 (з)): a request the owner reviews; the checkout stays closed until then. */
+function RegionReview() {
+  const { t } = useI18n();
+  const [sent, setSent] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  if (sent) return <Notice tone="ok">{t("checkout.region.sent")}</Notice>;
+  return (
+    <div className="m-actions">
+      <button type="button" className="btn btn--ghost btn--m" onClick={() => void api("/api/me/region-review", { method: "POST" }).then(() => setSent(true), setErr)}>
+        {t("checkout.region.check")}
+      </button>
+      <ErrorNote error={err} />
     </div>
   );
 }

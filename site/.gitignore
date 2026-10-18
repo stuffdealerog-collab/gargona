@@ -7,3 +7,6 @@ data/
 !.env.example
 *.log
 coverage/
+# on the server: the geo database (deploy/geo/geo-update.sh) and the Caddy sites switched on (deploy/caddy)
+/geo/
+/caddy-sites/
