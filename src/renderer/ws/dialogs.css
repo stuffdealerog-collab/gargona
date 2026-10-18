@@ -336,3 +336,15 @@ body:has(> .cmdk-scrim) > .g-tooltip {
 .tc-by { color: var(--text-3); }
 .tc-desc { grid-column: 1 / -1; color: var(--text-2); }
 .tc-set { display: grid; gap: 6px; padding: 10px 0; }
+
+/* the creator's yes for a Cloud generation someone else asks for (cloud.confirm): facts, a countdown in
+   text, no motion of its own (27 Х1–Х3) */
+.cc-body { display: grid; gap: 10px; outline: none; }
+.cc-who { margin: 0; font: var(--t-body); color: var(--text-1); }
+.cc-facts { margin: 0; display: grid; gap: 4px; }
+.cc-facts > div { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 8px; align-items: baseline; font: var(--t-caption); }
+.cc-facts dt { color: var(--text-3); }
+.cc-facts dd { margin: 0; color: var(--text-1); overflow-wrap: anywhere; }
+.cc-timer { margin: 0; font: var(--t-caption); color: var(--text-2); }
+.cc-note { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.cc-warn { margin: 0; font: var(--t-caption); color: var(--warn); }

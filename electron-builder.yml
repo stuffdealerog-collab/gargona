@@ -41,6 +41,9 @@ files:
   - "!dist/main/**/*.map"
   - dist/renderer/**/*
   - assets/**/*
+  # the sound sources (ВЗ.33): the app plays its three sounds from the renderer bundle; the generator and
+  # the −14 LUFS video set are for the moments' videos and the film, not for the installer
+  - "!assets/sounds/**/*"
   - skills/**/*
   - tools/stt/*.py
   - tools/stt/*.lock.txt

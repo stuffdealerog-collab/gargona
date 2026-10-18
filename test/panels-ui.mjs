@@ -8,6 +8,9 @@
 //   UI-9  one human time format by default, Pro timecode from Settings
 //   UI-28 command palette: scrim, media/clip results, Ask Claude row, Esc never leaks to the editor
 //   UI-8  activity feed shows names, not ids or parameter dumps
+//   CP    «Брак» on the engine's craft.* (E1.4, src/main/craft-commands.ts): the panel is read with craft.panel,
+//         «Check the frames» is the engine's fresh review (craft.panel {fresh: true}), never a message to Claude;
+//         a mixed batch (Claude's fix + «Show me how») is ONE message, on the engine path and without craft.fix
 //
 //   node test/panels-ui.mjs        (needs `npm run build`; transcription checks need tools/stt)
 import fs from "node:fs";
@@ -348,6 +351,68 @@ try {
   check("UI-8 activity feed has no parameter dumps", !/[{}]/.test(feed));
   check("UI-8 effect names, not keys", /Ken Burns/.test(feed) && !/kenburns/.test(feed));
   check("UI-8 seeks and play/pause are hidden", !/^(Seek|Play|Pause)\b/m.test(feed), feed.split("\n").find((l) => /^(Seek|Play|Pause)\b/.test(l)) || "");
+
+  // ---------------- CP: «Брак» on the engine's craft.* ----------------
+  await ev(`window.__sentCp = []; window.__gargonaBrain.intercept(async (t) => { window.__sentCp.push(t); return { ok: true, turnId: 'cp' }; }); true`);
+  await ev(`(() => { const t = document.querySelector('[role="tab"][data-value="defects"]'); t && t.click(); return true; })()`);
+  let cpSrc = "";
+  for (let i = 0; i < 40 && cpSrc !== "engine"; i++) {
+    await sleep(250);
+    cpSrc = await ev(`document.querySelector('[data-defects]')?.dataset.source || ''`);
+  }
+  check("CP the «Брак» panel reads the engine (data-source engine)", cpSrc === "engine", cpSrc);
+  const panelReads = async () => ev(`window.__gargonaStore.get().activity.filter((a) => a.method === 'craft.panel' && a.source === 'ui').length`);
+  const reads0 = await panelReads();
+  await ev(`(() => { document.querySelector('[data-defects-check]')?.click(); return true; })()`);
+  let cpBusy = true;
+  for (let i = 0; i < 240 && cpBusy; i++) {
+    await sleep(250);
+    cpBusy = await ev(`!!document.querySelector('[data-defects][aria-busy="true"]')`);
+  }
+  const cp = await ev(`(() => { const d = document.querySelector('[data-defects]'); return { status: d?.dataset.status, source: d?.dataset.source, head: d?.querySelector('.df-headline')?.textContent || '', rows: d?.querySelectorAll('.df-row').length || 0, sent: window.__sentCp.length }; })()`);
+  const reads1 = await panelReads();
+  check("CP «Check the frames» runs the engine's craft.panel and hands nothing to Claude", !cpBusy && reads1 > reads0 && cp.sent === 0, JSON.stringify({ reads0, reads1, ...cp }));
+  check("CP the panel shows the engine's review", cp.source === "engine" && cp.status !== "unchecked" && !!cp.head, JSON.stringify(cp));
+  // «Исправить» on the engine path: craft.fix; what only Claude can fix goes as ONE message (the engine's prompt)
+  const fixes0 = await ev(`window.__gargonaStore.get().activity.filter((a) => a.method === 'craft.fix' && a.source === 'ui').length`);
+  const fixRow = await ev(`(() => { const b = document.querySelector('.df-row [data-fix-price]'); if (!b) return null; const id = b.closest('.df-row').dataset.finding; b.click(); return id; })()`);
+  if (fixRow) {
+    await sleep(1500);
+    const fx = await ev(`({ fixes: window.__gargonaStore.get().activity.filter((a) => a.method === 'craft.fix' && a.source === 'ui').length, sent: window.__sentCp.slice(), toast: [...document.querySelectorAll('.g-toast-text')].map((x) => x.textContent).join(' | ') })`);
+    check("CP «Fix» calls the engine's craft.fix; Claude gets at most one message", fx.fixes === fixes0 + 1 && fx.sent.length <= 1 && !!fx.toast, JSON.stringify({ fixRow, fixes0, fixes: fx.fixes, sent: fx.sent.map((s) => s.slice(0, 60)), toast: fx.toast.slice(-120) }));
+  } else check("CP a finding with «Fix» to try", false, "no fix button in the engine's panel");
+  // a mixed batch: a fix only Claude can make (the engine's prompt) and a «Show me how» finding (manual) → ONE
+  // message with both (two sends in a row lose the second: «Already sending.»); the legacy path the same
+  const mixed = {
+    status: "not-ready",
+    headline: "",
+    counts: { critical: 0, major: 2, minor: 0, question: 0, unsure: 0, intentional: 0, fixed: 0, open: 2 },
+    items: [
+      { id: "fa", code: "M8.text-outside-frame", codeRu: "М8", title: "Text outside the frame", severity: "major", word: "брак", time: [1, 3], measured: "the title crosses the edge", why: "Unreadable.", state: "open", stone: true, intentional: null, noteId: null, actions: [{ id: "fix", label: "Fix", detail: "Fit the text", by: "claude", cost: "8 кр." }, { id: "useless", label: "Useless" }] },
+      { id: "fb", code: "S3.music-over-voice", codeRu: "З3", title: "Music over the voice", severity: "major", word: "брак", time: [4, 6], measured: "music −8 LU over the voice", why: "The words are lost.", state: "open", stone: true, intentional: null, noteId: null, actions: [{ id: "manual", label: "Show me how", detail: "Lower the music by 6 dB" }, { id: "useless", label: "Useless" }] },
+    ],
+    order: ["fa", "fb"],
+    unchecked: [],
+  };
+  const batchOf = async (label) => {
+    await ev(`window.__sentCp = []; true`);
+    await ev(`(() => { [...document.querySelectorAll('.df-row .df-check')].forEach((c) => { if (!c.checked) c.click(); }); return true; })()`);
+    for (let i = 0; i < 20 && !(await ev(`!!document.querySelector('.df-batch button')`)); i++) await sleep(100);
+    await ev(`(() => { document.querySelector('.df-batch button')?.click(); return true; })()`);
+    await sleep(700);
+    const r = await ev(`({ sent: window.__sentCp.slice(), fix: (window.__cpFix || []).slice() })`);
+    return { label, ...r };
+  };
+  await ev(`window.__cpFix = []; window.__gargonaDefects.mock(${JSON.stringify(mixed)}, { engine: true, fix: async (p) => { window.__cpFix.push(p); return { result: { prompt: 'ENGINE-PROMPT for М8', engine: [], manual: [{ findingIds: ['fb'] }], failed: [] } }; } }); true`);
+  for (let i = 0; i < 20 && (await ev(`document.querySelectorAll('.df-row').length`)) !== 2; i++) await sleep(150);
+  const mixEngine = await batchOf("engine");
+  check("CP a mixed batch on the engine path: craft.fix once, ONE message with the engine's prompt and the «Show me how» finding", mixEngine.fix.length === 1 && mixEngine.fix[0].ids.join() === "fa,fb" && mixEngine.sent.length === 1 && /ENGINE-PROMPT/.test(mixEngine.sent[0]) && /З3/.test(mixEngine.sent[0]), JSON.stringify({ fix: mixEngine.fix, sent: mixEngine.sent.map((s) => s.slice(0, 160)) }));
+  await ev(`window.__gargonaDefects.mock(${JSON.stringify(mixed)}); true`);
+  for (let i = 0; i < 20 && (await ev(`document.querySelectorAll('.df-row').length`)) !== 2; i++) await sleep(150);
+  const mixLegacy = await batchOf("legacy");
+  check("CP a mixed batch without craft.fix: ONE message with Claude's fix and the «Show me how» finding", mixLegacy.sent.length === 1 && /М8/.test(mixLegacy.sent[0]) && /З3/.test(mixLegacy.sent[0]), JSON.stringify({ sent: mixLegacy.sent.map((s) => s.slice(0, 160)) }));
+  await ev(`window.__gargonaDefects.mock(null); true`);
+  await ev(`window.__gargonaBrain.intercept(null); true`);
 
   const errs = await ev(`(window.__errs || []).join("\\n")`).catch(() => "");
   if (errs) console.log("renderer errors:", errs);

@@ -10,6 +10,7 @@
 //   g.close();
 //
 // lang: ru|uz|en for this launch (else the saved/auto language). rendererDir: a renderer built elsewhere (`npx vite build --outDir <dir>`); default dist/renderer.
+// client: the name the harness's calls carry (default «UI drive»; product footage uses «Claude»).
 // The window is frameless (native controls are drawn by Windows over the right 146 px of the top bar,
 // and they are NOT in screenshots). Calls from this harness show up as an external client «UI drive».
 import fs from "node:fs";
@@ -59,7 +60,7 @@ export async function launch(opts = {}) {
     throw new Error(`app did not start\n${log.slice(-2000)}`);
   }
   const rpc = async (method, params = {}) => {
-    const r = await fetch(`http://127.0.0.1:${bridge.port}/rpc`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ method, params, client: "UI drive", clientId: opts.clientId || "ui-drive" }) });
+    const r = await fetch(`http://127.0.0.1:${bridge.port}/rpc`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ method, params, client: opts.client || "UI drive", clientId: opts.clientId || "ui-drive" }) });
     const j = await r.json();
     if (j.error) throw new Error(`${method}: ${j.error}`);
     return j.result;

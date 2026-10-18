@@ -8,6 +8,7 @@ import { draftToBrain, rpc, setPrefs, setState, useStore, type HeadInfo } from "
 import { VoSection, useHeadJobs, useWidth, type HeadJob } from "../ws/voices-shared";
 import { vm, type VoicesT } from "../ws/voices.messages";
 import CloudHead from "./CloudHead";
+import AdviceJournal from "./AdviceJournal";
 import "../ws/voices.css";
 
 /** The pinned launch record of a creative head found in Claude (main/heads.ts HeadPin, МП0а). */
@@ -433,6 +434,8 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
           {grid(suggested)}
         </VoSection>
       )}
+      {/* МП0б: what Claude's advisor suggested or kept quiet about, and «Почему не предложили?» */}
+      <AdviceJournal />
       {other.length > 0 && (
         <details className="vo-heads-other heads-other">
           <summary>

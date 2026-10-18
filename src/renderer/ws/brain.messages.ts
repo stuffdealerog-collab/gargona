@@ -77,6 +77,8 @@ export const bm = defineMessages(
 
     // ── thread ──
     "you": "Вы",
+    "auto.who": "Gargona",
+    "auto.note": "Сообщение Gargona для Claude: просьба приложения, не ваша",
     "thread.label": "Беседа с Claude",
     "turn.stopped": "остановлен",
     "turn.failed": "не получилось",
@@ -404,6 +406,8 @@ export const bm = defineMessages(
     "skill.ask": "«{name}» koʻnikmasi bilan: bu loyihada nimani yaxshilaysan?",
     "skill.chip": "Koʻnikma: {name}",
     "you": "Siz",
+    "auto.who": "Gargona",
+    "auto.note": "Gargonaning Claudeʼga xabari: ilovaning iltimosi, sizniki emas",
     "thread.label": "Claude bilan suhbat",
     "turn.stopped": "toʻxtatildi",
     "turn.failed": "boʻlmadi",
@@ -717,6 +721,8 @@ export const bm = defineMessages(
     "skill.ask": "With the “{name}” skill: what would you improve in this project?",
     "skill.chip": "Skill: {name}",
     "you": "You",
+    "auto.who": "Gargona",
+    "auto.note": "Gargona's message to Claude: the app's request, not yours",
     "thread.label": "Conversation with Claude",
     "turn.stopped": "stopped",
     "turn.failed": "failed",

@@ -403,7 +403,9 @@ section("Preload: window.gargona.app / updates / components (dev build, --from-i
 {
   const home = path.join(tmp, "preload-home");
   fs.mkdirSync(home, { recursive: true });
-  const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: "workspace", GARGONA_LANG: "en", GARGONA_CLAUDE_CONFIG_DIR: path.join(tmp, "preload-claude") });
+  // Always offscreen, also in a GARGONA_VISIBLE=1 run: that switch is for the packaged parts (Почта п. 32),
+  // and this part checks that an offscreen --from-installer window never shows.
+  const env = { ...electronEnv({ GARGONA_HOME: home, GARGONA_START: "workspace", GARGONA_LANG: "en", GARGONA_CLAUDE_CONFIG_DIR: path.join(tmp, "preload-claude") }), GARGONA_OFFSCREEN: "1" };
   const app = spawn(electron, [root, "--from-installer"], { env: assertOffscreen(env), stdio: "ignore" });
   started.add(app.pid);
   let bridge = null;

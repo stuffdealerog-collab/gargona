@@ -108,7 +108,7 @@ export const CSS_MOTION: Record<string, MotionEntry> = {
 /** element.animate() call sites, by the key in their «motion-id» comment. */
 export const JS_MOTION: Record<string, MotionEntry> = {
   intro: E("intro", "boot", "the launch intro (Intro.tsx)"),
-  "member-card": E("М13", "state", "the member card flips in at its first show"),
+  "member-card": E("М13", "state", "the member card at its first show on a profile: flips in, stone while the snake writes the number, comes alive (ВЗ.12, ≤ 1.1 s, cut by any input)"),
   "snake-coil": E("snake-verbs", "claude", "the snake coils into its nest / uncoils"),
   "snake-blink": E("snake-verbs", "claude", "one blink on a change of state"),
   "onboarding-hop": E("onboarding", "cause", "the nest answers a step change"),

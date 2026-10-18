@@ -1,0 +1,53 @@
+{
+  "generatedBy": "assets/sounds/make-sounds.mjs",
+  "rate": 48000,
+  "method": "ffmpeg ebur128 (EBU R 128); sounds < 0.4 s measured looped to 3 s",
+  "targets": {
+    "ui": -27,
+    "video": -14
+  },
+  "files": {
+    "ui/strike.wav": {
+      "lufs": -27,
+      "truePeak": -13.5,
+      "seconds": 0.16,
+      "looped": true
+    },
+    "ui/look.wav": {
+      "lufs": -27,
+      "truePeak": -14,
+      "seconds": 0.26,
+      "looped": true
+    },
+    "ui/coil.wav": {
+      "lufs": -27,
+      "truePeak": -10.2,
+      "seconds": 0.3,
+      "looped": true
+    },
+    "video/strike.wav": {
+      "lufs": -14,
+      "truePeak": -3.1,
+      "seconds": 0.16,
+      "looped": true
+    },
+    "video/look.wav": {
+      "lufs": -14,
+      "truePeak": -1,
+      "seconds": 0.26,
+      "looped": true
+    },
+    "video/coil.wav": {
+      "lufs": -14,
+      "truePeak": -2.1,
+      "seconds": 0.3,
+      "looped": true
+    },
+    "video/logo.wav": {
+      "lufs": -14,
+      "truePeak": -1.7,
+      "seconds": 1,
+      "looped": false
+    }
+  }
+}

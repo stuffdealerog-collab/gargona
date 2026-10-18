@@ -180,7 +180,7 @@ export function Composer({ onRunPlan, onSetup }: ComposerProps) {
     }
     if (e.key === "ArrowUp" && !draft && !e.shiftKey) {
       // ↑ in an empty composer brings the last request back for editing.
-      const last = [...getBrain().messages].reverse().find((m) => m.role === "user" && m.text);
+      const last = [...getBrain().messages].reverse().find((m) => m.role === "user" && m.text && !m.auto);
       if (last?.text) {
         e.preventDefault();
         setDraft(last.text);

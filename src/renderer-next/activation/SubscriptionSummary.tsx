@@ -6,6 +6,7 @@ import { useI18n, fmt } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { useFallbackHolderName, useLicenseLabels } from "./labels";
 import { MemberCard } from "../brand";
+import { MemberCardExport } from "../brand/MemberCard";
 import { am, longDate } from "./messages";
 import type { LicenseView } from "./model";
 import "./activation.css";
@@ -40,7 +41,13 @@ export function SubscriptionSummary({ view, flip, actions, layout = "row", class
 
   return (
     <div className={["act-summary", className].filter(Boolean).join(" ")} data-layout={layout}>
-      {card && <MemberCard {...card} flipIn={flip} />}
+      {card && (
+        <div className="act-summary-card">
+          <MemberCard {...card} flipIn={flip} />
+          {/* ВЗ.12: the card as a picture for stories and posts */}
+          <MemberCardExport card={card} />
+        </div>
+      )}
       <div className="act-summary-info">
         <div className="act-summary-plan">
           <Ouroboros value={view.share} size={40} tone={labels.tone(view)} thickness={2.5} />

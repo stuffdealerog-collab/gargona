@@ -9,6 +9,9 @@
 //   --license-url <url>     site that issues licences (product.json licenseUrl)
 //   --update-url <url>      folder with latest.yml / Core / blockmap (product.json updateUrl); https for stable
 //   --download-url <url>    where the Setup is downloaded from (release.json url); default: --update-url
+//   --gateway-url <url>     Gargona's cloud gateway (product.json gatewayUrl: the Cloud head, the cloud
+//                           brain); https for stable (src/main/product.ts gatewayUrl ignores http there).
+//                           Without it the build has no cloud
 //   --require-license       editing needs an active licence (product.json licenseRequired); the site's
 //                           licence key is then pinned in the build (assets/license-public.json): from
 //                           --license-key, or fetched from <license-url>/api/license/public-key
@@ -23,6 +26,10 @@
 //   --no-setup              skip the Setup (Core only)
 //   --version <x.y.z>       QA only: build as another version (an update payload for update tests)
 //   --out <dir>             output folder (default release/, release/qa/ for --qa)
+//   --dry-run               no compile, no electron-builder: writes product.json and the pinned licence key
+//                           set (license-public.json) into --out (default: a new temp folder), reads them back
+//                           and checks them. The tree's build/product.json and assets/ stay untouched; no
+//                           code-signing certificate is needed (scripts/qa-rebuild.mjs --dry-run)
 //
 // Output (release/, or release/qa/ for --qa; QA files are named Gargona-QA-Setup / Gargona-QA-Core):
 //   Gargona-Setup-<v>.exe   what customers download (from the site's /downloads/)
@@ -33,12 +40,13 @@
 //                           estimate), core {name,size,sha256}; build-setup.mjs merges setup {…} into it
 // build/product.json is written for the build and restored afterwards.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { KeysetError, pinnedKeyset } from "./license-keyset.mjs";
+import { fetchSiteKeys, KeysetError, pinnedKeyset } from "./license-keyset.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -58,7 +66,7 @@ function fail(msg) {
 const step = (t) => console.log(`\n== ${t}`);
 const warn = (t) => console.warn(`!! ${t}`);
 
-const known = new Set(["--license-url", "--update-url", "--download-url", "--require-license", "--license-key", "--unsigned", "--qa", "--dir", "--skip-typecheck", "--no-setup", "--version", "--out"]);
+const known = new Set(["--license-url", "--update-url", "--download-url", "--gateway-url", "--require-license", "--license-key", "--unsigned", "--qa", "--dir", "--skip-typecheck", "--no-setup", "--version", "--out", "--dry-run"]);
 for (let i = 0; i < argv.length; i++) {
   if (!argv[i].startsWith("--")) continue;
   if (!known.has(argv[i])) fail(`unknown option ${argv[i]}`);
@@ -66,6 +74,7 @@ for (let i = 0; i < argv.length; i++) {
 
 const qa = flag("--qa");
 const dirOnly = flag("--dir");
+const dryRun = flag("--dry-run");
 const isUrl = (u) => /^https?:\/\/[^\s]+$/i.test(u);
 const slash = (u) => (u.endsWith("/") ? u : `${u}/`);
 const licenseUrl = opt("--license-url");
@@ -77,6 +86,10 @@ if (downloadUrl && !isUrl(downloadUrl)) fail(`--download-url is not a URL: ${dow
 if (updateUrl && !qa && !/^https:\/\//i.test(updateUrl)) fail("--update-url must use https for a stable build (updates are code)");
 // licence tokens, refresh tokens and the key all travel over this address
 if (licenseUrl && !qa && !/^https:\/\//i.test(licenseUrl)) fail("--license-url must use https for a stable build");
+// the licence token that pays for cloud work travels over this address; a stable build ignores an http one
+const gatewayUrl = opt("--gateway-url");
+if (gatewayUrl && !isUrl(gatewayUrl)) fail(`--gateway-url is not a URL: ${gatewayUrl}`);
+if (gatewayUrl && !qa && !/^https:\/\//i.test(gatewayUrl)) fail("--gateway-url must use https for a stable build (the app ignores an http gateway there)");
 if (updateUrl) updateUrl = slash(updateUrl);
 if (downloadUrl) downloadUrl = slash(downloadUrl);
 if (!updateUrl) warn("no --update-url: this build will not update itself");
@@ -87,10 +100,10 @@ if (flag("--require-license") && !licenseUrl) fail("--require-license needs --li
 const cscLink = process.env.WIN_CSC_LINK || process.env.CSC_LINK || "";
 const cscSha1 = (process.env.WIN_CSC_SHA1 || process.env.CSC_SHA1 || "").replace(/\s+/g, "");
 const signing = !!(cscLink || cscSha1);
-if (!qa && !flag("--dir") && !signing && !flag("--unsigned")) {
+if (!qa && !flag("--dir") && !dryRun && !signing && !flag("--unsigned")) {
   fail("a stable build needs a code-signing certificate: set CSC_LINK (+ CSC_KEY_PASSWORD) or CSC_SHA1 (a certificate in the Windows store), or pass --unsigned for a test build (SmartScreen will warn, updates are not signature-checked). See docs/RELEASE.md.");
 }
-if (!qa && !signing && flag("--unsigned")) warn("--unsigned: Setup and Core are NOT signed (SmartScreen «unknown publisher»; electron-updater cannot verify the publisher)");
+if (!qa && !dryRun && !signing && flag("--unsigned")) warn("--unsigned: Setup and Core are NOT signed (SmartScreen «unknown publisher»; electron-updater cannot verify the publisher)");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const versionOverride = opt("--version");
@@ -101,7 +114,7 @@ const product = qa ? "Gargona QA" : "Gargona";
 const appId = qa ? "com.artificium.gargona.qa" : "com.artificium.gargona";
 const exeName = `${product}.exe`;
 const prefix = qa ? "Gargona-QA" : "Gargona";
-const outDir = opt("--out") ? path.resolve(root, opt("--out")) : path.join(root, "release", ...(qa ? ["qa"] : []));
+const outDir = opt("--out") ? path.resolve(root, opt("--out")) : dryRun ? fs.mkdtempSync(path.join(os.tmpdir(), "gargona-release-dry-")) : path.join(root, "release", ...(qa ? ["qa"] : []));
 const unpacked = path.join(outDir, "win-unpacked");
 const coreName = `${prefix}-Core-${version}.exe`;
 const setupName = `${prefix}-Setup-${version}.exe`;
@@ -121,13 +134,18 @@ const restoreProduct = () => {
     else fs.rmSync(productFile, { force: true });
   } catch {}
 };
-process.on("exit", restoreProduct);
+// a dry run writes nothing into the tree, so there is nothing to restore
+if (!dryRun) process.on("exit", restoreProduct);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 
 const productJson = { licenseUrl: licenseUrl ? licenseUrl.replace(/\/+$/, "") : null, licenseRequired: flag("--require-license"), updateUrl: updateUrl || null, channel: qa ? "qa" : "stable" };
-fs.mkdirSync(path.dirname(productFile), { recursive: true });
-fs.writeFileSync(productFile, `${JSON.stringify(productJson, null, 2)}\n`);
-console.log(`${product} ${version}  ${dirOnly ? "(unpacked only)" : ""}\nproduct.json ${JSON.stringify(productJson)}`);
+// only when asked for: a build without a gateway keeps the product.json earlier builds carried
+if (gatewayUrl) productJson.gatewayUrl = gatewayUrl.replace(/\/+$/, "");
+if (!dryRun) {
+  fs.mkdirSync(path.dirname(productFile), { recursive: true });
+  fs.writeFileSync(productFile, `${JSON.stringify(productJson, null, 2)}\n`);
+}
+console.log(`${product} ${version}  ${dryRun ? "(dry run)" : dirOnly ? "(unpacked only)" : ""}\nproduct.json ${JSON.stringify(productJson)}`);
 
 // ---- the site's licence keys, pinned in the build (assets/license-public.json; restored at exit) ----
 // Without them the app trusts the first key the licence server sends (trust on first use). A build that
@@ -136,20 +154,19 @@ console.log(`${product} ${version}  ${dirOnly ? "(unpacked only)" : ""}\nproduct
 // {issuer, audience, keys: [...]}: a pinned key without an issuer is not used by the app (keys_missing).
 const keyFile = path.join(root, "assets", "license-public.json");
 const keyBefore = fs.existsSync(keyFile) ? fs.readFileSync(keyFile) : null;
-process.on("exit", () => {
-  try {
-    if (keyBefore) fs.writeFileSync(keyFile, keyBefore);
-    else fs.rmSync(keyFile, { force: true });
-  } catch {}
-});
+if (!dryRun) {
+  process.on("exit", () => {
+    try {
+      if (keyBefore) fs.writeFileSync(keyFile, keyBefore);
+      else fs.rmSync(keyFile, { force: true });
+    } catch {}
+  });
+}
 let pinnedKey = null;
 const keyOpt = opt("--license-key");
 const sitePublicKey = async () => {
-  const u = `${licenseUrl.replace(/\/+$/, "")}/api/license/public-key`;
-  console.log(`fetching the licence keys: ${u}`);
-  const r = await fetch(u, { headers: { accept: "application/json" } });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  console.log(`fetching the licence keys: ${licenseUrl.replace(/\/+$/, "")}/api/license/public-key`);
+  return fetchSiteKeys(licenseUrl);
 };
 try {
   if (keyOpt) {
@@ -167,11 +184,42 @@ try {
   fail(`could not get the site's licence keys (${e?.message || e}); pass them with --license-key <the JSON of <site>/api/license/public-key>`);
 }
 if (pinnedKey) {
-  fs.writeFileSync(keyFile, `${JSON.stringify(pinnedKey, null, 2)}\n`);
+  if (!dryRun) fs.writeFileSync(keyFile, `${JSON.stringify(pinnedKey, null, 2)}\n`);
   console.log(`licence keys pinned: ${pinnedKey.keys.map((k) => k.kid || "(no kid)").join(", ")} (issuer ${pinnedKey.issuer || "per key"})`);
-} else if (keyBefore) {
+} else if (keyBefore && !dryRun) {
   // a key file left in the tree would ship with a build that did not ask for it
   fs.rmSync(keyFile, { force: true });
+}
+
+// ---- --dry-run: what the build would carry, written into the output folder, read back and checked ----
+if (dryRun) {
+  step("Dry run (no compile, no electron-builder)");
+  fs.mkdirSync(outDir, { recursive: true });
+  const dryProduct = path.join(outDir, "product.json");
+  const dryKeys = path.join(outDir, "license-public.json");
+  fs.writeFileSync(dryProduct, `${JSON.stringify(productJson, null, 2)}\n`);
+  if (pinnedKey) fs.writeFileSync(dryKeys, `${JSON.stringify(pinnedKey, null, 2)}\n`);
+  else fs.rmSync(dryKeys, { force: true });
+  const back = JSON.parse(fs.readFileSync(dryProduct, "utf8"));
+  if (JSON.stringify(back) !== JSON.stringify(productJson)) fail(`${dryProduct} reads back differently`);
+  for (const k of ["licenseUrl", "updateUrl", "gatewayUrl"]) {
+    if (back[k] != null && !isUrl(back[k])) fail(`product.json ${k} is not a URL: ${back[k]}`);
+    if (back[k] != null && back.channel === "stable" && !/^https:\/\//i.test(back[k])) fail(`product.json ${k} must use https for a stable build`);
+  }
+  if (back.licenseRequired && !pinnedKey) fail("product.json requires a licence but no licence key set is pinned");
+  if (pinnedKey) {
+    let again;
+    try {
+      again = pinnedKeyset(JSON.parse(fs.readFileSync(dryKeys, "utf8")));
+    } catch (e) {
+      fail(`${dryKeys} does not read back as a key set: ${e?.message || e}`);
+    }
+    if (JSON.stringify(again) !== JSON.stringify(pinnedKey)) fail(`${dryKeys} reads back differently`);
+    const kids = again.keys.map((k) => k.kid || "");
+    if (new Set(kids).size !== kids.length) fail(`the pinned key set repeats a kid: ${kids.join(", ")}`);
+  } else if (licenseUrl) warn("no licence keys pinned: licences from this site will not be trusted by the build (keys_missing); pass --license-key or --require-license");
+  console.log(`\n✔ dry run: ${dryProduct}${pinnedKey ? `\n           ${dryKeys} (${pinnedKey.keys.length} key${pinnedKey.keys.length === 1 ? "" : "s"}: ${pinnedKey.keys.map((k) => k.kid || "(no kid)").join(", ")}; issuer ${pinnedKey.issuer || "per key"})` : ""}`);
+  process.exit(0);
 }
 
 // ---- compile ----

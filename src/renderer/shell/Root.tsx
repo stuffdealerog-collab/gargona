@@ -40,6 +40,10 @@ import { WhatsNewDialog } from "../ws/link-markers";
 import { startFast } from "../ws/fast-run";
 import { fm } from "../ws/fast.messages";
 import { BetaConsentHost, startUiTelemetry } from "../ws/telemetry";
+import { CloudConfirmHost } from "../components/CloudConfirm";
+import { RegionGate, profileOf, type AckStatus, type RegionProfile } from "../../renderer-next/region";
+import { getLang } from "../../renderer-next";
+import { ackStatus, acknowledge, brainChoice, chooseCloudBrain, declareCountry, savedCountry, serverRegion, setRegion, useRegion } from "../region";
 import "./shell.css";
 
 const licenseClient = createRpcLicenseClient();
@@ -211,7 +215,7 @@ function useThemeBridge() {
 
 function startScreen(): Screen | null {
   const q = new URLSearchParams(location.search).get("start");
-  return q === "workspace" || q === "home" || q === "onboarding" || q === "activation" || q === "setup" ? q : null;
+  return q === "workspace" || q === "home" || q === "onboarding" || q === "activation" || q === "setup" || q === "region" ? q : null;
 }
 
 // ── FFmpeg missing in the workspace (dev, or the setup was skipped) ──
@@ -270,6 +274,10 @@ export default function Root() {
   // first run, or the window Gargona-Setup opened: the full 2.6 s intro (the installer's last frame flows in)
   const full = useRef(!welcomed || introFromInstaller() || new URLSearchParams(location.search).get("intro") === "full").current;
   const afterSetup = useRef<Screen>("home");
+  // R1.1: the first launch's country question / the region acknowledgement, and where the boot goes after it
+  const [gate, setGate] = useState<{ start: "country" | "ack"; country: string | null; server: RegionProfile | null; ack: AckStatus | null } | null>(null);
+  const afterRegion = useRef<Screen>("home");
+  const region = useRegion();
   const overlay = useSetupOverlay();
   const comps = useComponents();
   useEffect(installFfmpegGuard, []);
@@ -290,7 +298,25 @@ export default function Root() {
       setUser(u ? { name: u.name } : null);
       setClaudeReady(!!st?.cliPath);
       const forced = startScreen();
-      const after: Screen = lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home";
+      let after: Screen = lic?.required && !isLicensed(lic) ? "activation" : !welcomed ? "onboarding" : "home";
+      // R1.1 (note 23 §2.4): the first launch waits for «Где вы сейчас находитесь?»; Russia or Belarus in the
+      // answer, the licence or the server's /api/region asks for the acknowledgement once (and again for a
+      // new text). A forced start (tests, ?start=) skips it unless it is ?start=region.
+      const country = savedCountry();
+      const [ack, server] = await Promise.all([ackStatus(country, getLang()), serverRegion()]);
+      if (!live) return;
+      setRegion(profileOf(ack?.region, server, country));
+      let start: "country" | "ack" | null = null;
+      if (!forced || forced === "region") {
+        if (!country && !welcomed) start = "country";
+        else if (ack && (ack.needed || (server === "ru_by" && !ack.accepted))) start = "ack";
+        if (forced === "region") start = start ?? "country";
+      }
+      if (start) {
+        setGate({ start, country, server, ack });
+        afterRegion.current = after;
+        after = "region";
+      }
       afterSetup.current = after;
       let next: Screen = forced ?? after;
       // «Подготовка студии» first (it continues the installer): a packaged app without FFmpeg, once
@@ -505,6 +531,25 @@ export default function Root() {
             onStudyChannel={onStudyChannel}
             onFinish={onFinish}
             initialChannel={flag(FLAGS.channel) || undefined}
+            region={region}
+            onChooseCloudBrain={chooseCloudBrain}
+            brainChoice={brainChoice()}
+          />
+        )}
+        {screen === "region" && gate && (
+          <RegionGate
+            start={gate.start}
+            country={gate.country}
+            serverRegion={gate.server}
+            initialAck={gate.start === "ack" ? gate.ack : null}
+            declare={declareCountry}
+            ackStatus={(c) => ackStatus(c, getLang())}
+            acknowledge={acknowledge}
+            onDone={(r) => {
+              setRegion(r.region);
+              setGate(null);
+              setScreen(afterRegion.current);
+            }}
           />
         )}
         {screen === "activation" && (
@@ -533,6 +578,8 @@ export default function Root() {
       <ToastBridge />
       {/* E19.8: the product-events consent at the beta entry; the interface's own events */}
       <BetaConsentHost active={screen === "home" || screen === "workspace"} />
+      {/* E6.2: another client's Cloud generation waits for the creator's yes (cloud.confirm) */}
+      <CloudConfirmHost />
       {screen === "workspace" && <CoachTourHost tours={TOURS} />}
       <Intro full={full} ready={ready} onPrepare={prepare} onHandoff={handoff} />
     </UiRoot>

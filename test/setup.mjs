@@ -345,7 +345,23 @@ for (const motion of ["full", "reduce"]) {
 }
 
 // ---------------- live window on autopilot ----------------
-if (!NO_UI) {
+// The window, unlike --silent, updates an installed «Gargona QA» in its own folder and ignores --dir
+// (SetupView.DetectVariant / ApplyOptions): with one on this machine the stub Core would overwrite it.
+// So the autopilot runs only when Existing.Detect would find nothing: no HKCU\Software\<guid>, no
+// uninstall entry under the guid or named «Gargona QA[ <version>]».
+const QA_GUID = "4ccd4ef0-c5d7-5fc9-9626-6314a5da6431";
+function installedQa() {
+  const ps = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = `$u = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'; $hit = @(); if (Test-Path "HKCU:\\Software\\${QA_GUID}") { $hit += 'Software\\${QA_GUID}' }; if (Test-Path "$u\\${QA_GUID}") { $hit += 'Uninstall\\${QA_GUID}' }; Get-ChildItem $u -ErrorAction SilentlyContinue | ForEach-Object { $n = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName; if ("$n" -match '^Gargona QA( \\d.*)?$') { $hit += "Uninstall\\$($_.PSChildName) ($n)" } }; $hit -join '; '`;
+  const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 60000 });
+  return r.status === 0 ? (r.stdout || "").trim() : `(registry check failed: ${(r.stderr || "").trim().slice(0, 200)})`;
+}
+const qaInstalled = NO_UI ? "" : installedQa();
+if (!NO_UI && qaInstalled) {
+  section("window (autopilot)");
+  console.log(`  · skipped: an installed Gargona QA was found (${qaInstalled}); the window would update it in place instead of installing into the scratch folder`);
+}
+if (!NO_UI && !qaInstalled) {
   section("window (autopilot: welcome → install → done → launch → hand-off)");
   const tmp = join(scratch, "tmp-ui");
   const dir = join(scratch, "ui-install");
@@ -359,6 +375,7 @@ if (!NO_UI) {
   const log = logOf(tmp);
   ok(code === 0, "window exits 0 after the hand-off", `code ${code}, ${Date.now() - t0} ms`);
   ok(existsSync(join(dir, "Gargona QA.exe")), "installed through the window");
+  ok(log.toLowerCase().includes(`→ ${dir}`.toLowerCase()) && !/existing install:/.test(log), "the window installed into the scratch folder (a fresh install, no existing one)", (log.match(/install .*→.*|existing install:.*/g) || []).join(" | ").slice(0, 300));
   const launched = existsSync(join(dir, "launched.txt")) ? readFileSync(join(dir, "launched.txt"), "utf8") : "";
   ok(launched.includes("--from-installer"), "the app was started with --from-installer");
   for (const [re, name] of [[/intro → welcome/, "intro played"], [/install started/, "install started"], [/\bdone\b/, "done scene"], [/hand-off after/, "hand-off"]]) ok(re.test(log), "log: " + name);

@@ -87,7 +87,7 @@ export function HistoryDialog({ open, onClose, onJump, canRestore, onRestore }: 
   const messages = useBrain((s) => s.messages);
   const running = useBrain((s) => s.running);
   const project = useStore((s) => s.project);
-  const asks = messages.filter((m) => m.role === "user" && m.text);
+  const asks = messages.filter((m) => m.role === "user" && m.text && !m.auto);
   // Earlier conversations of this project (New thread keeps them on disk): read when the sheet opens.
   const [archives, setArchives] = useState<BrainArchive[]>([]);
   const [busy, setBusy] = useState<string | null>(null);

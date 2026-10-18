@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { Button, Checkbox, Dialog, getUiPrefs, subscribeUiPrefs } from "../../renderer-next";
 import { getState, subscribeStore } from "../store";
+import { getRegion } from "../region";
 import { tm } from "./telemetry.messages";
 
 interface EventsStatus {
@@ -213,8 +214,10 @@ export function BetaConsentHost({ active = true }: { active?: boolean }) {
   // the beta entry: a QA build whose creator has not answered yet (the engine keeps the answer). «Не сейчас»
   // and closing the dialog keep the question open (consent stays null): it comes back at the next start,
   // never twice in one session.
+  // In the ru_by profile telemetry is off by default (note 23 §3.9, R1.1): the question does not open by
+  // itself there; the switch in Settings › Основные stays, off until the creator turns it on.
   useEffect(() => {
-    if (!active || askedThisSession || window.gargona.app?.channel !== "qa") return;
+    if (!active || askedThisSession || window.gargona.app?.channel !== "qa" || getRegion() === "ru_by") return;
     void readStatus().then((s) => {
       if (s && s.consent === null && !askedThisSession) {
         askedThisSession = true;
@@ -244,7 +247,7 @@ export function BetaConsentHost({ active = true }: { active?: boolean }) {
         </>
       }
     >
-      <div className="tc-body" data-telemetry-consent="">
+      <div className="tc-body" data-telemetry-consent="" data-default="off">
         <p className="tc-text">{t("body")}</p>
         <Checkbox label={t("check")} checked={given} onChange={(e) => setGiven(e.currentTarget.checked)} data-telemetry-check="" />
         <p className="tc-hint">{t("check.hint")}</p>
@@ -286,7 +289,7 @@ export function ConsentSettings() {
     await readStatus();
   };
   return (
-    <div className="tc-set" data-telemetry-settings="">
+    <div className="tc-set" data-telemetry-settings="" data-on={on || undefined} data-region={getRegion() || undefined}>
       <Checkbox label={t("set.label")} checked={on} onChange={(e) => void setConsent(e.currentTarget.checked)} />
       <p className="tc-hint">
         {t("set.hint")}

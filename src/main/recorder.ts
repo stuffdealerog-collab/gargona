@@ -5,9 +5,14 @@
 // state from whoever sits at the computer leaks into the shot.
 //
 // The compositor only produces a frame when something changed (and up to the monitor's rate, 239 Hz
-// here). The recorder resamples that stream to a constant frame rate on the wall clock: output frame k
-// shows the newest frame the compositor had produced by k/fps (a still UI repeats its last frame), and
-// a frame is converted to raw pixels only when an output tick needs it. Raw BGRA goes to FFmpeg over
+// here). The recorder resamples that stream to a constant frame rate on the wall clock: each output tick
+// k/fps takes the oldest compositor frame still waiting (up to 3 wait; a source faster than the output
+// drops its oldest), a still UI repeats its last frame, and a frame is converted to raw pixels only when
+// its tick comes. Frames reach the main thread with jitter, in pairs; queueing them keeps a 60 Hz animation
+// at 60 fresh frames instead of a drop-and-repeat pair. The queue never becomes a lasting lag (pickFrame):
+// a backlog deeper than a pair (after a stall of the main thread) is dropped down to it, so the frame a tick
+// shows was replaced in the window at most about one tick earlier (plus the compositor's delivery jitter),
+// and editor.record.mark times stay true to the video. Raw BGRA goes to FFmpeg over
 // stdin; FFmpeg converts to BT.709 4:2:0 (what Chromium — Gargona's own viewer — plays) and encodes on
 // NVENC (libx264 without an NVIDIA GPU). Marks (editor.record.mark) land in <out>.marks.json with
 // their time in the video, so the edit knows where each action happens.
@@ -49,8 +54,8 @@ interface Session {
   /** Size of the frames FFmpeg reads (the first frame's); later frames of another size are scaled to it. */
   inW: number;
   inH: number;
-  /** The newest compositor frame, not converted yet. */
-  pending: NativeImage | null;
+  /** Compositor frames not converted yet, oldest first (at most QUEUE_FRAMES), with their arrival time. */
+  pending: { image: NativeImage; at: number }[];
   /** Raw BGRA of the frame being repeated. */
   last: Buffer | null;
   written: number;
@@ -64,10 +69,29 @@ interface Session {
   onPaint?: (e: unknown, dirty: Rectangle, image: NativeImage) => void;
   failed: string;
   keepMouse: boolean;
+  /** main-thread time spent converting frames to raw pixels / handing them to FFmpeg (ms, diagnostics) */
+  convertMs: number;
+  writeMs: number;
 }
 
 /** Stop when FFmpeg falls this far behind (bytes queued in the pipe). */
 const MAX_QUEUE = 1_500_000_000;
+/** Compositor frames that may wait for their tick (a burst of two spreads over two ticks). */
+const QUEUE_FRAMES = 3;
+
+/**
+ * The frame for the tick due at `tickAt` (performance.now() ms), taken out of `pending` (oldest first):
+ * the oldest one. A pair (two frames that reach the main thread together) keeps both: the second waits one
+ * tick. A deeper backlog (three waiting, after a stall of the main thread) is a lasting lag with a source as
+ * fast as the output, so a frame whose successor had already arrived a whole tick before the tick is dropped
+ * there: the frame a tick shows was replaced in the window at most about one tick earlier (plus delivery
+ * jitter), and editor.record.mark times stay true to the video. Undefined: nothing waits (the tick repeats
+ * the last frame).
+ */
+export function pickFrame<T extends { at: number }>(pending: T[], tickAt: number, tickMs: number): T | undefined {
+  while (pending.length > 2 && pending[1].at <= tickAt - tickMs) pending.shift();
+  return pending.shift();
+}
 
 function encoderArgs(codec: string, qp: number, fps: number): string[] {
   const gop = String(Math.round(fps * 2));
@@ -131,7 +155,7 @@ export class WindowRecorder {
       height: 0,
       inW: 0,
       inH: 0,
-      pending: null,
+      pending: [],
       last: null,
       written: 0,
       frames: 0,
@@ -143,6 +167,8 @@ export class WindowRecorder {
       offscreen: wc.isOffscreen(),
       failed: "",
       keepMouse: !!o.keepMouse,
+      convertMs: 0,
+      writeMs: 0,
     };
     this.s = s;
     if (!s.keepMouse) win.setIgnoreMouseEvents(true);
@@ -160,7 +186,9 @@ export class WindowRecorder {
       }
       // ticks before this frame show the previous one
       this.fill(s, now);
-      s.pending = image;
+      s.pending.push({ image, at: now });
+      // a source faster than the output drops its oldest frames, never the newest
+      if (s.pending.length > QUEUE_FRAMES) s.pending.splice(0, s.pending.length - QUEUE_FRAMES);
       s.frames++;
     };
     if (s.offscreen) {
@@ -179,8 +207,8 @@ export class WindowRecorder {
       wc.invalidate();
     } catch {}
     // wait for the first frame so callers can start acting right away
-    for (let i = 0; i < 100 && !s.pending && !s.last; i++) await new Promise((r) => setTimeout(r, 20));
-    if (!s.pending && !s.last) {
+    for (let i = 0; i < 100 && !s.pending.length && !s.last; i++) await new Promise((r) => setTimeout(r, 20));
+    if (!s.pending.length && !s.last) {
       await this.finish(s).catch(() => {});
       this.lastResult = null;
       throw new Error("no frames from the window (is it minimized?)");
@@ -243,24 +271,35 @@ export class WindowRecorder {
     });
   }
 
-  /** Write the newest frame for every output tick up to `now` (converting it once). */
+  /**
+   * Write one frame for every output tick up to `now`: each tick takes the oldest frame still waiting
+   * (converted once), or repeats the last one when none came. A frame that arrives in a burst with the
+   * one before it (the compositor's frames reach the main thread with jitter) moves to the next tick
+   * instead of being dropped, so a 60 Hz source keeps its frames. A deeper backlog is dropped down to a
+   * pair (pickFrame): what a tick shows is at most about one tick out of date.
+   */
   private fill(s: Session, now: number) {
     if (!s.ff?.stdin || s.failed) return;
     const due = Math.floor(((now - s.t0) * s.fps) / 1000);
     if (s.written >= due) return;
-    if (s.pending) {
-      let img = s.pending;
-      s.pending = null;
-      const size = img.getSize();
-      // the window was resized while recording: keep the first size
-      if (size.width !== s.inW || size.height !== s.inH) img = img.resize({ width: s.inW, height: s.inH, quality: "best" });
-      s.last = img.toBitmap();
-      s.unique++;
-    }
-    if (!s.last) return;
     const stdin = s.ff.stdin;
+    const tickMs = 1000 / s.fps;
     while (s.written < due) {
+      // the tick being written is k = written + 1 (tick k is due at k / fps)
+      const next = pickFrame(s.pending, s.t0 + (s.written + 1) * tickMs, tickMs)?.image;
+      if (next) {
+        const c0 = performance.now();
+        const size = next.getSize();
+        // the window was resized while recording: keep the first size
+        const img = size.width !== s.inW || size.height !== s.inH ? next.resize({ width: s.inW, height: s.inH, quality: "best" }) : next;
+        s.last = img.toBitmap();
+        s.convertMs += performance.now() - c0;
+        s.unique++;
+      }
+      if (!s.last) return;
+      const w0 = performance.now();
       stdin.write(s.last);
+      s.writeMs += performance.now() - w0;
       s.written++;
     }
     s.maxQueue = Math.max(s.maxQueue, stdin.writableLength);
@@ -320,6 +359,8 @@ export class WindowRecorder {
       height: s.height,
       codec: s.codec,
       maxQueueMB: Math.round(s.maxQueue / 1e6),
+      convertMs: Math.round(s.convertMs),
+      writeMs: Math.round(s.writeMs),
       error: s.failed || (code !== 0 ? `ffmpeg exited ${code}: ${s.ffLog.trim().slice(-600)}` : undefined),
     };
     this.lastResult = result;

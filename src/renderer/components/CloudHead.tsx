@@ -6,9 +6,12 @@
 // in the site cabinet (owner's rule): the card links there in words, never sells. Without the cloud
 // client in this build the card says so and offers nothing.
 //
-// Money rules of the card: nothing runs without a price on screen (a model without one cannot be
-// launched); a refund is shown only when the server reports it, with its amount when it gives one
-// (27 §2.7 «Не вышло · 8 кр. вернулись»); «Отменить» keeps asking until the server says the job ended —
+// Money rules of the card: nothing runs without a price on screen (a model without one has no start
+// button at all); a model the gateway cannot serve in the creator's region runs only as the substitute
+// it names, with the substitute's price and text (д) of note 23 §2.5 (allowSubstitute); a refund is
+// shown only when the server reports it, with its amount when it gives one (27 §2.7 «Не вышло · 8 кр.
+// вернулись»); the owner's local generator says so («Локальная генерация: fal по вашему ключу», never
+// the key); «Отменить» keeps asking until the server says the job ended —
 // a started job may still be billed by the provider, and the card says so when the result does.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Icon, Select } from "../../renderer-next";
@@ -26,6 +29,8 @@ export interface CloudModel {
   price?: { usd?: number; wholesaleUsd?: number; credits?: number; text?: string } | null;
   available?: boolean;
   reason?: string;
+  /** Not served in the creator's region through our account: the gateway's substitute and its price (23 §2.5 (д)). */
+  substitute?: { model: string; credits: number } | null;
 }
 type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export interface CloudJob {
@@ -50,7 +55,7 @@ const rpcCall: Call = (m, p) => window.gargona.rpc(m, p);
 let call: Call = rpcCall;
 
 /** What the card learnt this session (models per kind, the balance): a tab switch does not ask again. */
-const cache: { models: Map<Kind, { list: CloudModel[] } | { off: true } | { error: string }>; balance: number | null | undefined } = { models: new Map(), balance: undefined };
+const cache: { models: Map<Kind, { list: CloudModel[] } | { off: true } | { error: string }>; balance: number | null | undefined; local: string[] | null } = { models: new Map(), balance: undefined, local: null };
 
 // Tests swap the editor's methods (window.__gargonaCloud.mock) to drive the card without a gateway. A
 // packaged build never installs the hook: no page script can replace the call that spends credits.
@@ -60,8 +65,28 @@ if (typeof window !== "undefined" && !window.gargona?.app?.packaged)
       call = fn || rpcCall;
       cache.models.clear();
       cache.balance = undefined;
+      cache.local = null;
     },
   };
+
+/**
+ * The owner's local generator (the gateway on this computer, GARGONA_LOCAL_GEN): the answer says so with
+ * `local` (true, or {providers}) or `endpoint: "local"`. Only short provider names are shown — anything
+ * that could be a key (long, with «:» or «/») is never put on screen. null: Gargona's own servers.
+ */
+export function localOf(r: any): string[] | null {
+  const l = r?.local;
+  if (l === true || r?.endpoint === "local") return [];
+  if (!l || typeof l !== "object") return null;
+  const names = Array.isArray(l.providers) ? l.providers : [l.provider];
+  return [...new Set<string>(names.filter((p: unknown): p is string => typeof p === "string" && /^[A-Za-z][A-Za-z0-9 ._-]{0,23}$/.test(p)))].slice(0, 4);
+}
+
+/** The substitute the gateway offers for a model it cannot serve in the creator's region (23 §2.5 (д)). */
+function subOf(m: CloudModel | undefined): { model: string; credits: number } | null {
+  const s = m?.available === false ? m.substitute : null;
+  return s && typeof s.model === "string" && s.model && typeof s.credits === "number" && Number.isFinite(s.credits) && s.credits >= 0 ? s : null;
+}
 
 const unknownMethod = (e?: string) => !!e && /unknown command|not available|no cloud/i.test(e);
 const shortOfCredits = (e?: string) => !!e && /insufficient|not enough|кредит|credits?\b.*(low|short|need)|402/i.test(e);
@@ -152,13 +177,16 @@ export default function CloudHead() {
   const [jobs, setJobs] = useState<CloudJob[]>([]);
   const [busy, setBusy] = useState(false);
   const [runError, setRunError] = useState<{ text: string; short: boolean } | null>(null);
+  const [local, setLocal] = useState<string[] | null>(cache.local);
   const poll = useRef<number>(0);
 
   const loadBalance = useCallback(async (force = false) => {
     if (!force && cache.balance !== undefined) return setCredits(cache.balance);
     const b = await call("cloud.balance", {});
     cache.balance = b && !b.error ? creditsOf(b.result) : null;
+    if (b && !b.error && localOf(b.result)) cache.local = localOf(b.result);
     setCredits(cache.balance);
+    setLocal(cache.local);
   }, []);
 
   const load = useCallback(
@@ -167,7 +195,12 @@ export default function CloudHead() {
       if (!entry) {
         const r = await call("cloud.models", { kind: k });
         if (r?.error) entry = unknownMethod(r.error) ? { off: true } : { error: r.error };
-        else entry = { list: modelsOf(r?.result).filter((m) => !m.kind || m.kind === k) };
+        else {
+          entry = { list: modelsOf(r?.result).filter((m) => !m.kind || m.kind === k) };
+          const near = localOf(r?.result);
+          if (near) cache.local = near;
+          setLocal(cache.local);
+        }
         // an error is not remembered: the next visit asks again
         if (!("error" in entry)) cache.models.set(k, entry);
       }
@@ -224,7 +257,13 @@ export default function CloudHead() {
 
   const models = state.list;
   const m = models.find((x) => x.id === model);
-  const cost = m?.price?.credits;
+  const nameOf = (id: string) => {
+    const x = models.find((y) => y.id === id);
+    return x?.label || x?.name || id;
+  };
+  // a model the gateway cannot serve here runs only as its named substitute, at the substitute's price
+  const sub = subOf(m);
+  const cost = sub ? sub.credits : m?.available === false ? undefined : m?.price?.credits;
   const priced = typeof cost === "number" && Number.isFinite(cost);
   const short = priced && credits !== null && credits < cost!;
   const run = async () => {
@@ -232,7 +271,8 @@ export default function CloudHead() {
     setBusy(true);
     setRunError(null);
     try {
-      const r = await call("cloud.generate", { kind, model: m.id, prompt: prompt.trim() });
+      // maxCredits: the price on the button is the ceiling — a changed price stops the job (price_changed)
+      const r = await call("cloud.generate", { kind, model: m.id, prompt: prompt.trim(), maxCredits: cost, ...(sub ? { allowSubstitute: sub.model } : {}) });
       if (!r || r.error) {
         const text = String(r?.error || t("error.run"));
         setRunError({ text, short: shortOfCredits(text) });
@@ -272,6 +312,11 @@ export default function CloudHead() {
         <span className="ch-balance g-num" data-cloud-balance="">{credits !== null ? t("balance", { n: credits }) : t("balance.unknown")}</span>
       </header>
       <p className="ch-hint">{t("lede")}</p>
+      {local && (
+        <p className="ch-local" role="status" data-cloud-local={local.join(",") || "any"}>
+          {local.length ? t("local", { providers: local.join(", ") }) : t("local.any")}
+        </p>
+      )}
       {/* a select, not a segmented row: the card lives in a 320 px island */}
       <Select label={t("prompt")} value={kind} onChange={setKind} options={KINDS.map((k) => ({ value: k, label: t(`kind.${k}` as "kind.image") }))} />
       {state.error ? (
@@ -283,12 +328,22 @@ export default function CloudHead() {
           label={t("model")}
           value={model}
           onChange={setModel}
-          options={models.map((x) => ({ value: x.id, label: `${x.label || x.name || x.id} · ${priceText(x, t) || t("price.unknown")}`, disabled: x.available === false }))}
+          options={models.map((x) => {
+            const s = subOf(x);
+            const name = x.label || x.name || x.id;
+            const label = s ? t("sub.option", { name, sub: nameOf(s.model) }) : x.available === false ? t("model.off", { name }) : `${name} · ${priceText(x, t) || t("price.unknown")}`;
+            return { value: x.id, label, disabled: x.available === false && !s };
+          })}
         />
       ) : (
         <p className="ch-hint">{t("noModels")}</p>
       )}
-      {m && (
+      {m && sub && (
+        <p className="ch-warn" role="status" data-cloud-sub={sub.model}>
+          {t("sub.text", { model: m.label || m.name || m.id, sub: nameOf(sub.model), credits: sub.credits })}
+        </p>
+      )}
+      {m && !sub && (
         <p className="ch-price" data-cloud-price={priced ? "" : "unknown"}>
           {priced ? priceText(m, t) : t("price.unknown.long")}
         </p>
@@ -304,9 +359,12 @@ export default function CloudHead() {
           {t("error.runWith", { reason: runError.text.replace(/\.$/, "") })}
         </p>
       )}
-      <Button size="s" variant="primary" icon="wand" loading={busy} disabled={!m || !priced || !prompt.trim() || busy || short} onClick={() => void run()} data-cloud-run="">
-        {priced ? t("run", { credits: cost! }) : t("run.noPrice")}
-      </Button>
+      {/* no price, no start button at all (13 №340): the price line above says why */}
+      {m && priced && (
+        <Button size="s" variant="primary" icon="wand" loading={busy} disabled={!prompt.trim() || busy || short} onClick={() => void run()} data-cloud-run="" data-cloud-run-sub={sub?.model}>
+          {sub ? t("run.sub", { sub: nameOf(sub.model), credits: cost! }) : t("run", { credits: cost! })}
+        </Button>
+      )}
       {jobs.length > 0 && (
         <ul className="ch-jobs">
           {jobs.map((j) => (

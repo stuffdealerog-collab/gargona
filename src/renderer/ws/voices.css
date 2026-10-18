@@ -605,6 +605,7 @@
 .ch-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
 .ch-price { margin: 0; font: var(--t-caption); color: var(--text-1); font-feature-settings: var(--num); }
 .ch-warn { margin: 0; font: var(--t-caption); color: var(--warn); }
+.ch-local { margin: 0; font: var(--t-caption); color: var(--text-2); }
 .ch-prompt { width: 100%; resize: vertical; min-height: 52px; font: var(--t-body); }
 .ch > .g-btn { justify-self: start; }
 .ch-jobs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -615,3 +616,14 @@
 .ch-job-state { color: var(--text-3); }
 .ch-job[data-cloud-job="done"] .ch-job-state { color: var(--ok); }
 .ch-job[data-cloud-job="failed"] .ch-job-state { color: var(--warn); }
+
+/* the connectors advice journal (МП0б, 26 §5.7): rows by reading, no motion */
+.adv-list { list-style: none; margin: 0; padding: 0 12px; display: grid; gap: 6px; }
+.adv-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; font: var(--t-caption); }
+.adv-when { color: var(--text-3); white-space: nowrap; }
+.adv-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.adv-verdict { color: var(--text-2); white-space: nowrap; }
+.adv-row[data-verdict="why_not"] .adv-verdict { color: var(--note, var(--text-2)); }
+.adv-more { grid-column: 2 / -1; color: var(--text-3); }
+.adv-why { display: grid; gap: 6px; padding: 0 12px; }
+.adv-why-actions { display: flex; gap: 6px; justify-content: flex-end; }

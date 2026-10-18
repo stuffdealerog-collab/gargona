@@ -24,6 +24,7 @@ import { openTab } from "../ws/shell-islands";
 import { setLayout, toggleClaude, toggleSide, toggleStage } from "../ws/shell-layout";
 import { setTimeMode, timeMode } from "../ws/time";
 import { openSettings } from "./SettingsDialog";
+import { openSilenceDialog } from "./SilenceDialog";
 import { openFastInPro, sendFast } from "../ws/fast-run";
 import { fm } from "../ws/fast.messages";
 import "../ws/dialogs.css";
@@ -191,7 +192,8 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
     c("text", "cmd.text", "type", () => rpc("timeline.addText", { content: pm.t("title.text"), start: getState().playhead, duration: 4 }), { keys: "T" }),
     c("marker", "cmd.marker", "marker", () => rpc("markers.add", { time: getState().playhead, label: pm.t("marker.label", { n: (getState().project?.markers.length || 0) + 1 }) }), { keys: "M" }),
     c("note", "cmd.note", "notePin", () => setState({ noteMode: true, playing: false }), { keys: "N" }),
-    c("silence", "cmd.silence", "strike", () => rpc("timeline.autoCutSilence", { minDuration: silence }), { hint: L("cmd.silence.hint", { s: fmt.withUnit(lang, silence, t("unit.s"), 1) }) }),
+    // ВЗ.36: the window with the threshold and the preview; «Применить» there cuts (no Claude, no credits)
+    c("silence", "cmd.silence", "strike", () => openSilenceDialog(), { hint: L("cmd.silence.hint", { s: fmt.withUnit(lang, silence, t("unit.s"), 1) }) }),
     c(
       "transcribe",
       "cmd.transcribe",

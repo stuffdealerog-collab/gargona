@@ -1,0 +1,21 @@
+/* «Убрать паузы» (ВЗ.36): two sliders, a static preview of the cuts over the program's length
+   (--hatch-remove, as the timeline and the Transcript mark removals) and one summary line. Tokens only;
+   no motion of its own (27 Х1–Х3). */
+.sil-body { display: flex; flex-direction: column; gap: 14px; }
+.sil-row { display: grid; grid-template-columns: 150px 1fr 64px; align-items: center; gap: 12px; }
+.sil-label { font: var(--t-body); color: var(--text-2); }
+.sil-value { font: var(--t-body); color: var(--text-1); font-feature-settings: var(--num); text-align: right; }
+.sil-bar {
+  position: relative; height: 28px; margin-top: 4px; overflow: hidden; border-radius: var(--r-s);
+  background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.sil-cut {
+  position: absolute; top: 0; bottom: 0; background: var(--hatch-remove), color-mix(in srgb, var(--text-1) 6%, transparent);
+  box-shadow: inset 1px 0 0 var(--line-3), inset -1px 0 0 var(--line-3);
+}
+.sil-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; min-height: 22px; margin: 0; font: var(--t-body); color: var(--text-2); font-feature-settings: var(--num); }
+.sil-summary b { font-weight: 500; color: var(--text-1); }
+.sil-len { color: var(--text-3); }
+.sil-error { color: var(--danger, var(--text-1)); }
+.sil-undo { margin-right: auto; font: var(--t-caption); color: var(--text-3); }
+:root[data-contrast="high"] .sil-cut { box-shadow: inset 2px 0 0 var(--text-1), inset -2px 0 0 var(--text-1); }

@@ -7,6 +7,7 @@
 import { getLang, subscribeLang, fmt } from "../i18n";
 import type { Lang } from "../prefs";
 import { isReducedMotion } from "../theme";
+import { playUiSound, soundForVerb } from "../sounds";
 import { blinkMark, markPointsInClient } from "../brand/useCoil";
 import type { IconName } from "../icons";
 import { realClock } from "./clock";
@@ -407,7 +408,13 @@ class Controller {
       clear: () => this.clear(),
       getState: () => this.state(),
       stats: () => this.stats(),
-      tick: () => this.frame(),
+      // one frame now, in place of the pending one: frame() asks for the next on its own, so a tick that left
+      // the pending request alive would start a second loop (and every stepped frame of a capture another)
+      tick: () => {
+        if (this.raf) cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        this.frame();
+      },
       destroy: () => this.destroy(),
     };
     this.api = api;
@@ -1009,6 +1016,10 @@ class Controller {
         this.speakFor(item);
         this.emitState();
         if (this.mode === "cursor") setCursorGlyph(this.dom, cursorGlyphFor(ev.verb));
+        // the verb's sound, only when the moment is really played and went well (27 §3.5: an error has no
+        // sound); off in this build until ВЗ.20 and off by default after it (sounds.ts gates it)
+        const sound = ev.ok !== false && this.mode === "snake" && !(this.clock as { virtual?: boolean }).virtual ? soundForVerb(ev.verb) : null;
+        if (sound) playUiSound(sound);
         await this.run(item, token);
         if (ev.ok === false && ev.verb !== "flinch") await this.vFlinch(ev, token);
       }

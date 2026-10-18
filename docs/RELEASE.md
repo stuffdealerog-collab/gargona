@@ -34,6 +34,8 @@ installed Gargona ──(every 6 h, 10 s after start)──▶ https://<site>/do
    - `--update-url`: the folder with `latest.yml`; must be `https://` for a stable build.
    - `--require-license`: editing needs an active licence (see `site/README.md` for the policy). The site's licence key is then **pinned** into the build (`assets/license-public.json`): fetched from `<license-url>/api/license/public-key` at build time, or given with `--license-key <licence-ed25519.pub.pem>`. Without a pinned key the app trusts the first key its licence server sends.
    - `--download-url`: only when the Setup is served from somewhere other than `--update-url`.
+   - `--gateway-url`: Gargona's cloud gateway (the Cloud head, the cloud brain), written as `product.json` `gatewayUrl`; `https://` for a stable build (the packaged stable app ignores an http one). Without it the build has no cloud.
+   - `--dry-run`: no compile and no packaging: writes `product.json` and the pinned key set (`license-public.json`) into `--out` (default: a new temp folder), reads them back and checks them; the tree's `build/product.json` and `assets/` stay untouched and no certificate is needed.
    - A stable build **must be signed** (`CSC_LINK` + `CSC_KEY_PASSWORD`, or `CSC_SHA1`, see «Code signing» below). `--unsigned` builds one without a certificate on purpose (a test build: SmartScreen warns, electron-updater cannot check the publisher).
    The script writes `build/product.json` for this build (and restores the dev defaults afterwards), runs `npm run typecheck`, compiles the main process, builds the renderer, packages the app with electron-builder (`electron-builder.yml`), checks that the packaged app has what it needs (`app.asar.unpacked/tools/stt/transcribe.py`, `product.json` in `app.asar`, …), builds the Setup (`scripts/build-setup.mjs`, needs the .NET SDK), and writes `release.json`, `SHA256SUMS.txt`, `build-info.json` into `release/`.
 5. **Smoke-test the build** (optional, ~1 min): `node test/packaging.mjs --built release/win-unpacked` starts the packaged app with a private data folder, talks to its MCP bridge in node mode, closes it like the installer does.
@@ -75,6 +77,7 @@ Rolling back: put the previous `latest.yml` back. Installed apps that already up
 | `licenseRequired` | `false` | `--require-license` | `GARGONA_LICENSE_REQUIRED=1` / `0` |
 | `updateUrl` | `null` (no updates) | `--update-url` | `GARGONA_UPDATE_URL` (empty = off) |
 | `channel` | `stable` | `--qa` → `qa` | — |
+| `gatewayUrl` | absent (no cloud) | `--gateway-url` | `GARGONA_GATEWAY_URL` (dev and QA only) |
 
 `src/main/product.ts` reads `<app root>/product.json` (packaged) or `build/product.json` (dev). The environment overrides work in a developer checkout and in the QA flavour only: a packaged **stable** build is exactly what was built (an env var cannot switch the subscription off or point updates elsewhere), and it trusts an `https://` licence server only. The committed `build/product.json` must keep the dev defaults; the release script restores it after every build. `GARGONA_UPDATES=0` turns updates off for one run.
 
@@ -89,6 +92,12 @@ Rolling back: put the previous `latest.yml` back. Installed apps that already up
 
 `npm run dist:qa` builds «Gargona QA» into `release/qa/`: app id `com.artificium.gargona.qa`, `Gargona QA.exe`, files `Gargona-QA-Setup-<v>.exe` / `Gargona-QA-Core-<v>.exe`, install folder `%LOCALAPPDATA%\Programs\Gargona-QA`, Start Menu shortcut only (no desktop shortcut), update channel `qa` (`qa.yml`, http allowed for local tests) and its own data folder `~/.gargona-qa`. It can sit next to a real Gargona and a developer checkout without touching either.
 
+**The QA rebuild for testers** (13 №363: testers get only a build that knows the site and pins its keys), one command once the site is live:
+```
+node scripts/qa-rebuild.mjs --site https://<site> --gateway-url https://<gateway> [--dry-run]
+```
+It fetches the site's licence keys (`/api/license/public-key`: the current kid and the next one; a set without an issuer, two keys under one kid or a site without a next key are refused — `--single-key` accepts one key), runs `release.mjs --qa --license-url <site> --update-url <site>/downloads/ --gateway-url … --license-key <the fetched set>`, runs the offscreen part of `test/packaging.mjs --built` on the new `win-unpacked`, and prints the SHA-256 and the installation steps of `installer/QA-testers.md`. `--dry-run` builds nothing: `product.json` and the key set go into a temp folder and are checked against what the site published (`test/qa-rebuild.mjs` runs it against a loopback site). Plain http is accepted only on a loopback address.
+
 Tests (`test/packaging.mjs`):
 
 | Command | What it checks |
@@ -97,6 +106,7 @@ Tests (`test/packaging.mjs`):
 | `… --built [dir]` | the packaged app: unpacked files, `app.asar` contents, the CLI with the real exe, start with a private home, control server, the MCP bridge in node mode (initialize, tools/list, a tool call), graceful close by `close-gargona.ps1`, the bridge starting the editor on the first call |
 | `… --install` | silent QA install into a temp folder, Start Menu entry, «Apps» entry, reinstall over the running app (graceful close, registration kept), silent uninstall (`--unregister-claude` ran), the owner's «Gargona*»/«FableCut» shortcuts unchanged |
 | `… --setup [exe]` | the customer path through the QA **Setup** (the animated installer with the Core inside): `--silent --dir` into a folder with Cyrillic letters and spaces, the Setup log and its private `%TEMP%\gargona-setup-*` cleanup, Start Menu / «Apps» entries, the installed app (control server, `project.get`, the MCP bridge in node mode), a second Setup refused while the app runs (exit 6, nothing killed), `--register-claude`, a re-run that finds the install in the registry, silent uninstall, data kept, no processes left, the owner's shortcuts unchanged |
+| `GARGONA_VISIBLE=1 node test/qa-youtube.mjs [dir]` | visible, with the network (22 §7 №7): the real YouTube player in the unpacked QA build with a private home and TEMP — no configuration error (152/153), Referer `https://com.artificium.gargona.qa`, nothing plays before the click (a mouse event sent over DevTools to the player's own view), one player, no programmatic mute; two screenshots at most |
 | `node test/setup.mjs` | the Setup against a stub Core: build, silent install, every error exit code, the live window on autopilot (install → done → launch with `--from-installer`), offscreen snapshots of every state |
 | `… --update` | end to end: installs QA 0.2.0, serves a 0.2.1 feed on `127.0.0.1:47999`, the app downloads it differentially in the background, «Update» (driven over DevTools) installs it and restarts the app |
 

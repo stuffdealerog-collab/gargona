@@ -68,6 +68,9 @@ export const dm = defineMessages(
     "keys.prev": "Предыдущая находка мастера",
     unchecked: "Не проверено: {list}",
     "fix.prompt": "Исправь находку «Взгляда мастера» ({code} {title}){at}: {detail}. Потом проверь этот участок снова.",
+    checking: "Проверяю кадры…",
+    "check.failed": "Проверка не прошла: {reason}",
+    "fix.mixed": "Исправляю: {n} · остальное отдал Claude одним сообщением · {price}",
     "manual.prompt": "Покажи, как руками исправить находку «Взгляда мастера» ({code} {title}){at}: {detail}.",
   },
   {
@@ -133,6 +136,9 @@ export const dm = defineMessages(
     "keys.prev": "Ustaning oldingi topilmasi",
     unchecked: "Tekshirilmagan: {list}",
     "fix.prompt": "«Usta nigohi» topilmasini tuzat ({code} {title}){at}: {detail}. Keyin shu boʻlakni qayta tekshir.",
+    checking: "Kadrlar tekshirilmoqda…",
+    "check.failed": "Tekshiruv oʻtmadi: {reason}",
+    "fix.mixed": "Tuzatilmoqda: {n} · qolganini Claudeʼga bitta xabarda berdim · {price}",
     "manual.prompt": "«Usta nigohi» topilmasini qoʻlda qanday tuzatishni koʻrsat ({code} {title}){at}: {detail}.",
   },
   {
@@ -198,6 +204,9 @@ export const dm = defineMessages(
     "keys.prev": "Previous finding of the master",
     unchecked: "Not checked: {list}",
     "fix.prompt": "Fix this finding of the master's review ({code} {title}){at}: {detail}. Then check that stretch again.",
+    checking: "Checking the frames…",
+    "check.failed": "The check did not run: {reason}",
+    "fix.mixed": "Fixing: {n} · the rest went to Claude in one message · {price}",
     "manual.prompt": "Show me how to fix this finding of the master's review by hand ({code} {title}){at}: {detail}.",
   },
 );

@@ -34,9 +34,21 @@ function stepLabel(s: FastStep, i: number, t: ReturnType<typeof fm.useT>): strin
 // The run's own words (a stop reason, a step's error) are engine or tool text: the screen says what
 // happened in the creator's language and keeps the text in a data attribute (27 §6.3: no service names
 // or ids on screen). What Claude says to the creator is in the Claude line above the drafts.
-function statusLine(r: FastRun, t: ReturnType<typeof fm.useT>): string {
+export function statusLine(r: FastRun, t: (k: any, p?: any) => string): string {
   if (r.status === "chosen") return t("fast.status.chosen", { label: r.drafts.find((d) => d.id === r.chosen)?.label || "?" });
-  return t(`fast.status.${r.status}` as "fast.status.running");
+  // who stopped it (FastRun.stoppedBy, 13 №260): a run without the field was stopped by the creator
+  if (r.status === "stopped") {
+    const by = stoppedBy(r);
+    if (by === "claude") return t("fast.status.stopped.claude");
+    if (by === "user") return t("fast.status.stopped.user");
+  }
+  return t(`fast.status.${r.status}`);
+}
+
+/** Who stopped a stopped run: "user" (the creator's «Стоп», also an old file without the field), "claude", "system". */
+export function stoppedBy(r: Pick<FastRun, "status" | "stoppedBy">): "user" | "claude" | "system" | null {
+  if (r.status !== "stopped") return null;
+  return r.stoppedBy === "claude" || r.stoppedBy === "system" ? r.stoppedBy : "user";
 }
 
 /** A judge code ("D1.black-frames") as the creator reads it: «Д1 Чёрные кадры вне намерения». */
@@ -219,7 +231,11 @@ export default function FastView() {
         <IconButton icon="arrowLeft" label={t("fast.home")} onClick={() => void goHome()} />
         <span className="fv-mode">{t("fast.mode")}</span>
         <span className="fv-name">{project.name}</span>
-        {run && <span className="fv-status" data-fast-status={run.status} aria-live="polite">{statusLine(run, t)}</span>}
+        {run && (
+          <span className="fv-status" data-fast-status={run.status} data-stopped-by={stoppedBy(run) || undefined} aria-live="polite">
+            {statusLine(run, t)}
+          </span>
+        )}
         <span className="fv-spacer" />
         {run && !stopped && (run.status === "planning" || run.status === "running" || brainRunning) && (
           <Button size="s" icon="stop" data-fast-stop="" onClick={() => void stopFast()}>

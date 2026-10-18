@@ -5,8 +5,11 @@
 //
 // The data is gargona.craft-panel/1 (src/craft/core/panel.ts, stream 4) served by the engine's
 // craft.panel; the actions are craft.fix / craft.mark / craft.unmark / craft.feedback (stream 1, see
-// src/craft/docs/defects-panel.md «Handoffs»). Until the engine has them, «Проверить кадры» asks Claude
-// (craft_review pins the findings as notes on the frames) and «Исправить» hands the finding to Claude.
+// src/craft/docs/defects-panel.md «Handoffs»; src/main/craft-commands.ts). «Проверить кадры» is the engine's
+// fresh review (craft.panel {fresh: true}); «Исправить» is craft.fix: the editor's cuts run in one undo step
+// and the fixes only Claude can make come back as ONE prompt, sent as one message. An older engine without
+// the craft.* commands keeps the fallback: «Проверить кадры» asks Claude (craft_review pins the findings as
+// notes on the frames) and «Исправить» hands the finding to Claude.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as RKeyboardEvent } from "react";
 import { Button, Icon, IconButton, MenuButton, toast as gToast, type MenuEntry } from "../../renderer-next";
 import { brainSend } from "../brain";
@@ -64,22 +67,36 @@ const ping = () => listeners.forEach((l) => l());
 
 /** Tests: a panel to show instead of the engine's (window.__gargonaDefects.mock), until mock(null). */
 let mockPanel: DefectPanelState | null = null;
+/** Tests: the mocked panel as the engine's (craft.fix answered by `mockFix`), not the legacy path. */
+let mockEngine = false;
+let mockFix: ((params: { ids: string[] }) => Promise<{ result?: any; error?: string }>) | null = null;
+/** Tests: behave as an older engine without the craft.* commands (window.__gargonaDefects.legacy). */
+let legacy = false;
 // The test hook is not part of a customer build: a packaged app never lets a page script swap the panel.
 if (typeof window !== "undefined" && !window.gargona?.app?.packaged)
   (window as any).__gargonaDefects = {
-    mock: (p: DefectPanelState | null) => {
+    mock: (p: DefectPanelState | null, o: { engine?: boolean; fix?: typeof mockFix } = {}) => {
       mockPanel = p;
+      mockEngine = !!p && !!o.engine;
+      mockFix = (p && o.fix) || null;
       lastPanel = p;
       current = null;
       ping();
     },
     current: () => current,
+    legacy: (on: boolean) => {
+      legacy = !!on;
+      lastPanel = null;
+      lastFor = null;
+      ping();
+    },
   };
 
 const unknownCommand = (e: unknown) => /unknown command/i.test(String(e || ""));
 
 async function loadPanel(): Promise<Load> {
-  if (mockPanel) return { panel: mockPanel, engine: false };
+  if (mockPanel) return { panel: mockPanel, engine: mockEngine };
+  if (legacy) return { panel: null, engine: false };
   const r = await window.gargona.rpc("craft.panel", {});
   if (r && !r.error && r.result && Array.isArray(r.result.items)) return { panel: r.result as DefectPanelState, engine: true };
   return { panel: null, engine: !(r?.error && unknownCommand(r.error)) };
@@ -177,13 +194,24 @@ function askLine(i: DefectItem, kind: "fix" | "manual"): string {
   return t(kind === "fix" ? "fix.prompt" : "manual.prompt", { code: i.codeRu, title: i.title, at, detail: a?.detail || i.why });
 }
 
-/** Hand findings to Claude in ONE message (a batch is one turn, not N). */
-function askClaude(items: DefectItem[], kind: "fix" | "manual", price?: string) {
+/** What several findings ask Claude to do: one line, or a numbered batch. */
+function askText(items: DefectItem[], kind: "fix" | "manual"): string {
   const t = dm.t;
-  if (!items.length) return;
-  const text = items.length === 1 ? askLine(items[0], kind) : [t("fix.batch.prompt", { n: items.length }), ...items.map((i, n) => `${n + 1}. ${askLine(i, kind)}`)].join("\n");
-  void brainSend(text, { plan: false });
-  const what = items.length === 1 ? `${items[0].codeRu} ${items[0].title}` : t("fix.many", { n: items.length });
+  return items.length === 1 ? askLine(items[0], kind) : [t("fix.batch.prompt", { n: items.length }), ...items.map((i, n) => `${n + 1}. ${askLine(i, kind)}`)].join("\n");
+}
+const whatOf = (items: DefectItem[]) => (items.length === 1 ? `${items[0].codeRu} ${items[0].title}` : dm.t("fix.many", { n: items.length }));
+
+/**
+ * Hand findings to Claude in ONE message (a batch is one turn, not N): Claude's fixes and the «Покажи, как
+ * руками» explanations together. Two sends in a row would lose the second — the brain takes one message
+ * at a time («Already sending.») — so the parts always travel as one text.
+ */
+function askClaude(parts: Array<{ items: DefectItem[]; kind: "fix" | "manual" }>, price?: string) {
+  const t = dm.t;
+  const live = parts.filter((p) => p.items.length);
+  if (!live.length) return;
+  void brainSend(live.map((p) => askText(p.items, p.kind)).join("\n\n"), { plan: false });
+  const what = whatOf(live.flatMap((p) => p.items));
   gToast({ text: price ? t("fix.sent.price", { what, price }) : t("fix.sent", { what }), tone: "agent" });
 }
 
@@ -205,12 +233,26 @@ async function fix(items: DefectItem[], engine: boolean, refresh: () => void) {
   const manual = items.filter((i) => !i.actions.some((a) => a.id === "fix") && i.actions.some((a) => a.id === "manual"));
   const price = toFix.length > 1 ? batchCostLabel(toFix) : toFix.length ? costLabel(toFix[0].actions.find((a) => a.id === "fix")?.cost) : "";
   if (engine) {
-    const r = await window.gargona.rpc("craft.fix", { ids: items.map((i) => i.id) });
+    const params = { ids: items.map((i) => i.id) };
+    const r = mockFix ? await mockFix(params) : await window.gargona.rpc("craft.fix", params);
     if (r && !r.error) {
-      const failed: unknown[] = Array.isArray(r.result?.failed) ? r.result.failed : [];
-      const what = items.length === 1 ? `${items[0].codeRu} ${items[0].title}` : t("fix.many", { n: items.length });
+      const res = r.result || {};
+      const failed: unknown[] = Array.isArray(res.failed) ? res.failed : [];
+      const byEngine: unknown[] = Array.isArray(res.engine) ? res.engine : [];
+      const ids = (list: unknown): Set<string> => new Set((Array.isArray(list) ? list : []).flatMap((x: any) => (Array.isArray(x?.findingIds) ? x.findingIds : [])));
+      const what = whatOf(items);
+      // the fixes only Claude can make (the engine's prompt; the price was on the button) and «Покажи, как
+      // руками» (the creator's own fixes, explained by Claude, free): ONE message with both
+      const prompt = typeof res.prompt === "string" && res.prompt.trim() ? res.prompt.trim() : "";
+      const byHand = ids(res.manual);
+      const hand = items.filter((i) => byHand.has(i.id));
+      const text = [prompt, hand.length ? askText(hand, "manual") : ""].filter(Boolean).join("\n\n");
+      if (text) void brainSend(text, { plan: false });
+      if (!prompt && hand.length) gToast({ text: t("fix.sent", { what: whatOf(hand) }), tone: "agent" });
       if (failed.length) gToast({ text: t("fix.partial", { n: failed.length, total: items.length }), tone: "warn" });
-      else gToast({ text: price ? t("fix.started.price", { what, price }) : t("fix.started", { what }), tone: "agent" });
+      else if (prompt && byEngine.length) gToast({ text: t("fix.mixed", { n: byEngine.length, price: price || t("cost.included") }), tone: "agent" });
+      else if (prompt) gToast({ text: price ? t("fix.sent.price", { what, price }) : t("fix.sent", { what }), tone: "agent" });
+      else if (byEngine.length || !hand.length) gToast({ text: price ? t("fix.started.price", { what, price }) : t("fix.started", { what }), tone: "agent" });
       refresh();
       return;
     }
@@ -220,8 +262,13 @@ async function fix(items: DefectItem[], engine: boolean, refresh: () => void) {
       return;
     }
   }
-  if (toFix.length) askClaude(toFix, "fix", price);
-  if (manual.length) askClaude(manual, "manual");
+  askClaude(
+    [
+      { items: toFix, kind: "fix" },
+      { items: manual, kind: "manual" },
+    ],
+    toFix.length ? price : "",
+  );
 }
 
 async function markIntentional(i: DefectItem, scope: "project" | "style", engine: boolean, refresh: () => void, reason?: string) {
@@ -245,6 +292,30 @@ async function markIntentional(i: DefectItem, scope: "project" | "style", engine
     gToast({ text: t("intentional.noteClosed"), tone: "info" });
   } else gToast({ text: t("intentional.later"), tone: "info" });
   refresh();
+}
+
+/**
+ * «Проверить кадры» / «Проверить снова»: the engine's fresh review of the timeline (craft.panel {fresh}); an
+ * engine without it (or a test's mocked panel) asks Claude to run craft_review, as before. A refusal is shown,
+ * never handed to Claude (a second, paid way to the same check).
+ */
+async function checkFrames(engine: boolean, projectId: string | null, done: (l: Load) => void): Promise<void> {
+  const t = dm.t;
+  if (engine && !mockPanel && !legacy) {
+    const r = await window.gargona.rpc("craft.panel", { fresh: true });
+    if (r && !r.error && r.result && Array.isArray(r.result.items)) {
+      lastPanel = r.result as DefectPanelState;
+      lastFor = projectId;
+      ping();
+      done({ panel: lastPanel, engine: true });
+      return;
+    }
+    if (!unknownCommand(r?.error)) {
+      gToast({ text: t("check.failed", { reason: String(r?.error || "—").replace(/.$/, "") }), tone: "warn" });
+      return;
+    }
+  }
+  void brainSend(t("check.prompt"), { plan: false });
 }
 
 /** F8 / Shift+F8 from anywhere in the workspace (App's keyboard): the next / previous open finding. */
@@ -365,7 +436,7 @@ function Row({ i, selected, focused, onToggle, onFocus, engine, refresh }: { i: 
           </Button>
         )}
         {manual && i.state === "open" && (
-          <Button size="s" icon="hand" title={manual.detail || undefined} onClick={() => askClaude([i], "manual")}>
+          <Button size="s" icon="hand" title={manual.detail || undefined} onClick={() => askClaude([{ items: [i], kind: "manual" }])}>
             {t("manual")}
           </Button>
         )}
@@ -402,6 +473,7 @@ export default function DefectsPanel() {
   const revision = useStore((s) => s.project);
   const [load, setLoad] = useState<Load>({ panel: lastFor === (projectId ?? null) ? lastPanel : null, engine: true });
   const [sel, setSel] = useState<Set<string>>(new Set());
+  const [checking, setChecking] = useState(false);
   const [, force] = useState(0);
   const refresh = useCallback(() => {
     void refreshPanel(getState().project?.id ?? null).then(setLoad);
@@ -418,21 +490,27 @@ export default function DefectsPanel() {
   }, [projectId, revision, refresh]);
   const p = mockPanel ?? load.panel;
   for (const i of p?.items ?? []) if (!seenAt.has(i.id)) seenAt.set(i.id, performance.now());
-  const engine = mockPanel ? false : load.engine;
+  const engine = mockPanel ? mockEngine : legacy ? false : load.engine;
+  const source = mockPanel ? "mock" : engine ? "engine" : "legacy";
+  const check = () => {
+    if (checking) return;
+    setChecking(true);
+    void checkFrames(engine, projectId ?? null, setLoad).finally(() => setChecking(false));
+  };
   const open = p?.items.filter((i) => i.state === "open") ?? [];
   const chosen = open.filter((i) => sel.has(i.id) && i.actions.some((a) => a.id === "fix" || a.id === "manual"));
   const batchPrice = chosen.length > 1 ? batchCostLabel(chosen, t) : "";
   const tone = !p || p.status === "unchecked" ? "muted" : p.status === "ready" ? "ok" : p.status === "not-ready" ? "danger" : "note";
   return (
-    <div className="df" data-defects="" data-status={p?.status ?? "unchecked"}>
+    <div className="df" data-defects="" data-status={p?.status ?? "unchecked"} data-source={source} aria-busy={checking || undefined}>
       <header className="df-head">
         <Icon name={p?.status === "ready" ? "checkCircle" : p?.status === "not-ready" ? "warning" : "gaze"} size={16} />
         <h3 className="df-headline" data-tone={tone} aria-live="polite">
           {headline(p, t)}
         </h3>
         <span className="df-flex" />
-        <Button size="s" variant={p && p.status !== "unchecked" ? "ghost" : "secondary"} icon="look" onClick={() => void brainSend(t("check.prompt"), { plan: false })}>
-          {p && p.status !== "unchecked" ? t("recheck") : t("check")}
+        <Button size="s" variant={p && p.status !== "unchecked" ? "ghost" : "secondary"} icon="look" loading={checking} disabled={checking} data-defects-check="" onClick={check}>
+          {checking ? t("checking") : p && p.status !== "unchecked" ? t("recheck") : t("check")}
         </Button>
       </header>
       {(!p || p.status === "unchecked") && <p className="df-hint">{t("check.hint")}</p>}

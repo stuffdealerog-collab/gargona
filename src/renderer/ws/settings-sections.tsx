@@ -37,6 +37,7 @@ import { middlePath, saveTextFile } from "./export-model";
 import { LOCAL_KEYS, readLocal, writeLocal } from "./local-prefs";
 import { replayIntro } from "./settings-intro";
 import { Group, Head, Row, StatusPill, SwitchRow } from "./settings-kit";
+import { inAppSounds, playUiSound } from "../../renderer-next/sounds";
 import { ClaudeInstallInline, UpdatesGroup, useAppVersion } from "./settings-components";
 import { UsageGroup } from "./settings-usage";
 import { useShortcutGroups } from "./ShortcutSheet";
@@ -250,6 +251,20 @@ export function AppearanceSection() {
       <Group>
         <SwitchRow label={ts("lights")} hint={ts("lights.hint")} checked={lights} onChange={(on) => setLightsDown(on)} field="lightsDown" />
         <SwitchRow label={ts("tints")} hint={ts("tints.hint")} checked={tints === "on"} onChange={(on) => setPrefs({ tints: on ? "on" : "off" })} />
+        {/* in-app sounds are ВЗ.20 (sounds.ts inAppSounds): not offered before it lands; then off by default,
+            and turning them on plays the coil once, so the creator hears what it is */}
+        {inAppSounds() && (
+          <SwitchRow
+            label={ts("sounds")}
+            hint={ts("sounds.hint")}
+            checked={ui.sounds}
+            field="sounds"
+            onChange={(on) => {
+              setUiPrefs({ sounds: on });
+              if (on) playUiSound("coil", { force: true });
+            }}
+          />
+        )}
       </Group>
     </>
   );

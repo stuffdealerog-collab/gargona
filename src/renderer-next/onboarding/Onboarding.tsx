@@ -397,6 +397,37 @@ function ClaudeInstallBlock({ tm, install, commands, copy, onRecheck }: { tm: Tm
   );
 }
 
+/**
+ * Gargona's cloud brain on the brain step (wave 2): one row. In the ru_by profile the row stays (no path
+ * is hidden, owner's rule) with text (б) of note 23 §2.5 — it runs through Anthropic, which does not serve
+ * the region — and has no choose button: note 23's table keeps it unavailable there until R2.5.
+ */
+function CloudBrainRow({ tm, region, chosen, onChoose, first }: { tm: Tm; region?: "std" | "ru_by" | null; chosen: boolean; onChoose: () => void; first: boolean }) {
+  const blocked = region === "ru_by";
+  return (
+    <div className="ob-conn ob-cloud" data-brain-option="cloud" data-first={first || undefined} data-region-note={blocked || undefined} data-unavailable={blocked || undefined}>
+      <div className="ob-conn-row" data-state={chosen && !blocked ? "found" : "idle"}>
+        <span className="ob-conn-ico">
+          <Icon name="globe" size={18} />
+        </span>
+        <span className="ob-conn-main">
+          <span className="ob-conn-t">{tm("cloud.title")}</span>
+          <span className="ob-conn-d">{blocked ? tm("cloud.region") : tm("cloud.desc")}</span>
+        </span>
+        {blocked ? null : chosen ? (
+          <Pill tone="ok" className="ob-conn-pill">
+            {tm("cloud.chosen")}
+          </Pill>
+        ) : (
+          <Button size="s" variant="secondary" data-brain-choose="cloud" onClick={onChoose}>
+            {tm("cloud.choose")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ClaudeBody({
   tm,
   status,
@@ -412,7 +443,12 @@ function ClaudeBody({
   strip,
   install,
   onRecheck,
+  region,
+  cloud,
 }: {
+  region?: "std" | "ru_by" | null;
+  /** Gargona's cloud brain row (absent: the app does not offer it) */
+  cloud?: { chosen: boolean; choose: () => void };
   strip?: ReactNode;
   install?: ClaudeInstall;
   onRecheck?: () => void;
@@ -436,8 +472,16 @@ function ClaudeBody({
   // the comet stands where the install is and moves only with it (ВЗ.28)
   const installP = installing && install?.info ? progressOf(install.info) : undefined;
   const head = useSteppedProgress(installP);
+  // the brain paths in order (note 23 §2.4, R1.1): with no Claude on this computer the cloud brain comes
+  // first (nothing to install); otherwise Claude first. In ru_by Claude stays (no path is hidden) and the
+  // cloud brain is last, with text (б).
+  const noClaude = codeState === "missing" && desk?.state === "missing";
+  const cloudFirst = !!cloud && region !== "ru_by" && noClaude;
+  const cloudRow = cloud ? <CloudBrainRow tm={tm} region={region} chosen={cloud.chosen} onChoose={cloud.choose} first={cloudFirst} /> : null;
+  const order = [...(cloudFirst ? ["cloud"] : []), "code", "desktop", ...(cloud && !cloudFirst ? ["cloud"] : [])].join(",");
   return (
-    <div className="ob-stack">
+    <div className="ob-stack" data-brain-order={order} data-region={region || undefined}>
+      {cloudFirst && cloudRow}
       <div className="ob-conn" data-installing={installing || undefined}>
         {installing && <Comet progress={installP === undefined ? 0 : head} />}
         <div className="ob-conn-row" data-state={installing ? "installing" : codeState}>
@@ -520,6 +564,7 @@ function ClaudeBody({
       </div>
       {/* the heads need Claude: while it is missing the install guide gets the room */}
       {codeState !== "missing" && strip}
+      {!cloudFirst && cloudRow}
       <div className="ob-notes">
         <p className="ob-note">
           <Icon name="lock" size={14} />
@@ -697,6 +742,7 @@ export function Onboarding(props: OnboardingProps) {
   const [channelError, setChannelError] = useState(false);
   const [studying, setStudying] = useState<ChannelRef | null>(null);
   const [claude, setClaude] = useState<ClaudeStatus | null>(null);
+  const [cloudChosen, setCloudChosen] = useState(props.brainChoice === "cloud");
   const [checking, setChecking] = useState(false);
   const [desktopPhase, setDesktopPhase] = useState<"idle" | "confirm" | "busy" | "done" | "failed">("idle");
   const [desktopNote, setDesktopNote] = useState("");
@@ -976,6 +1022,18 @@ export function Onboarding(props: OnboardingProps) {
     body = (
       <ClaudeBody
         tm={tm}
+        region={props.region}
+        cloud={
+          props.onChooseCloudBrain
+            ? {
+                chosen: cloudChosen,
+                choose: () => {
+                  setCloudChosen(true);
+                  void Promise.resolve(latest.current.onChooseCloudBrain?.()).catch(() => setCloudChosen(false));
+                },
+              }
+            : undefined
+        }
         status={claude}
         checking={checking}
         commands={commands}

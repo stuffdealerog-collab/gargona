@@ -115,6 +115,18 @@ export interface OnboardingProps {
   initialInterests?: readonly Interest[];
   /** Pre-fill the channel field (e.g. from a Telegram sign-in). */
   initialChannel?: string;
+  /**
+   * The region profile (note 23 R1.1): "ru_by" keeps every brain path, Claude included and without a
+   * «рекомендуем» mark; Gargona's cloud brain is listed last with text (б) (it runs through Anthropic).
+   */
+  region?: "std" | "ru_by" | null;
+  /**
+   * Gargona's cloud brain (wave 2): the creator picks it on the brain step. Shown first when no Claude is
+   * installed, listed after Claude otherwise; always selectable. Without this prop the option is not shown.
+   */
+  onChooseCloudBrain?: () => void | Promise<unknown>;
+  /** The brain the creator already chose ("cloud": the cloud brain row shows «Выбран»). */
+  brainChoice?: "cloud" | "own" | null;
 }
 
 export interface ClaudeInstall {

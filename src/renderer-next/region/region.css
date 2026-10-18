@@ -1,0 +1,33 @@
+/* The first-launch country question and the region acknowledgement (note 23 R1.1): the plain dark hall of
+   onboarding, one centred column, no motion of its own (27 Х1–Х3). */
+.rg {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-intro);
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  overflow-y: auto;
+  background: var(--bg-0);
+  color: var(--text-1);
+}
+.rg-col {
+  width: min(560px, calc(100vw - 48px));
+  padding: clamp(24px, 12vh, 128px) 0 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+}
+.rg-col-ack { width: min(640px, calc(100vw - 48px)); }
+.rg-brand { display: flex; justify-content: center; color: var(--text-3); }
+.rg-title { margin: 0; font: var(--t-display-s); letter-spacing: var(--tr-display-s); text-align: center; text-wrap: balance; outline: none; }
+.rg-lede { margin: 0; font: var(--t-body); color: var(--text-2); text-align: center; text-wrap: pretty; }
+.rg-field { display: grid; }
+.rg-note { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.rg-error { margin: 0; font: var(--t-caption); color: var(--warn); }
+.rg-version { margin: -6px 0 0; font: var(--t-caption); color: var(--text-3); text-align: center; }
+.rg-text { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--r-l); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--line-1); font: var(--t-body); color: var(--text-2); }
+.rg-text p { margin: 0; }
+.rg-text ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.rg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

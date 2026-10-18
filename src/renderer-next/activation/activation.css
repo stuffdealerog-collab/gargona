@@ -202,6 +202,8 @@ span.g-skel.act-code-cell { box-shadow: none; }
 .act-island { background: var(--bg-1); border-radius: var(--r-xl); box-shadow: var(--hi), 0 0 0 1px var(--line-2); padding: 28px; }
 .act-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 36px; }
 .act-summary[data-layout="stack"] { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 24px; }
+.act-summary-card { display: flex; flex-direction: column; align-items: flex-start; }
+.act-summary[data-layout="stack"] .act-summary-card { align-items: center; }
 .act-summary-info { min-width: 0; }
 .act-summary-plan { display: flex; align-items: center; gap: 14px; }
 .act-summary-name { font: var(--t-h2); letter-spacing: var(--tr-h2); color: var(--text-1); }
@@ -275,7 +277,7 @@ span.g-skel.act-code-cell { box-shadow: none; }
 .act-settings-head > h2 { margin: 0; }
 .act-settings-head > p { margin: 4px 0 0; font: var(--t-body); color: var(--text-3); }
 .act-settings .act-summary { gap: 24px; }
-.act-settings .act-summary > .g-mcard { zoom: .86; }
+.act-settings .act-summary > .act-summary-card > .g-mcard { zoom: .86; }
 .act-settings .act-summary-actions { margin-top: 18px; }
 .act-settings-sec { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line-1); }
 .act-settings-sec[data-row] { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }

@@ -15,7 +15,8 @@
 //     projectMode "fast" and the run's files; drafts appear (one change of opacity), «Смотреть» puts one on
 //     screen, «Выбрать» chooses it; editing keys and undo do nothing; a spend approval shows and is answered
 //     in the Fast view, Claude's question shows as one line; «Открыть в Про» brings back the islands
-//  B. «Брак» (E1.4 UI): the tab; unchecked → «Проверить кадры» asks Claude; a panel (gargona.craft-panel/1)
+//  B. «Брак» (E1.4 UI) on an older engine without craft.* (the fallback; the engine path is in panels-ui):
+//     the tab; unchecked → «Проверить кадры» asks Claude; a panel (gargona.craft-panel/1)
 //     lists findings by impact, F8 / Shift+F8 walk them by time, «Исправить» shows its price, Enter fixes
 //     (handed to Claude without the engine's craft.fix), a batch is one message with the summed price,
 //     «Это намеренно» closes the note («Заметка закрыта»); the tab's count is there before it is opened
@@ -26,7 +27,7 @@
 //     motion.preset recorded (events.track ui:true); Settings › Основные has the switch and the open list
 //  C. «Облако» (E6.2 UI): without the cloud client the card says so; with the client (mocked in the page)
 //     the price shows before launch («оптом $ · у нас кр.»), «Запустить за N кр.», the job ends «в медиа»;
-//     a model without a price cannot run; too few credits → the top-up words; the server's «not enough
+//     a model without a price has no start button; too few credits → the top-up words; the server's «not enough
 //     credits» is shown; «Отменить» waits for the server and shows the refund it reports (and its errors)
 // Screenshots go to a temporary folder; --write puts them into docs/screens/beta-ui, GARGONA_SHOTS=<dir>
 // anywhere else.
@@ -240,8 +241,8 @@ try {
   ok(esc.sel === 0 && esc.running && esc.phase !== "stopping", `K. «Esc Esc» while Claude works drops the selection and does not stop the plan (${JSON.stringify(esc)})`);
   await g.eval(`window.__gargonaBrain.put({ running: false, phase: 'idle' }); 1`);
 
-  // ── B. «Брак» ──
-  await g.eval(`window.__gargonaDefects.mock(null); 1`);
+  // ── B. «Брак» (an older engine without craft.*: the fallback that hands the work to Claude) ──
+  await g.eval(`window.__gargonaDefects.mock(null); window.__gargonaDefects.legacy(true); 1`);
   await sleep(200);
   ok(await g.waitFor(`document.querySelector('[data-defects]')`, 3000), "B. F8 with no findings opens the «Брак» tab");
   const unchecked = await g.eval(`({ head: document.querySelector('.df-headline')?.textContent, btn: [...document.querySelectorAll('[data-defects] button')].some((b) => /Проверить кадры/.test(b.textContent)) })`);
@@ -311,7 +312,7 @@ try {
   if (note?.id) ok((await store(`s.project.notes.find((n) => n.id === ${JSON.stringify(note.id)})?.status`)) === "resolved", "B. «Это намеренно» closes the finding's note with the creator's word");
   const intentToast = await g.eval(`[...document.querySelectorAll('.g-toast-text')].map((x) => x.textContent).join(' | ')`);
   ok(/Заметка закрыта/.test(intentToast) && !/больше не будет/.test(intentToast) && !styleOffered, `B. without the engine's marks the toast says only that the note closed, and «Для моего стиля» is not offered («${intentToast.slice(-80)}»)`);
-  await g.eval(`window.__gargonaDefects.mock(null); 1`);
+  await g.eval(`window.__gargonaDefects.mock(null); window.__gargonaDefects.legacy(false); 1`);
 
   // ── P. passport ──
   const talk = await store(`s.project.media.find((m) => m.kind !== 'motion' && m.hasVideo)?.id`);
@@ -460,8 +461,8 @@ try {
   await remountCloud();
   await setPrompt();
   await sleep(150);
-  const noPrice = await g.eval(`({ run: document.querySelector('[data-cloud-run]')?.textContent.trim(), disabled: document.querySelector('[data-cloud-run]')?.disabled, price: document.querySelector('[data-cloud-price]')?.textContent })`);
-  ok(noPrice.disabled && /Цена неизвестна/.test(noPrice.run || "") && /без цены запуск недоступен/.test(noPrice.price || ""), `C. a model without a price cannot run (${JSON.stringify(noPrice)})`);
+  const noPrice = await g.eval(`({ run: !!document.querySelector('[data-cloud-run]'), price: document.querySelector('[data-cloud-price]')?.textContent })`);
+  ok(!noPrice.run && /без цены запуск недоступен/.test(noPrice.price || ""), `C. a model without a price has no start button (${JSON.stringify(noPrice)})`);
   // too few credits: the run is off and the card says where to top up (words only, the site cabinet)
   await g.eval(`window.__gargonaCloud.mock(async (m) => m === 'cloud.models' ? { result: { models: [{ id: 'kling', kind: 'image', label: 'Kling', price: { wholesaleUsd: 0.05, credits: 30 } }] } } : m === 'cloud.balance' ? { result: { total: 12 } } : { error: 'unknown command ' + m }); 1`);
   await remountCloud();

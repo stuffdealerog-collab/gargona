@@ -8,6 +8,7 @@ import Toolbar from "./components/Toolbar";
 import Preview from "./components/Preview";
 import Timeline from "./components/Timeline";
 import ExportDialog from "./components/ExportDialog";
+import { SilenceDialogHost } from "./components/SilenceDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import InkLayer from "./components/InkLayer";
 import CommandStrip from "./components/CommandStrip";
@@ -608,6 +609,7 @@ export default function App() {
         {strip && <CommandStrip onClose={() => setStrip(false)} />}
         {showActivity && <ActivityPopover />}
         {showExport && <ExportDialog />}
+        <SilenceDialogHost />
         {showSettings && <SettingsDialog />}
         <ShortcutSheet />
       </>
@@ -660,6 +662,7 @@ export default function App() {
       {strip && <CommandStrip onClose={() => setStrip(false)} />}
       {showActivity && <ActivityPopover />}
       {showExport && <ExportDialog />}
+      <SilenceDialogHost />
       {showSettings && <SettingsDialog />}
       <ShortcutSheet />
     </div>

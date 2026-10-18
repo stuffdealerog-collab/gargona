@@ -2,7 +2,8 @@
 // normalizeKeyset reads it): {issuer, audience, keys: [...]} with the site's current kid and, when the site
 // publishes one, the next kid of a planned rotation — so the rotation does not wait for an app update.
 //
-// Accepted inputs (scripts/release.mjs --license-key <file>, or what the site serves):
+// Accepted inputs (scripts/release.mjs --license-key <file>, or what the site serves — fetchSiteKeys();
+// scripts/qa-rebuild.mjs pins what it fetches):
 //   - GET /api/license/public-key: {kid, pem, jwk, issuer, audience, next?: {kid, pem, jwk}}
 //   - GET /api/license/jwks.json plus the issuer: {issuer, audience?, keys: [JWK, …]} (a JWKS carries no issuer)
 //   - a key set already in the pinned shape: {issuer, audience, keys: [{kid, pem} | JWK, …]}
@@ -26,6 +27,18 @@ function ed25519(k) {
   if (!key) throw new KeysetError(`a licence key is neither a PEM nor an Ed25519 JWK${k?.kid ? ` (kid ${k.kid})` : ""}`);
   if (key.asymmetricKeyType !== "ed25519") throw new KeysetError(`a licence key is ${key.asymmetricKeyType}, not Ed25519${k?.kid ? ` (kid ${k.kid})` : ""}`);
   return String(key.export({ type: "spki", format: "pem" }));
+}
+
+/**
+ * What the site publishes right now: the JSON of GET <site>/api/license/public-key (the current kid, the
+ * issuer and, during a planned rotation, `next`). Feed it to pinnedKeyset(). Throws on a network error or a
+ * non-2xx answer (Error, not KeysetError: the site, not the keys, is the problem).
+ */
+export async function fetchSiteKeys(site, { fetch: get = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+  const u = `${String(site || "").replace(/\/+$/, "")}/api/license/public-key`;
+  const r = await get(u, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`);
+  return r.json();
 }
 
 /** Build the pinned key set from any accepted input. Throws KeysetError with a reason a person can act on. */

@@ -28,6 +28,8 @@ export interface UiPrefs {
   /** «Меньше прозрачности»; "system" follows prefers-reduced-transparency */
   transparency: TransparencyPref;
   density: Density;
+  /** Settings › Внешний вид › «Звуки студии» (ВЗ.33): the snake's three sounds; off by default (§3.5) */
+  sounds: boolean;
 }
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
@@ -37,6 +39,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   motion: "system",
   transparency: "system",
   density: "m",
+  sounds: false,
 };
 
 const KEY = "gargona.ui";
@@ -52,6 +55,7 @@ function sanitize(raw: Partial<Record<keyof UiPrefs, unknown>>): UiPrefs {
     motion: isOneOf(raw.motion, ["system", "studio", "full", "reduce"] as const) ? raw.motion : d.motion,
     transparency: isOneOf(raw.transparency, ["system", "full", "reduce"] as const) ? raw.transparency : d.transparency,
     density: isOneOf(raw.density, ["s", "m", "l"] as const) ? raw.density : d.density,
+    sounds: raw.sounds === true,
   };
 }
 

@@ -15,10 +15,13 @@
 //     research jobs, approval cards);
 //   • modals park the snake (the engine watches portaled [aria-modal]; the editor's own dialogs
 //     and the command strip are watched here);
-//   • window.__gargonaPresence: state, stats and the event log for tests and captures.
+//   • window.__gargonaPresence: state, stats and the event log for tests and captures (with the dev flag
+//     gargona.dev.presenceClock = "virtual", unpacked builds only: a virtual clock and stepTo for
+//     frame-stepped captures, docs/screens/vz-4b).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPresence, presenceMessages, type Presence, type PresenceMode, type PresenceState } from "../../renderer-next/presence";
+import { createPresence, createVirtualClock, presenceMessages, type Presence, type PresenceMode, type PresenceState, type VirtualClock } from "../../renderer-next/presence";
 import { getLang, isReducedMotion, onPeakSkip, type IconName } from "../../renderer-next";
+import { setPlaybackProbe } from "../../renderer-next/sounds";
 import { getState, useStore } from "../store";
 import { getBrain, useBrain } from "../brain";
 import { timeToClientX } from "./timeline-geometry";
@@ -83,7 +86,28 @@ declare global {
       log: () => DriverLogEntry[];
       dispatched: () => number;
       parked: () => boolean;
+      /** the snake's clock time (ms); a virtual clock stands still until stepTo */
+      now?: () => number;
+      /** frame-stepped captures (a virtual clock only): advance to `ms` in 1/60 s frames, drawn */
+      stepTo?: (ms: number) => Promise<number>;
+      virtual?: boolean;
     };
+  }
+}
+
+/**
+ * Frame-stepped captures (docs/screens/vz-4b, unpacked builds only, 13 №346): with the dev flag
+ * localStorage["gargona.dev.presenceClock"] = "virtual" the workspace's snake runs on a virtual clock that
+ * stands still until a capture steps it, so every captured frame is its own 1/60 s of the choreography,
+ * whatever a frame costs to capture. A packaged build never reads the flag.
+ */
+export const VIRTUAL_CLOCK_FLAG = "gargona.dev.presenceClock";
+function devVirtualClock(): VirtualClock | null {
+  if (window.gargona?.app?.packaged) return null;
+  try {
+    return localStorage.getItem(VIRTUAL_CLOCK_FLAG) === "virtual" ? createVirtualClock() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -120,7 +144,9 @@ export default function PresenceHost() {
     const s = getState();
     const headNames: Record<string, string> = {};
     const headGlyphs: Record<string, IconName> = {};
+    const clock = devVirtualClock();
     const presence = createPresence(root, {
+      ...(clock ? { clock } : {}),
       // inside the workspace's stacking context: a body-level overlay would paint over its drawers
       container: root,
       mode: modeFor(s.prefs.presence as Pref),
@@ -171,6 +197,27 @@ export default function PresenceHost() {
       log: () => driver.log.slice(),
       dispatched: () => driver.dispatched,
       parked: () => parked,
+      ...(clock
+        ? {
+            virtual: true,
+            now: () => clock.now(),
+            // the playground's capture step (playground/routes/presence.tsx): 1/60 s at a time, each drawn
+            stepTo: async (ms: number) => {
+              while (clock.now() < ms - 0.01) {
+                await clock.advance(Math.min(1000 / 60, ms - clock.now()));
+                presence.tick();
+                await new Promise<void>((r) => {
+                  const ch = new MessageChannel();
+                  ch.port1.onmessage = () => r();
+                  ch.port2.postMessage(0);
+                });
+              }
+              presence.tick();
+              await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+              return clock.now();
+            },
+          }
+        : {}),
     };
     // modals, sheets and the command strip: back to the nest, the queue keeps advancing silently (§6.5.5)
     const checkModal = () => {
@@ -217,6 +264,9 @@ export default function PresenceHost() {
   useLayoutEffect(() => {
     engine?.presence.snapshot();
   }, [engine, pps, layout, voicesCollapsed, sideCollapsed, tlH, voicesW, sideW, voicesTab]);
+
+  // ВЗ.33: the studio's sounds never play over the film
+  useEffect(() => setPlaybackProbe(() => getState().playing), []);
 
   // scroll and resize: refresh the cache once things settle (never per frame)
   useEffect(() => {

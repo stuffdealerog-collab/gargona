@@ -79,6 +79,11 @@
   transition: box-shadow var(--dur-slow) var(--ease-out);
 }
 .gb-user[data-pending] .gb-bubble { opacity: .7; }
+/* Gargona's own message to Claude (an auto turn): a quiet note across the thread, not a bubble of the creator */
+.gb-auto { display: grid; gap: 4px; min-width: 0; padding: 8px 10px; border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--line-1); }
+.gb-auto-who { display: inline-flex; align-items: center; gap: 6px; font: var(--t-caption); color: var(--text-2); }
+.gb-auto-text { font: var(--t-caption); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gb-auto .gb-user-time { justify-self: end; }
 .gb-user[data-failed] .gb-bubble { box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
 .gb-row[data-flash] .gb-bubble { box-shadow: 0 0 0 2px var(--select); }
 .gb-user-time { font: var(--t-micro); color: var(--text-3); font-feature-settings: var(--num); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }

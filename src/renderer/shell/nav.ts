@@ -1,5 +1,6 @@
 // Which top-level screen the window shows (DESIGN §5): the boot intro sits over all of them.
 //   setup      — «Подготовка студии»: first run of a packaged app while FFmpeg is missing
+//   region     — first run: «Где вы сейчас находитесь?», then the region acknowledgement when needed (R1.1)
 //   activation — no valid licence while one is required (§5.13)
 //   onboarding — first run (§5.2)
 //   home       — dashboard with projects (§5.3)
@@ -8,7 +9,7 @@ import { useSyncExternalStore } from "react";
 import { openCoachTour } from "../../renderer-next/coach";
 import type { ComponentId } from "../../renderer-next/setup";
 
-export type Screen = "boot" | "setup" | "activation" | "onboarding" | "home" | "workspace";
+export type Screen = "boot" | "setup" | "region" | "activation" | "onboarding" | "home" | "workspace";
 
 let screen: Screen = "boot";
 const listeners = new Set<() => void>();

@@ -3,6 +3,7 @@
 // src/main/brain.ts fastBriefOf / fastModeOf, stream 1). The same message serves the creator's own Claude
 // and, when there is none, Gargona's cloud brain v0 (the run records brain "cloud"; the cloud client of
 // stream 5 picks it up — see the handoff in the sprint report).
+import { brainChoice } from "../region";
 import type { FastRun, MediaItem, Project } from "../../shared/types";
 import { brainSend, brainStop, getBrain } from "../brain";
 import { getState, rpc, toast } from "../store";
@@ -34,9 +35,15 @@ export function fastContext(p: Project, extra: { restart?: boolean } = {}): Reco
   };
 }
 
-/** The brain to use: the creator's Claude when the CLI is there, else Gargona's cloud brain v0. */
+/**
+ * The brain to use: the creator's brain mode as the main process says it (region.ts brainChoice follows
+ * brain.status().mode, so switching back to Claude is heard): "cloud" → the cloud brain, "claude" → the
+ * creator's Claude; "auto" → the creator's Claude when the CLI is there, else the cloud brain v0.
+ */
 export function fastBrain(): "own" | "cloud" {
+  if (brainChoice() === "cloud") return "cloud";
   const b = getBrain();
+  if (b.mode === "claude") return "own";
   return b.checked && !b.cliPath ? "cloud" : "own";
 }
 

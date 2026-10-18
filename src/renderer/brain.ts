@@ -78,6 +78,11 @@ export interface BrainMessage {
   plan?: boolean;
   /** User message: attached files and the skill, shown above the bubble (this session only). */
   chips?: string[];
+  /**
+   * A message Gargona sent the brain itself (an `auto: true` turn: the Fast correction turn), not the
+   * creator: shown as Gargona's message, never recalled with ↑, never in «История», never retried.
+   */
+  auto?: boolean;
 }
 
 export interface ModelInfo {
@@ -166,6 +171,8 @@ export interface BrainState {
   turnId: string | null;
   /** The main process answered a status request at least once (cliPath is known). */
   checked: boolean;
+  /** The creator's brain mode as the main process last said it (status().mode); null before it answers. */
+  mode: "auto" | "claude" | "cloud" | null;
   /** Questions waiting for the creator (approval cards), oldest first. */
   approvals: ApprovalRequest[];
   /** Spending allowed for the running turn (from the main process's status). */
@@ -195,6 +202,7 @@ let state: BrainState = {
   resetAt: 0,
   turnId: null,
   checked: false,
+  mode: null,
   approvals: [],
   spendGrants: [],
 };
@@ -379,6 +387,11 @@ export function handleBrainEvent(e: any) {
         const exists = s.messages.some((m) => m.role === "assistant" && m.turnId === e.turnId);
         // A turn of another project (the creator switched while it was being sent) is not shown here.
         const here = !e.projectId || !s.projectId || e.projectId === s.projectId || e.projectId === shownSource;
+        // A turn Gargona started itself (auto): its words show as Gargona's message above Claude's answer.
+        const autoMsg: BrainMessage[] =
+          e.auto && typeof e.prompt === "string" && e.prompt.trim() && !exists && here && !s.messages.some((m) => m.role === "user" && m.auto && m.turnId === e.turnId)
+            ? [{ id: nid(), role: "user", auto: true, at: e.at || Date.now(), text: e.prompt.trim(), items: [], done: true, turnId: e.turnId }]
+            : [];
         return {
           running: true,
           turnId: e.turnId,
@@ -387,7 +400,7 @@ export function handleBrainEvent(e: any) {
           sessionId: e.sessionId,
           lastTool: null,
           runningTools: [],
-          messages: exists || !here ? s.messages : [...s.messages, { id: nid(), role: "assistant", at: e.at || Date.now(), items: [], turnId: e.turnId }],
+          messages: exists || !here ? s.messages : [...s.messages, ...autoMsg, { id: nid(), role: "assistant", at: e.at || Date.now(), items: [], turnId: e.turnId }],
         };
       });
       break;
@@ -518,6 +531,8 @@ function applyStatus(st: any) {
     warm: !!st.warm,
     rateLimit: st.rateLimit ?? state.rateLimit,
     checked: true,
+    // every brain.setMode emits a status (main/brain.ts emitInfo): the choice follows it, never a stale flag
+    mode: st.mode === "auto" || st.mode === "claude" || st.mode === "cloud" ? st.mode : state.mode,
     approvals: Array.isArray(st.approvals) ? st.approvals : state.approvals,
     spendGrants: Array.isArray(st.spendGrants) ? st.spendGrants : state.spendGrants,
   });
@@ -806,7 +821,7 @@ function threadMessages(hist: any[], projectId: string): { messages: BrainMessag
     if (mark && h.at < mark) continue;
     if (h.role === "user") {
       const u = stripPlanPrefix(String(h.text || "").replace(/\n\n\[context: [^\n]*\]$/, ""));
-      out.push({ id: nid(), role: "user", at: h.at, text: u.text, items: [], done: true, turnId: h.turnId, plan: u.plan || undefined });
+      out.push({ id: nid(), role: "user", at: h.at, text: u.text, items: [], done: true, turnId: h.turnId, plan: u.plan || undefined, auto: h.auto === true || undefined });
       continue;
     }
     const endedAt = h.endedAt || h.at;

@@ -811,6 +811,23 @@ export const Turn = memo(TurnImpl);
 
 export function UserBubble({ m }: { m: BrainMessage }) {
   const lang = useLang();
+  // a turn Gargona started itself (auto: the Fast correction turn): Gargona's words, not the creator's
+  if (m.auto)
+    return (
+      <div className="gb-auto" data-auto-msg="" title={bm.t("auto.note")}>
+        <span className="gb-auto-who">
+          <Icon name="coil" size={12} />
+          {bm.t("auto.who")}
+        </span>
+        <div className="gb-auto-text">
+          <span className="g-sr">{bm.t("auto.note")}: </span>
+          {m.text}
+        </div>
+        <time className="gb-user-time" dateTime={new Date(m.at).toISOString()}>
+          {hhmm(m.at, lang)}
+        </time>
+      </div>
+    );
   return (
     <div className="gb-user" data-failed={m.failed || undefined} data-pending={m.pending || undefined}>
       {(m.plan || !!m.chips?.length) && (
