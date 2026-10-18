@@ -8,14 +8,24 @@ import { ANTHROPIC_SNAPSHOT, REGION_TEXTS, regionUnavailableText, routeAnthropic
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 describe("region route (route_ok for Anthropic)", () => {
-  it("served countries go to Anthropic", () => {
-    for (const c of ["UZ", "KZ", "KG", "US", "DE", "TJ", "TR"]) assert.equal(routeAnthropic({ declaredCountry: c, ipCountry: c }).ok, true, c);
+  it("served and verified countries go to Anthropic", () => {
+    for (const c of ["UZ", "KZ", "KG"]) assert.equal(routeAnthropic({ declaredCountry: c, ipCountry: c }).ok, true, c);
     assert.equal(routeAnthropic({ declaredCountry: "uz", ipCountry: " kz " }).ok, true);
     assert.equal(routeAnthropic({ declaredCountry: "UA", ipCountry: "UA", ipSubdivision: "UA-30" }).ok, true, "Kyiv");
   });
 
+  it("decision 13 №132: a served country not yet checked against the live list is 'unverified' until the owner accepts the list", () => {
+    for (const c of ["US", "DE", "TJ", "TR"]) {
+      assert.deepEqual(routeAnthropic({ declaredCountry: c, ipCountry: c }), { provider: "alt", ok: false, reason: "unverified", snapshot: ANTHROPIC_SNAPSHOT.id, basis: "declared" }, c);
+      assert.equal(routeAnthropic({ declaredCountry: c, ipCountry: c }, ANTHROPIC_SNAPSHOT, { allowReconstructed: true }).ok, true, c);
+    }
+    assert.equal(routeAnthropic({ declaredCountry: "UZ", ipCountry: "DE" }).basis, "ip", "travel to an unverified country: the IP sign");
+    assert.equal(routeAnthropic({ declaredCountry: "UZ", ipCountry: "RU" }, ANTHROPIC_SNAPSHOT, { allowReconstructed: true }).reason, "ip_country", "accepting the list never opens an excluded country");
+    assert.equal(routeAnthropic({ declaredCountry: "DE", ipCountry: "DE" }, { ...ANTHROPIC_SNAPSHOT, verification: "confirmed" }).ok, true, "a confirmed list routes every served country");
+  });
+
   it("an allow list: only countries on Anthropic's list pass, by both signals", () => {
-    assert.deepEqual(routeAnthropic({ declaredCountry: "RU", ipCountry: "RU" }), { provider: "alt", ok: false, reason: "declared_country", snapshot: ANTHROPIC_SNAPSHOT.id });
+    assert.deepEqual(routeAnthropic({ declaredCountry: "RU", ipCountry: "RU" }), { provider: "alt", ok: false, reason: "declared_country", snapshot: ANTHROPIC_SNAPSHOT.id, basis: "declared" });
     assert.equal(routeAnthropic({ declaredCountry: "UZ", ipCountry: "RU" }).reason, "ip_country");
     assert.equal(routeAnthropic({ declaredCountry: "BY", ipCountry: "UZ" }).reason, "declared_country");
     // Not on the list, though no block list ever named them:
@@ -60,6 +70,8 @@ describe("region route (route_ok for Anthropic)", () => {
     const excluded = s.excludedRegions.flatMap((x: string) => (x.startsWith("@") ? g[x.slice(1)].members : [x]));
     assert.deepEqual([...ANTHROPIC_SNAPSHOT.excludedSubdivisions].sort(), [...excluded].sort());
     assert.equal(new Set(ANTHROPIC_SNAPSHOT.served).size, ANTHROPIC_SNAPSHOT.served.length, "no duplicates");
+    assert.equal(ANTHROPIC_SNAPSHOT.verification, s.verification);
+    assert.deepEqual([...ANTHROPIC_SNAPSHOT.verified].sort(), [...s.verifiedCountries].sort());
   });
 });
 
@@ -72,6 +84,19 @@ describe("texts for a refused route", () => {
     assert.equal(ru({ declaredCountry: "KZ", ipCountry: "BY" }), `${REGION_TEXTS.vRuBy.ru} ${REGION_TEXTS.b.ru} ${REGION_TEXTS.local.ru}`);
     assert.match(ru({ declaredCountry: "UZ", ipCountry: "CN" }), /^Пока вы в регионе, который Anthropic не обслуживает/);
     assert.match(ru({ declaredCountry: "UA", ipCountry: "UA", ipSubdivision: "UA-43" }), /^Пока вы в регионе, который Anthropic не обслуживает/);
+  });
+
+  it("(в) never says «you are in Russia» for a region the geo base files under RU (Crimea, an occupied mark, another country's subdivision)", () => {
+    const vRuBy = `${REGION_TEXTS.vRuBy.ru} ${REGION_TEXTS.b.ru} ${REGION_TEXTS.local.ru}`;
+    const vOther = `${REGION_TEXTS.vOther.ru} ${REGION_TEXTS.b.ru} ${REGION_TEXTS.local.ru}`;
+    const crimea = { declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43", ipOccupied: true };
+    assert.equal(routeAnthropic(crimea).reason, "ip_subdivision", "an excluded oblast decides first, as in the registry");
+    assert.equal(ru(crimea), vOther);
+    assert.equal(ru({ declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43" }), vOther);
+    assert.equal(ru({ declaredCountry: "UZ", ipCountry: "RU", ipOccupied: true }), vOther);
+    assert.equal(ru({ declaredCountry: "UZ", ipCountry: "BY", ipSubdivision: "UA-30" }), REGION_TEXTS.unknown.ru, "a subdivision of another country is an unknown location");
+    assert.equal(ru({ declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "RU-MOW" }), vRuBy);
+    assert.equal(regionUnavailableText({ provider: "alt", ok: false, reason: "ip_subdivision", snapshot: "x", basis: "ip" }, crimea, "uz"), `${REGION_TEXTS.vOther.uz} ${REGION_TEXTS.b.uz} ${REGION_TEXTS.local.uz}`);
   });
 
   it("its own text for an unknown location and for the KYB mark", () => {

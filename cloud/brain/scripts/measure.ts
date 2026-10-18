@@ -8,7 +8,8 @@
 //   node scripts/measure.ts --summarize runs/e72-<stamp>      (rebuild the summary, no API calls)
 //
 // --tools mcp (default) drives a PRIVATE Gargona (its own GARGONA_HOME in the temp folder, never
-// ~/.gargona) through Gargona's MCP server; needs `npm run build` in the repository. --tools sim is a
+// ~/.gargona) through Gargona's MCP server; needs `npm run build` in the repository. The editor that
+// server launches renders offscreen (GARGONA_OFFSCREEN=1) unless --visible is given. --tools sim is a
 // dry run of the pipeline against a stand-in editor: its numbers are not E7.2 results.
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +21,7 @@ import { budgetUsd, configById } from "../src/config.ts";
 import { createGatewayClient } from "../src/client.ts";
 import { McpToolAdapter, type ToolAdapter } from "../src/tools.ts";
 import { JsonlUsageSink, MemoryUsageSink, TeeUsageSink } from "../src/usage-log.ts";
-import { DEFAULT_MAX_USD, E72_CONFIGS, measurementBlocker, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, turnRecord, type MeasureTask, type TurnRecord } from "../src/measure.ts";
+import { DEFAULT_MAX_USD, E72_CONFIGS, editorEnv, measurementBlocker, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, turnRecord, type MeasureTask, type TurnRecord } from "../src/measure.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.resolve(here, "..");
@@ -37,10 +38,12 @@ const HELP = `E7.2 brain cost measurement (spends real money; owner's yes requir
   --tools mcp|sim     real private Gargona over MCP (default) or the stand-in editor
   --max-usd <n>       stop before a task that could cross this total (default ${DEFAULT_MAX_USD})
   --limit <n>         only the first n tasks
-  --region <CC>       country code for the region route (default UZ)
+  --region <CC>       country code for the region route (default UZ; while Anthropic's list is
+                      reconstructed only UZ, KZ, KG and UA route to it, decision 13 №132)
   --order task|config run every config per task (default; fair under the cap) or every task per config (warmer cache)
   --export            render each finished video to <out>/videos for the blind comparison
-  --keep-home         keep the private GARGONA_HOME of the run (default: removed at the end)`;
+  --keep-home         keep the private GARGONA_HOME of the run (default: removed at the end)
+  --visible           show the private editor's window (default: it renders offscreen, GARGONA_OFFSCREEN=1)`;
 
 function writeSummary(dir: string, turns: TurnRecord[], markedHard: string[]): void {
   const s = summarize(turns, markedHard);
@@ -56,7 +59,7 @@ function readTurns(dir: string): TurnRecord[] {
 }
 
 /** Gargona's MCP server in a private home; the editor it launches is closed afterwards. */
-async function connectGargona(home: string): Promise<{ tools: ToolAdapter; close: () => Promise<void> }> {
+async function connectGargona(home: string, visible: boolean): Promise<{ tools: ToolAdapter; close: () => Promise<void> }> {
   const server = path.join(repo, "dist", "main", "mcp", "server.js");
   if (!fs.existsSync(server)) throw new Error(`Build Gargona first (npm run build): ${server} is missing.`);
   if (path.resolve(home).toLowerCase() === path.resolve(os.homedir(), ".gargona").toLowerCase()) throw new Error("Refusing to use the creator's own ~/.gargona.");
@@ -65,10 +68,8 @@ async function connectGargona(home: string): Promise<{ tools: ToolAdapter; close
   const stdioSpec = "@modelcontextprotocol/sdk/client/stdio.js";
   const { Client } = await import(clientSpec);
   const { StdioClientTransport } = await import(stdioSpec);
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== "ANTHROPIC_API_KEY" && k !== "ELECTRON_RUN_AS_NODE" && k !== "GARGONA_E72_MEASURE") env[k] = v;
-  env.GARGONA_HOME = home;
-  env.GARGONA_CLIENT_NAME = "Gargona Cloud Brain (E7.2)";
+  // The editor the server launches renders offscreen unless the owner asked to see it (--visible).
+  const env = editorEnv(process.env, home, { visible });
   const transport = new StdioClientTransport({ command: process.execPath, args: [server], env, stderr: "ignore" });
   const client = new Client({ name: "gargona-cloud-brain-e72", version: "0.1.0" });
   await client.connect(transport);
@@ -158,6 +159,7 @@ async function main(): Promise<void> {
       order: { type: "string" },
       export: { type: "boolean" },
       "keep-home": { type: "boolean" },
+      visible: { type: "boolean" },
       summarize: { type: "string" },
       help: { type: "boolean" },
     },
@@ -206,7 +208,7 @@ async function main(): Promise<void> {
   if (values.tools === "sim") tools = new SimulatedEditor();
   else {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-e72-"));
-    const g = await connectGargona(home);
+    const g = await connectGargona(home, values.visible === true);
     tools = g.tools;
     close = async () => {
       await g.close();

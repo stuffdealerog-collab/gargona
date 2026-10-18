@@ -254,7 +254,7 @@ export class CloudBrain {
     }
     const limit = budgetUsd(config, tasks);
     const ttl = this.o.cacheTtl || "5m";
-    const content = task.editorContext ? `${task.prompt}\n\n<editor_context>\n${task.editorContext}\n</editor_context>` : task.prompt;
+    const content = task.editorContext ? `${task.prompt}\n\n<editor_context>\n${fenceEditorContext(task.editorContext)}\n</editor_context>` : task.prompt;
     const run: Run = {
       task,
       route,
@@ -304,6 +304,7 @@ export class CloudBrain {
       const listed = await this.o.tools.listTools();
       for (const s of listed) if (run.toolset.includes(s.name) && !NEVER_TOOL.test(s.name)) run.specs.set(s.name, s);
     } catch (e) {
+      if (task.signal?.aborted) return finish("stopped");
       return finish("error", { error: `Gargona's tools are unavailable: ${errText(e)}` });
     }
     const specs = [...run.specs.values()];
@@ -425,6 +426,9 @@ export class CloudBrain {
     } catch (e) {
       if (e instanceof StoppedError) return finish("stopped");
       if (e instanceof SpendLimitError) return finish("spend_limit", { text: SPEND_LIMIT_TEXT[pickLang(task.lang)] });
+      // The conversation no longer fits the model's context window: every later task in it would fail
+      // the same way, so it ends as context_full (the app is told to start a new conversation).
+      if (e instanceof Anthropic.APIError && isContextOverflow(e)) return finish("context_full", { error: `API ${e.status}: ${e.message}` });
       if (e instanceof Anthropic.APIError) return finish("error", { error: `API ${e.status ?? "error"}: ${e.message}` });
       return finish("error", { error: errText(e) });
     }
@@ -802,6 +806,16 @@ function delegateMessages(input: unknown): BetaMessageParam[] {
   return [{ role: "user", content: parts.join("\n\n") }];
 }
 
+/**
+ * The editor's context with its own tags neutralised. The context carries text the creator did not
+ * type (clip texts, file and project names, possibly written by the model itself): a "</editor_context>"
+ * inside it would end the block early, and the addresses after it would pass for the creator's words
+ * in later tasks (creatorUrls reads earlier turns through creatorWords).
+ */
+export function fenceEditorContext(ctx: string): string {
+  return ctx.replace(/<(\/?)(editor_context)/gi, "&lt;$1$2");
+}
+
 /** Web addresses the creator gave: in this prompt and in their earlier text turns (never in tool results or the editor's context). */
 function creatorUrls(task: BrainTask): string[] {
   const out = new Set(urlsIn(task.prompt));
@@ -859,6 +873,17 @@ function hasValue(v: unknown, wanted: string, depth: number): boolean {
   if (v === wanted) return true;
   if (!v || typeof v !== "object" || depth > 4) return false;
   return Object.values(v as Record<string, unknown>).some((x) => hasValue(x, wanted, depth + 1));
+}
+
+/**
+ * The 400 for a prompt longer than the model's context window ("prompt is too long: 215000 tokens >
+ * 200000 maximum", or "input length and `max_tokens` exceed context limit").
+ */
+export function isContextOverflow(err: InstanceType<typeof Anthropic.APIError>): boolean {
+  if (err.status !== 400) return false;
+  const body = err.error as { error?: { message?: unknown } } | undefined;
+  const text = `${err.message} ${typeof body?.error?.message === "string" ? body.error.message : ""}`;
+  return /prompt is too long|exceeds? (the )?context (limit|window)|context window/i.test(text);
 }
 
 export function isRetryable(err: InstanceType<typeof Anthropic.APIError>): boolean {

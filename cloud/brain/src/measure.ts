@@ -21,6 +21,20 @@ export const MEASURE_FLAG = "GARGONA_E72_MEASURE";
 /** Plan: $20-40 for the whole measurement. The run stops before a task that could cross the cap. */
 export const DEFAULT_MAX_USD = 40;
 
+/**
+ * The environment of Gargona's MCP server for a measurement run: a private GARGONA_HOME, no key, no
+ * money flag, and the editor it launches offscreen (GARGONA_OFFSCREEN=1: no window on the owner's
+ * screen) unless the owner passed --visible.
+ */
+export function editorEnv(env: NodeJS.ProcessEnv, home: string, opts: { visible?: boolean } = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && k !== "ANTHROPIC_API_KEY" && k !== "ELECTRON_RUN_AS_NODE" && k !== MEASURE_FLAG && k !== "GARGONA_OFFSCREEN") out[k] = v;
+  out.GARGONA_HOME = home;
+  out.GARGONA_CLIENT_NAME = "Gargona Cloud Brain (E7.2)";
+  if (!opts.visible) out.GARGONA_OFFSCREEN = "1";
+  return out;
+}
+
 export interface MeasureTask {
   id: string;
   title: string;

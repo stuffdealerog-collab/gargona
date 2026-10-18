@@ -5,7 +5,6 @@
 // mode needs, never delete / account / money / publishing / messaging tools (NEVER_TOOL, kept in sync
 // with the desktop list by a test), network addresses only from the creator, and file paths only
 // inside the folders the task was given.
-import path from "node:path";
 
 /**
  * Tool names Gargona never approves on its own: destructive, account, money, publishing, messaging and
@@ -209,10 +208,14 @@ export function decideCloudTool(name: string, input: unknown, scope: ToolScope, 
   if (!toolset.includes(name)) return deny(`${words} is not available to the cloud brain. The creator can do it in Gargona directly.`);
   const inp = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const readRoots = [...(scope.roots || []), ...(scope.writeRoots || [])];
+  const guarded = (p: string): Decision | null => {
+    const why = protectedReason(p);
+    return why ? deny(`${words}: ${p} is in ${why}, which the cloud brain never reads or writes.`) : null;
+  };
   const readable = (p: string): Decision | null => {
     if (!isAbsolutePath(p)) return deny(`${words}: ${p} is not an absolute path. Use absolute paths inside the project's folders (project_workspace gives the folder for new files).`);
     if (!pathAllowed(p, readRoots)) return deny(`${words}: ${p} is outside the project's folders. Use project_workspace for files the task creates.`);
-    return null;
+    return guarded(p);
   };
   for (const rule of CHECKED_FIELDS[name] || []) {
     const values = valuesAt(inp, rule.field);
@@ -233,7 +236,9 @@ export function decideCloudTool(name: string, input: unknown, scope: ToolScope, 
         if (!urlAllowed(v, scope.urls)) return deny(`${words}: ${v} did not come from the creator. Only addresses the creator gave are opened.`);
       } else if (rule.kind === "write") {
         if (!isAbsolutePath(v)) return deny(`${words}: ${v} is not an absolute path. Save new files under the folder project_workspace gives.`);
-        if (!pathAllowed(v, scope.writeRoots)) return deny(`${words}: ${v} is outside the folders this task may write to. Save new files under the folder project_workspace gives.`);
+        if (!pathAllowed(v, scope.writeRoots, { write: true })) return deny(`${words}: ${v} is outside the folders this task may write to. Save new files under the folder project_workspace gives.`);
+        const d = guarded(v);
+        if (d) return d;
       } else if (rule.kind === "read" || looksLikePath(v)) {
         const d = readable(v);
         if (d) return d;
@@ -243,43 +248,278 @@ export function decideCloudTool(name: string, input: unknown, scope: ToolScope, 
   return ALLOW;
 }
 
+// -----------------------------------------------------------------------------------------------
+// File paths
+//
+// The paths are the creator's (usually Windows) paths, judged by their own shape and never by the
+// gateway's OS or file system: the gateway cannot follow links or ask Windows what a name means. So a
+// path is accepted only when its text alone says where it goes, and every form Windows would read
+// differently from how it is written is refused rather than normalized:
+//   - relative "a.mp4", root-relative "\x", drive-relative "C:x" / "C:..\x" (relative to the drive's
+//     current folder in the editor's process), "~" (expanded by shells, not by Gargona), file: URLs;
+//   - Win32 device and NT paths ("\\?\", "\\.\", "\??\", "\\?\UNC\"), reserved device names in any
+//     folder ("NUL", "con.txt", "COM1", "CONIN$"): they reach devices, not files;
+//   - ":" inside a name: an alternate data stream ("a.mp4:x", "dir::$INDEX_ALLOCATION") hides data
+//     under a name the creator sees as something else;
+//   - "..": refused outright instead of resolved. Win32 resolves it by text, but POSIX resolves it
+//     after following links ("/proj/link/../x"), so no text rule is right for both;
+//   - names Windows changes or cannot hold: a trailing dot or space, <>"|?* and control characters;
+//   - 8.3 short aliases ("GIT~1", "PROGRA~1"): the text cannot say which long name they stand for;
+//   - a backslash in a POSIX path (a name on macOS, a separator on Windows).
+// UNC paths ("\\server\share\...") pass only inside a UNC root on the same share. The administrative
+// share of a disk ("\\host\C$\...") is that whole disk: it keeps its own root (another host's C$ is
+// another disk, and a drive root never covers it), but every rule for drive paths applies to it (the
+// Windows folder, Program Files, profiles, Downloads). ADMIN$ (the Windows folder), IPC$ and PRINT$
+// are refused outright.
+//
+// Letter case: Windows names compare case-insensitively by NTFS's upcase table, which differs from
+// JavaScript's toLowerCase for some letters (the Kelvin sign K folds to "k" in JS, not in NTFS). Only
+// letters with a plain one-to-one pair in Latin, Greek and Cyrillic (the scripts of Gargona's
+// creators) are folded; any other difference in case keeps two names apart, so a mismatch can only
+// refuse a path, never let one through.
+
 type PathShape = "win" | "posix";
 
+interface ParsedPath {
+  shape: PathShape;
+  /** "c:" for a drive, "\\server\share" for UNC, "" for POSIX (folded). */
+  root: string;
+  /** The root is a whole disk: a drive letter or its administrative share ("\\host\c$"). */
+  disk: boolean;
+  /** Folded names below the root ("." and empty names dropped). */
+  segments: string[];
+}
+
+const WIN_BAD_CHARS = /[<>:"|?*\u0000-\u001f]/;
+const POSIX_BAD_CHARS = /[\\:\u0000-\u001f]/;
+/** Reserved DOS device names: with any extension ("nul.txt") and trailing spaces before it. */
+const WIN_DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)$/i;
+/** Blocks whose simple upper/lower pairs NTFS's upcase table has held since NT (Latin-1, Latin Extended-A, Greek, Cyrillic). */
+const FOLD_BLOCKS: ReadonlyArray<readonly [number, number]> = [
+  [0x00c0, 0x017f],
+  [0x0386, 0x03ce],
+  [0x0400, 0x04ff],
+];
+
+/** Case-fold a Windows name: ASCII letters, and letters of FOLD_BLOCKS with a one-to-one pair. */
+function foldName(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const code = c.codePointAt(0)!;
+    if (code >= 0x41 && code <= 0x5a) out += String.fromCharCode(code + 32);
+    else if (FOLD_BLOCKS.some(([a, b]) => code >= a && code <= b)) {
+      const lower = c.toLowerCase();
+      out += lower.length === 1 && lower !== c && lower.toUpperCase() === c ? lower : c;
+    } else out += c;
+  }
+  return out;
+}
+
+/** An 8.3 short alias ("GIT~1", "PROGRA~1", "VSCODE~1.JSO"): it may stand for any long name, a protected one included. */
+const WIN_SHORT_ALIAS = /^[^~.]{1,6}~\d{1,6}(\.[^.]{1,3})?$/;
+
+/** Administrative shares that are no disk of files (folded). */
+const ADMIN_SHARES = new Set(["admin$", "ipc$", "print$"]);
+
+function winNameOk(s: string): boolean {
+  if (WIN_BAD_CHARS.test(s) || /[. ]$/.test(s) || WIN_SHORT_ALIAS.test(s)) return false;
+  return !WIN_DEVICE.test(s.split(".")[0].trimEnd());
+}
+
 /**
- * The shape of an absolute path, or null when it is not one we can place: relative paths (Gargona
- * resolves them against its own working folder, not the project), drive-relative "C:x", root-relative
- * "\x", "~", file: URLs and Win32 device paths ("\\?\", "\\.\") are all refused. Paths are the
- * creator's (usually Windows) paths, judged by their own shape, not by the gateway's OS.
+ * The parts of a plainly absolute path, or null when its text does not say where it goes (see the
+ * rules above). Exported as isAbsolutePath for callers that only need the yes/no.
  */
-function pathShape(p: string): PathShape | null {
-  if (!p || p.includes("\0")) return null;
-  if (/^[\\/]{2}[?.][\\/]/.test(p)) return null;
-  if (/^[A-Za-z]:[\\/]/.test(p)) return "win";
-  if (/^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(p)) return "win"; // UNC \\server\share
-  if (p.startsWith("/") && !p.startsWith("//")) return "posix";
+function parsePath(p: string): ParsedPath | null {
+  if (typeof p !== "string" || !p || p.length > 4096 || p !== p.trim()) return null;
+  let root: string;
+  let rest: string;
+  let disk = false;
+  const drive = /^([A-Za-z]):[\\/](.*)$/s.exec(p);
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)(?:[\\/](.*))?$/s.exec(p);
+  if (drive) {
+    root = drive[1].toLowerCase() + ":";
+    rest = drive[2];
+    disk = true;
+  } else if (unc) {
+    const [, server, share] = unc;
+    // "\\." and "\\?" are the device namespaces (also as "//./" and "\\?\UNC\..."); names of dots only are not servers.
+    if (/^\.+$/.test(server) || !winNameOk(server) || !winNameOk(share)) return null;
+    const s = foldName(share);
+    // The Windows folder (ADMIN$), named pipes (IPC$) and printer drivers (PRINT$): never a project's files.
+    if (ADMIN_SHARES.has(s)) return null;
+    root = `\\\\${foldName(server)}\\${s}`;
+    rest = unc[3] ?? "";
+    disk = /^[a-z]\$$/.test(s);
+  } else if (p.startsWith("/") && !p.startsWith("//")) {
+    const segments: string[] = [];
+    for (const s of p.slice(1).split("/")) {
+      if (s === "" || s === ".") continue;
+      if (s === ".." || POSIX_BAD_CHARS.test(s)) return null;
+      segments.push(s);
+    }
+    return { shape: "posix", root: "", disk: false, segments };
+  } else return null;
+  const segments: string[] = [];
+  for (const s of rest.split(/[\\/]/)) {
+    if (s === "" || s === ".") continue;
+    if (s === ".." || !winNameOk(s)) return null;
+    segments.push(foldName(s));
+  }
+  return { shape: "win", root, disk, segments };
+}
+
+export const isAbsolutePath = (p: string): boolean => parsePath(p) !== null;
+
+/** `p` is `root` or inside it (both parsed): same shape, same root, root's names a prefix of p's. */
+function within(p: ParsedPath, root: ParsedPath): boolean {
+  if (p.shape !== root.shape || p.root !== root.root || root.segments.length > p.segments.length) return false;
+  return root.segments.every((s, i) => s === p.segments[i]);
+}
+
+/**
+ * An absolute path inside one of the roots. Roots are held to the same rules plus rootProblem (a
+ * whole drive, a profile, a protected folder never counts as a root, whatever the caller passed);
+ * with `write`, writeRootProblem (a shared folder of the profile such as Downloads is not writable).
+ */
+export function pathAllowed(p: string, roots: readonly string[] | undefined, opts: { write?: boolean } = {}): boolean {
+  const target = parsePath(p);
+  if (!target || !roots?.length) return false;
+  return roots.some((r) => {
+    const root = parsePath(r);
+    return !!root && !(opts.write ? writeRootProblemOf(root) : rootProblemOf(root)) && within(target, root);
+  });
+}
+
+// -----------------------------------------------------------------------------------------------
+// Protected places (mirrors protectedReason, SECRET_FILE and TOOL_SETTINGS of src/main/command-guard.ts
+// by shape: the gateway does not know the creator's home folder, so folders are recognised by their
+// names). Inside a root or not, the cloud brain never reads or writes these.
+
+const SECRET_DIRS = new Set([".ssh", ".aws", ".azure", ".gnupg", ".git", ".docker", ".kube"]);
+const TOOL_SETTING_DIRS = new Set([".claude", ".vscode", ".idea"]);
+const SECRET_OR_PROFILE_FILE =
+  /^(\.env(\..*)?|\.npmrc|\.netrc|\.git-credentials|\.credentials\.json|credentials(\.json)?|bridge\.json|mcp\.json|\.mcp\.json|\.claude\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|kdbx)|\.bashrc|\.bash_profile|\.profile|\.zshrc|\.zprofile|\.gitconfig|\.condarc|\.pypirc)$/;
+/** Gargona's own data (licence, bridge, settings) is protected; its workspace and caches are not. */
+const GARGONA_DATA = new Set([".gargona", ".fablecut"]);
+const GARGONA_OPEN = new Set(["workspace", "cache"]);
+
+/** Name sequences (lower case) that mark a protected folder anywhere in a path, and why. */
+const PROTECTED_RUNS: ReadonlyArray<readonly [readonly string[], string]> = [
+  [["appdata", "roaming", "microsoft", "windows", "start menu"], "the Start menu and autostart"],
+  [["programdata", "microsoft", "windows", "start menu"], "the Start menu and autostart"],
+  [["appdata", "roaming", "claude"], "Claude Desktop's settings"],
+  [["library", "application support", "claude"], "Claude Desktop's settings"],
+  [[".config", "claude"], "Claude Desktop's settings"],
+  [[".config", "autostart"], "autostart"],
+  [["library", "launchagents"], "autostart"],
+  [["documents", "powershell"], "PowerShell profiles"],
+  [["documents", "windowspowershell"], "PowerShell profiles"],
+];
+
+function hasRun(names: readonly string[], run: readonly string[]): boolean {
+  for (let i = 0; i + run.length <= names.length; i++) if (run.every((r, j) => names[i + j] === r)) return true;
+  return false;
+}
+
+/** Top-level system folders of macOS and Linux ("private" holds macOS's real /etc and /var, which are links to it). */
+const POSIX_SYSTEM = new Set(["etc", "usr", "bin", "sbin", "boot", "system", "library", "proc", "dev", "private", "var", "opt"]);
+/** User space below those: macOS's temporary folders, and the homes of image-based Linux (Fedora Silverblue's /var/home). */
+const POSIX_OPEN: ReadonlyArray<readonly string[]> = [
+  ["private", "tmp"],
+  ["private", "var", "folders"],
+  ["private", "var", "tmp"],
+  ["var", "folders"],
+  ["var", "tmp"],
+  ["var", "home"],
+];
+
+const startsWith = (names: readonly string[], run: readonly string[]) => run.length <= names.length && run.every((r, i) => names[i] === r);
+
+function protectedOf(p: ParsedPath): string | null {
+  // Protected names are matched without case on both shapes (macOS volumes are case-insensitive too).
+  const names = p.shape === "win" ? p.segments : p.segments.map(foldName);
+  if (p.shape === "win" && p.disk && names.length) {
+    if (names[0] === "windows") return "Windows";
+    if (names[0] === "program files" || names[0] === "program files (x86)") return "installed programs";
+  }
+  if (p.shape === "posix" && names.length && POSIX_SYSTEM.has(names[0]) && !POSIX_OPEN.some((run) => startsWith(names, run))) return "the system";
+  for (const [run, why] of PROTECTED_RUNS) if (hasRun(names, run)) return why;
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i];
+    if (SECRET_DIRS.has(n)) return "a secrets folder";
+    if (TOOL_SETTING_DIRS.has(n)) return "a tool's settings folder";
+    if (GARGONA_DATA.has(n) && !GARGONA_OPEN.has(names[i + 1] ?? "")) return "Gargona's own data";
+  }
+  const last = names.at(-1);
+  if (last && SECRET_OR_PROFILE_FILE.test(last)) return "a secret or a shell profile";
   return null;
 }
 
-export const isAbsolutePath = (p: string): boolean => pathShape(p) !== null;
+/** Why the cloud brain never touches this path (a protected folder or file), or null. */
+export function protectedReason(p: string): string | null {
+  const parsed = parsePath(p);
+  return parsed ? protectedOf(parsed) : "an unplaceable path";
+}
 
 /**
- * An absolute path inside one of the roots (Windows paths compared case-insensitively, ".." resolved).
- * Windows also drops trailing dots and spaces from a name, so a segment ending in one is refused
- * rather than guessed at.
+ * Where folded `names` sit among the user profiles ("C:\Users", also as "\\host\C$\Users"; "/Users",
+ * "/home", "/var/home"): "all" for the folder of all profiles, the names below a profile ([] for the
+ * profile itself), or null outside them.
  */
-export function pathAllowed(p: string, roots: readonly string[] | undefined): boolean {
-  const shape = pathShape(p);
-  if (!shape || !roots?.length) return false;
-  const win = shape === "win";
-  if (win && p.split(/[\\/]/).some((s) => s !== "." && s !== ".." && /[. ]$/.test(s))) return false;
-  const P = win ? path.win32 : path.posix;
-  const cmp = (s: string) => (win ? P.resolve(s).toLowerCase() : P.resolve(s));
-  const target = cmp(p);
-  return roots.some((r) => {
-    if (pathShape(r) !== shape) return false;
-    const rel = P.relative(cmp(r), target);
-    return rel === "" || (rel !== ".." && !rel.startsWith(".." + P.sep) && !P.isAbsolute(rel));
-  });
+function profilePlace(r: ParsedPath, names: readonly string[]): "all" | string[] | null {
+  const n = r.shape === "posix" && names[0] === "var" && names[1] === "home" ? names.slice(1) : names;
+  const profiles = r.shape === "win" ? r.disk && n[0] === "users" : n[0] === "home" || n[0] === "users";
+  if (!profiles) return null;
+  return n.length < 2 ? "all" : n.slice(2);
+}
+
+/** A root must name a project-sized folder: not a whole drive or share, not a profile or above it, not protected. */
+function rootProblemOf(r: ParsedPath): string | null {
+  const names = r.shape === "win" ? r.segments : r.segments.map(foldName);
+  // A media share of a NAS can be a root as a whole; a drive, "/", an administrative share ("\\host\C$")
+  // and the other hidden shares cannot.
+  if (!names.length && (r.shape === "posix" || r.disk || r.root.endsWith("$"))) return "a whole drive or share";
+  const place = profilePlace(r, names);
+  if (place === "all" || place?.length === 0) return "a user profile or the folder of all profiles";
+  if (r.shape === "posix" && names[0] === "root" && names.length === 1) return "a user profile";
+  return protectedOf(r);
+}
+
+/**
+ * Why a folder cannot be a root of a cloud task (the contract drops such roots), or null. The
+ * desktop's rootsFor applies the same idea with the real home folder and links resolved.
+ */
+export function rootProblem(root: string): string | null {
+  const parsed = parsePath(root);
+  return parsed ? rootProblemOf(parsed) : "not a plainly absolute path";
+}
+
+/**
+ * Shared folders of a profile: media often lives there (readable), but a task never writes straight
+ * into one. English names as on disk, plus the Russian names OneDrive gives the folders it moves
+ * ("Known Folder Move" creates them under their localized names).
+ */
+const SHARED_PROFILE_DIRS = new Set(["downloads", "desktop", "documents", "videos", "pictures", "music", "movies", "загрузки", "рабочий стол", "документы", "видео", "изображения", "музыка"]);
+/** OneDrive's folder in a profile: "OneDrive" (personal) or "OneDrive - <organisation>". */
+const isOneDrive = (name: string) => name === "onedrive" || name.startsWith("onedrive - ");
+
+function writeRootProblemOf(r: ParsedPath): string | null {
+  const problem = rootProblemOf(r);
+  if (problem) return problem;
+  const names = r.shape === "win" ? r.segments : r.segments.map(foldName);
+  const rel = profilePlace(r, names);
+  if (!Array.isArray(rel)) return null;
+  if (rel.length === 1 && (SHARED_PROFILE_DIRS.has(rel[0]) || isOneDrive(rel[0]))) return "a shared folder of the profile (Downloads, Desktop, Documents and the like)";
+  // Known Folder Move (on by default on many Windows 11 PCs): Desktop, Documents and Pictures live in OneDrive.
+  if (rel.length === 2 && isOneDrive(rel[0]) && SHARED_PROFILE_DIRS.has(rel[1])) return "a shared folder of the profile kept in OneDrive (Desktop, Documents and the like)";
+  return null;
+}
+
+/** Why a folder cannot be a write root of a cloud task, or null (rootProblem plus the profile's shared folders). */
+export function writeRootProblem(root: string): string | null {
+  const parsed = parsePath(root);
+  return parsed ? writeRootProblemOf(parsed) : "not a plainly absolute path";
 }
 
 /** data: URLs carry content the model wrote itself; every other address must be one the creator gave. */

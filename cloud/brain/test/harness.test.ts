@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { fakeApi, FakeEditor, promptOf, turn, UZ, type ScriptMessage, type ScriptTurn } from "./helpers.ts";
-import { CloudBrain, SPEND_LIMIT_TEXT, type BrainEvent, type BrainTask, type CloudBrainOptions } from "../src/harness.ts";
+import Anthropic from "@anthropic-ai/sdk";
+import { CloudBrain, isContextOverflow, SPEND_LIMIT_TEXT, type BrainEvent, type BrainTask, type CloudBrainOptions } from "../src/harness.ts";
+import { NOTICE_TEXTS, wireResult } from "../src/contract.ts";
+import { historyAfter } from "../src/conversations.ts";
 import { MemoryUsageSink } from "../src/usage-log.ts";
 import { CREATIVE_SYSTEM, ROUTINE_SYSTEM } from "../src/prompts.ts";
 import type { AltBrainProvider } from "../src/region.ts";
@@ -574,6 +577,26 @@ describe("API errors", () => {
     assert.equal(r.status, "error");
     assert.equal(api.requests.length, 1);
     assert.match(r.error!, /400/);
+  });
+
+  it("a prompt too long for the context window ends as context_full with a new-conversation hint, and the history stays as it was", async () => {
+    const tooLong = (message: string): ScriptTurn => ({ error: { status: 400, body: { type: "error", error: { type: "invalid_request_error", message } } } });
+    const history: BrainTask["history"] = [
+      { role: "user", content: "раньше" },
+      { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    ];
+    const { api, brain } = setup([tooLong("prompt is too long: 215000 tokens > 200000 maximum"), tooLong("input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, decrease input length or `max_tokens` and try again")]);
+    for (const id of ["c1", "c2"]) {
+      const r = await brain.run({ id, prompt: "ещё", region: UZ, history });
+      assert.equal(r.status, "context_full", id);
+      const w = wireResult(r, { conversationId: "conv_12345678", historyBefore: true, lang: "ru" });
+      assert.equal(w.hint, "new_conversation");
+      assert.equal(w.notice, NOTICE_TEXTS.context_full.ru);
+      assert.equal(w.errorCode, undefined, "not a technical error to retry later");
+      assert.deepEqual(historyAfter(history!, r), history, "the prompt that got no answer is not stored");
+    }
+    assert.equal(api.requests.length, 2, "never retried");
+    assert.equal(isContextOverflow(new Anthropic.BadRequestError(400, { type: "error", error: { type: "invalid_request_error", message: "bad" } }, "bad", new Headers())), false);
   });
 
   it("an aborted task stops", async () => {

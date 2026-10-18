@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fakeApi, turn, UZ } from "./helpers.ts";
 import { CloudBrain } from "../src/harness.ts";
-import { E72_CONFIGS, measurementBlocker, MEASURE_FLAG, parseTaskFile, percentile, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, type TurnRecord } from "../src/measure.ts";
+import { E72_CONFIGS, editorEnv, measurementBlocker, MEASURE_FLAG, parseTaskFile, percentile, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, type TurnRecord } from "../src/measure.ts";
 import { configById } from "../src/config.ts";
 import { ZERO_TOKENS } from "../src/models.ts";
 
@@ -63,6 +63,14 @@ describe("E7.2 guard", () => {
       assert.equal(r.status, 2, `${args.join(" ")}: ${r.stderr}`);
       assert.match(r.stderr, msg);
     }
+  });
+
+  it("the private editor the MCP server launches renders offscreen unless --visible; no key or money flag reaches it", () => {
+    const parent = { PATH: "/bin", ANTHROPIC_API_KEY: "sk-not-real", [MEASURE_FLAG]: "1", ELECTRON_RUN_AS_NODE: "1", GARGONA_OFFSCREEN: "0", GARGONA_HOME: "/home/creator/.gargona" };
+    const env = editorEnv(parent, "/tmp/gargona-e72-x");
+    assert.deepEqual(env, { PATH: "/bin", GARGONA_HOME: "/tmp/gargona-e72-x", GARGONA_CLIENT_NAME: "Gargona Cloud Brain (E7.2)", GARGONA_OFFSCREEN: "1" });
+    assert.equal(editorEnv(parent, "/tmp/h", { visible: true }).GARGONA_OFFSCREEN, undefined, "only when the owner asks");
+    assert.match(fs.readFileSync(path.join(pkg, "scripts", "measure.ts"), "utf8"), /editorEnv\(process\.env, home, \{ visible \}\)/, "the script builds the server's environment with it");
   });
 
   it("--summarize rebuilds a summary from results without any API call", () => {

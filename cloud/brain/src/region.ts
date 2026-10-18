@@ -11,8 +11,11 @@
 //
 // This module only decides; it never sees or stores an IP address (the gateway resolves the IP to a
 // country code with its local DB-IP base and passes the code in). On the gateway pass a RegionPolicy
-// backed by the E6.4 provider registry (gateway/src/registry/route.ts routeOk); ANTHROPIC_SNAPSHOT
-// here mirrors its dated Anthropic snapshot (a test keeps the two equal) for runs without the registry.
+// backed by the E6.4 provider registry (registryRegionPolicy in registry-region.ts over
+// gateway/src/registry/route.ts routeOk); ANTHROPIC_SNAPSHOT here mirrors its dated Anthropic snapshot
+// (a test keeps the two equal) for runs without the registry, with the same rule (decision 13 №132):
+// while the list is "reconstructed", only the countries checked against the live page route
+// (`verified`); every other served country gets reason "unverified" and its own honest text.
 import type { TaskResult, BrainTask } from "./harness.ts";
 
 export interface RegionInput {
@@ -24,11 +27,19 @@ export interface RegionInput {
   ipCountry?: string | null;
   /** ISO 3166-2 subdivision of the request's IP (required for Ukraine, whose oblasts are excluded in part). */
   ipSubdivision?: string | null;
+  /** The geo resolver reports the IP's region as occupied territory (gateway/src/http/geo.ts `occupied`). */
+  ipOccupied?: boolean;
   /** KYB mark: the account works for a company registered in or controlled from an unsupported region. */
   kybRestricted?: boolean;
 }
 
-export type RouteReason = "ok" | "declared_country" | "ip_country" | "declared_subdivision" | "ip_subdivision" | "unknown_location" | "kyb";
+/**
+ * Why a task does (not) go to Anthropic. "unverified": the country is on the provider's list as we
+ * wrote it down, but that entry is not yet checked against the live page (decision 13 №132), or the
+ * provider has not confirmed it in writing. "unavailable": the registry cannot decide (no snapshot,
+ * unknown provider); the route fails closed.
+ */
+export type RouteReason = "ok" | "declared_country" | "ip_country" | "declared_subdivision" | "ip_subdivision" | "unknown_location" | "kyb" | "unverified" | "unavailable";
 
 export interface RouteDecision {
   provider: "anthropic" | "alt";
@@ -36,6 +47,10 @@ export interface RouteDecision {
   reason: RouteReason;
   /** Which snapshot of the provider's list decided (for the route.decided log event). */
   snapshot: string;
+  /** Which sign failed (the category the «Почему?» button shows, never what to change). */
+  basis?: "declared" | "ip" | "kyb" | null;
+  /** The registry's own reason code (registryRegionPolicy), for the log. */
+  detail?: string;
 }
 
 export interface RegionSnapshot {
@@ -46,6 +61,10 @@ export interface RegionSnapshot {
   served: readonly string[];
   /** Subdivisions excluded as a whole inside served countries (ISO 3166-2). */
   excludedSubdivisions: readonly string[];
+  /** "reconstructed": only `verified` countries route (unless allowReconstructed); "confirmed": every served country. */
+  verification: "confirmed" | "reconstructed";
+  /** Countries whose status was checked against the provider's page on `checkedAt` (either way). */
+  verified: readonly string[];
 }
 
 /**
@@ -86,41 +105,66 @@ export const ANTHROPIC_SNAPSHOT: RegionSnapshot = {
   ],
   // Crimea, Sevastopol, Donetsk, Kherson, Luhansk, Zaporizhzhia (registry group UA_ANTHROPIC_EXCLUDED).
   excludedSubdivisions: ["UA-43", "UA-40", "UA-14", "UA-65", "UA-09", "UA-23"],
+  verification: "reconstructed",
+  // The countries named in the snapshot's confirmedFacts (checked 18.10.2026 either way).
+  verified: ["UZ", "KZ", "KG", "UA", "RU", "BY", "CN", "HK", "MO", "AF", "VE", "MM", "CU", "IR", "KP", "SY"],
 };
 
+export interface RouteOptions {
+  /** The owner accepts a reconstructed list as written (the gateway's GATEWAY_ALLOW_RECONSTRUCTED=1). */
+  allowReconstructed?: boolean;
+}
+
 const COUNTRY = /^[A-Z]{2}$/;
+/** Codes that name no country: unknown (XX, ZZ), Tor (T1), anonymous proxies and satellite (A1, A2), continents (EU, AP), other (O1). */
+export const NOT_A_COUNTRY: ReadonlySet<string> = new Set(["XX", "ZZ", "T1", "A1", "A2", "EU", "AP", "O1"]);
+/** An ISO 3166-1 alpha-2 code that names a country (upper case, trimmed), or null. */
+export const countryCode = (v: string | null | undefined): string | null => {
+  const c = typeof v === "string" ? v.trim().toUpperCase() : "";
+  return COUNTRY.test(c) && !NOT_A_COUNTRY.has(c) ? c : null;
+};
 const SUBDIVISION = /^([A-Z]{2})-[A-Z0-9]{1,3}$/;
 const norm = (v: string | null | undefined) => (typeof v === "string" && v.trim() ? v.trim().toUpperCase() : null);
 
-/** route_ok("anthropic", request): both location signals must be on the served list, and no KYB mark. */
-export function routeAnthropic(input: RegionInput, snapshot: RegionSnapshot = ANTHROPIC_SNAPSHOT): RouteDecision {
-  const alt = (reason: RouteReason): RouteDecision => ({ provider: "alt", ok: false, reason, snapshot: snapshot.id });
-  if (input.kybRestricted) return alt("kyb");
-  const declared = norm(input.declaredCountry);
-  const ip = norm(input.ipCountry);
-  if (!declared || !ip || !COUNTRY.test(declared) || !COUNTRY.test(ip)) return alt("unknown_location");
+/**
+ * route_ok("anthropic", request): both location signals must be on the served list (and, while the
+ * list is reconstructed, among the verified countries), and no KYB mark. The order of the checks is
+ * the registry's (gateway/src/registry/route.ts): the declared sign, then the IP sign, then KYB.
+ */
+export function routeAnthropic(input: RegionInput, snapshot: RegionSnapshot = ANTHROPIC_SNAPSHOT, opts: RouteOptions = {}): RouteDecision {
+  const alt = (reason: RouteReason, basis: "declared" | "ip" | "kyb"): RouteDecision => ({ provider: "alt", ok: false, reason, snapshot: snapshot.id, basis });
+  const declared = countryCode(input.declaredCountry);
+  const ip = countryCode(input.ipCountry);
+  if (!declared) return alt("unknown_location", "declared");
+  if (!ip) return alt("unknown_location", "ip");
   const served = new Set(snapshot.served);
-  if (!served.has(declared)) return alt("declared_country");
-  if (!served.has(ip)) return alt("ip_country");
+  const verified = new Set(snapshot.verified);
+  const mustVerify = snapshot.verification === "reconstructed" && !opts.allowReconstructed;
   const excluded = new Set(snapshot.excludedSubdivisions);
   const partial = (country: string) => snapshot.excludedSubdivisions.some((s) => s.startsWith(country + "-"));
-  // The declared subdivision is asked only at checkout: judged when given.
+  // The declared subdivision is asked only at checkout: judged when given. An excluded subdivision
+  // decides first, whatever country it is reported under (the registry's order: the geo base may
+  // file Crimea under RU); a subdivision of another country or a malformed one is "unknown".
   const ds = norm(input.declaredSubdivision);
   if (ds) {
+    if (excluded.has(ds)) return alt("declared_subdivision", "declared");
     const m = SUBDIVISION.exec(ds);
-    if (!m || m[1] !== declared) return alt("unknown_location");
-    if (excluded.has(ds)) return alt("declared_subdivision");
+    if (!m || m[1] !== declared) return alt("unknown_location", "declared");
   }
+  if (!served.has(declared)) return alt("declared_country", "declared");
+  if (mustVerify && !verified.has(declared)) return alt("unverified", "declared");
   // The IP subdivision is required where the country is excluded in part (Ukraine).
   const is = norm(input.ipSubdivision);
   if (is) {
+    if (excluded.has(is)) return alt("ip_subdivision", "ip");
     const m = SUBDIVISION.exec(is);
-    if (!m || m[1] !== ip) return alt("unknown_location");
-    if (excluded.has(is)) return alt("ip_subdivision");
-  } else if (partial(ip)) {
-    return alt("unknown_location");
+    if (!m || m[1] !== ip) return alt("unknown_location", "ip");
   }
-  return { provider: "anthropic", ok: true, reason: "ok", snapshot: snapshot.id };
+  if (!served.has(ip)) return alt("ip_country", "ip");
+  if (mustVerify && !verified.has(ip)) return alt("unverified", "ip");
+  if (!is && partial(ip)) return alt("unknown_location", "ip");
+  if (input.kybRestricted) return alt("kyb", "kyb");
+  return { provider: "anthropic", ok: true, reason: "ok", snapshot: snapshot.id, basis: null };
 }
 
 export interface RegionPolicy {
@@ -148,7 +192,7 @@ export type Lang = "ru" | "uz" | "en";
  * note 23 §2.5 (drafts for the lawyer); the Uzbek and English versions, the KYB text and the
  * unknown-location text are our drafts in the same spirit (no advice on getting around a provider).
  */
-export const REGION_TEXTS: Record<"b" | "vRuBy" | "vOther" | "local" | "unknown" | "kyb", Record<Lang, string>> = {
+export const REGION_TEXTS: Record<"b" | "vRuBy" | "vOther" | "local" | "unknown" | "kyb" | "unverified" | "unavailable", Record<Lang, string>> = {
   // (б) Our cloud task from a place Anthropic does not serve.
   b: {
     ru: "Облачный мозг Gargona работает через Anthropic, а Anthropic не обслуживает ваш регион. Облачный мозг на открытых моделях для вашего региона появится позже. Сейчас эту задачу можно выполнить на вашем компьютере — с мозгом, который вы подключили сами.",
@@ -183,9 +227,35 @@ export const REGION_TEXTS: Record<"b" | "vRuBy" | "vOther" | "local" | "unknown"
     uz: "Gargona bulutli miyasini Anthropic orqali Anthropic xizmat koʻrsatmaydigan hududda roʻyxatdan oʻtgan yoki u yerdagi shaxslar nazorat qiladigan kompaniya topshirigʻi bilan ishlatib boʻlmaydi. Bu vazifani kompyuteringizda — oʻzingiz ulagan miya bilan bajarishingiz mumkin.",
     en: "Gargona's cloud brain on Anthropic cannot be used on behalf of a company registered in a region Anthropic does not serve, or controlled from one. You can run this task on your computer, with the brain you connected yourself.",
   },
+  // Decision 13 №132: a served country whose entry we have not yet checked against the live list.
+  // Never "Anthropic does not serve you": that may be false here.
+  unverified: {
+    ru: "Облачный мозг Gargona через Anthropic пока работает не во всех странах, которые обслуживает Anthropic: доступ для вашего региона мы ещё сверяем. Сейчас эту задачу можно выполнить на вашем компьютере — с мозгом, который вы подключили сами. Монтаж, моушн, экспорт и мозг на вашем компьютере работают как обычно.",
+    uz: "Gargona bulutli miyasi Anthropic orqali hozircha Anthropic xizmat koʻrsatadigan barcha mamlakatlarda ishlamaydi: hududingiz uchun ruxsatni hali tekshiryapmiz. Hozir bu vazifani kompyuteringizda — oʻzingiz ulagan miya bilan bajarishingiz mumkin. Montaj, moushn, eksport va kompyuteringizdagi miya odatdagidek ishlaydi.",
+    en: "Gargona's cloud brain on Anthropic does not yet work in every country Anthropic serves: we are still checking access for your region. For now you can run this task on your computer, with the brain you connected yourself. Editing, motion, export and the brain on your computer work as usual.",
+  },
+  // The registry could not decide (no snapshot, unknown provider): fail closed, say nothing about the region.
+  unavailable: {
+    ru: "Облачный мозг Gargona временно недоступен. Повторите задачу позже или выполните её на вашем компьютере — с мозгом, который вы подключили сами.",
+    uz: "Gargona bulutli miyasi vaqtincha ishlamayapti. Vazifani keyinroq takrorlang yoki uni kompyuteringizda — oʻzingiz ulagan miya bilan bajaring.",
+    en: "Gargona's cloud brain is temporarily unavailable. Try again later, or run this task on your computer with the brain you connected yourself.",
+  },
 };
 
 export const pickLang = (lang: string | undefined): Lang => (lang === "uz" || lang === "en" ? lang : "ru");
+
+/**
+ * Text (в) names Russia or Belarus only when the IP is plainly there: RU or BY, not reported as
+ * occupied territory, and a subdivision (if any) of that same country. A Ukrainian region the geo base
+ * files under RU (Crimea as "RU" + "UA-43") gets the neutral text: never «you are in Russia» for it
+ * (note 23, a politically sensitive wording).
+ */
+function inRussiaOrBelarus(input: RegionInput): boolean {
+  const ip = norm(input.ipCountry);
+  if ((ip !== "RU" && ip !== "BY") || input.ipOccupied) return false;
+  const sub = norm(input.ipSubdivision);
+  return !sub || sub.startsWith(`${ip}-`);
+}
 
 /** The text for a refused route: one per reason (note 23 §2.5 (б), (в)). */
 export function regionUnavailableText(decision: RouteDecision, input: RegionInput, lang?: string): string {
@@ -196,12 +266,14 @@ export function regionUnavailableText(decision: RouteDecision, input: RegionInpu
       return t("kyb");
     case "unknown_location":
       return t("unknown");
+    case "unverified":
+      return t("unverified");
+    case "unavailable":
+      return t("unavailable");
     case "ip_country":
-    case "ip_subdivision": {
+    case "ip_subdivision":
       // The declared country is served (it was checked first): the creator is away from it.
-      const ip = norm(input.ipCountry);
-      return `${t(ip === "RU" || ip === "BY" ? "vRuBy" : "vOther")} ${t("b")} ${t("local")}`;
-    }
+      return `${t(inRussiaOrBelarus(input) ? "vRuBy" : "vOther")} ${t("b")} ${t("local")}`;
     default:
       return t("b");
   }
