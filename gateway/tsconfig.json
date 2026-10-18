@@ -1,0 +1,22 @@
+{
+  // Node 24 runs these .ts files directly (type stripping), like site/server: only erasable syntax
+  // (no enums, namespaces or parameter properties) and relative imports carry their .ts extension.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src", "scripts", "test"]
+}

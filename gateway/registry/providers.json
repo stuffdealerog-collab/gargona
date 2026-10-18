@@ -1,0 +1,181 @@
+{
+  "$comment": "Providers, vendors and connectors with their dated country snapshots (E6.4, 23 §3.6). A snapshot file is never edited: a new check adds a new dated file and its id to `snapshots`; route_ok picks the newest one checked on or before the request date. `closesTerritory` feeds the closed territories (23 §2.1). `dailyLimitUsd` is the per-provider spend cap of the gateway (E6.1), overridable by GATEWAY_DAILY_LIMITS.",
+  "providers": [
+    {
+      "id": "anthropic",
+      "title": "Anthropic (Claude API, our cloud brain)",
+      "role": "brain",
+      "snapshots": ["anthropic-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "UZ allowed (on the list)",
+      "resale": "Commercial Terms D.2, D.5, K.2: we answer for our users; AUP forbids facilitating access from unsupported regions",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "openai",
+      "title": "OpenAI API (GPT Image)",
+      "role": "generation",
+      "snapshots": ["openai-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "UZ allowed (on the list)",
+      "resale": "check (E9.14)",
+      "dailyLimitUsd": 10,
+      "adapter": null
+    },
+    {
+      "id": "google",
+      "title": "Google Gemini API (Veo, Imagen, Nano Banana, Lyria, TTS)",
+      "role": "generation",
+      "snapshots": ["google-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "UZ allowed (available region)",
+      "resale": "Additional Terms: apps only for users in available regions; check resale (E9.14)",
+      "dailyLimitUsd": 20,
+      "adapter": "google"
+    },
+    {
+      "id": "byteplus",
+      "title": "BytePlus ModelArk (Seedance, Seedream)",
+      "role": "generation",
+      "snapshots": ["byteplus-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "UZ allowed (on the list)",
+      "resale": "not described; written question (23 §7.3)",
+      "dailyLimitUsd": 20,
+      "adapter": "byteplus"
+    },
+    {
+      "id": "fal",
+      "title": "fal.ai (aggregator: open models and partner models)",
+      "role": "generation",
+      "snapshots": ["fal-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "allowed",
+      "resale": "4(b)(2) no direct API exposure to end users; 6(e)(12) no resale or service bureau: our gateway must add value (E9.14)",
+      "dailyLimitUsd": 20,
+      "adapter": "fal"
+    },
+    {
+      "id": "runware",
+      "title": "Runware (aggregator)",
+      "role": "generation",
+      "snapshots": ["runware-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "allowed",
+      "resale": "section 10 no resale as-is; section 11 end-user products allowed",
+      "dailyLimitUsd": 10,
+      "adapter": null
+    },
+    {
+      "id": "kling",
+      "title": "Kling API (direct)",
+      "role": "generation",
+      "snapshots": ["kling-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "global endpoint api-singapore.klingai.com",
+      "resale": "check the API contract",
+      "dailyLimitUsd": 10,
+      "adapter": null
+    },
+    {
+      "id": "minimax",
+      "title": "MiniMax API (H3 turbo, H3 768p, H3 Max)",
+      "role": "generation",
+      "snapshots": ["minimax-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "unknown",
+      "resale": "unknown (API terms unreadable on 2026-10-18)",
+      "dailyLimitUsd": 10,
+      "adapter": null
+    },
+    {
+      "id": "elevenlabs",
+      "title": "ElevenLabs (voice through our account)",
+      "role": "generation",
+      "snapshots": ["elevenlabs-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "allowed",
+      "resale": "check",
+      "dailyLimitUsd": 10,
+      "adapter": null
+    },
+    {
+      "id": "runpod",
+      "title": "RunPod Serverless (our GPUs: Wan 2.2, LTX-2)",
+      "role": "infrastructure",
+      "snapshots": ["runpod-2026-10-18"],
+      "closesTerritory": true,
+      "sellerCountry": "allowed",
+      "resale": "section 8: no resale of purchased credits without consent (we sell generations, not credits)",
+      "dailyLimitUsd": 15,
+      "adapter": "runpod"
+    },
+    {
+      "id": "freemius",
+      "title": "Freemius (cabinet checkout)",
+      "role": "payments",
+      "snapshots": ["freemius-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "UZ on the payout list",
+      "resale": "n/a",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "lava",
+      "title": "Lava.top (cabinet checkout, roubles)",
+      "role": "payments",
+      "snapshots": ["lava-2026-10-18"],
+      "closesTerritory": false,
+      "sellerCountry": "payouts to Uzbekistan: check (L1-L12)",
+      "resale": "n/a",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "embargo",
+      "title": "Full US/EU embargo (not a vendor)",
+      "role": "policy",
+      "snapshots": ["embargo-2026-10-18"],
+      "closesTerritory": true,
+      "sellerCountry": "n/a",
+      "resale": "n/a",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "youtube_api",
+      "title": "YouTube Data API through the gateway (22 §3.12)",
+      "role": "data-api",
+      "snapshots": [],
+      "closesTerritory": false,
+      "sellerCountry": "one ARTIFICIUM project (13 №37)",
+      "resale": "YouTube developer policies III.D.1",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "tripo",
+      "title": "Tripo (user connector; 3D in the cloud only in stage 2)",
+      "role": "connector",
+      "snapshots": [],
+      "closesTerritory": false,
+      "sellerCountry": "not checked",
+      "resale": "not checked",
+      "dailyLimitUsd": null,
+      "adapter": null
+    },
+    {
+      "id": "higgsfield",
+      "title": "Higgsfield (user connector)",
+      "role": "connector",
+      "snapshots": [],
+      "closesTerritory": false,
+      "sellerCountry": "not checked",
+      "resale": "not checked",
+      "dailyLimitUsd": null,
+      "adapter": null
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "elevenlabs-2026-10-18",
+  "provider": "elevenlabs",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Help center: country restrictions (undated); access is blocked by IP",
+    "url": "https://elevenlabs.io/docs/help-center/legal/do-you-restrict-access-to-the-service-and-platform-for-any-specific-countries",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["RU", "BY", "CU", "IR", "KP", "SY"],
+  "excludedRegions": ["@UA_CRIMEA", "UA-14", "UA-09"],
+  "excludedOccupiedRegions": [],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Blocked by IP: Russia, Belarus, Cuba, Iran, North Korea, Syria, Crimea, Donetsk and Luhansk regions"
+  ],
+  "notes": "Donetsk and Luhansk are excluded as whole oblasts because an IP block cannot tell occupied parts apart."
+}

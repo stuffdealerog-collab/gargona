@@ -1,0 +1,49 @@
+{
+  "id": "openai-2026-10-18",
+  "provider": "openai",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Supported countries and territories (API)",
+    "url": "https://developers.openai.com/api/docs/supported-countries",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "allow",
+  "verification": "reconstructed",
+  "countries": [
+    "AF", "AL", "DZ", "AD", "AO", "AG", "AR", "AM", "AU", "AT", "AZ",
+    "BS", "BH", "BD", "BB", "BE", "BZ", "BJ", "BT", "BO", "BA", "BW", "BR", "BN", "BG", "BF", "BI",
+    "CV", "KH", "CM", "CA", "CF", "TD", "CL", "CO", "KM", "CG", "CD", "CR", "CI", "HR", "CY", "CZ",
+    "DK", "DJ", "DM", "DO",
+    "EC", "EG", "SV", "GQ", "ER", "EE", "SZ", "ET",
+    "FJ", "FI", "FR",
+    "GA", "GM", "GE", "DE", "GH", "GR", "GD", "GT", "GN", "GW", "GY",
+    "HT", "VA", "HN", "HU",
+    "IS", "IN", "ID", "IQ", "IE", "IL", "IT",
+    "JM", "JP", "JO",
+    "KZ", "KE", "KI", "KW", "KG",
+    "LA", "LV", "LB", "LS", "LR", "LY", "LI", "LT", "LU",
+    "MG", "MW", "MY", "MV", "ML", "MT", "MH", "MR", "MU", "MX", "FM", "MD", "MC", "MN", "ME", "MA", "MZ", "MM",
+    "NA", "NR", "NP", "NL", "NZ", "NI", "NE", "NG", "MK", "NO",
+    "OM",
+    "PK", "PW", "PS", "PA", "PG", "PY", "PE", "PH", "PL", "PT",
+    "QA",
+    "RO", "RW",
+    "KN", "LC", "VC", "WS", "SM", "ST", "SA", "SN", "RS", "SC", "SL", "SG", "SK", "SI", "SB", "SO", "ZA", "KR", "SS", "ES", "LK", "SD", "SR", "SE", "CH",
+    "TW", "TJ", "TZ", "TH", "TL", "TG", "TO", "TT", "TN", "TR", "TM", "TV",
+    "UG", "UA", "AE", "GB", "US", "UY", "UZ",
+    "VU", "VN",
+    "YE",
+    "ZM", "ZW"
+  ],
+  "verifiedCountries": ["UZ", "KZ", "KG", "RU", "BY"],
+  "excludedRegions": ["@UA_CRIMEA", "@UA_DNR_LNR"],
+  "excludedOccupiedRegions": [],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Russia (RU) and Belarus (BY) are not on the list",
+    "Uzbekistan (UZ), Kazakhstan (KZ) and Kyrgyzstan (KG) are on the list",
+    "Accessing or offering access outside the list may lead to blocking or suspension of the account"
+  ],
+  "notes": "Ukraine is listed \"with certain exceptions\" that the page does not spell out; we exclude Crimea, Sevastopol and the whole Donetsk and Luhansk oblasts (conservative). Country list reconstructed by the dev agent; re-verify against the live page. Until then only verifiedCountries are routed (GATEWAY_ALLOW_RECONSTRUCTED=1 lifts this)."
+}

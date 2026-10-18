@@ -1,0 +1,20 @@
+{
+  "id": "lava-2026-10-18",
+  "provider": "lava",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Lava.top terms (Lavalane LTD, Cyprus): payment agent, 8% fee; regional restrictions are not described",
+    "url": "https://lava.top/docs/terms",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §6"
+  },
+  "mode": "deny",
+  "verification": "partial",
+  "countries": ["KP", "IR"],
+  "verifiedCountries": ["RU"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_OCCUPIED_ALL"],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": ["Accepts roubles; taxes are on the author (7.3); not a tax agent (6.11)"],
+  "notes": "Exclusions are our reading of EU sanctions until Lava answers questions L1-L12 in writing. A partial denylist routes only verifiedCountries: the rouble checkout exists for buyers in Russia; other countries wait for the answers."
+}

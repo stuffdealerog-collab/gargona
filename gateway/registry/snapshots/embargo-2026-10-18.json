@@ -1,0 +1,19 @@
+{
+  "id": "embargo-2026-10-18",
+  "provider": "embargo",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Territories under a full US or EU embargo: Cuba, Iran, North Korea; Crimea and Sevastopol, DNR and LNR (EO 14065 and EU sanctions); occupied parts of Kherson and Zaporizhzhia (EU sanctions, check C4). Syria: US program revoked by EO 14312 (2025-06-30), OFAC site checked 2026-10-18",
+    "url": "https://ofac.treasury.gov/sanctions-programs-and-country-information",
+    "research": "Obsidian: Projects/Gargona/Стратегия 2026-10/23 Пользователи из России, §2.1 (how the closed list is built)"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["@US_COMPREHENSIVE_EMBARGO"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_OCCUPIED_ALL"],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": ["Syria is no longer under a comprehensive US embargo; it stays closed through the exclusions of RunPod"],
+  "notes": "Not a vendor: the base of the closed territories together with the exclusions of providers marked closesTerritory."
+}

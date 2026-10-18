@@ -1,0 +1,27 @@
+{
+  "name": "gargona-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gargona Cloud gateway v0 by ARTIFICIUM: credits ledger, provider router, generation jobs and the provider/licence registry with dated country snapshots.",
+  "author": "ARTIFICIUM",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "registry:check": "node scripts/registry-table.ts --check",
+    "registry:table": "node scripts/registry-table.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.4",
+    "hono": "^4.13.13"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
+  }
+}

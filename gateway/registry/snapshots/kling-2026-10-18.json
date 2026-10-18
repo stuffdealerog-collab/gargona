@@ -1,0 +1,20 @@
+{
+  "id": "kling-2026-10-18",
+  "provider": "kling",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Kling AI User Policy (2026-04-21), 2.1(f): the user represents they are not sanctioned; enterprise services have separate terms",
+    "url": "https://kling.ai/docs/user-policy",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "partial",
+  "countries": ["@US_COMPREHENSIVE_EMBARGO"],
+  "verifiedCountries": ["UZ", "KZ", "KG"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": ["RU", "BY"],
+  "kybApplies": false,
+  "confirmedFacts": ["No countries named in the user policy; the API contract was not read"],
+  "notes": "Embargo exclusions are our conservative reading until the API contract is read. A partial denylist routes only verifiedCountries: the user policy names no countries beyond sanctions, so our launch markets UZ, KZ and KG pass; every other country waits for the API contract (E9.14). Also applies to Kling models served through fal (ownerTerms in models.json)."
+}

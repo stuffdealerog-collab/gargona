@@ -1,0 +1,20 @@
+{
+  "id": "minimax-2026-10-18",
+  "provider": "minimax",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "MiniMax App and Web Terms (2025-06-19) name no countries; Open Platform API terms did not load (script-rendered page)",
+    "url": "https://platform.minimax.io/protocol/terms-of-service",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "partial",
+  "countries": ["@US_COMPREHENSIVE_EMBARGO"],
+  "verifiedCountries": ["UZ", "KZ", "KG"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": ["RU", "BY"],
+  "kybApplies": false,
+  "confirmedFacts": ["The API terms were not readable on 2026-10-18"],
+  "notes": "Applies to MiniMax models through the MiniMax API. The H3 open-weights licence (territory clause V.4) is a separate row in licences.json. A partial denylist routes only verifiedCountries: UZ, KZ and KG are our launch markets, accepted by the dev agent because the readable app terms name no countries and the H3 licence territory includes them; every other country (the USA and the EU included) waits for the Open Platform API terms (E9.14)."
+}

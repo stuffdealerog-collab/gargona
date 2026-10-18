@@ -1,0 +1,229 @@
+{
+  "$comment": "Logical models of the cloud head (03 catalogue) with prices in credits from 04 §4.3 (1 credit = $0.01 in a subscription) and 2-3 offerings each. An offering's licence is its own `licence`, else the model licence for open weights on our GPUs, else `provider-terms`. Router order = `priority`. `estCostUsd` is our cost per request before measurement (E6.3); an offering whose cost exceeds the price of the reservation is never used as a fallback (switching only within the reservation, 18 E6.5). Own-GPU costs are ceilings until the E6.3 measurement. `durationSec` is the clip length the price covers: a request may ask for less, never more. `ownerTerms` marks a partner model on an aggregator: route_ok must hold for the model owner as well (Veo and Nano Banana on fal → google, Kling on fal → kling). Seedance and Seedream on fal carry none: fal distributes them as ByteDance's partner and BytePlus's availability list governs BytePlus's own platform, not the model (decision of 2026-10-18, to confirm in E9.14). A substitute never costs more than the model it replaces.",
+  "creditUsd": 0.01,
+  "models": [
+    {
+      "id": "video.wan22.720p",
+      "title": "Wan 2.2 · 720p · 5 s · background queue (our GPUs)",
+      "kind": "video",
+      "tier": "own",
+      "credits": 8,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "apache-2.0",
+      "analogueApiUsd": [0.25, 0.5],
+      "substitutes": [],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "wan22-t2v-720p-4step", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.04, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/wan/v2.2-a14b/text-to-video", "weights": "api", "licence": "apache-2.0", "estCostUsd": 0.4, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.wan22.720p.now",
+      "title": "Wan 2.2 · 720p · 5 s · right away (our GPUs)",
+      "kind": "video",
+      "tier": "own",
+      "credits": 12,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "apache-2.0",
+      "analogueApiUsd": [0.25, 0.5],
+      "substitutes": [],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "wan22-t2v-720p-4step", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }
+      ]
+    },
+    {
+      "id": "video.ltx2.720p",
+      "title": "LTX-2.3 · 720p · up to 6.7 s · right away (our GPUs)",
+      "kind": "video",
+      "tier": "own",
+      "credits": 25,
+      "durationSec": 6.7,
+      "enabled": true,
+      "licence": "ltx-2",
+      "analogueApiUsd": [0.25, 0.5],
+      "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "ltx23-ic-lora-720p", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.12, "priority": 1 }
+      ]
+    },
+    {
+      "id": "video.h3.turbo",
+      "title": "MiniMax H3 turbo · 5 s",
+      "kind": "video",
+      "tier": "mid",
+      "credits": 25,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "minimax-h3",
+      "attribution": "MiniMax H3",
+      "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "h3-turbo-open-weights", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.1, "priority": 1 },
+        { "provider": "minimax", "providerModel": "MiniMax-H3-turbo", "weights": "api", "estCostUsd": 0.125, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.h3.768p",
+      "title": "MiniMax H3 768p · 5 s · first and last frame",
+      "kind": "video",
+      "tier": "premium",
+      "credits": 60,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "minimax-h3",
+      "attribution": "MiniMax H3",
+      "substitutes": ["video.ltx2.720p"],
+      "offerings": [
+        { "provider": "minimax", "providerModel": "MiniMax-H3-768p", "weights": "api", "estCostUsd": 0.4, "priority": 1 }
+      ]
+    },
+    {
+      "id": "video.veo31.lite.720p",
+      "title": "Veo 3.1 Lite · 720p · 5 s · with sound",
+      "kind": "video",
+      "tier": "mid",
+      "credits": 50,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "google", "providerModel": "veo-3.1-lite-generate-preview", "weights": "api", "estCostUsd": 0.25, "priority": 1 }
+      ]
+    },
+    {
+      "id": "video.veo31.fast.720p",
+      "title": "Veo 3.1 Fast · 720p · 5 s",
+      "kind": "video",
+      "tier": "premium",
+      "credits": 75,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "google", "providerModel": "veo-3.1-fast-generate-preview", "weights": "api", "estCostUsd": 0.5, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/veo3.1/fast", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.5, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.kling30.720p",
+      "title": "Kling 3.0 · 720p · 5 s",
+      "kind": "video",
+      "tier": "premium",
+      "credits": 65,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "fal", "providerModel": "fal-ai/kling-video/v3/standard/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.42, "priority": 1 },
+        { "provider": "kling", "providerModel": "kling-v3", "weights": "api", "estCostUsd": 0.42, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.seedance25.720p",
+      "title": "Seedance 2.5 · 720p · 5 s",
+      "kind": "video",
+      "tier": "premium",
+      "credits": 175,
+      "durationSec": 5,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": ["video.kling30.720p", "video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "byteplus", "providerModel": "seedance-2-5-pro", "weights": "api", "estCostUsd": 1.15, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedance/v2.5/pro/text-to-video", "weights": "api", "estCostUsd": 1.2, "priority": 2 }
+      ]
+    },
+    {
+      "id": "image.seedream50.lite",
+      "title": "Seedream 5.0 Lite · image",
+      "kind": "image",
+      "tier": "mid",
+      "credits": 7,
+      "durationSec": null,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": [],
+      "offerings": [
+        { "provider": "byteplus", "providerModel": "seedream-5-0-lite", "weights": "api", "estCostUsd": 0.035, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedream/v5/lite/text-to-image", "weights": "api", "estCostUsd": 0.04, "priority": 2 }
+      ]
+    },
+    {
+      "id": "image.nanobanana2",
+      "title": "Nano Banana 2 · 1K image",
+      "kind": "image",
+      "tier": "mid",
+      "credits": 13,
+      "durationSec": null,
+      "enabled": true,
+      "licence": "provider-terms",
+      "substitutes": ["image.seedream50.lite"],
+      "offerings": [
+        { "provider": "google", "providerModel": "gemini-3.1-flash-image-preview", "weights": "api", "estCostUsd": 0.067, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/nano-banana-2", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.08, "priority": 2 }
+      ]
+    },
+    {
+      "id": "image.gptimage2.medium",
+      "title": "GPT Image 2 medium",
+      "kind": "image",
+      "tier": "mid",
+      "credits": 11,
+      "durationSec": null,
+      "enabled": false,
+      "licence": "provider-terms",
+      "substitutes": ["image.seedream50.lite"],
+      "offerings": [
+        { "provider": "openai", "providerModel": "gpt-image-2", "weights": "api", "estCostUsd": 0.053, "priority": 1 }
+      ]
+    },
+    {
+      "id": "image.qwen",
+      "title": "Qwen-Image (our GPUs; image endpoint is stage 1, images go through APIs in v0)",
+      "kind": "image",
+      "tier": "own",
+      "credits": 1,
+      "durationSec": null,
+      "enabled": false,
+      "licence": "apache-2.0",
+      "analogueApiUsd": [0.034, 0.067],
+      "substitutes": [],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "qwen-image", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }
+      ]
+    },
+    {
+      "id": "image.krea2.turbo",
+      "title": "Krea 2 Turbo (after the licence answer)",
+      "kind": "image",
+      "tier": "own",
+      "credits": 1,
+      "durationSec": null,
+      "enabled": false,
+      "licence": "krea-2",
+      "substitutes": ["image.qwen"],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "krea2-turbo", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }
+      ]
+    },
+    {
+      "id": "3d.hunyuan3d21",
+      "title": "Hunyuan3D 2.1 (not used on our GPUs: licence territory)",
+      "kind": "3d",
+      "tier": "own",
+      "credits": 20,
+      "durationSec": null,
+      "enabled": false,
+      "licence": "hunyuan3d-2.1",
+      "substitutes": [],
+      "offerings": [
+        { "provider": "runpod", "providerModel": "hunyuan3d-2.1", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }
+      ]
+    }
+  ]
+}

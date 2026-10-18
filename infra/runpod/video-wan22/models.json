@@ -1,0 +1,42 @@
+{
+  "$comment": "Weights for the Wan 2.2 T2V 720p 4-step endpoint, placed on the RunPod network volume under volumeRoot (worker-comfyui reads /runpod-volume/models). Sizes are approximate; verify every URL and licence file before downloading. Total ≈ 37 GB → a 50 GB volume ($0.07/GB/month ≈ $3.5).",
+  "volumeRoot": "/runpod-volume/models",
+  "files": [
+    {
+      "path": "diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+      "licence": "apache-2.0",
+      "approxGb": 14.3
+    },
+    {
+      "path": "diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+      "licence": "apache-2.0",
+      "approxGb": 14.3
+    },
+    {
+      "path": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "licence": "apache-2.0 (umT5)",
+      "approxGb": 6.7
+    },
+    {
+      "path": "vae/wan_2.1_vae.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+      "licence": "apache-2.0",
+      "approxGb": 0.25
+    },
+    {
+      "path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+      "licence": "check the lightx2v model card before use (expected Apache-2.0)",
+      "approxGb": 0.6
+    },
+    {
+      "path": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+      "licence": "check the lightx2v model card before use (expected Apache-2.0)",
+      "approxGb": 0.6
+    }
+  ]
+}

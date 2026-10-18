@@ -1,0 +1,24 @@
+{
+  "id": "byteplus-2026-10-18",
+  "provider": "byteplus",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "BytePlus ModelArk availability (page updated 2026-04-21): availability is decided at purchase time; Restricted Models excluded; versions may differ by country",
+    "url": "https://docs.byteplus.com/docs/modelark/availability",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "allow",
+  "verification": "partial",
+  "countries": ["UZ", "KZ", "KG"],
+  "absentCountries": ["US", "CN", "RU", "BY"],
+  "excludedRegions": [],
+  "excludedOccupiedRegions": [],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Uzbekistan, Kazakhstan and Kyrgyzstan are on the availability list",
+    "Russia, Belarus, the USA and China are not on the list",
+    "The page says nothing about end users of a reseller (written question to BytePlus, 23 §7.3)"
+  ],
+  "notes": "Only the entries confirmed by the research are listed: every other country is unverified and not routed to BytePlus until the owner transcribes the full list."
+}

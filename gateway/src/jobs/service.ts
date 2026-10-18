@@ -1,0 +1,708 @@
+/**
+ * Generation jobs (E6.1 job model): price before launch, reserve → submit → poll → capture, and
+ * automatic refunds for the narrow list of critical defects only (03 «Проверка взглядом», 04 §6.2).
+ *
+ *   create   duration within the price → closed territory? → moderation cooldown? → route plan
+ *            (route_ok + owner terms + licence + reservation ceiling) → job row and credit reservation
+ *            in one transaction → submit to the first candidate whose daily spend limit has room; an
+ *            outage of one provider falls through to the next (within the reservation)
+ *   refresh  poll the provider (at most every few seconds); success → technical checks (empty, broken,
+ *            wrong format or duration) → capture, or release on a defect; provider failure or a
+ *            permanent poll error (job unknown, unreadable answer) → release
+ *   defect   a judge (E1.3) reports a defect after delivery → refund, only for codes on the list and
+ *            for metric codes only when the metric's measured precision ≥ threshold (85 % beta, 90 % paid)
+ *
+ * Every route decision is written as a route event without the IP; every provider cost goes to the
+ * cost journal. Prompts live only in the job row (needed to run it).
+ */
+import { randomUUID } from "node:crypto";
+import type { Ledger } from "../ledger/ledger.ts";
+import { DAY_MS, LedgerError } from "../ledger/ledger.ts";
+import { isClosedRequest, type LicenceContext, type RouteRequest } from "../registry/route.ts";
+import type { LogicalModel, Registry } from "../registry/types.ts";
+import { int, type SqlDb } from "../storage/db.ts";
+import { microsToUsd, usdToMicros, type SpendLimits } from "../providers/limits.ts";
+import { planRoute, type RouterDecision, type RoutePlan } from "../providers/router.ts";
+import { ProviderError, type JobOutput, type JobParams, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "../providers/types.ts";
+
+export type JobStatus = "queued" | "submitted" | "succeeded" | "failed" | "refunded" | "canceled";
+
+/** Refunded automatically whenever detected (technical failures; 04 §6.2 first list). */
+export const TECHNICAL_DEFECTS = ["provider_error", "timeout", "empty_output", "broken_file", "wrong_format", "wrong_duration", "no_provider"] as const;
+/**
+ * A provider's moderation blocked the request. Not on the 04 §6.2 list: refunded (nothing was
+ * delivered), but after `blockedPerDay` blocks in 24 hours the user's new cloud jobs are refused until
+ * the window passes (`moderation_cooldown`) — free probing of a provider's filter and repeated blocks
+ * on our accounts stop there; GET /admin/blocked lists the cases for manual review.
+ */
+export const MODERATION_BLOCK = "content_blocked";
+/** Refunded only while the judge's metric for the code is precise enough (17 §8.1, §12.4). */
+export const METRIC_DEFECTS = ["black_frames", "frozen_frames", "flicker", "morphing", "face_drift", "garbled_text"] as const;
+export type DefectCode = (typeof TECHNICAL_DEFECTS)[number] | (typeof METRIC_DEFECTS)[number];
+
+export interface Passport {
+  model: string;
+  requestedModel: string;
+  title: string;
+  provider: string;
+  providerModel: string;
+  licence: string;
+  attribution: string | null;
+  substitutedFrom: string | null;
+  /** Text (д) of note 23 §2.5 when the model was replaced for the region. */
+  substitutionNote: string | null;
+  routeSnapshot: string | null;
+  /** Partner model on an aggregator: the owner's snapshot that allowed it (Veo on fal → google-…). */
+  ownerTermsSnapshot: string | null;
+  priceCredits: number;
+  createdAt: number;
+}
+
+export interface Job {
+  id: string;
+  userId: string;
+  model: string;
+  servedModel: string | null;
+  provider: string | null;
+  providerModel: string | null;
+  providerJobId: string | null;
+  status: JobStatus;
+  params: JobParams;
+  priceCredits: number;
+  reservationId: string | null;
+  estCostMicros: number | null;
+  costMicros: number | null;
+  output: JobOutput | null;
+  error: string | null;
+  refundReason: string | null;
+  passport: Passport | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type JobErrorCode =
+  | "invalid_params"
+  | "unknown_model"
+  | "region_closed"
+  | "no_route"
+  | "insufficient_credits"
+  | "idempotency_conflict"
+  | "not_found"
+  | "invalid_state"
+  | "defect_not_auto_refundable"
+  | "moderation_cooldown";
+
+export class JobError extends Error {
+  readonly code: JobErrorCode;
+  readonly details: Record<string, unknown>;
+  constructor(code: JobErrorCode, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface RefundPolicy {
+  /** Minimum measured precision of a metric for automatic refunds (0.85 beta, 0.90 paid launch). */
+  threshold: number;
+  /** Measured precision per metric code on the labelled set (E1.7); absent → not automatic. */
+  metricPrecision: Record<string, number>;
+}
+
+export interface JobServiceDeps {
+  db: SqlDb;
+  registry: Registry;
+  ledger: Ledger;
+  limits: SpendLimits;
+  adapters: ReadonlyMap<string, ProviderAdapter>;
+  refund: RefundPolicy;
+  licence?: LicenceContext;
+  /** Blocks by provider moderation allowed per user in 24 hours before the cooldown (default 3). */
+  blockedPerDay?: number;
+  now?: () => number;
+  ids?: () => string;
+}
+
+export interface Quote {
+  model: string;
+  title: string;
+  kind: string;
+  tier: string;
+  credits: number;
+  ourUsd: number;
+  /** API models: the cheapest wholesale price; own models: null (we show the API analogue instead, 04 §4.4). */
+  wholesaleUsd: number | null;
+  analogueApiUsd: readonly [number, number] | null;
+  display: string;
+  attribution: string | null;
+}
+
+export interface CreateJobInput {
+  userId: string;
+  model: string;
+  params: unknown;
+  location: RouteRequest;
+  idempotencyKey: string;
+  /** The substitute model the client was shown with its price and text (д) and accepted; never "any". */
+  allowSubstitute?: string | null;
+}
+
+const ASPECTS = new Set(["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]);
+const usd = (n: number) => `$${n.toFixed(2).replace(".", ",")}`;
+
+export function validateParams(raw: unknown): JobParams {
+  const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  const bad = (msg: string): never => {
+    throw new JobError("invalid_params", msg);
+  };
+  if (!p) return bad("params must be an object");
+  if (typeof p.prompt !== "string" || !p.prompt.trim()) bad("prompt is required");
+  if ((p.prompt as string).length > 4000) bad("prompt is longer than 4000 characters");
+  const out: JobParams = { prompt: (p.prompt as string).trim() };
+  if (p.negativePrompt !== undefined) {
+    if (typeof p.negativePrompt !== "string" || p.negativePrompt.length > 2000) bad("negativePrompt must be a string up to 2000 characters");
+    out.negativePrompt = p.negativePrompt as string;
+  }
+  if (p.durationSec !== undefined) {
+    if (typeof p.durationSec !== "number" || !(p.durationSec > 0 && p.durationSec <= 20)) bad("durationSec must be in (0, 20]");
+    out.durationSec = p.durationSec as number;
+  }
+  if (p.aspectRatio !== undefined) {
+    if (typeof p.aspectRatio !== "string" || !ASPECTS.has(p.aspectRatio)) bad(`aspectRatio must be one of ${[...ASPECTS].join(", ")}`);
+    out.aspectRatio = p.aspectRatio as string;
+  }
+  if (p.seed !== undefined) {
+    if (typeof p.seed !== "number" || !Number.isSafeInteger(p.seed) || p.seed < 0) bad("seed must be a non-negative integer");
+    out.seed = p.seed as number;
+  }
+  if (p.imageUrl !== undefined) {
+    if (typeof p.imageUrl !== "string" || !/^https:\/\//.test(p.imageUrl) || p.imageUrl.length > 2048) bad("imageUrl must be an https URL");
+    out.imageUrl = p.imageUrl as string;
+  }
+  if (p.textInPrompt !== undefined) out.textInPrompt = p.textInPrompt === true;
+  return out;
+}
+
+/**
+ * Tie the request to the price: a model's price covers `durationSec` (5 s, 6.7 s for LTX-2), so a
+ * longer clip is refused and a missing duration becomes the model's own — providers always get the
+ * length explicitly (Veo would default to 8 s). Models without a duration (images) drop the field.
+ * The result has a fixed key order: it is stored and compared for idempotent replays.
+ */
+export function fitParams(model: LogicalModel, p: JobParams): JobParams {
+  let durationSec: number | undefined;
+  if (model.durationSec !== null) {
+    if (p.durationSec !== undefined && p.durationSec > model.durationSec + 1e-9) {
+      throw new JobError("invalid_params", `${model.id} makes clips up to ${model.durationSec} s for ${model.credits} credits`, {
+        maxDurationSec: model.durationSec,
+      });
+    }
+    durationSec = p.durationSec ?? model.durationSec;
+  }
+  const out: JobParams = { prompt: p.prompt };
+  if (p.negativePrompt !== undefined) out.negativePrompt = p.negativePrompt;
+  if (durationSec !== undefined) out.durationSec = durationSec;
+  if (p.aspectRatio !== undefined) out.aspectRatio = p.aspectRatio;
+  if (p.seed !== undefined) out.seed = p.seed;
+  if (p.imageUrl !== undefined) out.imageUrl = p.imageUrl;
+  if (p.textInPrompt !== undefined) out.textInPrompt = p.textInPrompt;
+  return out;
+}
+
+/** What the serving model gets: a substitute with a shorter clip makes its own length (never longer). */
+export function servedParams(p: JobParams, served: LogicalModel | undefined): JobParams {
+  if (!served) return p;
+  if (served.durationSec === null) {
+    const { durationSec: _drop, ...rest } = p;
+    return rest;
+  }
+  return { ...p, durationSec: Math.min(p.durationSec ?? served.durationSec, served.durationSec) };
+}
+
+interface JobRow {
+  id: string;
+  user_id: string;
+  model: string;
+  served_model: string | null;
+  provider: string | null;
+  provider_model: string | null;
+  provider_job_id: string | null;
+  status: JobStatus;
+  params: string;
+  price_credits: unknown;
+  reservation_id: string | null;
+  est_cost_micros: unknown;
+  cost_micros: unknown;
+  spend_day: string | null;
+  output: string | null;
+  error: string | null;
+  refund_reason: string | null;
+  passport: string | null;
+  idempotency_key: string;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+const intOrNull = (v: unknown) => (v === null || v === undefined ? null : int(v));
+
+function toJob(r: JobRow): Job {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    model: r.model,
+    servedModel: r.served_model,
+    provider: r.provider,
+    providerModel: r.provider_model,
+    providerJobId: r.provider_job_id,
+    status: r.status,
+    params: JSON.parse(r.params) as JobParams,
+    priceCredits: int(r.price_credits),
+    reservationId: r.reservation_id,
+    estCostMicros: intOrNull(r.est_cost_micros),
+    costMicros: intOrNull(r.cost_micros),
+    output: r.output ? (JSON.parse(r.output) as JobOutput) : null,
+    error: r.error,
+    refundReason: r.refund_reason,
+    passport: r.passport ? (JSON.parse(r.passport) as Passport) : null,
+    createdAt: int(r.created_at),
+    updatedAt: int(r.updated_at),
+  };
+}
+
+export class JobService {
+  private readonly d: JobServiceDeps;
+  private readonly now: () => number;
+  private readonly ids: () => string;
+
+  constructor(deps: JobServiceDeps) {
+    this.d = deps;
+    this.now = deps.now ?? Date.now;
+    this.ids = deps.ids ?? randomUUID;
+  }
+
+  // ----- price before launch ------------------------------------------------------------------
+
+  quote(model: LogicalModel): Quote {
+    const ourUsd = model.credits * this.d.registry.creditUsd;
+    const api = model.offerings.filter((o) => o.weights === "api");
+    const wholesaleUsd = model.tier === "own" || !api.length ? null : Math.min(...api.map((o) => o.estCostUsd));
+    const display =
+      wholesaleUsd !== null
+        ? `оптом ${usd(wholesaleUsd)} · у нас ${model.credits} кр. (≈ ${usd(ourUsd)})`
+        : `у нас ${model.credits} кр. (≈ ${usd(ourUsd)})${model.analogueApiUsd ? ` · похожая модель по API ≈ ${usd(model.analogueApiUsd[0])}–${usd(model.analogueApiUsd[1]).slice(1)}` : ""}`;
+    return {
+      model: model.id,
+      title: model.title,
+      kind: model.kind,
+      tier: model.tier,
+      credits: model.credits,
+      ourUsd,
+      wholesaleUsd,
+      analogueApiUsd: model.analogueApiUsd,
+      display,
+      attribution: model.attribution,
+    };
+  }
+
+  plan(model: LogicalModel, location: RouteRequest, allowSubstitute: boolean | string = true): RoutePlan {
+    return planRoute(this.d.registry, model, location, { allowSubstitute, adapters: new Set(this.d.adapters.keys()), licence: this.d.licence });
+  }
+
+  // ----- reads ----------------------------------------------------------------------------------
+
+  async get(id: string): Promise<Job | null> {
+    const r = await this.d.db.get<JobRow>("SELECT * FROM jobs WHERE id = ?", [id]);
+    return r ? toJob(r) : null;
+  }
+
+  private async mustGet(q: SqlDb, id: string, lock = false): Promise<JobRow> {
+    const r = await q.get<JobRow>(`SELECT * FROM jobs WHERE id = ?${lock ? q.forUpdate : ""}`, [id]);
+    if (!r) throw new JobError("not_found", `job ${id} not found`);
+    return r;
+  }
+
+  private async logRoutes(q: SqlDb, decisions: RouterDecision[], location: RouteRequest, jobId: string | null): Promise<void> {
+    for (const d of decisions) {
+      await q.run(
+        `INSERT INTO route_events (id, at, job_id, provider, model, ok, reason, basis, snapshot_id, declared_country, ip_country, ip_region)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          this.ids(),
+          this.now(),
+          jobId,
+          d.provider,
+          d.model,
+          d.ok ? 1 : 0,
+          d.reason,
+          d.route.basis,
+          d.route.snapshotId,
+          location.declared?.country ?? null,
+          location.ip?.country ?? null,
+          location.ip?.region ?? null,
+        ],
+      );
+    }
+  }
+
+  // ----- create ---------------------------------------------------------------------------------
+
+  async create(input: CreateJobInput): Promise<Job> {
+    const requestParams = validateParams(input.params);
+    if (!input.idempotencyKey || input.idempotencyKey.length > 200) throw new JobError("invalid_params", "Idempotency-Key (1-200 characters) is required");
+    const model = this.d.registry.models.get(input.model);
+    if (!model) throw new JobError("unknown_model", `unknown model ${input.model}`);
+    const params = fitParams(model, requestParams);
+    const db = this.d.db;
+    const prior = await db.get<JobRow>("SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?", [input.userId, input.idempotencyKey]);
+    if (prior) return this.replay(prior, input.model, params);
+
+    const substitute = input.allowSubstitute ?? null;
+    if (substitute !== null && !model.substitutes.includes(substitute)) {
+      throw new JobError("invalid_params", `${substitute} is not a substitute of ${model.id}`, { substitutes: model.substitutes });
+    }
+    const closed = isClosedRequest(this.d.registry, input.location);
+    if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
+    await this.checkModerationCooldown(input.userId);
+
+    const plan = this.plan(model, input.location, substitute ?? false);
+    if (!plan.served) {
+      await db.tx((q) => this.logRoutes(q, plan.decisions, input.location, null));
+      const substitutes = this.availableSubstitutes(model, input.location);
+      throw new JobError("no_route", `no provider may serve ${model.id} for this request`, {
+        reasons: plan.decisions.filter((d) => d.model === model.id).map((d) => ({ provider: d.provider, reason: d.reason, basis: d.route.basis })),
+        substitutes,
+      });
+    }
+    const served = plan.served;
+    const jobId = this.ids();
+    const now = this.now();
+
+    let job: Job;
+    try {
+      job = await db.tx(async (q) => {
+        const again = await q.get<JobRow>(`SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?${q.forUpdate}`, [input.userId, input.idempotencyKey]);
+        if (again) return this.replay(again, input.model, params);
+        await q.run(
+          `INSERT INTO jobs (id, user_id, model, served_model, status, params, price_credits, idempotency_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+          [jobId, input.userId, model.id, served.id, JSON.stringify(params), served.credits, input.idempotencyKey, now, now],
+        );
+        const res = await this.d.ledger.reserve({ userId: input.userId, amount: served.credits, idempotencyKey: `job:${jobId}`, jobId, meta: { model: served.id } });
+        await q.run("UPDATE jobs SET reservation_id = ? WHERE id = ?", [res.id, jobId]);
+        await this.logRoutes(q, plan.decisions, input.location, jobId);
+        return toJob(await this.mustGet(q, jobId));
+      });
+    } catch (e) {
+      if (e instanceof LedgerError && e.code === "insufficient_credits") {
+        throw new JobError("insufficient_credits", e.message, { ...e.details, price: served.credits, model: served.id });
+      }
+      throw e;
+    }
+    if (job.id !== jobId) return job; // a concurrent duplicate won the race
+    return this.submit(job, plan);
+  }
+
+  /** After `blockedPerDay` moderation blocks in 24 hours, new jobs wait until the oldest block is a day old. */
+  private async checkModerationCooldown(userId: string): Promise<void> {
+    const limit = this.d.blockedPerDay ?? 3;
+    const since = this.now() - DAY_MS;
+    const rows = await this.d.db.all<{ updated_at: unknown }>(
+      "SELECT updated_at FROM jobs WHERE user_id = ? AND error = ? AND updated_at > ? ORDER BY updated_at",
+      [userId, MODERATION_BLOCK, since],
+    );
+    if (rows.length < limit) return;
+    const retryAfterMs = int(rows[rows.length - limit].updated_at) + DAY_MS - this.now();
+    throw new JobError("moderation_cooldown", `${rows.length} requests were blocked by provider moderation in the last 24 hours`, {
+      blocked: rows.length,
+      retryAfterMs,
+    });
+  }
+
+  /** Jobs blocked by provider moderation, for the owner's manual review (no prompts here: open the job). */
+  async blockedJobs(sinceMs = 0): Promise<Array<{ jobId: string; userId: string; model: string; provider: string | null; at: number }>> {
+    const rows = await this.d.db.all<{ id: string; user_id: string; served_model: string | null; model: string; provider: string | null; updated_at: unknown }>(
+      "SELECT id, user_id, model, served_model, provider, updated_at FROM jobs WHERE error = ? AND updated_at >= ? ORDER BY updated_at DESC LIMIT 500",
+      [MODERATION_BLOCK, sinceMs],
+    );
+    return rows.map((r) => ({ jobId: r.id, userId: r.user_id, model: r.served_model ?? r.model, provider: r.provider, at: int(r.updated_at) }));
+  }
+
+  private replay(prior: JobRow, model: string, params: JobParams): Job {
+    if (prior.model !== model || prior.params !== JSON.stringify(params)) {
+      throw new JobError("idempotency_conflict", "this Idempotency-Key was used for a different job", { jobId: prior.id });
+    }
+    return toJob(prior);
+  }
+
+  private availableSubstitutes(model: LogicalModel, location: RouteRequest): Array<{ model: string; credits: number; note: string }> {
+    const out: Array<{ model: string; credits: number; note: string }> = [];
+    for (const id of model.substitutes) {
+      const sub = this.d.registry.models.get(id);
+      if (!sub) continue;
+      if (this.plan(sub, location, false).served) out.push({ model: sub.id, credits: sub.credits, note: substitutionText(model, sub) });
+    }
+    return out;
+  }
+
+  private async submit(job: Job, plan: RoutePlan): Promise<Job> {
+    const db = this.d.db;
+    const attempts: Array<{ provider: string; result: string }> = [];
+    for (const c of plan.candidates) {
+      const adapter = this.d.adapters.get(c.offering.provider);
+      if (!adapter) continue;
+      const est = usdToMicros(c.offering.estCostUsd);
+      const budget = await db.tx((q) => this.d.limits.tryReserve(q, c.offering.provider, est));
+      if (!budget.ok) {
+        attempts.push({ provider: c.offering.provider, result: "daily_limit" });
+        continue;
+      }
+      const input: ProviderJobInput = { jobId: job.id, kind: c.model.kind, providerModel: c.offering.providerModel, params: servedParams(job.params, c.model) };
+      let providerJobId: string;
+      try {
+        providerJobId = (await adapter.submit(input)).providerJobId;
+      } catch (e) {
+        await db.tx((q) => this.d.limits.release(q, c.offering.provider, budget.day, est));
+        if (!(e instanceof ProviderError)) throw e;
+        attempts.push({ provider: c.offering.provider, result: e.code });
+        continue;
+      }
+      const decision = plan.decisions.find((d) => d.model === c.model.id && d.provider === c.offering.provider && d.ok);
+      const passport: Passport = {
+        model: c.model.id,
+        requestedModel: plan.requested.id,
+        title: c.model.title,
+        provider: c.offering.provider,
+        providerModel: c.offering.providerModel,
+        licence: c.offering.licence,
+        attribution: c.model.attribution,
+        substitutedFrom: c.substitutedFrom,
+        substitutionNote: c.substitutedFrom ? substitutionText(plan.requested, c.model) : null,
+        routeSnapshot: decision?.route.snapshotId ?? null,
+        ownerTermsSnapshot: decision?.ownerRoute?.snapshotId ?? null,
+        priceCredits: c.model.credits,
+        createdAt: this.now(),
+      };
+      const marked = await db.run(
+        `UPDATE jobs SET status = 'submitted', provider = ?, provider_model = ?, provider_job_id = ?, est_cost_micros = ?, spend_day = ?, passport = ?, updated_at = ?
+         WHERE id = ? AND status = 'queued'`,
+        [c.offering.provider, c.offering.providerModel, providerJobId, est, budget.day, JSON.stringify(passport), this.now(), job.id],
+      );
+      if (marked.changes !== 1) {
+        // The stale sweep gave the credits back while the provider was answering: undo our side.
+        await adapter.cancel?.(providerJobId, input).catch(() => undefined);
+        await db.tx((q) => this.d.limits.release(q, c.offering.provider, budget.day, est));
+      }
+      return (await this.get(job.id))!;
+    }
+    // Nobody took it: give the credits back.
+    const reason = attempts.length && attempts.every((a) => a.result === "daily_limit") ? "daily_limit" : "no_provider";
+    await db.tx(async (q) => {
+      await this.d.ledger.refund({ reservationId: job.reservationId!, reason: "no_provider", meta: { jobId: job.id, attempts } });
+      await q.run("UPDATE jobs SET status = 'failed', error = ?, refund_reason = 'no_provider', updated_at = ? WHERE id = ?", [reason, this.now(), job.id]);
+    });
+    return (await this.get(job.id))!;
+  }
+
+  // ----- poll and settle ------------------------------------------------------------------------
+
+  /**
+   * Poll the provider of a submitted job and settle it; other states are returned as they are.
+   * `minIntervalMs` (the HTTP API passes GATEWAY_POLL_MIN_INTERVAL_MS): a job polled or submitted
+   * more recently is returned from the database, so a client polling in a loop cannot make us hammer
+   * the provider into 429s.
+   */
+  async refresh(id: string, opts: { minIntervalMs?: number } = {}): Promise<Job> {
+    const row = await this.mustGet(this.d.db, id);
+    if (row.status !== "submitted" || !row.provider || !row.provider_job_id) return toJob(row);
+    const adapter = this.d.adapters.get(row.provider);
+    const job = toJob(row);
+    if (!adapter) return job;
+    if (opts.minIntervalMs && this.now() - int(row.updated_at) < opts.minIntervalMs) return job;
+    const model = this.d.registry.models.get(row.served_model ?? row.model);
+    const input: ProviderJobInput = { jobId: id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(job.params, model) };
+    let poll: ProviderPoll;
+    try {
+      poll = await adapter.poll(row.provider_job_id, input);
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      // 4xx (job unknown, request refused) and unreadable answers do not get better with retries.
+      if (e.code === "rejected" || e.code === "bad_response") return this.settle(id, { status: "failed", error: "provider_error", message: e.message });
+      // unavailable, rate_limited, not_configured: poll again later; the stale sweep times it out.
+      await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
+      return (await this.get(id))!;
+    }
+    if (poll.status === "running") {
+      await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
+      return (await this.get(id))!;
+    }
+    return this.settle(id, poll);
+  }
+
+  /**
+   * Technical checks of a delivered file: the first defect found, or null. The duration is checked
+   * only when it was measured (`output.durationSec`): the HTTP adapters leave it unset until E6.2
+   * re-hosts the file and runs ffprobe, so wrong_duration fires on mocks today, on real providers then.
+   */
+  checkOutput(job: Job, output: JobOutput | null, served: LogicalModel | undefined): DefectCode | null {
+    const kind = served?.kind ?? "video";
+    if (!output || !output.url) return "empty_output";
+    if (output.bytes !== undefined && output.bytes <= 0) return "broken_file";
+    const family = kind === "video" ? "video/" : kind === "image" ? "image/" : kind === "voice" || kind === "music" ? "audio/" : null;
+    if (family && output.mime && !output.mime.startsWith(family)) return "wrong_format";
+    const want = servedParams(job.params, served).durationSec;
+    if (kind === "video" && want && output.durationSec !== undefined) {
+      if (Math.abs(output.durationSec - want) > Math.max(0.5, want * 0.2)) return "wrong_duration";
+    }
+    return null;
+  }
+
+  private async settle(id: string, poll: Exclude<ProviderPoll, { status: "running" }>): Promise<Job> {
+    await this.d.db.tx(async (q) => {
+      const row = await this.mustGet(q, id, true);
+      if (row.status !== "submitted") return; // another poll settled it first
+      const job = toJob(row);
+      const model = this.d.registry.models.get(row.served_model ?? row.model);
+      const est = int(row.est_cost_micros);
+      const actual = poll.costUsd !== undefined ? usdToMicros(poll.costUsd) : poll.status === "succeeded" ? est : 0;
+      await this.d.limits.settle(q, row.provider!, row.spend_day!, est, actual);
+      const defect = poll.status === "succeeded" ? this.checkOutput(job, poll.output, model) : poll.error;
+      if (actual > 0 || poll.status === "succeeded") {
+        await q.run(
+          "INSERT INTO cost_journal (id, job_id, provider, model, kind, cost_micros, price_credits, refunded, created_at) VALUES (?, ?, ?, ?, 'generation', ?, ?, ?, ?)",
+          [this.ids(), id, row.provider, row.served_model ?? row.model, actual, defect ? 0 : int(row.price_credits), defect ? 1 : 0, this.now()],
+        );
+      }
+      if (defect) {
+        await this.d.ledger.refund({ reservationId: row.reservation_id!, reason: defect, meta: { jobId: id } });
+        await q.run("UPDATE jobs SET status = 'failed', error = ?, refund_reason = ?, cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [
+          defect,
+          defect,
+          actual,
+          poll.status === "succeeded" && poll.output ? JSON.stringify(poll.output) : null,
+          this.now(),
+          id,
+        ]);
+        return;
+      }
+      if (poll.status !== "succeeded") return; // unreachable: a failure always has a defect code
+      await this.d.ledger.capture({ reservationId: row.reservation_id!, meta: { jobId: id, provider: row.provider } });
+      await q.run("UPDATE jobs SET status = 'succeeded', cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [actual, JSON.stringify(poll.output), this.now(), id]);
+    });
+    return (await this.get(id))!;
+  }
+
+  // ----- defects after delivery (E1.3) and cancel ----------------------------------------------
+
+  isAutoRefundable(code: string, job: Job): { ok: boolean; why?: string } {
+    if ((TECHNICAL_DEFECTS as readonly string[]).includes(code)) return { ok: true };
+    if (!(METRIC_DEFECTS as readonly string[]).includes(code)) return { ok: false, why: "not on the auto-refund list (dislike is not a defect)" };
+    if (code === "garbled_text" && !job.params.textInPrompt) return { ok: false, why: "garbled text counts only when the prompt asked for text" };
+    const precision = this.d.refund.metricPrecision[code];
+    if (precision === undefined || precision < this.d.refund.threshold) {
+      return { ok: false, why: `metric ${code} precision ${precision ?? "not measured"} is below ${this.d.refund.threshold}` };
+    }
+    return { ok: true };
+  }
+
+  async reportDefect(id: string, code: string, evidence: Record<string, unknown> = {}): Promise<Job> {
+    const job = await this.get(id);
+    if (!job) throw new JobError("not_found", `job ${id} not found`);
+    if (job.status === "refunded") {
+      if (job.refundReason === code) return job;
+      throw new JobError("invalid_state", `job already refunded for ${job.refundReason}`);
+    }
+    if (job.status !== "succeeded") throw new JobError("invalid_state", `job is ${job.status}`);
+    const verdict = this.isAutoRefundable(code, job);
+    if (!verdict.ok) throw new JobError("defect_not_auto_refundable", verdict.why ?? "not auto-refundable", { code });
+    await this.d.db.tx(async (q) => {
+      const row = await this.mustGet(q, id, true);
+      if (row.status !== "succeeded") return;
+      await this.d.ledger.refund({ reservationId: row.reservation_id!, reason: code, meta: { jobId: id, evidence } });
+      await q.run("UPDATE cost_journal SET refunded = 1 WHERE job_id = ?", [id]);
+      await q.run("UPDATE jobs SET status = 'refunded', refund_reason = ?, updated_at = ? WHERE id = ?", [code, this.now(), id]);
+    });
+    return (await this.get(id))!;
+  }
+
+  async cancel(id: string): Promise<Job> {
+    const row = await this.mustGet(this.d.db, id);
+    if (row.status === "canceled") return toJob(row);
+    if (row.status !== "submitted") throw new JobError("invalid_state", `job is ${row.status}`);
+    const adapter = row.provider ? this.d.adapters.get(row.provider) : undefined;
+    const model = this.d.registry.models.get(row.served_model ?? row.model);
+    if (adapter?.cancel && row.provider_job_id) {
+      await adapter
+        .cancel(row.provider_job_id, { jobId: id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(JSON.parse(row.params) as JobParams, model) })
+        .catch(() => undefined);
+    }
+    await this.d.db.tx(async (q) => {
+      const r = await this.mustGet(q, id, true);
+      if (r.status !== "submitted") return;
+      await this.d.limits.release(q, r.provider!, r.spend_day!, int(r.est_cost_micros));
+      await this.d.ledger.refund({ reservationId: r.reservation_id!, reason: "canceled", meta: { jobId: id } });
+      await q.run("UPDATE jobs SET status = 'canceled', updated_at = ? WHERE id = ?", [this.now(), id]);
+    });
+    return (await this.get(id))!;
+  }
+
+  /**
+   * Recover jobs a crash or a silent provider left behind, so no credits stay held forever:
+   * queued longer than `queuedMs` (the process died between reservation and submit) → released;
+   * submitted longer than `submittedMs` → one last poll, then a timeout with an automatic refund.
+   */
+  async sweepStale(opts: { queuedMs?: number; submittedMs?: number } = {}): Promise<{ released: number; timedOut: number }> {
+    const db = this.d.db;
+    const now = this.now();
+    let released = 0;
+    let timedOut = 0;
+    const queued = await db.all<{ id: string }>("SELECT id FROM jobs WHERE status = 'queued' AND updated_at <= ?", [now - (opts.queuedMs ?? 5 * 60_000)]);
+    for (const { id } of queued) {
+      const done = await db.tx(async (q) => {
+        const row = await this.mustGet(q, id, true);
+        if (row.status !== "queued") return false;
+        if (row.reservation_id) await this.d.ledger.refund({ reservationId: row.reservation_id, reason: "no_provider", meta: { jobId: id, stale: true } });
+        await q.run("UPDATE jobs SET status = 'failed', error = 'no_provider', refund_reason = 'no_provider', updated_at = ? WHERE id = ?", [now, id]);
+        return true;
+      });
+      if (done) released++;
+    }
+    const submitted = await db.all<{ id: string }>("SELECT id FROM jobs WHERE status = 'submitted' AND created_at <= ?", [now - (opts.submittedMs ?? 60 * 60_000)]);
+    for (const { id } of submitted) {
+      const fresh = await this.refresh(id);
+      if (fresh.status !== "submitted") continue;
+      const adapter = fresh.provider ? this.d.adapters.get(fresh.provider) : undefined;
+      const model = this.d.registry.models.get(fresh.servedModel ?? fresh.model);
+      if (adapter?.cancel && fresh.providerJobId) {
+        await adapter
+          .cancel(fresh.providerJobId, { jobId: id, kind: model?.kind ?? "video", providerModel: fresh.providerModel ?? "", params: servedParams(fresh.params, model) })
+          .catch(() => undefined);
+      }
+      if ((await this.settle(id, { status: "failed", error: "timeout", message: "no result before the deadline" })).status === "failed") timedOut++;
+    }
+    return { released, timedOut };
+  }
+
+  /** Cost journal summary for the admin: our cost vs charged credits (the "price of a good clip" basis). */
+  async costSummary(sinceMs = 0): Promise<Array<{ provider: string; model: string; jobs: number; costUsd: number; chargedCredits: number; refunded: number }>> {
+    const rows = await this.d.db.all<{ provider: string; model: string; n: unknown; cost: unknown; charged: unknown; refunded: unknown }>(
+      `SELECT provider, model, COUNT(*) AS n, SUM(cost_micros) AS cost, SUM(CASE WHEN refunded = 0 THEN price_credits ELSE 0 END) AS charged,
+              SUM(refunded) AS refunded
+       FROM cost_journal WHERE created_at >= ? GROUP BY provider, model ORDER BY provider, model`,
+      [sinceMs],
+    );
+    return rows.map((r) => ({
+      provider: r.provider,
+      model: r.model,
+      jobs: int(r.n),
+      costUsd: microsToUsd(int(r.cost)),
+      chargedCredits: int(r.charged),
+      refunded: int(r.refunded),
+    }));
+  }
+}
+
+/** Text (д) of note 23 §2.5. */
+export function substitutionText(requested: LogicalModel, served: LogicalModel): string {
+  const where = served.tier === "own" ? " на наших серверах" : "";
+  return `Модель ${requested.title} через Gargona в вашем регионе недоступна: её поставщик не обслуживает пользователей, которые там находятся. Похожий результат даст ${served.title}${where} — ${served.credits} кр. В паспорте клипа будет отметка о замене.`;
+}

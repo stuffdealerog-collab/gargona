@@ -1,0 +1,19 @@
+{
+  "id": "runware-2026-10-18",
+  "provider": "runware",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Runware Terms (updated 2026-09-29), section 5(8): comprehensively sanctioned countries (UK, US, EU, UN) and sanctioned persons; section 10 no resale as-is; section 11 end-user products allowed",
+    "url": "https://runware.ai/terms",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["@US_COMPREHENSIVE_EMBARGO"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": ["RU", "BY"],
+  "kybApplies": false,
+  "confirmedFacts": ["No countries named; comprehensively sanctioned countries and sanctioned persons are forbidden"],
+  "notes": "Russia and Belarus held until a written check."
+}

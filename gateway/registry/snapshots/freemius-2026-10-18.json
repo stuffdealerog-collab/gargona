@@ -1,0 +1,22 @@
+{
+  "id": "freemius-2026-10-18",
+  "provider": "freemius",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Freemius supported countries (undated, follows OFAC lists)",
+    "url": "https://freemius.com/help/documentation/selling-with-freemius/supported-countries",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["RU", "BY", "@US_COMPREHENSIVE_EMBARGO", "SY"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Does not serve sellers from Russia or Belarus and does not accept payments from buyers located there",
+    "Uzbekistan is on the payout list"
+  ],
+  "notes": "The site cabinet asks route_ok(\"freemius\") before opening the Freemius checkout. Syria kept until Freemius updates its OFAC-based list."
+}

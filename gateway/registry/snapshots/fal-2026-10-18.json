@@ -1,0 +1,22 @@
+{
+  "id": "fal-2026-10-18",
+  "provider": "fal",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "fal.ai Terms of Service (updated 2026-09-08), section 21 (US embargo and sanctions lists); 4(b)(2) no direct API exposure to end users; 6(e)(12) no resale or service bureau",
+    "url": "https://fal.ai/terms",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["@US_COMPREHENSIVE_EMBARGO"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": ["RU", "BY"],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "No countries named; countries under US embargo and persons on sanctions lists are forbidden",
+    "Russia is not under a comprehensive embargo; partner models on fal (Veo, Kling and others) may carry their owners' terms"
+  ],
+  "notes": "Russia and Belarus are held until fal confirms in writing (18 E6, 23 §7.3); after that only fal's own open models, not partner models."
+}

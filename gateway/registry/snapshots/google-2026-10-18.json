@@ -1,0 +1,50 @@
+{
+  "id": "google-2026-10-18",
+  "provider": "google",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Gemini API available regions (page updated 2026-04-28) and Gemini API Additional Terms (from 2026-03-23); covers Veo, Imagen, Lyria and TTS through the Gemini API",
+    "url": "https://ai.google.dev/gemini-api/docs/available-regions",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "allow",
+  "verification": "reconstructed",
+  "countries": [
+    "AL", "DZ", "AS", "AO", "AI", "AQ", "AG", "AR", "AM", "AW", "AU", "AT", "AZ",
+    "BS", "BH", "BD", "BB", "BE", "BZ", "BJ", "BM", "BT", "BO", "BA", "BW", "BR", "IO", "VG", "BN", "BG", "BF", "BI",
+    "CV", "KH", "CM", "CA", "BQ", "KY", "CF", "TD", "CL", "CX", "CC", "CO", "KM", "CK", "CI", "CR", "HR", "CW", "CY", "CZ", "CD", "CG",
+    "DK", "DJ", "DM", "DO",
+    "EC", "EG", "SV", "GQ", "ER", "EE", "SZ", "ET",
+    "FK", "FO", "FJ", "FI", "FR",
+    "GA", "GM", "GE", "DE", "GH", "GI", "GR", "GL", "GD", "GU", "GT", "GG", "GN", "GW", "GY",
+    "HT", "HM", "HN", "HU",
+    "IS", "IN", "ID", "IQ", "IE", "IM", "IL", "IT",
+    "JM", "JP", "JE", "JO",
+    "KZ", "KE", "KI", "XK", "KG", "KW",
+    "LA", "LV", "LB", "LS", "LR", "LY", "LI", "LT", "LU",
+    "MG", "MW", "MY", "MV", "ML", "MT", "MH", "MR", "MU", "MX", "FM", "MN", "ME", "MS", "MA", "MZ",
+    "NA", "NR", "NP", "NL", "NC", "NZ", "NI", "NE", "NG", "NU", "NF", "MK", "MP", "NO",
+    "OM",
+    "PK", "PW", "PS", "PA", "PG", "PY", "PE", "PH", "PN", "PL", "PT", "PR",
+    "QA",
+    "RO", "RW",
+    "BL", "KN", "LC", "PM", "VC", "SH", "WS", "ST", "SA", "SN", "RS", "SC", "SL", "SG", "SK", "SI", "SB", "SO", "ZA", "GS", "KR", "SS", "ES", "LK", "SD", "SR", "SE", "CH",
+    "TW", "TJ", "TZ", "TH", "TL", "TG", "TK", "TO", "TT", "TN", "TR", "TM", "TC", "TV",
+    "VI", "UG", "UA", "AE", "GB", "US", "UM", "UY", "UZ",
+    "VU", "VE", "VN",
+    "WF", "EH",
+    "YE",
+    "ZM", "ZW"
+  ],
+  "verifiedCountries": ["UZ", "RU", "BY"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Russia (RU) and Belarus (BY) are not among the available regions",
+    "Uzbekistan (UZ) is available",
+    "Apps may be made available to end users only in available regions; EEA, Switzerland and UK only on the paid tier; users 18+"
+  ],
+  "notes": "Vertex AI (Veo, Imagen through Google Cloud) has its own document and is treated like the Gemini API until checked. Crimea and the occupied parts of Donetsk and Luhansk are excluded because Google services are blocked there under US sanctions. Country list reconstructed by the dev agent; re-verify against the live page. Until then only verifiedCountries are routed (GATEWAY_ALLOW_RECONSTRUCTED=1 lifts this)."
+}

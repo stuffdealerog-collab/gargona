@@ -1,0 +1,94 @@
+/**
+ * Mock provider for local dev and tests (the default: GATEWAY_PROVIDERS=mock). No network. Each
+ * submit follows a scripted outcome so tests can drive success, provider failures, timeouts, empty
+ * or wrong outputs and outages of one provider while another takes over.
+ */
+import { ProviderError, type JobOutput, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
+
+export type MockOutcome =
+  | "ok"
+  | "fail"
+  | "timeout"
+  | "content_blocked"
+  /** succeeded without a file */
+  | "empty"
+  /** a file of 0 bytes */
+  | "broken"
+  /** half the requested duration */
+  | "short";
+
+export interface MockScript {
+  /** submit throws ProviderError(code) instead of accepting. */
+  submitError?: "unavailable" | "rejected" | "rate_limited" | "not_configured";
+  outcome?: MockOutcome;
+  /** Polls answering "running" before the result. */
+  pollsUntilDone?: number;
+  costUsd?: number;
+}
+
+export interface MockProvider extends ProviderAdapter {
+  /** Scripts consumed one per submit; when empty, `fallback` applies. */
+  queue: MockScript[];
+  fallback: MockScript;
+  submits: ProviderJobInput[];
+  cancels: string[];
+}
+
+export function createMockProvider(id: string, fallback: MockScript = {}): MockProvider {
+  const jobs = new Map<string, { script: MockScript; polls: number; input: ProviderJobInput }>();
+  let n = 0;
+  const p: MockProvider = {
+    id,
+    queue: [],
+    fallback,
+    submits: [],
+    cancels: [],
+    async submit(input) {
+      const script = p.queue.shift() ?? p.fallback;
+      if (script.submitError) throw new ProviderError(id, script.submitError, `mock ${script.submitError}`);
+      p.submits.push(input);
+      const providerJobId = `${id}-job-${++n}`;
+      jobs.set(providerJobId, { script, polls: 0, input });
+      return { providerJobId };
+    },
+    async poll(providerJobId): Promise<ProviderPoll> {
+      const j = jobs.get(providerJobId);
+      if (!j) return { status: "failed", error: "provider_error", message: "unknown job" };
+      j.polls++;
+      if (j.polls <= (j.script.pollsUntilDone ?? 0)) return { status: "running" };
+      const cost = j.script.costUsd;
+      const want = j.input.params.durationSec;
+      const video = j.input.kind === "video";
+      const output = (over: Partial<JobOutput> = {}): JobOutput => ({
+        url: `mock://${id}/${j.input.jobId}.${video ? "mp4" : "png"}`,
+        mime: video ? "video/mp4" : "image/png",
+        bytes: 1_048_576,
+        durationSec: video ? want : undefined,
+        width: 1280,
+        height: 720,
+        ...over,
+      });
+      switch (j.script.outcome ?? "ok") {
+        case "ok":
+          return { status: "succeeded", output: output(), costUsd: cost };
+        case "fail":
+          return { status: "failed", error: "provider_error", message: "mock failure", costUsd: cost };
+        case "timeout":
+          return { status: "failed", error: "timeout", message: "mock timeout" };
+        case "content_blocked":
+          return { status: "failed", error: "content_blocked", message: "mock moderation" };
+        case "empty":
+          return { status: "succeeded", output: null, costUsd: cost };
+        case "broken":
+          return { status: "succeeded", output: output({ bytes: 0 }), costUsd: cost };
+        case "short":
+          return { status: "succeeded", output: output({ durationSec: want ? want / 2 : 1 }), costUsd: cost };
+      }
+    },
+    async cancel(providerJobId) {
+      p.cancels.push(providerJobId);
+      jobs.delete(providerJobId);
+    },
+  };
+  return p;
+}

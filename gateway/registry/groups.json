@@ -1,0 +1,29 @@
+{
+  "$comment": "Named territory groups used by snapshots and licences (\"@EU\" in a list expands to its members). Country codes are ISO 3166-1 alpha-2, regions ISO 3166-2.",
+  "groups": {
+    "EU": {
+      "title": "European Union (27 member states)",
+      "members": ["AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE"]
+    },
+    "UA_CRIMEA": {
+      "title": "Autonomous Republic of Crimea and Sevastopol",
+      "members": ["UA-43", "UA-40"]
+    },
+    "UA_ANTHROPIC_EXCLUDED": {
+      "title": "Ukrainian regions Anthropic excludes as a whole: Crimea (with Sevastopol), Donetsk, Kherson, Luhansk, Zaporizhzhia",
+      "members": ["UA-43", "UA-40", "UA-14", "UA-65", "UA-09", "UA-23"]
+    },
+    "UA_DNR_LNR": {
+      "title": "Occupied parts of Donetsk and Luhansk oblasts (\"DNR\", \"LNR\")",
+      "members": ["UA-14", "UA-09"]
+    },
+    "UA_OCCUPIED_ALL": {
+      "title": "Occupied parts of Donetsk, Luhansk, Kherson and Zaporizhzhia oblasts",
+      "members": ["UA-14", "UA-09", "UA-65", "UA-23"]
+    },
+    "US_COMPREHENSIVE_EMBARGO": {
+      "title": "Countries under a comprehensive US embargo as of 2026-10-18 (Syria program revoked by EO 14312, 2025)",
+      "members": ["CU", "IR", "KP"]
+    }
+  }
+}

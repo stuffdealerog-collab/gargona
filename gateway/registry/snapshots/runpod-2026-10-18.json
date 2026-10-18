@@ -1,0 +1,22 @@
+{
+  "id": "runpod-2026-10-18",
+  "provider": "runpod",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "RunPod Terms of Service (updated 2026-03-24), section 6 (sanctions and export); section 8 forbids reselling purchased credits without consent",
+    "url": "https://www.runpod.io/legal/terms-of-service",
+    "research": "Obsidian: Research/Ограничения поставщиков ИИ по странам (2026-10), §2.1"
+  },
+  "mode": "deny",
+  "verification": "confirmed",
+  "countries": ["CU", "IR", "KP", "SY"],
+  "excludedRegions": ["@UA_CRIMEA"],
+  "excludedOccupiedRegions": ["@UA_DNR_LNR"],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "Embargoed in the terms: Cuba, Iran, North Korea, Syria, Crimea, DNR, LNR",
+    "Russia is not named; persons on sanctions lists must not be served"
+  ],
+  "notes": "Our own GPUs run here, so these exclusions also feed the closed territories (23 §2.1). Cloud Blender (E17.6) for requests from Russia waits for lawyer answer C2 regardless of this snapshot."
+}
