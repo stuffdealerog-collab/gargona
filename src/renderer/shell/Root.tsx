@@ -37,6 +37,9 @@ import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, ty
 import { Activation, createRpcLicenseClient, deriveLicenseView, isLicensed, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
 import { FLAGS, closeSetup, flag, openSetup, setFlag, setScreen, startWorkspaceTour, useScreen, useSetupOverlay, type Screen } from "./nav";
 import { WhatsNewDialog } from "../ws/link-markers";
+import { startFast } from "../ws/fast-run";
+import { fm } from "../ws/fast.messages";
+import { BetaConsentHost, startUiTelemetry } from "../ws/telemetry";
 import "./shell.css";
 
 const licenseClient = createRpcLicenseClient();
@@ -117,6 +120,28 @@ const PULLS_TO_WORKSPACE = /^(project\.(new|open|duplicate|settings)|projects\.(
  * YouTube video becomes a link marker and a YouTube channel a list of its videos — Gargona never
  * downloads YouTube videos (note 22, variant C).
  */
+/**
+ * Resolves true once the editor store holds the project `id` (Home opened it; the store hears the
+ * "project" event a moment later), false after `ms`. Without an id: whatever project the store has.
+ */
+function whenProject(id: string | undefined, ms = 8000): Promise<boolean> {
+  const has = () => (id ? getState().project?.id === id : !!getState().project);
+  if (has()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let off = () => {};
+    const timer = window.setTimeout(() => {
+      off();
+      resolve(has());
+    }, ms);
+    off = subscribeStore(() => {
+      if (!has()) return;
+      window.clearTimeout(timer);
+      off();
+      resolve(true);
+    });
+  });
+}
+
 function studyPrompt(refs: { url: string; handle: string; kind?: string }[]): string {
   return refs
     .map((r) => {
@@ -247,6 +272,7 @@ export default function Root() {
   const overlay = useSetupOverlay();
   const comps = useComponents();
   useEffect(installFfmpegGuard, []);
+  useEffect(startUiTelemetry, []);
   // Claude Code arrived (one-click install): Home stops saying «Claude Code не найден»
   const claudeUsable = isUsable(comps.byId.claude);
   useEffect(() => {
@@ -333,6 +359,19 @@ export default function Root() {
     }
     setScreen("workspace");
     if (!intent) return;
+    // «Быстрый» (E10.1, ВЗ.5): the run starts in the engine and the brain makes the two drafts; the
+    // workspace shows the Fast view (viewer, drafts, steps) because the project's mode is now "fast".
+    if (intent.work === "fast") {
+      // the run starts once the editor store has the opened project (never on a guessed delay); a link to a
+      // video or a channel stays in the request (the Home prompt took it out of the words), so the brain
+      // can study it as in «Про»; a start that cannot happen says so instead of leaving a Pro workspace
+      const refs = intent.references?.length ? `\n\n${fm.t("fast.refs", { list: intent.references.map((x) => x.url).join("\n") })}` : "";
+      void whenProject(r.project?.id).then(async (ready) => {
+        const ok = ready && (await startFast({ prompt: `${intent.prompt || ""}${refs}`.trim(), format: intent.format }));
+        if (!ok) oldToast(fm.t("fast.start.failed"), "error");
+      });
+      return;
+    }
     const parts: string[] = [];
     if (intent.references?.length && intent.study) parts.push(studyPrompt(intent.references));
     if (intent.prompt) parts.push(intent.prompt);
@@ -491,6 +530,8 @@ export default function Root() {
       </Guard>
       {/* toasts raised anywhere (Home included) show at once; the ids already shown are module-level */}
       <ToastBridge />
+      {/* E19.8: the product-events consent at the beta entry; the interface's own events */}
+      <BetaConsentHost active={screen === "home" || screen === "workspace"} />
       {screen === "workspace" && <CoachTourHost tours={TOURS} />}
       <Intro full={full} ready={ready} onPrepare={prepare} onHandoff={handoff} />
     </UiRoot>

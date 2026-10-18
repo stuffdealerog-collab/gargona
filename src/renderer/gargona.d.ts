@@ -81,6 +81,8 @@ declare global {
     version: string;
     /** opened by Gargona-Setup (--from-installer): the boot intro plays in full */
     fromInstaller: boolean;
+    /** "qa": the beta build (E22.2); its first start asks for the product-events consent (E19.8) */
+    channel?: "stable" | "qa";
   }
 
   interface GargonaAPI {
@@ -143,6 +145,8 @@ declare global {
       archives(projectId?: string): Promise<BrainArchive[]>;
       /** Make an archived conversation the project's current one (the current one is archived first). */
       restoreArchive(file: string): Promise<{ ok: boolean; message?: string; errorKind?: string; projectId?: string; turns?: number }>;
+      /** «Открыть в Про» (E10.1): the project's next message tells Claude once which Fast draft was chosen. */
+      openInPro?(projectId: string, chosen?: string): Promise<{ ok: boolean; message?: string; chosen?: string }>;
     };
     /** Heads › «Найдено в Claude» (МП0а): management actions, only from this window on a click (the fresh list follows on "heads"). */
     heads?: {

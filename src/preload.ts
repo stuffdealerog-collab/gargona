@@ -8,9 +8,9 @@ const appInfo = (() => {
   const raw = (process.argv.find((a) => a.startsWith("--gargona-app=")) || "").slice("--gargona-app=".length);
   try {
     const j = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
-    return { packaged: j.packaged === true, version: String(j.version || ""), fromInstaller: j.fromInstaller === true };
+    return { packaged: j.packaged === true, version: String(j.version || ""), fromInstaller: j.fromInstaller === true, channel: j.channel === "qa" ? "qa" : "stable" };
   } catch {
-    return { packaged: false, version: "", fromInstaller: false };
+    return { packaged: false, version: "", fromInstaller: false, channel: "stable" };
   }
 })();
 
@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld("gargona", {
     history: () => ipcRenderer.invoke("brain.history"),
     archives: (projectId?: string) => ipcRenderer.invoke("brain.archives", projectId),
     restoreArchive: (file: string) => ipcRenderer.invoke("brain.restoreArchive", file),
+    // «Открыть в Про» (E10.1): the project's next message tells Claude once which Fast draft was chosen.
+    openInPro: (projectId: string, chosen?: string) => ipcRenderer.invoke("brain.openInPro", { projectId, chosen }),
   },
   // Heads › «Найдено в Claude» (МП0а): confirm a found connection with the hash of the record the screen
   // showed, several on one screen, or stop loading one in the Brain. Only this window may (main checks the sender).

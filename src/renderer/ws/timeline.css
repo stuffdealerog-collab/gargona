@@ -102,8 +102,7 @@
 @keyframes tl-agent-in { from { opacity: 0; transform: translateY(-4px); } }
 @keyframes tl-agent-out { to { opacity: 0; transform: translateY(-2px); } }
 .tl-agentbar-glyph { flex: none; color: var(--agent); }
-.tl-agentbar:not([data-paused]) .tl-agentbar-glyph { animation: tl-breathe 1.6s ease-in-out infinite; }
-@keyframes tl-breathe { 50% { opacity: .55; } }
+/* the glyph stands still: the snake is the one sign that Claude works (Х2, Х3) */
 .tl-agentbar-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
 .tl-agentbar-step { color: var(--text-3); font-weight: 450; font-feature-settings: var(--num); }
 .tl-agentbar-sep { flex: none; width: 1px; height: 14px; background: var(--line-2); }
@@ -547,6 +546,10 @@
 /* Claude: signature underline, afterglow (InkLayer adds .touched) */
 .tl-clip-sig { position: absolute; left: 6px; right: 6px; bottom: 0; height: 1px; background: var(--agent-line); z-index: 4; pointer-events: none; }
 .tl-clip.touched { animation: tl-afterglow var(--dur-afterglow) var(--ease-out) forwards; }
+/* Х4: the same clip touched again within 10 min (or the sixth afterglow) gets the short variant */
+.tl-clip.touched[data-motion-fast] { animation-duration: calc(var(--dur-afterglow) * .25); }
+/* the seam where the neighbours closed after the creator's ripple: an 80 ms flash of opacity (Т0) */
+.tl-seam { position: absolute; left: -1px; top: 0; bottom: 0; width: 2px; background: var(--select); pointer-events: none; z-index: 6; }
 @keyframes tl-afterglow {
   from { box-shadow: 0 0 0 1px var(--agent-core), 0 0 12px -2px var(--agent-glow); }
   to { box-shadow: var(--e-1); }
@@ -569,10 +572,9 @@
 .tl-words .w[data-filler] { background-image: var(--hatch-remove); color: var(--text-2); }
 .tl-words .w-tick { position: absolute; top: 8px; width: 1px; height: 6px; background: var(--line-3); }
 
-/* generating placeholder: lilac hatch moving at 12 px/s, head glyph, «Генерирую · 40 %» */
+/* generating placeholder (М3): a still lilac hatch, head glyph, «Генерирую · 40 %» by events */
 .tl-clip.tl-gen { --tc: var(--agent-core); z-index: 3; background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--agent-line); pointer-events: none; }
-.tl-gen-hatch { position: absolute; inset: 0; background: var(--hatch-agent); background-size: 9.9px 9.9px; animation: tl-hatch .825s linear infinite; }
-@keyframes tl-hatch { to { background-position: 9.9px 0; } }
+.tl-gen-hatch { position: absolute; inset: 0; background: var(--hatch-agent); background-size: 9.9px 9.9px; }
 .tl-gen-pill { position: absolute; left: 8px; top: 50%; z-index: 4; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: var(--r-pill); background: var(--bg-1); color: var(--agent); font: var(--t-micro); box-shadow: 0 0 0 1px var(--agent-line); white-space: nowrap; }
 .tl-gen-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--agent); transform-origin: left; transform: scaleX(var(--pv, 0)); transition: transform var(--dur-base) var(--ease-out); }
 
@@ -580,19 +582,15 @@
 .tl-drop-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--select); pointer-events: none; z-index: 7; }
 .tl .tl-lane .drop-ghost { position: absolute; top: 3px; bottom: 3px; border: 1px dashed var(--text-2); border-radius: var(--r-clip, var(--r-s)); background: color-mix(in srgb, var(--select) 7%, transparent); pointer-events: none; z-index: 6; }
 .tl-blade { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -.5px; background: var(--select); box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg-0) 45%, transparent); pointer-events: none; z-index: 7; }
+/* the empty timeline says one quiet line (ВЗ.2): no dashed box, the one drop zone is the viewer's */
 .tl-empty {
   position: absolute;
-  left: 10px;
-  top: 5px;
-  bottom: 5px;
-  width: max-content;
-  max-width: calc(100% - 20px);
+  left: 12px;
+  top: 0;
+  bottom: 0;
+  max-width: calc(100% - 24px);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 14px;
-  border: 1px dashed var(--line-3);
-  border-radius: var(--r-m);
   color: var(--text-3);
   pointer-events: none;
   white-space: nowrap;

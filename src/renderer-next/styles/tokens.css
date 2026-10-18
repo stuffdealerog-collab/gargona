@@ -265,7 +265,7 @@
   --dur-instant: 80ms;    /* press, checkbox, toggle */
   --dur-fast: 140ms;      /* hover, tooltip in, chip, list insert, play/pause morph */
   --dur-base: 200ms;      /* popover, palette, tab indicator, segmented, ripple slide */
-  --dur-slow: 320ms;      /* sheet/dialog, island collapse, Home→project poster zoom */
+  --dur-slow: 320ms;      /* sheet/dialog; islands and the Home → project switch are instant (note 27, Т0) */
   --dur-scene: 560ms;     /* lights-down, intro beats, onboarding step */
   --dur-afterglow: 1600ms;/* lilac ring fade on Claude-touched elements */
   --dur-intro: 2600ms;    /* first-run intro; later launches 500ms */

@@ -7,7 +7,7 @@
 // CB-11: one click → one export; the start is disabled while that file renders.
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { ExportJob, MediaItem } from "../../shared/types";
-import { Button, Checkbox, Dialog, Icon, Pill, Progress, Segmented, Select, TextField, cx, fmt, useLang, useT, type IconName } from "../../renderer-next";
+import { Button, Checkbox, Dialog, Icon, Pill, Progress, Segmented, Select, TextField, WaitElapsed, cx, fmt, useLang, useT, type IconName } from "../../renderer-next";
 import { brainSend, useBrain } from "../brain";
 import { getState, projectDuration, rpc, setPrefs, setState, toast, useStore } from "../store";
 import { xm } from "../ws/dialogs.messages";
@@ -16,6 +16,7 @@ import { openSettings } from "./SettingsDialog";
 import { mediaName, useTemplates } from "../ws/side-templates";
 import "../ws/dialogs.css";
 import { LinkExportGate, linkMarkersOf } from "../ws/link-markers";
+import { ExportChecks, useExportChecks } from "../ws/export-checks";
 
 X.installExportWatch();
 
@@ -69,6 +70,8 @@ export default function ExportDialog() {
   const cliPath = useBrain((s) => s.cliPath);
   const brainBusy = useBrain((s) => s.running || s.sending || s.queue.length > 0);
   const checking = X.useLocal((l) => l.checking);
+  // licences, credit lines and duties said before rendering (export.check; E2.2 with stream 3)
+  const exportChecks = useExportChecks(open);
   const alphaJob = X.useLocal((l) => l.alpha);
 
   const media = project?.media || [];
@@ -359,6 +362,7 @@ export default function ExportDialog() {
           </div>
         </div>
         {!checkFinished && <div className="g-slit-bar xp-slit" aria-hidden="true" />}
+        <WaitElapsed active={!checkFinished} className="xp-elapsed" />
       </div>
     );
     footer = (
@@ -582,6 +586,8 @@ export default function ExportDialog() {
             </div>
           )}
         </div>
+
+        {card !== "alpha" && <ExportChecks checks={exportChecks} />}
 
         <div className="xp-check" data-disabled={!checkAllowed || undefined}>
           <Checkbox

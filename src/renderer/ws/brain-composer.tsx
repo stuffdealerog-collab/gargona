@@ -5,7 +5,7 @@
 // message, Ctrl+Enter runs a waiting plan. The root keeps the .composer class (other panels focus
 // `.composer textarea`, App's Esc chain checks `.closest(".composer")`).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { Button, Chip, Icon, IconButton, Kbd, Menu, MenuButton, SendButton, toast, useLang, type IconName, type MenuEntry } from "../../renderer-next";
+import { Button, Chip, Icon, IconButton, Kbd, Menu, MenuButton, SendButton, WaitElapsed, toast, useLang, type IconName, type MenuEntry } from "../../renderer-next";
 import { brainSend, brainStop, brainUnqueue, getBrain, useBrain, type ModelInfo } from "../brain";
 import { getState, projectDuration, rpc, setPrefs, useStore } from "../store";
 import { bm } from "./brain.messages";
@@ -88,13 +88,14 @@ export function Composer({ onRunPlan, onSetup }: ComposerProps) {
     () => (hasClips ? [bm.t("empty.p3"), bm.t("empty.p1"), bm.t("empty.p4"), bm.t("empty.p2")] : [bm.t("empty.q1"), bm.t("empty.q3"), bm.t("empty.q2")]),
     [hasClips, lang], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  // While empty and unfocused, the placeholder shows real examples every 6 s.
+  // While empty and unfocused, the placeholder shows one real example; it changes only when the field is
+  // left again (a blur), never on a timer: at rest nothing moves (note 27 Х3).
   const rotating = !focused && !draft && !running && !!cliPath;
+  const wasFocused = useRef(focused);
   useEffect(() => {
-    if (!rotating) return;
-    const id = window.setInterval(() => setPhIndex((i) => i + 1), 6000);
-    return () => window.clearInterval(id);
-  }, [rotating]);
+    if (wasFocused.current && !focused) setPhIndex((i) => i + 1);
+    wasFocused.current = focused;
+  }, [focused]);
   const base = !cliPath && checked ? bm.t("c.phSetup") : running ? bm.t("c.phRunning") : hasClips ? bm.t("c.ph") : bm.t("c.phEmpty");
   const placeholder = rotating && phIndex % (examples.length + 1) !== 0 ? `${examples[(phIndex % (examples.length + 1)) - 1]}…` : base;
 
@@ -381,6 +382,7 @@ export function Composer({ onRunPlan, onSetup }: ComposerProps) {
         )}
       </div>
       {importing && <span className="gb-slit" aria-hidden="true" />}
+      <WaitElapsed active={!!importing} corner />
       <Menu open={menu === "mention"} onClose={() => setMenu(null)} items={mentionItems} anchor={atRef.current} side="top" label={bm.t("c.mention")} returnFocus={taRef.current} minWidth={240} />
       <Menu open={menu === "skills"} onClose={() => setMenu(null)} items={skillItems} anchor={slashRef.current} side="top" label={bm.t("c.skills")} returnFocus={taRef.current} minWidth={260} />
     </div>

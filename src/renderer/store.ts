@@ -23,7 +23,7 @@ export interface Toast {
   undo?: boolean;
 }
 
-export type VoicesTab = "brain" | "board" | "transcript" | "heads";
+export type VoicesTab = "brain" | "board" | "transcript" | "heads" | "defects";
 
 /** Workspace layout presets (DESIGN §5.5): Монтаж, Создание, Ревью, Моушн. */
 export type Layout = "edit" | "create" | "review" | "motion";
@@ -555,3 +555,6 @@ export function assetMediaUrl(m: { assetId?: string; path?: string }, v?: number
   if (m.assetId) return `gargona://asset/${m.assetId}${v === undefined ? "" : `?v=${Math.round(v)}`}`;
   return window.gargona.mediaUrl(m.path || "");
 }
+
+/** Inspection hook for the offscreen UI tests (read-only: the store's state as it is now). */
+if (typeof window !== "undefined") (window as unknown as { __gargonaStore?: { get: typeof getState } }).__gargonaStore = { get: getState };

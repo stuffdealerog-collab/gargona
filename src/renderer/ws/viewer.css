@@ -10,8 +10,7 @@
      .v-drop                 — drag-over frame                               (z --z-hud, last) */
 
 /* The shell's island section (.ws-viewer: g-island, bg-1, r-l) hosts this root; the root fills it.
-   The ambient glow is portaled into the workspace grid (.app) at z-index −1, behind every island:
-   the grid is a stacking context (shell.css, .app.ws-app) so the void's background is painted under it. */
+   There is no ambient glow behind it (note 27: the frame glow is rejected). */
 
 /* ───────────────────────── root ───────────────────────── */
 .preview.v-island {
@@ -27,30 +26,7 @@
   anchor-name: --gargona-viewer;
 }
 
-/* ───────────────────────── ambient frame glow ───────────────────────── */
-.app > .v-glow {
-  position: absolute;
-  position-anchor: --gargona-viewer;
-  left: calc(anchor(left) - 32px);
-  top: calc(anchor(top) - 32px);
-  /* a canvas is a replaced element: left + right would not stretch it */
-  width: calc(anchor-size(width) + 64px);
-  height: calc(anchor-size(height) + 64px);
-  /* behind every island (the grid is isolated, see above) */
-  z-index: calc(-1 * var(--z-stage));
-  display: block;
-  pointer-events: none;
-  border-radius: var(--r-2xl);
-  filter: blur(48px) saturate(1.3);
-  opacity: 0;
-  transition: opacity var(--dur-scene) var(--ease-out);
-}
-.app > .v-glow[data-on] { opacity: .22; }
-:root[data-theme="light"] .app > .v-glow,
-:root[data-contrast="high"] .app > .v-glow,
-:root[data-contrast="focus"] .app > .v-glow,
-.app[data-stage-mode] > .v-glow { display: none; }
-@supports not (anchor-name: --a) { .app > .v-glow { display: none; } }
+/* no ambient frame glow: the margins stay neutral, colour is judged on the frame alone (note 27, rejected: Х1) */
 
 /* ───────────────────────── head row ───────────────────────── */
 .preview.v-island .v-head {
@@ -164,9 +140,14 @@
 
 /* loading: a 2 px slit along the top edge after 400 ms (no spinners, §3.9) */
 .v-frame-ui .v-loading { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
-.v-frame-ui .v-loading > i { position: absolute; left: 0; top: 0; width: 34%; height: 100%; border-radius: var(--r-pill); background: var(--text-1); opacity: .75; animation: g-slit 1.2s var(--ease-in-out) infinite; animation-play-state: paused; }
+.v-frame-ui .v-loading > i { position: absolute; left: 0; top: 0; width: 34%; height: 100%; border-radius: var(--r-pill); background: var(--text-1); opacity: .75; }
 .preview.v-island .preview-box[data-loading] .v-loading { opacity: 1; }
-.preview.v-island .preview-box[data-loading] .v-loading > i { animation-play-state: running; }
+/* every wait gets its own slit (≤ 5 s, Х3): the animation exists only while [data-loading] is set, so the
+   next wait starts it from zero instead of sharing one paused budget for the whole session */
+.preview.v-island .preview-box[data-loading] .v-loading > i { animation: g-slit 1.2s var(--ease-in-out) 4; }
+/* after the slit: «идёт 7 с», static (Preview.tsx loadingHint writes it once a second at most) */
+.v-frame-ui .v-loading-time { position: absolute; right: 8px; top: 6px; padding: 1px 6px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--bg-0) 70%, transparent); font: var(--t-micro); color: var(--text-2); font-feature-settings: var(--num); }
+.v-frame-ui .v-loading-time:empty { display: none; }
 
 /* Claude looked at the frame: four lilac viewfinder corners settle and fade */
 .v-frame-ui .v-seen { position: absolute; inset: 0; opacity: 0; }
@@ -176,6 +157,8 @@
 .v-frame-ui .v-seen > i[data-c="bl"] { left: 8px; bottom: 8px; border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 3px; }
 .v-frame-ui .v-seen > i[data-c="br"] { right: 8px; bottom: 8px; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 3px; }
 .preview.v-island .preview-box[data-seen] .v-seen { animation: v-seen 680ms var(--spring-soft) both; }
+/* Х4: a look repeated within 10 min, or after the fifth, is the fast variant: the brackets only fade */
+.preview.v-island .preview-box[data-seen][data-motion-fast] .v-seen { animation: v-seen-reduced 120ms linear 280ms both; }
 @keyframes v-seen {
   0% { opacity: 0; transform: scale(1.04); }
   30% { opacity: 1; transform: scale(1); }
@@ -585,14 +568,16 @@
 
 /* ───────────────────────── empty stage, drop ───────────────────────── */
 .preview.v-island .preview-empty.v-empty { position: absolute; inset: 0 0 56px; display: grid; place-items: center; padding: 0 16px; pointer-events: none; }
+/* the empty project's one strong «drop here» zone (ВЗ.2) */
 .v-empty .g-empty { pointer-events: auto; max-width: 440px; padding: 16px 8px; }
+.v-empty .v-empty-zone { max-width: 520px; width: min(520px, 100%); padding: 32px 24px 28px; border: 1.5px dashed var(--line-3); border-radius: var(--r-xl); }
+.v-empty .v-empty-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
+.v-empty .v-empty-chips .v-ask-claude > .g-icon { color: var(--agent); }
 .v-empty .g-empty > .g-icon { color: var(--text-3); }
-.v-empty .v-empty-links { display: flex; align-items: center; gap: 10px; margin-top: 4px; color: var(--text-3); font: var(--t-caption); }
-.v-empty .v-empty-links .g-link { padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; }
-.v-empty .v-empty-links .g-link:hover { color: var(--text-1); }
 @container v-stage (max-height: 330px) {
   .v-empty .g-empty { gap: 4px; padding: 4px; }
-  .v-empty .g-empty > .g-icon, .v-empty .v-empty-links, .v-empty .g-empty-text { display: none; }
+  .v-empty .g-empty > .g-icon, .v-empty .g-empty-text { display: none; }
+  .v-empty .v-empty-zone { padding: 12px 16px; }
 }
 
 .preview.v-island .v-drop {
@@ -667,3 +652,9 @@ body:has(.modal-backdrop, .strip-backdrop, .g-scrim, [aria-modal="true"]) .previ
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) .preview.v-island .v-loading > i { animation: none; left: 33%; }
 }
+
+/* Claude's notes on the frame (E1.4: the master's findings): the same frame and tag in lilac, with the coil
+   instead of a number — the creator's notes stay vermilion (note 27 §1.1 rule 7: colour says who acts) */
+.preview.v-island .note-box.v-note[data-author="claude"] { border-color: var(--agent); }
+:is(.note-box.v-note, .v-note-whole)[data-author="claude"] .v-note-tag { background: var(--agent-core); color: var(--on-agent); }
+.v-note-tag > .v-tag-claude { flex: none; margin-left: 3px; }

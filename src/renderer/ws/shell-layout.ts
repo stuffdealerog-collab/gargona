@@ -8,10 +8,9 @@
 // Breakpoints (§3.6): ≥ 1440 everything open; 1280–1439 the side island becomes a 48 px rail (its
 // content opens as a drawer); 1100–1279 the Claude island too (Ctrl+J opens it as a 360 px drawer).
 //
-// Switching layouts never animates grid-template over the timeline: flip() measures the islands,
-// the change commits, playFlip() animates each island from its old rect (transform only) while its
-// content cross-fades (§3.9 rule 2).
-import { isReducedMotion } from "../../renderer-next";
+// Switching layouts, collapsing an island and Stage mode are the creator's own hand (note 27 §1.1 rule 2,
+// tier Т0): the islands stand in their new places from the first frame. flip() / playFlip() stay as the
+// one seam where such a change is applied, without motion.
 import { getState, setPrefs, setState, type Layout, type Prefs } from "../store";
 
 export const GUTTER = 6;
@@ -152,41 +151,14 @@ function trimSizes(all: Prefs["layoutSizes"]): Prefs["layoutSizes"] {
 
 // ───────────────────────── FLIP ─────────────────────────
 
-let pending: Map<string, DOMRect> | null = null;
-
-function islands(root: ParentNode): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(":scope > [data-island]")];
-}
-
-/** Measure the islands, then apply a change that moves them; App's layout effect plays the motion. */
+/** Applies a change that moves the islands. The creator's hand is instant (Т0): nothing animates. */
 export function flip(change: () => void) {
-  const root = document.querySelector<HTMLElement>(".ws-app");
-  if (root && !isReducedMotion() && !root.hasAttribute("data-busy")) {
-    pending = new Map(islands(root).map((el) => [el.dataset.island || "", el.getBoundingClientRect()]));
-  }
   change();
 }
 
-/** Called from App's useLayoutEffect after every commit: animates islands that moved since flip(). */
-export function playFlip(root: HTMLElement | null) {
-  if (!pending || !root) return;
-  const before = pending;
-  pending = null;
-  const ease = "cubic-bezier(.16,1,.3,1)";
-  for (const el of islands(root)) {
-    const a = before.get(el.dataset.island || "");
-    if (!a || !a.width || !a.height) continue;
-    const b = el.getBoundingClientRect();
-    if (!b.width || !b.height) continue;
-    const dx = a.left - b.left;
-    const dy = a.top - b.top;
-    const sx = a.width / b.width;
-    const sy = a.height / b.height;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) continue;
-    el.animate([{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }, { transformOrigin: "0 0", transform: "none" }], { duration: 200, easing: ease });
-    // the content cross-fades, so the scaled box never shows stretched text
-    for (const c of Array.from(el.children) as HTMLElement[]) c.animate([{ opacity: 0 }, { opacity: 0, offset: 0.35 }, { opacity: 1 }], { duration: 200, easing: "linear" });
-  }
+/** Called from App's useLayoutEffect after every commit; islands no longer glide to their new rects (Т0). */
+export function playFlip(_root: HTMLElement | null) {
+  /* instant by design */
 }
 
 /** Switch the layout preset (Ctrl+1…4, the toolbar segmented control), remembered per project. */

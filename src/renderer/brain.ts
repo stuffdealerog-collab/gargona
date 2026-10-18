@@ -538,6 +538,13 @@ export function editorContext(extra?: string, opts: { selection?: boolean; playh
   const fps = p?.fps || 30;
   const ctx: Record<string, any> = {};
   if (p) ctx.project = { id: p.id, name: p.name, fps, size: `${p.width}x${p.height}`, duration: Number(projectDuration(p).toFixed(2)), clips: p.tracks.reduce((n, t) => n + t.clips.length, 0), media: p.media.length };
+  // «Быстрый | Про» (E10.1): the main process wraps a Fast project's message into the Fast task, and tells
+  // the first Pro message after «Открыть в Про» which draft was chosen (src/main/brain.ts fastModeOf).
+  if (p) ctx.projectMode = p.mode === "fast" ? "fast" : "pro";
+  if (p?.mode !== "fast" && p?.fast?.chosen) {
+    const chosen = p.fast.drafts.find((d) => d.id === p.fast!.chosen)?.label;
+    if (chosen) ctx.fast = { chosen };
+  }
   if (opts.playhead !== false) ctx.playhead = { seconds: Number(s.playhead.toFixed(2)), timecode: fmtTime(s.playhead, fps) };
   if (opts.selection !== false && s.selection.length) {
     ctx.selection = s.selection.slice(0, 12).map((id) => {

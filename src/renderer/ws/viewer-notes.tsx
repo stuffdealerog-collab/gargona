@@ -483,7 +483,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
         onPointerDown={stop}
         onClick={() => setOpenId(expanded ? null : n.id)}
       >
-        <b>{i}</b>
+        {n.author === "claude" ? <Icon name="coil" size={12} className="v-tag-claude" /> : <b>{i}</b>}
         <span>{n.text}</span>
         {replyInTag && <Icon name="coil" size={12} className="v-tag-replied" />}
       </button>
@@ -511,6 +511,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
           key={n.id}
           className="note-box v-note"
           data-note-id={n.id}
+          data-author={n.author}
           data-presence-ring=""
           data-tag-in={L?.inside || undefined}
           data-tag-right={L?.tagRight || undefined}
@@ -524,7 +525,7 @@ export function NotesLayer({ g, marks, float }: NotesLayerProps) {
       );
     } else {
       stack.push(
-        <div key={n.id} className="v-note-whole" data-note-id={n.id} data-presence-ring="" data-focused={focusId === n.id || undefined}>
+        <div key={n.id} className="v-note-whole" data-note-id={n.id} data-author={n.author} data-presence-ring="" data-focused={focusId === n.id || undefined}>
           {tag}
           {reply}
         </div>,

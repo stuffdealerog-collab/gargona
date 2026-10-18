@@ -8,8 +8,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { MediaItem } from "../../shared/types";
 import { importMedia } from "../App";
+import { keyOf } from "../keys";
 import { askClaude, placeAtPlayhead } from "./CommandStrip";
-import { Button, Count, Icon, IconButton, Segmented, Tabs, TextField, fmt, useLang, type IconName } from "../../renderer-next";
+import { Button, Count, Icon, IconButton, Segmented, Tabs, TextField, WaitElapsed, fmt, useLang, type IconName } from "../../renderer-next";
 import { rpc, setState, toast, useStore } from "../store";
 import CreateGallery from "../ws/CreateGallery";
 import { AssetRelinkBanner } from "../ws/asset-relink";
@@ -20,6 +21,8 @@ import { defaultSpeechLanguage } from "../ws/local-prefs";
 import { isGenerated, isTranscribing, setSideUi, setTranscribing, showClaudeTab, useGeneratedVersion, useSideUi, type SideTab } from "../ws/side-state";
 import { m } from "../ws/side.messages";
 import { fmtHuman } from "../ws/time";
+import { PassportHost, openPassport } from "./PassportDialog";
+import { pm } from "../ws/passport.messages";
 import "../ws/side.css";
 
 type Kind = "video" | "image" | "audio" | "motion";
@@ -189,7 +192,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
   fold.current = { collapsed, onToggle };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f" || e.shiftKey || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey) || keyOf(e) !== "f" || e.shiftKey || e.altKey) return;
       const root = rootRef.current;
       const side = root?.closest("[data-island], .ws-side, .side") || root;
       if (!side || !(document.activeElement && side.contains(document.activeElement))) return;
@@ -303,7 +306,8 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
     { id: "append", label: t("menu.append"), icon: "skipEnd", onSelect: () => void addToTimeline(x.id) },
     ...(x.hasAudio && x.kind !== "motion" ? [{ id: "transcribe", label: t("menu.transcribe"), icon: "headEars" as IconName, sep: true, onSelect: () => void transcribe(x.id) }] : []),
     { id: "ask", label: t("menu.ask"), icon: "nest", agent: true, sep: !(x.hasAudio && x.kind !== "motion"), onSelect: () => void askClaude(t("ask.media", { name: x.name }), `media id ${x.id}`) },
-    { id: "reveal", label: t("menu.reveal"), icon: "folder", sep: true, onSelect: () => void window.gargona.showItem(x.path) },
+    { id: "passport", label: pm.t("menu"), icon: "card", sep: true, onSelect: () => openPassport(x.id) },
+    { id: "reveal", label: t("menu.reveal"), icon: "folder", onSelect: () => void window.gargona.showItem(x.path) },
     { id: "remove", label: t("menu.remove"), icon: "trash", danger: true, sep: true, onSelect: () => void rpc("media.remove", { mediaId: x.id }) },
   ];
 
@@ -524,20 +528,15 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
               ))}
             </div>
           )}
+          {/* ВЗ.2: the one «drop here» zone is the viewer's; the media panel says one quiet line */}
           {!media.length && (
-            <div className="sd-empty">
-              <button type="button" className="sd-drop" onClick={() => void doImport()}>
-                <Icon name="upload" size={24} />
-                <span className="sd-empty-title">{t("empty.title")}</span>
-                <span className="sd-empty-text">{t("empty.text")}</span>
-              </button>
-              <Button size="s" icon="plus" kbd="Ctrl+I" onClick={() => void doImport()}>
+            <p className="sd-empty sd-quiet" data-empty-quiet="media">
+              <span>{t("empty.quiet")}</span>
+              <span aria-hidden="true">·</span>
+              <button type="button" className="g-link" onClick={() => void doImport()}>
                 {t("empty.import")}
-              </Button>
-              <Button size="s" variant="ghost" icon="plus" onClick={() => setSideUi({ tab: "create" })}>
-                {t("empty.create")}
-              </Button>
-            </div>
+              </button>
+            </p>
           )}
           {q && !list.length && media.length > 0 && <div className="sd-note">{t("no.match", { q })}</div>}
           {media.length > 0 && (
@@ -567,6 +566,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
                         <span className="sd-li-sub">
                           <Icon name={KIND_ICON[k]} size={12} className="sd-kind" />
                           <span className="sd-ellipsis">{busy ? t("transcribing") : sub(x)}</span>
+                          {busy && <WaitElapsed active />}
                         </span>
                       </span>
                       {dur(x) && <span className="sd-li-dur">{dur(x)}</span>}
@@ -585,6 +585,12 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
                         </span>
                       )}
                       {dur(x) && <span className="g-tile-badge">{dur(x)}</span>}
+                      {/* passport marks (E2.2 UI): the creator's own footage, a non-commercial licence */}
+                      {(x.gen?.origin === "live" || x.gen?.license?.commercial === false) && (
+                        <span className="sd-pp-badge" data-passport-badge={x.gen?.license?.commercial === false ? "nc" : "own"}>
+                          {x.gen?.license?.commercial === false ? pm.t("badge.nc") : pm.t("badge.own")}
+                        </span>
+                      )}
                       {busy && (
                         <span className="g-tile-progress sd-slit">
                           <i />
@@ -641,6 +647,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
         </div>
       )}
       {menu && menuMedia && <BinMenu at={menu} focus={menu.focus} items={menuItems(menuMedia)} label={t("menu.label")} menuRef={menuRef} onClose={() => setMenu(null)} />}
+      <PassportHost />
     </section>
   );
 }

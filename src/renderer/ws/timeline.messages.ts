@@ -168,6 +168,7 @@ export const tm = defineMessages(
     "fx.kenburns": "Наезд",
     "empty.drop": "Перетащите сюда видео, фото или музыку",
     "empty.hint": "или попросите Claude собрать черновик",
+    "empty.quiet": "Клипы встанут сюда",
     // ruler
     ruler: "Линейка времени",
     length: "Длина ролика",
@@ -338,6 +339,7 @@ export const tm = defineMessages(
     "fx.kenburns": "Yaqinlashuv",
     "empty.drop": "Video, rasm yoki musiqani shu yerga tashlang",
     "empty.hint": "yoki Claudeʼdan qoralama yigʻishni soʻrang",
+    "empty.quiet": "Kliplar shu yerga tushadi",
     ruler: "Vaqt chizgʻichi",
     length: "Rolik uzunligi",
     "length.short": "Uzunlik",
@@ -507,6 +509,7 @@ export const tm = defineMessages(
     "fx.kenburns": "Ken Burns",
     "empty.drop": "Drop video, photos or music here",
     "empty.hint": "or ask Claude to assemble a draft",
+    "empty.quiet": "Clips will land here",
     ruler: "Time ruler",
     length: "Sequence length",
     "length.short": "Length",

@@ -271,17 +271,22 @@ export default function Timeline() {
     };
     el.addEventListener("scroll", later, { passive: true });
     window.addEventListener("resize", later);
-    // islands move with FLIP transitions on layout switches (no resize): re-measure when they settle
-    document.addEventListener("transitionend", later, true);
-    document.addEventListener("animationend", later, true);
+    // an island that holds the timeline settles after a move (no resize): re-measure then — only for the
+    // timeline's own ancestors, so a toast or a menu ending its fade costs no frame at rest (Х3)
+    const settled = (e: Event) => {
+      const t = e.target;
+      if (t instanceof Node && (t === el || t.contains(el))) later();
+    };
+    document.addEventListener("transitionend", settled, true);
+    document.addEventListener("animationend", settled, true);
     const ro = new ResizeObserver(later);
     ro.observe(el);
     return () => {
       cancelAnimationFrame(raf);
       el.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
-      document.removeEventListener("transitionend", later, true);
-      document.removeEventListener("animationend", later, true);
+      document.removeEventListener("transitionend", settled, true);
+      document.removeEventListener("animationend", settled, true);
       ro.disconnect();
     };
   }, [publish, project ? 1 : 0]);
@@ -405,12 +410,25 @@ export default function Timeline() {
     const el = scrollRef.current;
     if (!from || !el) return;
     flipFrom.current = null;
+    // The creator's ripple is instant (note 27 §1.1 rule 2): the neighbours stand in place from the first
+    // frame; only the seam where they closed flashes by opacity for 80 ms (motion-id: seam-flash) — one
+    // seam per track, at the first clip that moved (Х2: a ripple over 20 clips is one flash, not 20).
+    const firstMoved = new Map<Element, HTMLElement>();
     el.querySelectorAll<HTMLElement>(".tl-clip[data-clip-id]").forEach((c) => {
       const was = from.get(c.dataset.clipId!);
-      if (was === undefined) return;
-      const dx = was - c.offsetLeft;
-      if (Math.abs(dx) < 1 || c.style.clipPath) return;
-      c.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }], { duration: 200, easing: "cubic-bezier(.16,1,.3,1)" });
+      if (was === undefined || Math.abs(was - c.offsetLeft) < 1 || c.style.clipPath) return;
+      const lane = c.parentElement ?? el;
+      const cur = firstMoved.get(lane);
+      if (!cur || c.offsetLeft < cur.offsetLeft) firstMoved.set(lane, c);
+    });
+    firstMoved.forEach((c) => {
+      const seam = document.createElement("span");
+      seam.className = "tl-seam";
+      seam.setAttribute("aria-hidden", "true");
+      c.appendChild(seam);
+      // motion-id: seam-flash
+      const a = seam.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 80, easing: "linear", fill: "forwards" });
+      a.finished.then(() => seam.remove(), () => seam.remove());
     });
   }, [project]);
 

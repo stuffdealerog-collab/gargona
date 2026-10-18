@@ -8,6 +8,8 @@ import BrainPanel from "../components/BrainPanel";
 import Transcript, { timelineFillerCount } from "../components/Transcript";
 import Board from "../components/Board";
 import Heads from "../components/Heads";
+import DefectsPanel, { useDefectCount } from "../components/DefectsPanel";
+import { dm } from "./defects.messages";
 import NotesRail from "./shell-notes";
 import { PresenceDrivingBadge } from "./presence-ui";
 import { Count, Icon, IconButton, Kbd, isReducedMotion, type IconName } from "../../renderer-next";
@@ -54,6 +56,8 @@ function useClaudeTabs(): TabDef[] {
   const hasTranscript = !!project && project.media.some((md) => analysis[md.id]?.transcript);
   const openNotes = (project?.notes || []).filter((n) => n.status === "open").length;
   const shots = project?.storyboard?.shots.length || 0;
+  const defects = useDefectCount();
+  const dt = dm.useT();
   return [
     { value: "brain", label: tm("tabClaude"), icon: "chat" },
     openNotes > 0
@@ -68,14 +72,18 @@ function useClaudeTabs(): TabDef[] {
       dot: transcriptNew && tab !== "transcript" ? "agent" : undefined,
     },
     { value: "heads", label: tm("tabHeads"), icon: "heads", count: crown.working || undefined, tone: "agent", countLabel: crown.working ? tm("countHeads", { n: crown.working }) : undefined },
+    // «Брак» (E1.4): the master's findings; the count is the open ones
+    { value: "defects", label: dt("tab"), icon: "gaze", count: defects || undefined, tone: "note", countLabel: defects ? dt("status.open", { n: defects }) : undefined },
   ];
 }
 
 /**
  * Island tabs (§4.3): text tabs with a sliding pill (clip-path), counts and dots, ←/→ between tabs.
- * When the tabs do not fit (a 320 px island), the counts turn into 6 px dots ([data-dense]; the number
- * stays in the tab's accessible name), and a tab that is still cut gets a fade on the edge
- * ([data-overflow]) — truncation never hides a number silently (§7.2).
+ * When the tabs do not fit (a 320 px island, the 360 px drawer), the counts turn into 6 px dots
+ * ([data-dense]; the number stays in the tab's accessible name); still too wide, the tabs that are not
+ * selected show their icon instead of the word ([data-icons]; the word stays as the accessible name and
+ * the tooltip), so all five tabs — «Брак» too — stay visible; only past that does a cut tab get a fade on
+ * the edge ([data-overflow]) — truncation never hides a number silently (§7.2).
  */
 function IslandTabs({ items, value, onChange, label }: { items: TabDef[]; value: VoicesTab; onChange: (v: VoicesTab) => void; label: string }) {
   const box = useRef<HTMLDivElement | null>(null);
@@ -88,7 +96,9 @@ function IslandTabs({ items, value, onChange, label }: { items: TabDef[]; value:
     // measured with the full counts each time (no paint in between), so the choice never oscillates
     const fit = () => {
       delete el.dataset.dense;
+      delete el.dataset.icons;
       if (el.scrollWidth > el.clientWidth + 1) el.dataset.dense = "";
+      if (el.scrollWidth > el.clientWidth + 1) el.dataset.icons = "";
       if (el.scrollWidth > el.clientWidth + 1) el.dataset.overflow = "";
       else delete el.dataset.overflow;
     };
@@ -141,9 +151,11 @@ function IslandTabs({ items, value, onChange, label }: { items: TabDef[]; value:
             className="g-tab vtab ws-tab"
             data-value={it.value}
             data-dot={it.dot}
+            title={it.label}
             onClick={() => onChange(it.value)}
           >
-            {it.label}
+            <Icon name={it.icon} size={14} className="ws-tab-icon" aria-hidden="true" />
+            <span className="ws-tab-label">{it.label}</span>
             {it.count ? (
               <Count tone={it.tone} aria-label={it.countLabel}>
                 {it.count}
@@ -211,7 +223,7 @@ export function ClaudeIsland({ mode, drawer }: { mode: IslandMode; drawer: boole
           </div>
         )}
         <div className="ws-claude-body" role="tabpanel" id="ws-claude-panel" aria-labelledby={`ws-tab-${tab}`}>
-          {tab === "brain" ? <BrainPanel /> : tab === "board" ? <Board /> : tab === "heads" ? <Heads /> : <Transcript />}
+          {tab === "brain" ? <BrainPanel /> : tab === "board" ? <Board /> : tab === "heads" ? <Heads /> : tab === "defects" ? <DefectsPanel /> : <Transcript />}
         </div>
       </div>
     </section>

@@ -12,7 +12,7 @@ import { HEAD_ICON, Icon, type IconName } from "../icons";
 import { fmt, LANG_LABEL, LANGS, setLang, useLang, useT, type Lang } from "../i18n";
 import { setUiPrefs, useUiPrefs, type ThemePref } from "../prefs";
 import { isReducedMotion, withThemeReveal } from "../theme";
-import { Button, Pill, Segmented, Shortcut, TextField } from "../ui";
+import { Button, Pill, Segmented, Shortcut, TextField, WaitElapsed } from "../ui";
 import { Comet, errorText as setupErrorText, progressOf, setupMessages, sizeText, stageText, useSteppedProgress } from "../setup";
 import { parseChannel } from "./channel";
 import { onbMessages } from "./messages";
@@ -61,6 +61,7 @@ function Nest({ eye, crown, hop, flick, hidden }: { eye: NestEye; crown?: readon
     }
     const el = ref.current;
     if (!el || isReducedMotion()) return;
+    // motion-id: onboarding-hop (the nest answers the step change: cause and effect)
     el.animate(
       [{ transform: "translateY(0)" }, { transform: "translateY(-7px)", offset: 0.38 }, { transform: "translateY(1px)", offset: 0.78 }, { transform: "translateY(0)" }],
       { duration: 520, easing: "cubic-bezier(.65,0,.35,1)" },
@@ -465,6 +466,7 @@ function ClaudeBody({
             </Pill>
           )}
           {codeState === "checking" && <span className="ob-conn-slit" aria-hidden="true" />}
+          <WaitElapsed active={codeState === "checking"} corner />
         </div>
         {codeState === "missing" &&
           (install ? (
@@ -783,7 +785,7 @@ export function Onboarding(props: OnboardingProps) {
     if (was === "installing" && installState !== "installing") void runCheck();
   }, [installState, runCheck]);
 
-  // enter animation of the step content
+  // enter animation of the step content (motion-id: onboarding-step — a change of state)
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
@@ -811,6 +813,7 @@ export function Onboarding(props: OnboardingProps) {
       const d: 1 | -1 = next > index ? 1 : -1;
       const el = contentRef.current;
       if (el && !isReducedMotion()) {
+        // motion-id: onboarding-step
         await el
           .animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-12 * d}px)` }], { duration: 160, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" })
           .finished.catch(() => undefined);

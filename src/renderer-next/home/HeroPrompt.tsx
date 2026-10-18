@@ -5,13 +5,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { fmt, useI18n } from "../i18n";
 import { Icon } from "../icons";
-import { Button, Chip, IconButton, MenuButton, SendButton, Shortcut, cx, type MenuEntry } from "../ui";
+import { Button, Chip, IconButton, MenuButton, Segmented, SendButton, Shortcut, WaitElapsed, cx, type MenuEntry } from "../ui";
 import { mediaUrl, pickMedia } from "./api";
 import { findReferences, formatSpec, FORMATS, stripReferences } from "./formats";
 import { hm } from "./messages";
 import { FormatGlyph } from "./Poster";
 import { matchProject } from "./ProjectGrid";
-import type { AgentMode, FormatId, ProjectCard, ReferenceLink } from "./types";
+import type { AgentMode, FormatId, ProjectCard, ReferenceLink, WorkKind } from "./types";
 
 export interface PromptSubmit {
   prompt: string;
@@ -19,6 +19,8 @@ export interface PromptSubmit {
   files: string[];
   format: FormatId;
   agentMode: AgentMode;
+  /** «Быстрый | Про» (ВЗ.5): Fast makes two drafts the creator picks from; Pro is the editor. */
+  work: WorkKind;
 }
 
 export interface HeroPromptProps {
@@ -33,11 +35,13 @@ export interface HeroPromptProps {
   focusRef?: { current: (() => void) | null };
   /** fill the field from outside (suggestion chips) */
   fill?: { text: string; seq: number } | null;
+  /** «Быстрый | Про» to start with (the onboarding answer); default «Про» */
+  defaultWork?: WorkKind;
 }
 
 const MAX_MATCHES = 4;
 
-export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProject, onDictate, focusRef, fill }: HeroPromptProps) {
+export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProject, onDictate, focusRef, fill, defaultWork = "pro" }: HeroPromptProps) {
   const { t, lang } = useI18n();
   const tm = hm.useT();
   const [text, setText] = useState("");
@@ -45,6 +49,7 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
   const [files, setFiles] = useState<string[]>([]);
   const [format, setFormat] = useState<FormatId>(defaultFormat);
   const [mode, setMode] = useState<AgentMode>("plan");
+  const [work, setWork] = useState<WorkKind>(defaultWork);
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -88,7 +93,7 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
     if (!canSubmit) return;
     const extra = findReferences(text);
     const all = [...refs, ...extra.filter((r) => !refs.some((x) => x.url === r.url))];
-    const r = onSubmit({ prompt: extra.length ? stripReferences(text) : q, references: all, files, format, agentMode: mode });
+    const r = onSubmit({ prompt: extra.length ? stripReferences(text) : q, references: all, files, format, agentMode: mode, work });
     void Promise.resolve(r).then((ok) => {
       if (!ok) return;
       setText("");
@@ -212,6 +217,17 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
           />
           {onDictate && <IconButton icon="mic" label={tm("prompt.dictate")} onClick={onDictate} />}
           <span className="gh-prompt-spacer" />
+          {/* «Быстрый | Про» next to the format chip (note 27 §2.3, ВЗ.5): a property of the new project */}
+          <Segmented
+            className="gh-workseg"
+            label={tm("prompt.work")}
+            value={work}
+            onChange={setWork}
+            options={[
+              { value: "fast", label: tm("prompt.work.fast"), title: tm("prompt.work.fastHint") },
+              { value: "pro", label: tm("prompt.work.pro"), title: tm("prompt.work.proHint") },
+            ]}
+          />
           <MenuButton items={formatItems} label={tm("prompt.format")} align="end">
             <button type="button" className="gh-fmtchip" aria-label={`${tm("prompt.format")}: ${format}`}>
               <FormatGlyph format={format} box={14} />
@@ -220,9 +236,11 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
             </button>
           </MenuButton>
           {/* «Сначала план» (note 27 §2.2, U4): a chip in the prompt, on by default for a new project */}
-          <Chip kind="filter" pressed={mode === "plan"} icon="plan" className="gh-modeseg" data-plan-first="" title={mode === "plan" ? tm("prompt.mode.planHint") : tm("prompt.mode.doHint")} onClick={() => setMode(mode === "plan" ? "do" : "plan")}>
-            {t("brain.mode.planFirst")}
-          </Chip>
+          {work === "pro" && (
+            <Chip kind="filter" pressed={mode === "plan"} icon="plan" className="gh-modeseg" data-plan-first="" title={mode === "plan" ? tm("prompt.mode.planHint") : tm("prompt.mode.doHint")} onClick={() => setMode(mode === "plan" ? "do" : "plan")}>
+              {t("brain.mode.planFirst")}
+            </Chip>
+          )}
           {hasRefs ? (
             <Button variant="primary" size="m" className="gh-study-btn" iconEnd="arrowUp" disabled={!canSubmit} loading={busy} onMouseDown={(e) => e.preventDefault()} onClick={submit}>
               {tm("prompt.study")}
@@ -232,6 +250,7 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
           )}
         </div>
         {busy && <span className="gh-prompt-slit" aria-hidden="true" />}
+        <WaitElapsed active={!!busy} corner />
       </div>
 
       {showDrop && (

@@ -6,6 +6,7 @@
 //   · later launches (`full={false}`) draw only the mark in 500 ms, or show nothing if the app was
 //     ready within 300 ms; reduced motion shows the static lock-up, then a 600 ms cross-fade.
 // It renders nothing itself. With `replay`, it inserts the same markup (playground, Help › replay).
+// motion-id (file): intro — note 27 «Интро — оставить» (every .animate() here is part of it).
 //
 //   <Intro full={!prefs.welcomed} ready={booted} onHandoff={() => setShowHome(true)} onDone={…} />
 //   …and mark the landing spot:  <Mark data-intro-target="mark" …/>  <Wordmark data-intro-target="word" …/>

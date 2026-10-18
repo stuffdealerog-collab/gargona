@@ -7,6 +7,7 @@ import { Button, HEAD_ICON, Icon, MenuButton, Progress, SlitEye, Tooltip, fmt, t
 import { draftToBrain, rpc, setPrefs, setState, useStore, type HeadInfo } from "../store";
 import { VoSection, useHeadJobs, useWidth, type HeadJob } from "../ws/voices-shared";
 import { vm, type VoicesT } from "../ws/voices.messages";
+import CloudHead from "./CloudHead";
 import "../ws/voices.css";
 
 /** The pinned launch record of a creative head found in Claude (main/heads.ts HeadPin, МП0а). */
@@ -403,6 +404,8 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
         </p>
       )}
       <VoSection id="vo-heads-builtin" title={t("heads.builtin")} meta={built.length || undefined}>
+        {/* «Облако» (E6.2): the built-in generation head, price before launch, results into the media */}
+        <CloudHead />
         {grid(built)}
       </VoSection>
       {found.length > 0 && (

@@ -1,0 +1,39 @@
+/* «Брак» panel (E1.4 UI): a still list — rows change by events, nothing loops (Х3). */
+.df { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; overflow-y: auto; padding: 12px 12px 16px; scrollbar-gutter: stable; }
+.df-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.df-head > .g-icon { flex: none; color: var(--text-3); }
+.df[data-status="not-ready"] .df-head > .g-icon { color: var(--danger); }
+.df[data-status="ready"] .df-head > .g-icon { color: var(--ok); }
+.df-headline { margin: 0; min-width: 0; font: var(--t-title); letter-spacing: var(--tr-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.df-headline[data-tone="danger"] { color: var(--danger); }
+.df-headline[data-tone="ok"] { color: var(--ok); }
+.df-headline[data-tone="note"] { color: var(--text-1); }
+.df-headline[data-tone="muted"] { color: var(--text-2); }
+.df-flex { flex: 1; }
+.df-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.df-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.df-row { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-m); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-1); outline: none; }
+.df-row:focus-visible, .df-row[data-current] { box-shadow: inset 0 0 0 1.5px var(--agent-line); }
+.df-row:focus-visible { box-shadow: inset 0 0 0 1.5px var(--agent-line), var(--focus-ring); }
+.df-row[data-state="fixed"], .df-row[data-state="intentional"] { opacity: .65; }
+.df-row[data-severity="unsure"] { background: transparent; }
+.df-row-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.df-check { flex: none; align-self: center; }
+.df-word { flex: none; padding: 0 6px; height: 18px; display: inline-flex; align-items: center; border-radius: var(--r-pill); font: var(--t-micro); background: var(--bg-3); color: var(--text-2); }
+.df-word[data-severity="critical"] { background: var(--danger-soft, var(--bg-3)); color: var(--danger); }
+.df-word[data-severity="major"] { background: var(--warn-soft); color: var(--warn); }
+.df-code { flex: none; font: var(--t-caption); font-weight: 600; color: var(--agent); }
+.df-title { min-width: 0; flex: 1; font: var(--t-body); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.df-time { flex: none; padding: 0; border: 0; background: none; color: var(--text-3); font: var(--t-caption); font-feature-settings: var(--num); cursor: pointer; }
+.df-time:hover:not(:disabled) { color: var(--text-1); text-decoration: underline; }
+.df-time:disabled { cursor: default; }
+.df-measured, .df-why, .df-state { margin: 0; font: var(--t-caption); color: var(--text-2); overflow-wrap: anywhere; }
+.df-why { color: var(--text-3); }
+.df-state { color: var(--text-3); font-style: italic; }
+.df-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* the price on «Исправить» (note 17 §6.7, §9): part of the button, quieter than its word */
+.df-cost { margin-left: 2px; padding-left: 6px; border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent); font-weight: 450; opacity: .85; font-feature-settings: var(--num); }
+.df-reason { display: flex; gap: 6px; align-items: center; }
+.df-reason > .g-input { flex: 1; min-width: 0; }
+.df-batch { position: sticky; bottom: 0; padding-top: 4px; background: linear-gradient(transparent, var(--bg-1) 30%); }
+.df-keys { margin: 0; font: var(--t-micro); color: var(--text-3); }

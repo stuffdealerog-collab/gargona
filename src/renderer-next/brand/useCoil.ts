@@ -58,6 +58,7 @@ function animateReveal(svg: SVGSVGElement | null, fromP: number, toP: number, du
     return Promise.resolve();
   }
   el.getAnimations().forEach((a) => a.cancel());
+  // motion-id: snake-coil (the snake coils in the nest / uncoils: «Рождение змеи и свивание в гнездо»)
   const anim = el.animate([{ strokeDashoffset: String(-from) }, { strokeDashoffset: String(-to) }], {
     duration,
     easing: EASE_IN_OUT,
@@ -71,6 +72,7 @@ function animateReveal(svg: SVGSVGElement | null, fromP: number, toP: number, du
     .catch(() => set(to));
 }
 
+/** One blink of the mark's eye on a state change (motion-id: snake-blink; never on a timer — Х3). */
 export function blinkMark(svg: SVGSVGElement | null): Promise<void> {
   if (!svg || isReducedMotion()) return Promise.resolve();
   const eye = svg.querySelector<SVGElement>("[data-eye]");

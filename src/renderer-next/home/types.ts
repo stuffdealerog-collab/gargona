@@ -78,6 +78,9 @@ export interface ReferenceLink {
 /** Brain mode for the first prompt: Plan is the default for a new project (§5.3). */
 export type AgentMode = "plan" | "do";
 
+/** «Быстрый | Про» in the Home prompt (note 27 §2.3, ВЗ.5): a property of the project. */
+export type WorkKind = "fast" | "pro";
+
 /**
  * What the app should do after a project is created or opened from Home: send `prompt` to the
  * Brain in `agentMode`, start the reference study, apply a template, show the imported files.
@@ -87,6 +90,8 @@ export interface CreateIntent {
   format: FormatId;
   prompt?: string;
   agentMode?: AgentMode;
+  /** «Быстрый»: the project opens in the Fast view and a Fast run starts with `prompt` (E10.1). */
+  work?: WorkKind;
   references?: ReferenceLink[];
   /** run the reference study (§5.4 «Изучить»); false = «Начать без изучения» */
   study?: boolean;

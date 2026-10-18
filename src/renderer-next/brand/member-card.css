@@ -32,12 +32,10 @@
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(115deg, transparent 36%, color-mix(in srgb, var(--text-1) 6%, transparent) 46%, transparent 58%);
 }
-/* after the flip lands: one brighter band crosses the card */
+/* after the flip lands the band stays where it is: no glint crosses the card (rejected in redaction 2) */
 .g-mcard[data-flipping] .g-mcard-face[data-face="front"]::after {
   background: linear-gradient(115deg, transparent 34%, color-mix(in srgb, var(--text-1) 14%, transparent) 46%, transparent 58%);
-  animation: g-mcard-sweep 900ms var(--ease-in-out) calc(var(--flip-delay, 0ms) + 360ms) both;
 }
-@keyframes g-mcard-sweep { from { transform: translateX(-75%); } to { transform: translateX(75%); } }
 .g-mcard-sheen {
   position: absolute; inset: 0; pointer-events: none; opacity: 0; mix-blend-mode: plus-lighter;
   background: radial-gradient(circle at var(--mx) var(--my), color-mix(in srgb, var(--text-1) 16%, transparent), transparent 46%);

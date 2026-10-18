@@ -119,6 +119,7 @@ export function Setup({ mode = "boot", onDone, autoInstall, holdEntrance = false
     setLeaving(true);
     const el = root.current;
     if (el && !isReducedMotion()) {
+      // motion-id: setup-leave (the preparation screen hands over to the studio)
       await el
         .animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(1.012)" }], { duration: 240, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" })
         .finished.catch(() => undefined);

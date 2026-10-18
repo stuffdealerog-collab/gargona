@@ -19,7 +19,7 @@
 .gb-title { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 7px; font: var(--t-title); letter-spacing: var(--tr-title); white-space: nowrap; overflow: hidden; }
 .gb-title b { font-weight: 600; color: var(--text-1); }
 .gb-title-coil { flex: none; color: var(--agent); }
-.gb-title-coil[data-busy] { animation: gb-breathe 1.6s ease-in-out infinite; }
+/* the coil does not breathe while Claude works: the status text says it (Х3) */
 .gb-title-dot { color: var(--text-3); font-weight: 450; }
 .gb-title-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-weight: 450; transition: color var(--dur-base) var(--ease-out); }
 .gb-title-status:is([data-kind="starting"], [data-kind="thinking"], [data-kind="writing"], [data-kind="editing"], [data-kind="looking"], [data-kind="listening"], [data-kind="reading"], [data-kind="creating"], [data-kind="waiting"]) { color: var(--agent); }
@@ -27,7 +27,6 @@
 .gb-usage { flex: none; }
 .gb-mode { flex: none; }
 .gb-mode .g-seg-item { padding: 0 10px; }
-@keyframes gb-breathe { 50% { opacity: .55; } }
 
 /* one line of what Claude does right now (--text-3) */
 .gb-now {
@@ -45,7 +44,7 @@
 .gb-arc {
   flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
   border: 1.5px solid color-mix(in srgb, var(--agent) 24%, transparent); border-top-color: var(--agent); border-right-color: var(--agent);
-  animation: gb-spin .9s linear infinite;
+  animation: gb-spin .9s linear 5; /* Х3: ≤ 5 s, then a still arc next to the step time */
 }
 .gb-arc-s { width: 8px; height: 8px; border-width: 1.25px; }
 @keyframes gb-spin { to { transform: rotate(360deg); } }
@@ -153,8 +152,7 @@
 }
 .gb-tc:hover { background: var(--bg-4); }
 .gb-tc:focus-visible { box-shadow: var(--focus-ring); }
-.gb-caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 1px; background: var(--agent); animation: gb-blink 1s steps(2, start) infinite; }
-@keyframes gb-blink { to { visibility: hidden; } }
+.gb-caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 1px; background: var(--agent); } /* a steady caret: no blinking (Х3) */
 
 /* ───────────────────────── step cards (§4.11) ───────────────────────── */
 .gb-steps { position: relative; overflow: hidden; border-radius: var(--r-l); background: var(--bg-2); box-shadow: var(--e-1); transition: box-shadow var(--dur-base) var(--ease-out); }
@@ -387,10 +385,10 @@ span.gb-step-main { cursor: default; }
   position: absolute; top: 10px; left: 14px; right: 14px; z-index: 0; height: 22px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
   color: var(--text-3); font: var(--t-read); line-height: 22px;
-  animation: gb-ph-in var(--dur-slow) var(--ease-out);
+  animation: gb-ph-in 120ms linear; /* a new example appears by opacity only (after a blur, never on a timer) */
 }
 .gb .gb-composer textarea.gb-input { position: relative; z-index: 1; }
-@keyframes gb-ph-in { from { opacity: 0; transform: translateY(3px); } }
+@keyframes gb-ph-in { from { opacity: 0; } }
 .gb .gb-composer textarea.gb-input:focus-visible { box-shadow: none; outline: 0; }
 .gb-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; min-width: 0; }
 .gb-chips .g-chip { max-width: 100%; }
@@ -417,7 +415,7 @@ span.gb-step-main { cursor: default; }
 .gb-queue-btn { color: var(--agent); }
 .gb-send { margin-left: 2px; }
 .gb-slit { position: absolute; left: 18px; right: 18px; bottom: 0; height: 2px; overflow: hidden; color: var(--agent); }
-.gb-slit::after { content: ""; position: absolute; left: 0; bottom: 0; width: 34%; height: 2px; border-radius: var(--r-pill); background: currentColor; animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.gb-slit::after { content: ""; position: absolute; left: 0; bottom: 0; width: 34%; height: 2px; border-radius: var(--r-pill); background: currentColor; animation: g-slit 1.2s var(--ease-in-out) 4; }
 
 /* narrow islands (Монтаж layout at 1100 px): fewer words, same functions */
 @container gb (max-width: 420px) {
@@ -512,7 +510,7 @@ span.gb-step-main { cursor: default; }
 :root[data-motion="reduce"] .gb-gaze-row > li,
 :root[data-motion="reduce"] .gb-jump,
 :root[data-motion="reduce"] .activity-pop.gb-actpop { animation: none; }
-:root[data-motion="reduce"] .gb-slit::after { animation: g-skel 1.2s ease-in-out infinite alternate; left: 33%; }
+:root[data-motion="reduce"] .gb-slit::after { animation: none; left: 33%; opacity: .65; }
 :root[data-motion="reduce"] .gb-gaze-frame img { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) .gb-arc { animation: none; border-right-color: transparent; }

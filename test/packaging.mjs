@@ -114,6 +114,22 @@ const { product, unpackedPath, resetProductCache, appId } = require(dist("main/p
   ok(inst.entryBelongsTo(d, root) && !inst.entryBelongsTo(d, `${root}2`) && inst.entryBelongsTo(e, res) && !inst.entryBelongsTo(e, root), "entryBelongsTo matches only the copy whose server.js it starts");
 }
 
+section("private instance or the product (where projects live)");
+{
+  const H = "C:\\Users\\creator";
+  const qaHome = path.join(H, ".gargona-qa");
+  const pi = (home, packaged, flavorHome) => inst.privateInstance({ home, packaged, flavorHome, homedir: H });
+  ok(!pi(undefined, false, null) && !pi("", true, qaHome) && !pi("  ", false, null), "no GARGONA_HOME: the product (projects in ~/Documents/Gargona)");
+  ok(!pi(path.join(H, ".gargona"), false, null) && !pi(path.join(H, ".gargona") + "\\", true, null), "GARGONA_HOME = ~/.gargona: the product");
+  // the QA build started by Claude Desktop / Claude Code: its bridge entry carries GARGONA_HOME=~/.gargona-qa
+  const qaEntry = inst.bridgeEntry("C:\\Apps\\Gargona QA\\resources\\app.asar", "Claude Desktop", { packaged: true, execPath: "C:\\Apps\\Gargona QA\\Gargona QA.exe", home: qaHome });
+  ok(qaEntry.env.GARGONA_HOME === qaHome && !pi(qaEntry.env.GARGONA_HOME, true, qaHome), "a packaged QA build started by Claude (GARGONA_HOME=~/.gargona-qa from its bridge entry) is the product, not a private instance");
+  ok(!pi(qaHome.toUpperCase(), true, qaHome), "the QA home is matched without regard to case (Windows paths)");
+  ok(pi(qaHome, false, null) && pi(qaHome, false, qaHome), "a developer checkout with GARGONA_HOME=~/.gargona-qa is private (only a packaged flavour owns that home)");
+  ok(pi(path.join(os.tmpdir(), "gargona-drive-x"), true, qaHome) && pi(path.join(os.tmpdir(), "gargona-drive-x"), false, null), "a test home (packaged or not) stays private: its projects never reach the creator's Documents");
+  ok(pi(path.join(H, ".gargona-qa2"), true, qaHome) && pi(qaHome, true, null), "another home next to the QA one, or a stable build pointed at ~/.gargona-qa, is private");
+}
+
 section("product.json");
 {
   const saved = { u: process.env.GARGONA_LICENSE_URL, r: process.env.GARGONA_LICENSE_REQUIRED, p: process.env.GARGONA_UPDATE_URL };

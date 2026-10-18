@@ -27,6 +27,8 @@ import { fmtClock, timeMode } from "./ws/time";
 import { m } from "./ws/shell.messages";
 import { LinkMarkersHost } from "./ws/link-markers";
 import { keyOf } from "./keys";
+import FastView from "./ws/fast-view";
+import { stepDefect } from "./components/DefectsPanel";
 import "./ws/shell.css";
 
 function isEditable(el: EventTarget | null): boolean {
@@ -230,6 +232,8 @@ export default function App() {
   const drawer = useStore((s) => s.drawer);
   const playing = useStore((s) => s.playing);
   const hasSelection = useStore((s) => s.selection.length > 0);
+  // «Быстрый» (E10.1, ВЗ.5): the project opens in its own view — viewer, drafts, steps, no timeline
+  const fastMode = useStore((s) => s.project?.mode === "fast");
   const density = useUiPrefs().density;
   const [strip, setStrip] = useState(false);
   useEffect(() => {
@@ -492,12 +496,20 @@ export default function App() {
       }
       if (s.showExport || s.showSettings || s.showShortcuts || strip) return;
       if (ownsKey(e.target, k)) return;
+      // «Быстрый»: the creator watches and picks drafts, never edits — only playback, the palette, export,
+      // settings and the keys sheet answer there. No undo / redo: it would take back Claude's draft-building
+      // step by step under the creator's feet («Открыть в Про» gives the history with the timeline)
+      if (s.project?.mode === "fast" && !(k === " " || k === "?" || e.key === "?" || (ctrl && ["k", "e", ","].includes(k)))) return;
       const plain = !ctrl && !e.altKey;
       // a context menu without its own key handling closes when the keyboard is used for anything else
       if (!["shift", "control", "alt", "meta"].includes(k)) closeStrayMenus();
       // Single-key shortcuts never fire while a popover/menu is open or right after the window got focus.
       if (plain && (overlayOpen() || performance.now() - focusedAt < 300) && /^(s|t|m|n|f|j|k|l|z|=|\+|-| |delete|backspace|\?)$/.test(k)) return;
-      if (e.key === "?" || (e.code === "Slash" && e.shiftKey && !ctrl)) {
+      if (e.code === "F8" && !ctrl && !e.altKey) {
+        // F8 / Shift+F8: the next / previous finding of the master (note 27 §2.4; by e.code, every layout)
+        e.preventDefault();
+        if (!stepDefect(e.shiftKey ? -1 : 1)) openTab("defects");
+      } else if (e.key === "?" || (e.code === "Slash" && e.shiftKey && !ctrl)) {
         e.preventDefault();
         setState({ showShortcuts: true });
       } else if (k === " " && plain && pressesOnSpace(e.target)) {
@@ -586,6 +598,20 @@ export default function App() {
   }, [strip]);
 
   if (!ready) return <div className="ws-boot" />;
+
+  if (fastMode)
+    return (
+      <>
+        <FastView />
+        <InkLayer />
+        <PresenceHost />
+        {strip && <CommandStrip onClose={() => setStrip(false)} />}
+        {showActivity && <ActivityPopover />}
+        {showExport && <ExportDialog />}
+        {showSettings && <SettingsDialog />}
+        <ShortcutSheet />
+      </>
+    );
 
   // Collapse is computed here, never left to a stale inline width (DESIGN §3.6).
   const style = {

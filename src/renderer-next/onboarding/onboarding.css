@@ -101,8 +101,7 @@
 .ob-nest .g-mark { position: relative; }
 .ob-nest .g-mark-eye { transition: transform 260ms var(--ease-out); }
 .ob-nest[data-eye="closed"] .g-mark-eye { transform: scaleY(.12); }
-.ob-nest[data-eye="scan"] .g-mark-eye { animation: ob-scan .9s var(--ease-in-out) infinite alternate; }
-@keyframes ob-scan { from { transform: translateX(-.5px) scaleX(1.4); } to { transform: translateX(.5px) scaleX(1.4); } }
+.ob-nest[data-eye="scan"] .g-mark-eye { transform: scaleX(1.4); } /* the eye looks: no scan line (rejected, Х1) */
 .ob-nest .g-mark-tongue { transform-box: view-box; transform-origin: 10.8px 11.93px; transform: scaleX(0); }
 .ob-nest[data-flick] .g-mark-tongue { animation: ob-flick 180ms ease-out 900ms both; }
 @keyframes ob-flick { 0% { transform: scaleX(0); } 45% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
@@ -202,7 +201,7 @@
 .ob-conn-row[data-state="missing"] .ob-conn-d { color: var(--warn); }
 .ob-conn-pill { flex: none; height: 24px; padding: 0 10px; font: var(--t-caption); font-weight: 550; }
 .ob-conn-slit { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; overflow: hidden; }
-.ob-conn-slit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: var(--r-pill); background: var(--agent); animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.ob-conn-slit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: var(--r-pill); background: var(--agent); animation: g-slit 1.2s var(--ease-in-out) 4; }
 .ob-conn-sep { height: 1px; margin: 0 16px; background: var(--line-1); }
 .ob-guide { margin: 0 16px 16px 64px; padding: 14px 16px 16px; border-radius: var(--r-m); background: var(--bg-2); box-shadow: var(--e-1); animation: g-fade-in var(--dur-base) var(--ease-out); }
 .ob-guide-title { margin: 0 0 12px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
@@ -274,7 +273,7 @@ li[data-state="done"] > .ob-ask-n { background: var(--accent); color: var(--on-a
 .ob-ask-t { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .ob-ask-k { display: inline-flex; }
 .ob-ask-slit { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; overflow: hidden; border-radius: var(--r-pill); }
-.ob-ask-slit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: var(--r-pill); background: var(--agent); animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.ob-ask-slit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: var(--r-pill); background: var(--agent); animation: g-slit 1.2s var(--ease-in-out) 4; }
 /* reserved for the result, so the docked card never changes height when it lands */
 .ob-ask-result {
   display: grid; align-content: center; gap: 4px; min-height: 80px; padding: 12px 14px; border-radius: var(--r-l);
@@ -352,14 +351,12 @@ li[data-state="done"] > .ob-ask-n { background: var(--accent); color: var(--on-a
 .ob-ws-clip[data-kind="text"] { background: color-mix(in srgb, var(--trk-text) 12%, var(--clip)); cursor: default; }
 .ob-ws-clip[data-kind="text"] .ob-ws-clip-label { background: none; top: 3px; bottom: 0; height: auto; }
 .ob-ws-clip-sign { position: absolute; left: 6px; right: 6px; bottom: 0; height: 1px; background: var(--agent-line); z-index: 2; }
-.ob-ws-clip[data-hint]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1.5px var(--agent); animation: ob-hint 1.8s var(--ease-in-out) infinite; z-index: 3; pointer-events: none; }
-@keyframes ob-hint { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.ob-ws-clip[data-hint]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1.5px var(--agent); z-index: 3; pointer-events: none; } /* a still ring: no pulse (Х3) */
 .ob-ws-hint {
   position: absolute; top: 3px; z-index: 4; transform: translateX(-50%); display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
   border-radius: var(--r-pill); background: var(--agent-soft); color: var(--agent); box-shadow: inset 0 0 0 1px var(--agent-line);
-  font: var(--t-micro); letter-spacing: var(--tr-micro); white-space: nowrap; pointer-events: none; animation: ob-bob 1.8s var(--ease-in-out) infinite;
+  font: var(--t-micro); letter-spacing: var(--tr-micro); white-space: nowrap; pointer-events: none;
 }
-@keyframes ob-bob { 50% { transform: translate(-50%, 2px); } }
 .ob-ws-playhead { position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--select); z-index: 3; pointer-events: none; }
 .ob-ws-playhead > i { position: absolute; left: -4px; top: 6px; width: 9px; height: 14px; border-radius: 4.5px; background: var(--select); }
 .ob-ws-ask {

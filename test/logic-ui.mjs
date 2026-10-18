@@ -150,5 +150,95 @@ async function load(rel) {
   ok(hidden.length === 0, `N. every real client keeps its name in «через …» — Cursor, Codex and the like are never signed as plain Claude${hidden.length ? `: hidden ${hidden.join(", ")}` : ""}`);
 }
 
+// ── M. the motion register (ВЗ.3b, note 27 Х1–Х5, §5.6 «Реестр анимаций», «Циклы») ──
+{
+  const { CSS_MOTION, JS_MOTION, REJECTED_MOTION, REJECTED_CODE } = await load("src/renderer-next/motion-registry.ts");
+  /** Everything the renderer ships: src/renderer and src/renderer-next, without the design playground. */
+  const walk = (dir, out = []) => {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) {
+        if (d.name !== "playground" && d.name !== "node_modules") walk(p, out);
+      } else if (/\.(css|tsx?|html)$/.test(d.name)) out.push(p);
+    }
+    return out;
+  };
+  const files = [...walk(path.join(root, "src", "renderer")), ...walk(path.join(root, "src", "renderer-next"))];
+  const rel = (p) => path.relative(root, p).replace(/\\/g, "/");
+  const keyframes = new Map();
+  const loops = [];
+  const longRuns = [];
+  const untagged = [];
+  const unknownTags = [];
+  const rejectedCode = [];
+  const sec = (v) => (/ms$/.test(v) ? parseFloat(v) / 1000 : parseFloat(v));
+  for (const f of files) {
+    const src = fs.readFileSync(f, "utf8");
+    if (!/motion-registry\.ts$/.test(f)) for (const m of src.matchAll(/@keyframes\s+([A-Za-z0-9_-]+)/g)) keyframes.set(m[1], rel(f));
+    // endless loops: CSS `infinite` in an animation, JS iterations: Infinity
+    for (const m of src.matchAll(/animation(?:-iteration-count)?\s*:[^;}{]*\binfinite\b/g)) loops.push(`${rel(f)}: ${m[0].slice(0, 90)}`);
+    for (const m of src.matchAll(/iterations\s*:\s*Infinity/g)) loops.push(`${rel(f)}: ${m[0]}`);
+    // a repeated animation (an indicator without a percent) runs ≤ 5 s in all (Х3, «щель ≤ 5 с»)
+    if (f.endsWith(".css")) for (const m of src.matchAll(/animation\s*:\s*([A-Za-z0-9_-]+)\s+([\d.]+m?s)\b[^;}]*?\s(\d+)\s*(?:;|\}|\/\*|$)/gm)) {
+      const n = Number(m[3]);
+      if (n >= 2 && sec(m[2]) * n > 5.0001) longRuns.push(`${rel(f)}: ${m[1]} ${m[2]} × ${n}`);
+    }
+    if (/\.(tsx?)$/.test(f) && !/motion\.ts$|motion-registry\.ts$/.test(f)) {
+      const fileTag = /motion-id \(file\):\s*([a-z0-9-]+)/.exec(src)?.[1];
+      if (fileTag && !JS_MOTION[fileTag]) unknownTags.push(`${rel(f)}: ${fileTag}`);
+      const lines = src.split(/\r?\n/);
+      lines.forEach((line, i) => {
+        if (!/\.animate\(/.test(line)) return;
+        if (fileTag) return;
+        const near = lines.slice(Math.max(0, i - 16), i + 1).join("\n");
+        const tags = [...near.matchAll(/motion-id:\s*([a-z0-9-]+)/g)].map((x) => x[1]);
+        const tag = tags[tags.length - 1];
+        if (!tag) untagged.push(`${rel(f)}:${i + 1}`);
+        else if (!JS_MOTION[tag]) unknownTags.push(`${rel(f)}:${i + 1}: ${tag}`);
+      });
+      for (const r of REJECTED_CODE) if (new RegExp(r.pattern).test(src)) rejectedCode.push(`${rel(f)}: ${r.why}`);
+    }
+  }
+  const unregistered = [...keyframes].filter(([k]) => !CSS_MOTION[k]).map(([k, f]) => `${k} (${f})`);
+  const rejected = [...keyframes].filter(([k]) => REJECTED_MOTION[k]).map(([k, f]) => `${k} (${f}): ${REJECTED_MOTION[k]}`);
+  ok(keyframes.size > 40, `M. the register sees the shipped keyframes (${keyframes.size} in ${files.length} files)`);
+  ok(unregistered.length === 0, `M. every @keyframes has an id and a job in the register (Х1)${unregistered.length ? `: ${unregistered.join(", ")}` : ""}`);
+  ok(rejected.length === 0, `M. nothing from «Отклонено и почему» ships (pulse of the crown, moving hatch, breathing nest, hairline, skeleton flicker, scan line, …)${rejected.length ? `: ${rejected.join("; ")}` : ""}`);
+  ok(loops.length === 0, `M. no endless loop in CSS or JS: at rest nothing moves (Х3)${loops.length ? `: ${loops.join("; ")}` : ""}`);
+  ok(longRuns.length === 0, `M. a repeated indicator runs ≤ 5 s in all, then stands still${longRuns.length ? `: ${longRuns.join("; ")}` : ""}`);
+  ok(untagged.length === 0 && unknownTags.length === 0, `M. every element.animate() names its register id (motion-id)${untagged.length ? ` — untagged: ${untagged.join(", ")}` : ""}${unknownTags.length ? ` — unknown: ${unknownTags.join(", ")}` : ""}`);
+  ok(rejectedCode.length === 0, `M. no rejected motion in code (circular theme reveal, frame glow, shaking field, rotating placeholder)${rejectedCode.length ? `: ${rejectedCode.join("; ")}` : ""}`);
+  const ids = new Set([...Object.values(CSS_MOTION), ...Object.values(JS_MOTION)].map((e) => e.job));
+  ok([...ids].every((j) => ["cause", "state", "progress", "claude", "boot"].includes(j)), `M. each job is one of the four of Х1 (or the kept intro): ${[...ids].join(", ")}`);
+}
+
+// ── H. repeat and habituation (Х4, src/renderer-next/motion-habit.ts) ──
+{
+  const { peakVariant, peakShows, REPEAT_MS, FULL_SHOWS } = await load("src/renderer-next/motion-habit.ts");
+  const mem = new Map();
+  const store = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)) };
+  const t0 = 1_000_000;
+  const a = peakVariant("seen", "p1", t0, store);
+  const b = peakVariant("seen", "p1", t0 + 60_000, store);
+  const c = peakVariant("seen", "p2", t0 + 61_000, store);
+  const d = peakVariant("seen", "p1", t0 + 60_000 + REPEAT_MS + 1, store);
+  ok(a === "full" && b === "fast" && c === "full" && d === "full", `H. the same action again within 10 min plays the fast variant; another action or a later one the full (${[a, b, c, d].join(", ")})`);
+  for (let i = 0; i < 10; i++) peakVariant("seen", `k${i}`, t0 + 10 * REPEAT_MS * (i + 2), store);
+  const later = peakVariant("seen", "fresh", t0 + 100 * REPEAT_MS, store);
+  ok(peakShows("seen", store) > FULL_SHOWS && later === "fast", `H. after the fifth show the peak is fast for good (${peakShows("seen", store)} shows → ${later})`);
+  // one Claude turn touching many clips is one show of the afterglow (not one per clip): the whole batch
+  // plays one variant, and only a clip touched again within 10 min is fast by its own repeat
+  {
+    const mem2 = new Map();
+    const st2 = { getItem: (k) => (mem2.has(k) ? mem2.get(k) : null), setItem: (k, v) => mem2.set(k, String(v)) };
+    const batch = Array.from({ length: 8 }, (_, i) => peakVariant("afterglow", `c${i}`, t0 + i, st2, "turn-1"));
+    const again = peakVariant("afterglow", "c0", t0 + 100, st2, "turn-2");
+    const fresh = peakVariant("afterglow", "c9", t0 + 200, st2, "turn-3");
+    ok(batch.every((v) => v === "full") && peakShows("afterglow", st2) === 3 && again === "fast" && fresh === "full", `H. one turn touching 8 clips counts one show and plays one variant (${batch.join(",")}; shows ${peakShows("afterglow", st2)}; a clip again ${again}, a new turn ${fresh})`);
+  }
+  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
+  ok(peakVariant("afterglow", "x", t0, broken) === "full", "H. a blocked storage never breaks a peak");
+}
+
 console.log(`\n${failed ? `✗ ${failed} FAILED` : `✓ ${passed} interface logic checks passed`}`);
 process.exit(failed ? 1 : 0);

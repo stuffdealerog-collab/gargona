@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Clip, MediaItem, Project, Track } from "../../shared/types";
 import { focusComposer, importMedia } from "../App";
-import { Button, Icon, useT } from "../../renderer-next";
-import { assetMediaUrl, getState, lastFrameTime, projectDuration, rpc, setPlaying, setPrefs, setState, toast, useStore } from "../store";
+import { Button, Chip, Icon, SLIT_MS, useT, waitText } from "../../renderer-next";
+import { assetMediaUrl, getState, lastFrameTime, projectDuration, rpc, setPlaying, setPrefs, setState, subscribeStore, toast, useStore } from "../store";
 import { ViewerHead, type Zoom } from "../ws/viewer-head";
 import { TransportHud } from "../ws/viewer-hud";
 import { NotesLayer, type FrameGeom } from "../ws/viewer-notes";
 import { InkLasso } from "../ws/viewer-ink";
 import { ZonesOverlay, PLATFORM_ZONES, type ZoneMode } from "../ws/viewer-zones";
 import { LinkMarkerPlate } from "../ws/link-markers";
-import { FrameGlow } from "../ws/viewer-glow";
 import { useToastBridge } from "../ws/viewer-toasts";
 import { onFullscreenChange, onStageModeOff, toggleFullscreen, toggleStageMode } from "../ws/viewer-actions";
 import { defaultSpeechLanguage } from "../ws/local-prefs";
@@ -56,6 +55,11 @@ const HIDE_GUARD_MS = 60;
 const PAUSE_SETTLE_MS = 120;
 /** A track waiting this long for its next picture shows a small loading hint over the held one. */
 const LOADING_HINT_MS = 400;
+/**
+ * Paused, settled and quiet this long: the frame loop sleeps (note 27 Х3, «в покое ноль кадров»). Any
+ * change of the store, a media or composition event, a decoded still or a new layout wakes it.
+ */
+const LOOP_IDLE_MS = 500;
 const MOTION_TIMEOUT_MS = 4000;
 /** How long the clock may wait for the master media to start or switch before it runs free. */
 const HOLD_MAX_MS = 300;
@@ -283,6 +287,14 @@ class Viewer {
   /** Last time the layers were synced to while playing (never goes back: no flip-flop at cuts). */
   private lastSync = 0;
   private raf = 0;
+  private running = false;
+  /** The frame loop stopped (paused, settled, quiet): wake() starts it again. */
+  private sleeping = false;
+  /** Last change that may move a picture (store, media, composition, layout). */
+  private activeAt = 0;
+  private settledLast = true;
+  private reported = { time: NaN, playing: false };
+  private unsubStore: (() => void) | null = null;
   private lastNow = 0;
   private lastStore = 0;
   private lastReport = 0;
@@ -309,14 +321,57 @@ class Viewer {
     window.addEventListener("message", this.onMessage);
     window.addEventListener("pointerdown", this.onGesture, true);
     window.addEventListener("keydown", this.onGesture, true);
+    // only what step() reads can change the picture: a toast, a client's activity or the selection cannot
+    let seen = getState();
+    this.unsubStore = subscribeStore(() => {
+      const s = getState();
+      const moved = s.project !== seen.project || s.playing !== seen.playing || s.seekNonce !== seen.seekNonce || s.playhead !== seen.playhead;
+      seen = s;
+      if (moved) this.wake();
+    });
+    this.running = true;
+    this.sleeping = false;
+    this.activeAt = performance.now();
     this.raf = requestAnimationFrame(this.tick);
   }
 
   stop() {
+    this.running = false;
     cancelAnimationFrame(this.raf);
+    this.unsubStore?.();
+    this.unsubStore = null;
     window.removeEventListener("message", this.onMessage);
     window.removeEventListener("pointerdown", this.onGesture, true);
     window.removeEventListener("keydown", this.onGesture, true);
+  }
+
+  /** Something may change the picture: run the frame loop again (it sleeps when nothing moves). */
+  wake = () => {
+    this.activeAt = performance.now();
+    if (!this.running || !this.sleeping) return;
+    this.sleeping = false;
+    this.raf = requestAnimationFrame(this.tick);
+  };
+
+  /** Inspection hook: the frame loop is asleep (tests of Х3). */
+  isSleeping() {
+    return this.sleeping;
+  }
+
+  /** The loop still has work: playing, a picture on its way, a pause settling, or a change a moment ago. */
+  private busy(now: number): boolean {
+    if (this.wasPlaying || !this.settledLast || now - this.activeAt < LOOP_IDLE_MS) return true;
+    if (this.pausedAt && now - this.pausedAt < PAUSE_SETTLE_MS * 2) return true;
+    if (this.lagSince) return true;
+    for (const rt of this.tracks.values()) {
+      if (rt.pend) return true;
+      for (const s of rt.surfs) {
+        if (!isMediaSurf(s) || !s.key || s.failed) continue;
+        const m = s.el as HTMLMediaElement;
+        if (s.pendingSeek || m.seeking || !m.paused) return true;
+      }
+    }
+    return false;
   }
 
   /** Overlays (text layers) subscribe to the displayed time. */
@@ -408,11 +463,13 @@ class Viewer {
       }
     });
     m.addEventListener("error", () => this.onMediaError(s));
+    for (const ev of ["loadedmetadata", "loadeddata", "canplay", "seeked", "playing", "pause", "waiting", "ended", "error"]) m.addEventListener(ev, this.wake);
     const v = m as HTMLVideoElement;
     if (s.kind === "video" && typeof v.requestVideoFrameCallback === "function") {
       const loop = (now: number, md: VideoFrameCallbackMetadata) => {
         s.presSeq++;
         s.presMT = md.mediaTime;
+        this.wake();
         // the clip's last frame is on screen and the next one would be past the out point: stop here, frame
         // exact (the tick's own early pause below can come a frame late under load)
         if (s.stopClip && !v.paused && !v.seeking && isFinite(s.stopAt) && md.mediaTime + s.stopFrame * 1.5 >= s.stopAt - 1e-4) {
@@ -473,6 +530,7 @@ class Viewer {
 
   private onMessage = (e: MessageEvent) => {
     if (!e.data || e.data.type !== "gargona-ready") return;
+    this.wake();
     const now = performance.now();
     for (const rt of this.tracks.values())
       for (const s of rt.surfs)
@@ -483,13 +541,26 @@ class Viewer {
   };
 
   private tick = (now: number) => {
-    this.raf = requestAnimationFrame(this.tick);
     try {
       this.step(now);
     } catch (err) {
       console.error("[viewer]", err);
     }
+    if (!this.running) return;
+    if (this.busy(now)) {
+      this.raf = requestAnimationFrame(this.tick);
+      return;
+    }
+    // Nothing moves: sleep until something changes (Х3). The control server learns the resting time once.
+    this.sleeping = true;
+    this.lastNow = 0;
+    if (this.reported.time !== this.t || this.reported.playing) this.report(false);
   };
+
+  private report(playing: boolean) {
+    this.reported = { time: this.t, playing };
+    window.gargona.rpc("playback.report", { time: this.t, playing });
+  }
 
   private step(now: number) {
     const s = getState();
@@ -623,19 +694,34 @@ class Viewer {
     }
     if (now - this.lastReport > 250) {
       this.lastReport = now;
-      window.gargona.rpc("playback.report", { time: this.t, playing });
+      this.report(playing);
     }
+    this.settledLast = settled;
     this.wasPlaying = playing;
   }
 
-  /** A track keeps its previous picture while the next one loads: say so when that takes a while. */
+  /**
+   * A track keeps its previous picture while the next one loads: say so when that takes a while — a slit
+   * for the first 5 s of the wait, then a static «идёт N с» (27 §3.1). The loop runs anyway while a
+   * picture is pending; the caption's text changes at most once a second.
+   */
   private loadingHint(now: number) {
     const el = this.boxEl;
     if (!el) return;
-    let waiting = false;
-    for (const rt of this.tracks.values()) if (rt.pend && now - rt.pendSince > LOADING_HINT_MS) waiting = true;
+    // the oldest wait that shows the hint: the slit starts LOADING_HINT_MS after it began, the caption
+    // takes over SLIT_MS later and counts the whole wait
+    let since = Infinity;
+    for (const rt of this.tracks.values()) if (rt.pend && now - rt.pendSince > LOADING_HINT_MS) since = Math.min(since, rt.pendSince);
+    const waiting = since !== Infinity;
     if (el.hasAttribute("data-loading") !== waiting) el.toggleAttribute("data-loading", waiting);
+    const secs = waiting && now - since >= LOADING_HINT_MS + SLIT_MS ? Math.floor((now - since) / 1000) : -1;
+    if (secs !== this.loadingSecs) {
+      this.loadingSecs = secs;
+      const cap = el.querySelector<HTMLElement>(".v-loading-time");
+      if (cap) cap.textContent = secs >= 0 ? waitText(secs) : "";
+    }
   }
+  private loadingSecs = -1;
 
   /** Media time between "now" and the moment the frame being prepared is on screen. */
   private leadTime(): number {
@@ -818,12 +904,14 @@ class Viewer {
       img.decode().then(
         () => {
           if (s.key === key) s.decoded = key;
+          this.wake();
         },
         () => {
           if (s.key === key) {
             s.decoded = key;
             s.failed = true;
           }
+          this.wake();
         },
       );
     }
@@ -1375,11 +1463,43 @@ async function dropFiles(files: FileList) {
   })();
 }
 
+/**
+ * «Открыть пример»: a short example in the empty project, made locally from the motion templates (no
+ * media, no Claude, no credits): a kinetic title, a lower third and a caption — ordinary clips (three
+ * undo steps), so the creator changes or deletes them like any other.
+ */
+let exampleBusy = false;
+export async function openExample() {
+  // a second click while it builds adds nothing (one example per click, never two)
+  if (exampleBusy) return;
+  exampleBusy = true;
+  try {
+    const t = vm.t;
+    const fps = getState().project?.fps || 30;
+    const at = (s: number) => Math.round(s * fps) / fps;
+    const r = [
+      await rpc("motion.fromTemplate", { template: "kinetic-title", params: { text: t("example.title"), subtitle: t("example.subtitle") }, start: 0, duration: 4, preview: false }, { silent: true }),
+      await rpc("motion.fromTemplate", { template: "lower-third", params: { name: t("example.name"), role: t("example.role") }, start: at(4), duration: 3.5, preview: false }, { silent: true }),
+      await rpc("timeline.addText", { content: t("example.text"), start: at(5), duration: 2.5 }, { silent: true }),
+    ];
+    const made = r.filter((x) => x !== undefined).length;
+    if (made === r.length) toast(t("example.done"));
+    else if (made) toast(t("example.partial", { n: made, total: r.length }), "error");
+    else toast(t("example.failed"), "error");
+  } finally {
+    exampleBusy = false;
+  }
+}
+
+/**
+ * The empty project's one «drop here» zone (ВЗ.2, note 27 §2.7 U2): the viewer holds it; the media panel
+ * and the timeline say one quiet line each. Chips: «Открыть пример» and «Спросить Claude».
+ */
 function EmptyStage() {
   const tm = vm.useT();
   return (
     <div className="preview-empty v-empty">
-      <div className="g-empty">
+      <div className="g-empty v-empty-zone" data-drop-zone="">
         <Icon name="film" size={32} />
         <h3 className="g-empty-title">{tm("empty.title")}</h3>
         <p className="g-empty-text">{tm("empty.text")}</p>
@@ -1387,25 +1507,14 @@ function EmptyStage() {
           <Button variant="primary" icon="download" kbd="Ctrl+I" onClick={() => void importMedia()}>
             {tm("empty.import")}
           </Button>
-          <Button icon="coil" className="v-ask-claude" onClick={() => focusComposer()}>
-            {tm("empty.ask")}
-          </Button>
         </div>
-        <div className="v-empty-links">
-          <button
-            type="button"
-            className="g-link"
-            onClick={async () => {
-              const p = await window.gargona.dialog.openProject();
-              if (p) window.gargona.rpc("project.open", { path: p });
-            }}
-          >
-            {tm("empty.open")}
-          </button>
-          <span aria-hidden="true">·</span>
-          <button type="button" className="g-link" onClick={() => setPrefs({ voicesTab: "board", voicesCollapsed: false })}>
-            {tm("empty.board")}
-          </button>
+        <div className="v-empty-chips">
+          <Chip icon="film" data-empty-example="" onClick={() => void openExample()}>
+            {tm("empty.example")}
+          </Chip>
+          <Chip icon="coil" className="v-ask-claude" data-empty-ask="" onClick={() => focusComposer()}>
+            {tm("empty.ask")}
+          </Chip>
         </div>
       </div>
     </div>
@@ -1434,8 +1543,6 @@ export default function Preview() {
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const [stage, setStage] = useState({ w: 640, h: 360 });
   const stageMode = useStageMode(island);
-  // the workspace grid hosts the glow; the shell's island section carries data-region / data-island
-  const host = useMemo(() => (island?.closest(".app") as HTMLElement | null) ?? null, [island]);
   useEffect(() => {
     if (!island || island.parentElement?.closest('[data-region="viewer"]')) return;
     island.setAttribute("data-region", "viewer");
@@ -1506,6 +1613,8 @@ export default function Preview() {
   const scale = boxW / W;
   vw.scale = scale;
   vw.box = { w: boxW, h: boxH };
+  // a new frame size, volume or loop may change the picture: the sleeping frame loop looks again
+  useEffect(() => vw.wake(), [vw, boxW, boxH, volume, loop]);
   const duration = projectDuration(project);
   const fps = project?.fps || 30;
   const mediaTracks = project?.tracks.filter((tr) => tr.kind !== "text") || [];
@@ -1580,7 +1689,6 @@ export default function Preview() {
         void dropFiles(e.dataTransfer.files);
       }}
     >
-      <FrameGlow frame={frameEl} host={host} />
       <ViewerHead zones={zones} setZones={setZones} zoom={zoom} setZoom={setZoom} onStage={toggleStageMode} onFullscreen={toggleFullscreen} immersive={immersive} />
       <div
         ref={setStageEl}
@@ -1626,6 +1734,7 @@ export default function Preview() {
             <div className="v-loading" role="status" aria-label={tm("loading")}>
               <i />
             </div>
+            <span className="v-loading-time" aria-hidden="true" />
           </div>
         </div>
         {!duration && <EmptyStage />}

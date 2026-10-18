@@ -79,10 +79,10 @@
 .vo-shot[data-view="grid"] { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px 6px 10px; }
 .vo-shot:hover { box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
 .vo-shot:focus-visible { box-shadow: var(--hi), 0 0 0 1px var(--line-3), var(--focus-ring); }
-/* Claude is working on it: lilac ring + an animated hatch bar along the bottom (§4.4) */
+/* Claude is working on it: lilac ring + a still hatch bar along the bottom (§4.4; М3: the hatch does not move) */
 .vo-shot[data-working] { box-shadow: var(--hi), 0 0 0 1px var(--agent-line); }
 .vo-shot[data-working]:focus-visible { box-shadow: var(--hi), 0 0 0 1px var(--agent-line), var(--focus-ring); }
-.vo-shot-agentbar { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: var(--r-pill); background: var(--hatch-agent); background-size: 9.9px 2px; animation: vo-hatch .825s linear infinite; pointer-events: none; }
+.vo-shot-agentbar { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: var(--r-pill); background: var(--hatch-agent); background-size: 9.9px 2px; pointer-events: none; }
 /* reorder: where the dragged shot lands */
 .vo-shot[data-view="strip"][data-drop="before"] { box-shadow: 0 -2px 0 0 var(--select), var(--e-1); }
 .vo-shot[data-view="strip"][data-drop="after"] { box-shadow: 0 2px 0 0 var(--select), var(--e-1); }
@@ -116,8 +116,7 @@
   color: var(--text-3);
   font: var(--t-micro);
 }
-.vo-shot-hatch { position: absolute; inset: 0; background: var(--hatch-agent); background-size: 9.9px 9.9px; animation: vo-hatch .825s linear infinite; pointer-events: none; }
-@keyframes vo-hatch { from { background-position: 0 0; } to { background-position: 9.9px 0; } }
+.vo-shot-hatch { position: absolute; inset: 0; background: var(--hatch-agent); background-size: 9.9px 9.9px; pointer-events: none; }
 .vo-shot-n {
   position: absolute; left: 6px; top: 6px;
   min-width: 20px; height: 20px; padding: 0 5px;
@@ -196,7 +195,7 @@
 .vo-status:focus-visible { box-shadow: inset 0 0 0 1px var(--line-2), var(--focus-ring); }
 .vo-status > .g-icon { width: 12px; height: 12px; margin-left: -2px; }
 .vo-status-dot { display: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-.vo-status-hatch { width: 12px; height: 8px; border-radius: 2px; flex: none; background: var(--hatch-agent); background-size: 9.9px 9.9px; box-shadow: inset 0 0 0 1px var(--agent-line); animation: vo-hatch 1s linear infinite; }
+.vo-status-hatch { width: 12px; height: 8px; border-radius: 2px; flex: none; background: var(--hatch-agent); background-size: 9.9px 9.9px; box-shadow: inset 0 0 0 1px var(--agent-line); }
 .vo-status[data-tone="ready"] { color: var(--text-1); box-shadow: inset 0 0 0 1px var(--line-3); }
 .vo-status[data-tone="ready"] .vo-status-dot { display: block; }
 .vo-status[data-tone="placed"] { color: var(--text-1); background: var(--bg-4); box-shadow: none; }
@@ -596,3 +595,23 @@
 :root[data-contrast="high"] .vo-tr .w.filler { text-decoration-color: var(--text-2); }
 .vo-shot-empty[data-has-media] { outline: none; color: var(--text-2); }
 .vo-shot-empty > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* «Облако» head (E6.2): price before launch, jobs by events — no motion */
+.ch { display: grid; gap: 8px; min-width: 0; margin: 0 0 12px; padding: 12px; border-radius: var(--r-l); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-1); }
+.ch > * { min-width: 0; }
+.ch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ch-title { display: inline-flex; align-items: center; gap: 6px; margin: 0; font: var(--t-title); letter-spacing: var(--tr-title); }
+.ch-balance { margin-left: auto; font: var(--t-caption); color: var(--text-2); white-space: nowrap; }
+.ch-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.ch-price { margin: 0; font: var(--t-caption); color: var(--text-1); font-feature-settings: var(--num); }
+.ch-warn { margin: 0; font: var(--t-caption); color: var(--warn); }
+.ch-prompt { width: 100%; resize: vertical; min-height: 52px; font: var(--t-body); }
+.ch > .g-btn { justify-self: start; }
+.ch-jobs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ch-job { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 28px; font: var(--t-caption); }
+.ch-job-error { flex-basis: 100%; color: var(--warn); }
+.ch-job[data-cloud-job="cancelled"] .ch-job-state { color: var(--text-2); }
+.ch-job-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.ch-job-state { color: var(--text-3); }
+.ch-job[data-cloud-job="done"] .ch-job-state { color: var(--ok); }
+.ch-job[data-cloud-job="failed"] .ch-job-state { color: var(--warn); }

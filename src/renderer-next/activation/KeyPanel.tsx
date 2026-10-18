@@ -55,14 +55,11 @@ export function KeyPanel({ client, onRedeemed, onDeviceLimit, extendHint, compac
     },
   });
 
-  // shake once per failed attempt
+  // a failed attempt: the error line says why, the field does not shake (note 27 §2.7: errors show the
+  // reason and one action, without shaking — Х1)
   useEffect(() => {
     if (!kr.attempt || !field.current) return;
     if (kr.error?.code === "device_limit") onDeviceLimit?.(kr.error);
-    field.current.animate(
-      [{ transform: "translateX(0)" }, { transform: "translateX(-5px)" }, { transform: "translateX(4px)" }, { transform: "translateX(-2px)" }, { transform: "translateX(0)" }],
-      { duration: 260, easing: "ease-out" },
-    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kr.attempt]);
 

@@ -150,19 +150,16 @@ export function useResolvedTheme(): ResolvedTheme {
 }
 
 /**
- * Run a theme change with a circular View Transition reveal from a point (onboarding step 1:
- * "Theme switches live with a View Transition circular reveal from the clicked segment").
- * Falls back to an instant switch under reduced motion or without View Transitions.
+ * Run a theme change as one change of opacity, 0.2 s (note 27: the circular reveal from the clicked point
+ * is rejected — Х1, Х4, vestibular). `origin` is accepted and ignored (old callers). Falls back to an
+ * instant switch under reduced motion or without View Transitions.
  */
-export function withThemeReveal(change: () => void, origin?: { x: number; y: number }): void {
+export function withThemeReveal(change: () => void, _origin?: { x: number; y: number }): void {
   const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } };
   if (!doc.startViewTransition || isReducedMotion()) {
     change();
     return;
   }
-  const x = origin?.x ?? innerWidth / 2;
-  const y = origin?.y ?? innerHeight / 2;
-  const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
   const vt = doc.startViewTransition(() => {
     change();
     // apply synchronously so the new snapshot already has the new theme
@@ -171,10 +168,10 @@ export function withThemeReveal(change: () => void, origin?: { x: number; y: num
   });
   vt.ready
     .then(() => {
-      document.documentElement.animate(
-        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
-        { duration: 560, easing: "cubic-bezier(.16,1,.3,1)", pseudoElement: "::view-transition-new(root)" },
-      );
+      // one change of opacity in 0.2 s (motion-id: theme-fade; note 27: the circular reveal is rejected, Х1, Х4)
+      const opts = { duration: 200, easing: "linear", fill: "both" as const };
+      document.documentElement.animate({ opacity: [1, 0] }, { ...opts, pseudoElement: "::view-transition-old(root)" });
+      document.documentElement.animate({ opacity: [0, 1] }, { ...opts, pseudoElement: "::view-transition-new(root)" });
     })
     .catch(() => undefined);
 }

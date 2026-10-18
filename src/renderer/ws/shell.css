@@ -178,9 +178,8 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
 }
 .ws-save > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: .75; }
 .ws-save[data-state="saving"] { color: var(--text-2); }
-.ws-save[data-state="saving"] > i { background: var(--text-2); opacity: 1; animation: ws-blink 1.2s ease-in-out infinite; }
+.ws-save[data-state="saving"] > i { background: var(--text-2); opacity: 1; } /* the word says «saving»: the dot does not blink (Х3) */
 .ws-save[data-state="unsaved"] > i { background: var(--warn); opacity: 1; }
-@keyframes ws-blink { 50% { opacity: .3; } }
 
 .ws-bar .g-iconbtn { flex: none; }
 .ws-create { flex: none; display: inline-flex; margin-left: 4px; }
@@ -213,7 +212,7 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
 .ws-pill > .g-icon { flex: none; width: 14px; height: 14px; }
 .ws-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-feature-settings: "cv11", "ss01", var(--num); }
 .ws-pill:hover { background: color-mix(in srgb, var(--agent) 20%, transparent); }
-.ws-pill[data-live] > .g-icon { animation: ws-breathe 1.6s ease-in-out infinite; }
+/* a live pill does not breathe: its text changes by events (Х3) */
 .ws-pill[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); }
 .ws-pill[data-tone="warn"]:hover { background: color-mix(in srgb, var(--warn) 20%, transparent); }
 .ws-pill[data-tone="done"] { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2); animation: ws-pill-in var(--dur-base) var(--ease-out), ws-fade-out var(--dur-slow) var(--ease-in) 3.6s forwards; }
@@ -222,7 +221,6 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
 .ws-pill-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--agent); }
 .ws-pill:focus-visible { box-shadow: var(--focus-ring); }
 @keyframes ws-pill-in { from { opacity: 0; transform: translateY(-2px); } }
-@keyframes ws-breathe { 50% { opacity: .45; } }
 @keyframes ws-fade-out { to { opacity: 0; } }
 @keyframes ws-fade-in { from { opacity: 0; } }
 
@@ -272,6 +270,14 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
   color: transparent;
 }
 .ws-tabs[data-dense] > .ws-tab > .g-count:not([data-tone]) { background: var(--text-3); }
+/* the icon of a tab shows only when the words do not fit ([data-icons]): then the tabs that are not
+   selected keep their icon and hide the word visually (it stays the accessible name and the tooltip) */
+.ws-tabs > .ws-tab > .ws-tab-icon { display: none; flex: none; }
+.ws-tabs[data-icons] > .ws-tab.vtab[aria-selected="false"] { padding: 0 8px; }
+.ws-tabs[data-icons] > .ws-tab[aria-selected="false"] > .ws-tab-icon { display: block; }
+.ws-tabs[data-icons] > .ws-tab[aria-selected="false"] > .ws-tab-label {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 /* still cut: the edge fades, so a clipped tab is never silent */
 .ws-tabs[data-overflow] {
   -webkit-mask-image: linear-gradient(to right, var(--text-1) calc(100% - 28px), transparent);

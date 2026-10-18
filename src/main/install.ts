@@ -147,6 +147,23 @@ export function bridgeEntry(appRoot: string, clientName: string, opts: { package
   return { command: findNode(), args: [script], env: { GARGONA_CLIENT_NAME: clientName } };
 }
 
+/**
+ * Is this editor a private instance (a test run, a second copy) whose projects stay in its own home?
+ * True when GARGONA_HOME was set from outside to somewhere other than the product's own home. The
+ * product's home is ~/.gargona, and for a packaged flavour also its flavorHome (the QA build's
+ * ~/.gargona-qa): Claude Desktop and Claude Code start a QA build through its bridge entry, which carries
+ * GARGONA_HOME=~/.gargona-qa (bridgeEntry above), and that editor is the same product as the one its
+ * shortcut starts — its projects belong in ~/Documents/Gargona too. A developer checkout has no flavour
+ * home: any GARGONA_HOME but ~/.gargona is private (every test instance).
+ */
+export function privateInstance(o: { home?: string | null; packaged: boolean; flavorHome: string | null; homedir?: string }): boolean {
+  const home = o.home && o.home.trim() ? o.home.trim() : "";
+  if (!home) return false;
+  if (samePath(home, path.join(o.homedir ?? os.homedir(), ".gargona"))) return false;
+  if (o.packaged && o.flavorHome && samePath(home, o.flavorHome)) return false;
+  return true;
+}
+
 export function serverEntry(appRoot: string, clientName = "Claude Desktop"): ServerEntry {
   return bridgeEntry(appRoot, clientName);
 }

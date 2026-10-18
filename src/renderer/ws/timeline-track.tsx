@@ -98,10 +98,9 @@ export const TrackRow = memo(function TrackRow(p: RowProps) {
           <Placeholder key={j.id} job={j} pps={pps} />
         ))}
         {empty && (
-          <div className="tl-empty" aria-hidden="true">
-            <Icon name="upload" size={16} />
-            <span className="tl-empty-title">{m("empty.drop")}</span>
-            <span className="tl-empty-hint">{m("empty.hint")}</span>
+          // ВЗ.2: one quiet line — the «drop here» zone is the viewer's (drops still land on the lanes)
+          <div className="tl-empty" data-empty-quiet="timeline" aria-hidden="true">
+            <span className="tl-empty-hint">{m("empty.quiet")}</span>
           </div>
         )}
         {blade !== null && <i className="tl-blade" style={{ left: blade * pps }} aria-hidden="true" />}

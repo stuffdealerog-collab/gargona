@@ -73,8 +73,8 @@
 .sd-coil { flex: none; color: var(--agent); }
 
 .sd-slit { background: transparent; }
-.sd-slit > i { width: 34%; transform: none; animation: g-slit 1.2s var(--ease-in-out) infinite; }
-:root[data-motion="reduce"] .sd-slit > i { animation: g-skel 1.2s ease-in-out infinite alternate; margin-left: 33%; }
+.sd-slit > i { width: 34%; transform: none; animation: g-slit 1.2s var(--ease-in-out) 4; }
+:root[data-motion="reduce"] .sd-slit > i { animation: none; margin-left: 33%; opacity: .65; }
 
 /* list */
 .sd-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 0 6px 12px; }
@@ -94,9 +94,12 @@
 [data-kind="audio"] .sd-kind { color: var(--trk-audio); }
 [data-kind="motion"] .sd-kind { color: var(--trk-motion); }
 
-/* empty bin, drop zone */
+/* empty bin: one quiet line (ВЗ.2; the one drop zone is the viewer's), the drop overlay below stays */
 .sd-empty { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 0 12px 12px; }
 .sd-empty > .g-btn { align-self: center; }
+.sd-quiet { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0; padding: 4px 14px 12px; font: var(--t-caption); color: var(--text-3); }
+.sd-quiet .g-link { padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.sd-quiet .g-link:hover { color: var(--text-1); }
 .sd-drop { display: grid; justify-items: center; gap: 6px; padding: 22px 16px; border: 1px dashed var(--line-3); border-radius: var(--r-l); background: transparent; color: var(--text-3); cursor: pointer; text-align: center;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
 .sd-drop:hover { background: var(--bg-2); border-color: var(--text-3); }
@@ -427,3 +430,18 @@
 .sd-relink-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-relink-more { color: var(--text-3); }
 .sd-relink-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* passport marks on a media tile (E2.2 UI): own footage, a non-commercial licence — static, by state */
+.sd-pp-badge { position: absolute; left: 6px; bottom: 6px; z-index: 2; height: 18px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: var(--r-pill); background: var(--glass); color: var(--text-1); font: var(--t-micro); box-shadow: inset 0 0 0 1px var(--glass-edge); pointer-events: none; }
+.sd-pp-badge[data-passport-badge="nc"] { color: var(--warn); }
+/* the passport dialog */
+.pp-body { display: grid; gap: 10px; }
+.pp-row { display: flex; gap: 10px; align-items: baseline; }
+.pp-k { font: var(--t-caption); color: var(--text-3); min-width: 120px; }
+.pp-v { font: var(--t-body); color: var(--text-1); }
+.pp-h { margin: 8px 0 0; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.pp-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.pp-facts { display: grid; gap: 4px; margin: 0; }
+.pp-facts > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 8px; }
+.pp-facts dt { font: var(--t-caption); color: var(--text-3); }
+.pp-facts dd { margin: 0; font: var(--t-caption); color: var(--text-1); overflow-wrap: anywhere; }

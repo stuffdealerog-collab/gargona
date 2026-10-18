@@ -18,14 +18,12 @@
 :root[data-contrast="high"] .ct-snake { stroke: var(--bg-0); stroke-width: 1; paint-order: stroke; }
 .ct-head-shape { fill: var(--agent-core); }
 :root[data-theme="light"] .ct-head-shape { fill: var(--agent); stroke: var(--bg-1); stroke-width: 1; paint-order: stroke; }
-.ct-pupil { fill: var(--on-agent); transform-box: view-box; transform-origin: 10.95px 0; animation: ct-blink 4.6s ease-in-out 1.2s infinite; }
+.ct-pupil { fill: var(--on-agent); transform-box: view-box; transform-origin: 10.95px 0; } /* no blinking at rest (Х3) */
 :root[data-theme="light"] .ct-pupil { fill: var(--bg-2); }
-.ct-head-in { transform-box: view-box; transform-origin: 0 0; animation: ct-breathe 4s ease-in-out infinite; }
+.ct-head-in { transform-box: view-box; transform-origin: 0 0; } /* the head does not breathe (Х3) */
 .ct-tongue { fill: none; stroke: var(--note-fill); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transform-box: view-box; transform-origin: 19.5px 0; transform: scaleX(0); }
 .ct[data-first] .ct-tongue { animation: ct-flick 180ms ease-out 520ms both; }
 @keyframes ct-flick { 0% { transform: scaleX(0); } 45% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
-@keyframes ct-breathe { 50% { transform: scale(1.06); } }
-@keyframes ct-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
 .ct-svg[data-side="none"] :is(.ct-snake, .ct-snake-glow, .ct-head) { display: none; }
 
 /* the coach card: glass (§3.8 allows it for onboarding coach marks) */

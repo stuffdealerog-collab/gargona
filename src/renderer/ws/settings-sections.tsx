@@ -41,6 +41,7 @@ import { ClaudeInstallInline, UpdatesGroup, useAppVersion } from "./settings-com
 import { UsageGroup } from "./settings-usage";
 import { useShortcutGroups } from "./ShortcutSheet";
 import { fmtPro, setTimeMode, timeMode } from "./time";
+import { ConsentSettings } from "./telemetry";
 
 export type SettingsSection = "general" | "appearance" | "claude" | "editing" | "project" | "heads" | "components" | "shortcuts" | "subscription" | "about";
 
@@ -144,6 +145,10 @@ export function GeneralSection() {
           <Pill tone="ok">{ts("autosave.on")}</Pill>
         </Row>
       </Group>
+      {/* product events of the beta (E19.8): the creator's switch, the open list, export and delete */}
+      <Group>
+        <ConsentSettings />
+      </Group>
     </>
   );
 }
@@ -156,9 +161,6 @@ export function AppearanceSection() {
   const ui = useUiPrefs();
   const resolved = useResolvedTheme();
   const tints = useStore((s) => s.prefs.tints);
-  // The viewer reads prefs.frameGlow (ws/viewer-glow.tsx); it draws only in the dark theme at normal contrast.
-  const glow = useStore((s) => s.prefs.frameGlow !== false);
-  const glowShown = resolved.theme === "dark" && resolved.contrast === "normal";
   const lights = useStore((s) => s.prefs.lightsDown !== false);
   const osMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const osGlass = typeof matchMedia === "function" && matchMedia("(prefers-reduced-transparency: reduce)").matches;
@@ -246,7 +248,6 @@ export function AppearanceSection() {
         />
       </Group>
       <Group>
-        <SwitchRow label={ts("glow")} hint={glowShown ? ts("glow.hint") : `${ts("glow.hint")} · ${ts("glow.dark")}`} checked={glow} onChange={(on) => setPrefs({ frameGlow: on })} field="frameGlow" />
         <SwitchRow label={ts("lights")} hint={ts("lights.hint")} checked={lights} onChange={(on) => setLightsDown(on)} field="lightsDown" />
         <SwitchRow label={ts("tints")} hint={ts("tints.hint")} checked={tints === "on"} onChange={(on) => setPrefs({ tints: on ? "on" : "off" })} />
       </Group>

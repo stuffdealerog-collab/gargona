@@ -4,6 +4,7 @@ import { Icon, type IconName } from "../icons";
 import { cx } from "./floating";
 import { Shortcut } from "./Kbd";
 import { Tooltip } from "./Tooltip";
+import { WaitElapsed } from "./Wait";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "agent" | "danger" | "link";
 export type ButtonSize = "s" | "m" | "l" | "xl";
@@ -38,6 +39,8 @@ export function Button({ variant = "secondary", size = "m", icon, iconEnd, kbd, 
       {children}
       {iconEnd && <Icon name={iconEnd} size={isz} />}
       {kbd && <Shortcut combo={kbd} className="g-btn-kbd" />}
+      {/* the slit runs ≤ 5 s, then the button says how long it has been waiting (27 §3.1) */}
+      {loading && <WaitElapsed active short className="g-btn-elapsed" />}
     </button>
   );
 }

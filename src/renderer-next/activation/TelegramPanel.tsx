@@ -4,7 +4,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n, fmt } from "../i18n";
 import { Icon } from "../icons";
-import { Button, IconButton, Pill, Skeleton } from "../ui";
+import { Button, IconButton, Pill, Skeleton, WaitElapsed } from "../ui";
 import { am } from "./messages";
 import { formatUserCode } from "./model";
 import { QrCode } from "./QrCode";
@@ -224,6 +224,7 @@ export function TelegramPanel({ client, onLinked, openExternal, trialDays = 7, a
           </>
         )}
         {(waiting || busy) && <span className="g-slit-bar act-panel-slit" aria-hidden="true" />}
+        <WaitElapsed active={!!(waiting || busy)} corner />
       </footer>
     </section>
   );

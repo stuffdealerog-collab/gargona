@@ -240,7 +240,7 @@ export function Home({
         format: s.format,
         brief: s.prompt || undefined,
         files: s.files,
-        intent: { mode, prompt: s.prompt || undefined, agentMode: s.agentMode, references: hasRefs ? s.references : undefined, study: hasRefs || undefined, layout: mode === "files" ? "edit" : "create" },
+        intent: { mode, prompt: s.prompt || undefined, agentMode: s.agentMode, work: s.work === "fast" ? "fast" : undefined, references: hasRefs ? s.references : undefined, study: hasRefs || undefined, layout: mode === "files" ? "edit" : "create" },
       });
     },
     [createQuick, untitled],
@@ -339,7 +339,7 @@ export function Home({
       } else if (ctrl && e.shiftKey && e.code === "KeyO" && featured) {
         e.preventDefault();
         void openCard(featured);
-      } else if (!typing && !ctrl && !e.altKey && e.key === "/") {
+      } else if (!typing && !ctrl && !e.altKey && (e.key === "/" || (e.code === "Slash" && !e.shiftKey))) {
         e.preventDefault();
         if (section !== "home") setSection("home");
         requestAnimationFrame(() => focusPrompt.current?.());

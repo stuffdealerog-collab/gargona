@@ -12,3 +12,4 @@ export { Progress, Skeleton, Avatar, EmptyState, Island, initials } from "./Misc
 export { cx, place, layerOf, portalTarget, revealAnchor, type Side, type Align } from "./floating";
 export { mergeProps, useComposedRef, setRef } from "./slot";
 export { UiRoot } from "./Root";
+export { WaitElapsed, useWaitElapsed, waitText, elapsedText, SLIT_MS } from "./Wait";

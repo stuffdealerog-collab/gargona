@@ -6,7 +6,7 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
 import { ControlServer } from "./control-server";
-import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
+import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, privateInstance, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
 import { Brain } from "./brain";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
@@ -68,8 +68,15 @@ function runCli(mode: string): number {
 }
 
 /** What the preload exposes as window.gargona.app. */
-const APP_INFO = { packaged: app.isPackaged, version: app.getVersion(), fromInstaller: FROM_INSTALLER };
+// channel "qa": the beta build (E22.2) — its first start asks for the product-events consent (E19.8)
+const APP_INFO = { packaged: app.isPackaged, version: app.getVersion(), fromInstaller: FROM_INSTALLER, channel: product().channel };
 
+
+// A private instance: GARGONA_HOME set from outside to somewhere other than the product's home (a test run, a
+// second copy). Its projects stay in its own home. Read before the QA flavour below sets its own home: the QA
+// build is a product, and its projects live in ~/Documents/Gargona like the stable build's — also when Claude
+// Desktop or Claude Code starts it with GARGONA_HOME=~/.gargona-qa from its bridge entry (install.ts).
+const PRIVATE_INSTANCE = privateInstance({ home: process.env.GARGONA_HOME, packaged: app.isPackaged, flavorHome: flavorHome() });
 
 // The QA flavour lives in ~/.gargona-qa unless GARGONA_HOME says otherwise (product.ts flavorHome).
 if (app.isPackaged && !process.env.GARGONA_HOME?.trim()) {
@@ -523,7 +530,9 @@ async function start() {
   license.onChange((s) => send("license", s));
   license.start();
   // Projects: folders under ~/Documents/Gargona, recent list, autosave and crash recovery.
-  projects = new ProjectStore(eng, { home: gargonaHome() });
+  // A private instance (GARGONA_HOME elsewhere: a test, a second copy) keeps its projects in its own home:
+  // it never lists, creates or touches the creator's ~/Documents/Gargona.
+  projects = new ProjectStore(eng, { home: gargonaHome(), ...(PRIVATE_INSTANCE ? { root: path.join(gargonaHome(), "Projects") } : {}) });
   registerProjects(eng, projects);
   projects.enableAutosave();
   eng.registerCommand("heads.get", {
@@ -764,7 +773,9 @@ async function start() {
   ipcMain.handle("system.user", () => {
     let name = "";
     try {
-      name = os.userInfo().username;
+      // An offscreen instance (tests, product footage) never shows the machine's account name: its
+      // screenshots go into docs and promo. GARGONA_TEST_USER names its creator (test/lib/drive.mjs).
+      name = OFFSCREEN ? (process.env.GARGONA_TEST_USER || "").trim().slice(0, 40) : os.userInfo().username;
     } catch {}
     return { name, platform: process.platform, version: app.getVersion() };
   });
@@ -889,6 +900,8 @@ async function start() {
   // one of them the project's current conversation again.
   ipcMain.handle("brain.archives", (_e, projectId?: string) => (brain ? brain.archives(typeof projectId === "string" ? projectId : undefined) : []));
   ipcMain.handle("brain.restoreArchive", (_e, file: string) => brainCall((b) => b.restoreArchive(String(file || ""))));
+  // «Открыть в Про» (E10.1, stream 1's Brain.openInPro): the next message of the project names the chosen draft.
+  ipcMain.handle("brain.openInPro", (_e, a: any) => brainCall((b) => b.openInPro(String(a?.projectId || ""), typeof a?.chosen === "string" ? a.chosen : undefined)));
 
   // Keep Gargona registered in Claude Desktop's config while the editor runs (see install.ts).
   try {

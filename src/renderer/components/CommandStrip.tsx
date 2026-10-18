@@ -6,6 +6,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { deleteSelection, fitTimeline, focusComposer, importMedia, saveProject, saveProjectAs, splitAtPlayhead } from "../App";
+import { keyOf } from "../keys";
 import { brainSend, brainStop, getBrain } from "../brain";
 import { Icon, Kbd, MOTION_PRESETS, Shortcut, fmt, getLang, getResolvedTheme, getUiPrefs, setUiPrefs, useT, withThemeReveal, type IconName } from "../../renderer-next";
 import { setMotionPreset, snakeHidden, setSnakeHidden } from "../ws/motion-prefs";
@@ -23,6 +24,8 @@ import { openTab } from "../ws/shell-islands";
 import { setLayout, toggleClaude, toggleSide, toggleStage } from "../ws/shell-layout";
 import { setTimeMode, timeMode } from "../ws/time";
 import { openSettings } from "./SettingsDialog";
+import { openFastInPro, sendFast } from "../ws/fast-run";
+import { fm } from "../ws/fast.messages";
 import "../ws/dialogs.css";
 
 /** Human time in the UI language (0:12,3 / 0:12.3). */
@@ -35,6 +38,8 @@ const fmtHuman = (sec: number, o: { tenths?: boolean } = {}) => fmt.formatTimeHu
  */
 export function askClaude(text: string, context?: string) {
   const s = getState();
+  // a Fast project has no composer: the request goes to the run with the Fast context («Что поменять?»)
+  if (s.project?.mode === "fast") return sendFast(text);
   if (getBrain().running) {
     draftToBrain(text);
     return;
@@ -250,15 +255,25 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
     c("log", "cmd.log", "list", () => setState({ showActivity: true })),
     c("home", "cmd.home", "home", () => goHome(), { keys: "Ctrl+Shift+H" }),
   ];
+  // «Быстрый» (E10.1): the creator watches and picks, never edits — the palette offers only what the Fast
+  // view does (playback, export, settings, the look of the app) and «Открыть в Про» for everything else
+  if (s.project?.mode === "fast") {
+    const fast = list.filter((x) => FAST_COMMANDS.has(x.id) || /^(motion|density)-/.test(x.id));
+    fast.unshift({ id: "openPro", label: fm.t("fast.openPro"), alias: lang === "en" ? undefined : "Open in Pro", hint: fm.t("fast.openPro.hint"), icon: "layoutEdit", run: () => openFastInPro() });
+    return fast;
+  }
   return list;
 }
+
+/** Palette commands that do not edit: what a Fast project offers (CommandStrip in «Быстрый»). */
+const FAST_COMMANDS = new Set(["play", "start", "end", "prevframe", "nextframe", "stage", "export", "settings", "keys", "shortcuts", "home", "save", "saveas", "theme", "timecode", "snake", "log", "stop"]);
 
 /**
  * «Навыки» (§4.12): the Brain's skills (gargona_guide topics). The bubble asks in the creator's words;
  * the guide to read travels in the hidden context, as from the Brain's ⋯ menu and «/».
  */
 function skills(): Cmd[] {
-  if (!getBrain().cliPath) return [];
+  if (!getBrain().cliPath || getState().project?.mode === "fast") return [];
   const lang = getLang();
   return SKILLS.map((topic) => ({
     id: `skill:${topic}`,
@@ -404,12 +419,15 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
             run: () => placeAtPlayhead(m.id),
           };
         });
-        // A typed name: clips (safe) before commands, then media and projects.
+        // A typed name: clips (safe) before commands, then media and projects. «Быстрый» never edits: no
+        // clip to select, no media to place at the playhead.
+        const fastMode = s.project?.mode === "fast";
         const actions = out.splice(0, out.length);
         const best = actions[0] && score(query, actions[0].label) >= 3;
-        if (best) out.push(...actions, ...clipRows);
-        else out.push(...clipRows, ...actions);
-        out.push(...mediaRows);
+        const clipsShown = fastMode ? [] : clipRows;
+        if (best) out.push(...actions, ...clipsShown);
+        else out.push(...clipsShown, ...actions);
+        if (!fastMode) out.push(...mediaRows);
         const projs = projects
           .map((p) => ({ p, s: score(query, p.name) }))
           .filter((x) => x.s > 1)
@@ -453,7 +471,7 @@ export default function CommandStrip({ onClose }: { onClose: () => void }) {
   const onKey = (e: React.KeyboardEvent) => {
     // Keys typed here never reach the editor's global shortcuts (Esc must not stop Claude).
     e.stopPropagation();
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    if ((e.ctrlKey || e.metaKey) && keyOf(e) === "k") {
       e.preventDefault();
       onClose();
     } else if (e.key === "Escape") {

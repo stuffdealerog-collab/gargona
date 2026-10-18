@@ -64,8 +64,7 @@
 .gh-rail-item:hover > .g-icon, .gh-rail-item[aria-current="page"] > .g-icon { opacity: 1; }
 .gh-rail-item[aria-current="page"] { color: var(--text-1); background: var(--bg-3); }
 .gh-rail-end { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.gh-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--agent); box-shadow: 0 0 0 3px var(--agent-soft); animation: gh-pulse 1.6s ease-in-out infinite; }
-@keyframes gh-pulse { 50% { opacity: .45; } }
+.gh-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--agent); box-shadow: 0 0 0 3px var(--agent-soft); } /* a still dot: no pulse (Х3) */
 .gh-rail-pins { margin-top: 22px; }
 .gh-rail-label { padding: 0 10px 6px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
 .gh-rail-pin { gap: 10px; height: 32px; font-weight: 450; }
@@ -114,11 +113,11 @@
 @container ghmain (width < 1100px) { .gh-inner { padding: 36px 36px 72px; gap: 44px; } }
 .gh-inner > * { min-width: 0; }
 
-/* the one staggered entrance (§3.9 rule 5): 40 ms per section */
-.gh[data-entrance] .gh-inner > * { animation: gh-rise var(--dur-scene) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 40ms); }
-/* mounted under the intro floor: the stagger waits for the hand-off, then plays from its start */
-.gh[data-entrance][data-hold] .gh-inner > * { animation-play-state: paused; }
-@keyframes gh-rise { from { opacity: 0; transform: translateY(8px); } }
+/* the home appears by one change of opacity (note 27: the staggered entrance is rejected, Х1, Х2) */
+.gh[data-entrance] .gh-inner { animation: gh-rise 200ms linear backwards; }
+/* mounted under the intro floor: the fade waits for the hand-off, then plays from its start */
+.gh[data-entrance][data-hold] .gh-inner { animation-play-state: paused; }
+@keyframes gh-rise { from { opacity: 0; } }
 
 /* ───────────────────────── hero ───────────────────────── */
 .gh-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 48px; align-items: start; padding-top: 4px; }
@@ -155,7 +154,7 @@
 .gh-prompt-spacer { flex: 1; }
 .gh-prompt-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px 0; }
 .gh-prompt-slit { position: absolute; left: 18px; right: 18px; bottom: 0; height: 2px; overflow: hidden; color: var(--agent); }
-.gh-prompt-slit::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%; background: currentColor; border-radius: var(--r-pill); animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.gh-prompt-slit::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%; background: currentColor; border-radius: var(--r-pill); animation: g-slit 1.2s var(--ease-in-out) 4; }
 .gh-modeseg .g-seg-item { padding: 0 11px; }
 .gh-study-btn { border-radius: var(--r-pill); padding: 0 10px 0 14px; height: 32px; }
 
@@ -335,11 +334,8 @@
 .gh-poster-frame { position: absolute; inset: 0; margin: auto; height: 100%; aspect-ratio: var(--ar); max-width: 100%; overflow: hidden; }
 .gh-poster[data-wide] .gh-poster-frame { width: 100%; height: auto; max-height: 100%; }
 .gh-poster:not([data-wide]) .gh-poster-frame { box-shadow: 0 0 24px 4px var(--scrim); }
-.gh-poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: var(--thumb-alpha); transform-origin: 50% 50%;
-  transition: transform var(--dur-slow) var(--ease-out); }
-.gh-poster[data-motion="scrub"][data-hover] .gh-poster-img { transform: scale(1.07) translateX(calc((0.5 - var(--sx)) * 5%)); transition-duration: var(--dur-base); }
-.gh-poster[data-motion="drift"][data-hover] .gh-poster-img { animation: gh-drift 7s var(--ease-in-out) infinite alternate; }
-@keyframes gh-drift { from { transform: scale(1.02); } to { transform: scale(1.14) translate(-3%, -2%); } }
+.gh-poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: var(--thumb-alpha); }
+/* no zoom, drift or parallax of posters under the pointer (rejected: Х1, Х4); the hover loop below is the content */
 .gh-poster-sprite { position: absolute; inset: 0; background-repeat: no-repeat; }
 .gh-poster-loop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--dur-fast); }
 .gh-poster[data-hover] .gh-poster-loop { opacity: 1; }
@@ -388,9 +384,9 @@
 }
 .gh-live { color: var(--agent); max-width: 100%; min-width: 0; }
 .gh-live > span { overflow: hidden; text-overflow: ellipsis; }
-.gh-live > i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--agent); animation: gh-pulse 1.6s ease-in-out infinite; }
+.gh-live > i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--agent); }
 .gh-live > b { font-weight: 550; font-feature-settings: var(--num); color: var(--text-1); }
-.gh-hatch { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: 3px; background: var(--hatch-agent); background-size: 9.9px 3px; animation: g-hatch 1s linear infinite; }
+.gh-hatch { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: 3px; background: var(--hatch-agent); background-size: 9.9px 3px; } /* М3: still */
 .gh-card-text { min-width: 0; padding: 0 2px; }
 .gh-card-name { margin: 0; font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-two-lines { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -482,8 +478,7 @@
   background: radial-gradient(70% 80% at 50% 38%, var(--bg-2), transparent 72%);
   box-shadow: inset 0 0 0 1px var(--line-1);
 }
-.gh-empty-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line-3); opacity: .2; animation: gh-hairline 4s ease-in-out infinite; pointer-events: none; }
-@keyframes gh-hairline { 50% { opacity: 1; } }
+.gh-empty-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line-3); opacity: .45; pointer-events: none; } /* М20 removed: the frame stands still from the first frame */
 .gh-empty-corner { position: absolute; width: 14px; height: 14px; border: 0 solid var(--text-3); }
 .gh-empty-corner[data-c="tl"] { left: 14px; top: 14px; border-left-width: 1.5px; border-top-width: 1.5px; border-top-left-radius: 3px; }
 .gh-empty-corner[data-c="tr"] { right: 14px; top: 14px; border-right-width: 1.5px; border-top-width: 1.5px; border-top-right-radius: 3px; }
@@ -589,14 +584,8 @@
 .gh-np-error { margin: 14px 0 0; }
 
 /* ───────────────────────── reduced motion, transparency ───────────────────────── */
-:root[data-motion="reduce"] .gh[data-entrance] .gh-inner > *,
-:root[data-motion="reduce"] .gh-live > i,
-:root[data-motion="reduce"] .gh-live-dot,
-:root[data-motion="reduce"] .gh-hatch,
-:root[data-motion="reduce"] .gh-empty-frame::after,
-:root[data-motion="reduce"] .gh-poster[data-motion="drift"][data-hover] .gh-poster-img { animation: none; }
-:root[data-motion="reduce"] .gh-poster[data-motion="scrub"][data-hover] .gh-poster-img { transform: none; }
-:root[data-motion="reduce"] .gh-prompt-slit::after { animation: g-skel 1.2s ease-in-out infinite alternate; left: 33%; }
+:root[data-motion="reduce"] .gh[data-entrance] .gh-inner { animation: gh-rise 120ms linear backwards; }
+:root[data-motion="reduce"] .gh-prompt-slit::after { animation: none; left: 33%; opacity: .65; }
 
 /* ───────────────────────── Style Dossier (§5.4) ───────────────────────── */
 /* the dossier is its own container: the approaches fold to one column when IT is narrow (a dialog,

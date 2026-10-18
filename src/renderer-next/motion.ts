@@ -25,6 +25,9 @@ export const MOTION_CEILING: Record<MotionPreset, number | null> = { studio: 400
 
 const EXEMPT = "#g-boot, [data-motion-exempt]";
 
+/** Indicators without a percent (the register's «progress» rows): ≤ 5 s by their own count (ВЗ.3b). */
+const PROGRESS_ANIMATIONS = new Set(["g-slit", "gb-spin", "gs-ind", "gs-ring-turn"]);
+
 /** The preset on <html>, or null before the theme sync wrote one. */
 export function currentPreset(root: HTMLElement = document.documentElement): MotionPreset | null {
   const m = root.dataset.motion;
@@ -72,6 +75,9 @@ export function capAnimation(a: Animation, cap: number): boolean {
   if (!Number.isFinite(iterations) || iterations <= 0) return false;
   const duration = typeof t.duration === "number" ? t.duration : Number(t.duration) || 0;
   const off = cap <= (MOTION_CEILING.reduce as number);
+  // An indicator without a percent is progress, not a peak: «Студийный» keeps its ≤ 5 s (Х3), squeezing it
+  // into 400 ms would make it flicker; «Выкл» still ends it at once (its CSS makes it a still line).
+  if (!off && PROGRESS_ANIMATIONS.has((a as Animation & { animationName?: string }).animationName || "")) return false;
   const fade = opacityOnly(a);
   if (!off && fade) return false;
   if (off && !fade) {

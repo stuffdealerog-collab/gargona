@@ -31,7 +31,9 @@ export async function launch(opts = {}) {
   // Test instances render offscreen by default, so runs never cover or steal the owner's screen
   // (src/main/index.ts, GARGONA_OFFSCREEN; test/lib/electron-env.mjs). Only GARGONA_VISIBLE=1, set by a
   // person on purpose, shows the window; opts.env cannot switch offscreen off (assertOffscreen refuses).
-  const env = electronEnv({ GARGONA_HOME: home });
+  // A neutral creator name: screenshots of Home («Good afternoon, …», the avatar) never show the machine's
+  // account name (the offscreen app reads GARGONA_TEST_USER instead of the OS user; src/main/index.ts).
+  const env = electronEnv({ GARGONA_HOME: home, GARGONA_TEST_USER: "Alex" });
   if (opts.start === null) delete env.GARGONA_START;
   else env.GARGONA_START = opts.start || "workspace";
   if (opts.lang) env.GARGONA_LANG = opts.lang;

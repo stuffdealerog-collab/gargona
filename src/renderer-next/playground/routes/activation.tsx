@@ -247,7 +247,7 @@ function CardStage() {
   const card = labels.card(deriveLicenseView(mockLicenseStatus("active", lang)));
   return (
     <div className="pga-cardstage">
-      {card && <MemberCard key={n} {...card} flipIn flipDelay={300} />}
+      {card && <MemberCard key={n} {...card} flipIn flipEvery flipDelay={300} />}
       <Button variant="ghost" icon="refresh" onClick={() => setN((x) => x + 1)}>
         flip
       </Button>

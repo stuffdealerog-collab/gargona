@@ -5,15 +5,36 @@
 // (The creator's own ink — Alt+drag «обведи и скажи» on the frame — lives in ws/viewer-ink.tsx.)
 import { useEffect, useRef } from "react";
 import type { ActivityEntry } from "../../shared/types";
-import { useBrain } from "../brain";
+import { getBrain, useBrain } from "../brain";
 import { getState, useStore } from "../store";
+import { peakVariant } from "../../renderer-next/motion-habit";
+import { watchPeak } from "../ws/telemetry";
 
 const LOOK_METHODS = new Set(["timeline.look", "editor.screenshot", "media.frames"]);
 const LOOK_TOOLS = new Set(["timeline_look", "editor_screenshot", "media_frames"]);
 
+/**
+ * The show an afterglow belongs to (Х4): one Claude turn of the in-app brain, or — for an outside client
+ * (Claude Desktop) — touches that follow each other within 3 s. Every clip of a show plays the same
+ * habituation; the clip id only keys the 10-minute repeat.
+ */
+let batch = { id: "", at: 0 };
+function afterglowShow(): string {
+  const turn = getBrain().running ? getBrain().turnId : null;
+  const now = Date.now();
+  if (turn) batch = { id: `turn:${turn}`, at: now };
+  else if (!batch.id || batch.id.startsWith("turn:") || now - batch.at > 3000) batch = { id: `ext:${now}`, at: now };
+  else batch.at = now;
+  return batch.id;
+}
+
 export function markTouched(selector: string, label?: string) {
   const els = document.querySelectorAll<HTMLElement>(selector);
+  const show = els.length ? afterglowShow() : "";
   els.forEach((el) => {
+    // Х4: the same clip touched again within 10 min, or a show of the afterglow after the fifth, plays
+    // the fast variant (one Claude turn or batch is one show, however many clips it touches)
+    el.toggleAttribute("data-motion-fast", peakVariant("afterglow", el.dataset.clipId || el.id || selector, Date.now(), undefined, show) === "fast");
     el.classList.remove("touched");
     // restart the animation
     void el.offsetWidth;
@@ -73,17 +94,26 @@ export function lightEye() {
     island?.removeAttribute("data-gaze");
   }, 1200);
   if (box) {
-    // restart the ring: drop the attribute, force a style flush, set it again
+    // restart the ring: drop the attribute, force a style flush, set it again; a repeated look within
+    // 10 min (or any after the fifth) is the fast variant (Х4)
+    const fast = peakVariant("seen", getState().project?.id || "") === "fast";
+    box.toggleAttribute("data-motion-fast", fast);
     box.removeAttribute("data-seen");
     void box.offsetWidth;
     box.setAttribute("data-seen", "");
     const ring = box.querySelector<HTMLElement>(".v-seen");
+    let resolveEnd: () => void = () => {};
+    const end = new Promise<void>((r) => (resolveEnd = r));
     const done = () => {
       box.removeAttribute("data-seen");
       ring?.removeEventListener("animationend", done);
+      resolveEnd();
     };
     if (ring) ring.addEventListener("animationend", done);
     else window.setTimeout(done, 700);
+    // E19.8 «пики, оборванные вводом»: the creator's input finishes the ring at once (Х4) and the event
+    // says how long it ran and whether it was cut — measured, not assumed
+    watchPeak("seen", { end, cut: done });
   }
 }
 

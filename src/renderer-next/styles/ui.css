@@ -111,8 +111,12 @@ img, svg, video, canvas { display: block; }
 .g-btn[data-loading]::after, .g-slit-bar::after {
   content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%;
   background: currentColor; opacity: .8; border-radius: var(--r-pill);
-  animation: g-slit 1.2s var(--ease-in-out) infinite;
+  animation: g-slit 1.2s var(--ease-in-out) 4; /* Х3: an indicator without a percent runs ≤ 5 s, then stands still */
 }
+/* after the slit (≤ 5 s): a static caption with the time the wait has lasted (27 §3.1; ui/Wait.tsx) */
+.g-wait-elapsed { font: var(--t-micro); color: var(--text-3); font-feature-settings: var(--num); white-space: nowrap; }
+.g-wait-elapsed[data-at="corner"] { position: absolute; right: 12px; bottom: 6px; pointer-events: none; }
+.g-btn-elapsed { color: inherit; opacity: .75; }
 @keyframes g-slit {
   0% { transform: translateX(-100%) scaleX(.7); }
   50% { transform: translateX(110%) scaleX(1.15); }
@@ -356,8 +360,7 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-card[aria-selected="true"], .g-card[data-selected] { box-shadow: var(--hi), 0 0 0 1.5px var(--select); }
 .g-card[data-agent] { box-shadow: var(--hi), 0 0 0 1px var(--agent-line); }
 .g-card[data-agent]::after, .g-hatchbar::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: var(--r-pill);
-  background: var(--hatch-agent); background-size: 9.9px 2px; animation: g-hatch 1s linear infinite; }
-@keyframes g-hatch { from { background-position: 0 0; } to { background-position: 12px 0; } }
+  background: var(--hatch-agent); background-size: 9.9px 2px; } /* М3: the hatch stands still from the first frame (Х3) */
 .g-card:focus-visible { box-shadow: var(--hi), 0 0 0 1px var(--line-3), var(--focus-ring); }
 .g-card-title { font: var(--t-title); letter-spacing: var(--tr-title); color: var(--text-1); }
 .g-card-meta { font: var(--t-caption); color: var(--text-3); }
@@ -474,11 +477,10 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-progress { position: relative; height: 2px; border-radius: var(--r-pill); background: var(--line-2); overflow: hidden; }
 .g-progress > i { position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(var(--pv, 0)); transition: transform var(--dur-base) var(--ease-out); border-radius: inherit; }
 .g-progress[data-tone="agent"] > i { background: var(--agent); }
-.g-progress[data-indeterminate] > i { width: 34%; transform: none; animation: g-slit 1.2s var(--ease-in-out) infinite; }
+.g-progress[data-indeterminate] > i { width: 34%; transform: none; animation: g-slit 1.2s var(--ease-in-out) 4; }
 .g-slit-bar { position: relative; height: 2px; overflow: hidden; color: var(--agent); }
 
-.g-skel { display: block; border-radius: var(--r-s); background: var(--bg-3); animation: g-skel 1.2s ease-in-out infinite alternate; }
-@keyframes g-skel { from { opacity: .55; } to { opacity: .8; } }
+.g-skel { display: block; border-radius: var(--r-s); background: var(--bg-3); opacity: .65; } /* the skeleton does not flicker (Х3) */
 
 .g-avatar { --av: 28px; display: inline-grid; place-items: center; flex: none; width: var(--av); height: var(--av); border-radius: 50%; overflow: hidden;
   background: var(--bg-4); color: var(--text-1); font: 600 max(11px, calc(var(--av) * .38))/1 var(--font-ui); letter-spacing: .01em; user-select: none; box-shadow: inset 0 0 0 1px var(--line-1); }
@@ -506,12 +508,11 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-mark[data-tone="primary"] { color: var(--text-1); }
 .g-mark[data-tone="agent"] { color: var(--agent); }
 .g-mark { transition: color var(--dur-base) var(--ease-out); }
-.g-mark[data-breathing] .g-mark-coil { transform-box: view-box; transform-origin: 12px 12px; animation: g-breathe 4s ease-in-out infinite; }
-@keyframes g-breathe { 50% { transform: scale(1.03); } }
-.g-crown-tick { stroke: var(--text-4); transition: stroke var(--dur-base) var(--ease-out); }
-.g-crown-tick[data-state="working"] { stroke: var(--agent); animation: g-crown-pulse 1.6s ease-in-out infinite; }
+/* the nest does not breathe: at rest nothing moves (Х3; «Дыхание гнезда» — rejected) */
+.g-crown-tick { stroke: var(--text-4); transition: stroke 120ms linear, opacity 120ms linear; }
+/* М10: the tooth burns while its head works and goes out by opacity in 0.12 s; no pulse, no glint */
+.g-crown-tick[data-state="working"] { stroke: var(--agent); }
 .g-crown-tick[data-state="signin"] { stroke: var(--warn); }
-@keyframes g-crown-pulse { 50% { opacity: .5; } }
 .g-wordmark { display: inline-block; font-family: var(--font-display); font-weight: 500; letter-spacing: var(--tr-wordmark); line-height: 1; white-space: nowrap; font-feature-settings: normal; }
 .g-wordmark[data-tone="muted"] { color: var(--text-2); }
 .g-wordmark[data-tone="primary"] { color: var(--text-1); }
@@ -527,12 +528,11 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 .g-slit-eye[data-state="half"] { color: var(--warn); }
 .g-slit-eye[data-state="closed"] { color: var(--text-4); }
 .g-slit-eye[data-state="working"] { color: var(--agent); }
-.g-slit-eye[data-state="working"] .g-slit-eye-pupil { animation: g-scan .9s var(--ease-in-out) infinite alternate; }
-@keyframes g-scan { from { transform: translateX(-2.25px); } to { transform: translateX(2.25px); } }
+/* the working eye looks, it does not scan (the scan line is rejected, Х1) */
 .g-appicon { flex: none; }
 
 /* ───────────────────────── reduced motion (§3.9 rule 6) ───────────────────────── */
-:root[data-motion="reduce"] .g-skel { animation: none; opacity: .65; }
+/* «Выкл»: the slit stands still at once (an indicator without a percent is a static line) */
 :root[data-motion="reduce"] .g-mark[data-breathing] .g-mark-coil,
 :root[data-motion="reduce"] .g-crown-tick,
 :root[data-motion="reduce"] .g-slit-eye-pupil,
@@ -540,7 +540,7 @@ body[data-scrubbing], body[data-scrubbing] * { cursor: ew-resize !important; use
 :root[data-motion="reduce"] .g-hatchbar::after { animation: none; }
 :root[data-motion="reduce"] .g-btn[data-loading]::after,
 :root[data-motion="reduce"] .g-slit-bar::after,
-:root[data-motion="reduce"] .g-progress[data-indeterminate] > i { animation: g-skel 1.2s ease-in-out infinite alternate; transform: none; left: 33%; }
+:root[data-motion="reduce"] .g-progress[data-indeterminate] > i { animation: none; transform: none; left: 33%; opacity: .65; }
 :root[data-motion="reduce"] .g-menu[data-state],
 :root[data-motion="reduce"] .g-popover[data-state],
 :root[data-motion="reduce"] .g-dialog,

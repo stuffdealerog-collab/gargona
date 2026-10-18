@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Dialog, EmptyState, Shortcut, TextField, useT } from "../../renderer-next";
 import { setState, useStore } from "../store";
 import { m } from "./shell.messages";
+import { dm } from "./defects.messages";
 
 export type ShortcutRow = { label: string; keys: string[] };
 export type ShortcutGroup = { title: string; rows: ShortcutRow[] };
@@ -58,6 +59,8 @@ export function useShortcutGroups(): ShortcutGroup[] {
         rows: [
           { label: tm("kNote"), keys: ["N"] },
           { label: tm("kInk"), keys: ["Alt"] },
+          { label: dm.t("keys.next"), keys: ["F8"] },
+          { label: dm.t("keys.prev"), keys: ["Shift+F8"] },
         ],
       },
       {

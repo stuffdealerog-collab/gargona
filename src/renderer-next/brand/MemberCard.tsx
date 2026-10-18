@@ -1,9 +1,11 @@
 // Member card (DESIGN §5.2, §5.13): ONE card for onboarding («Вы в студии»), activation success,
 // Settings › Подписка and the Telegram share PNG. 360×220, --r-2xl, obsidian with a 1 px
 // --gaze-gradient edge; the member number in large lilac numerals; the plan with an ouroboros ring.
-// It flips in once (rotateY 180° → 0, 360 ms --ease-out, from mount), tilts up to 6° toward the
-// pointer with a sheen that follows it (static under reduced motion), and the name is editable
-// inline when `onNameChange` is given. It is a «dark room» object in both themes (.on-stage).
+// It flips in once (rotateY 180° → 0, 360 ms --ease-out, from mount; М13: only at the first show) and the
+// name is editable inline when `onNameChange` is given. The pointer tilt and the following sheen are off
+// (note 27: «наклон и блик» are rejected, Х1); `tilt` stays for the design playground only. It is a
+// «dark room» object in both themes (.on-stage).
+// motion-id (file): member-card
 //
 //   <MemberCard name="Ислам" memberNo={427} memberSince={iso} planLabel="Pro · помесячно"
 //               planDetail="до 3 ноября" share={.76} flipIn faceRef={shareRef} onNameChange={…} />
@@ -33,9 +35,11 @@ export interface MemberCardData {
 export interface MemberCardProps extends MemberCardData {
   /** play the flip-in once on mount (rotateY 180° → 0 in 360 ms) */
   flipIn?: boolean;
+  /** the design playground replays the flip on every mount (the product flips once per profile) */
+  flipEvery?: boolean;
   /** delay before the flip, ms (default 0: it starts at mount) */
   flipDelay?: number;
-  /** pointer tilt and sheen (off under reduced motion; default true) */
+  /** pointer tilt and sheen: the design playground only (note 27 rejects them in the product; default false) */
   tilt?: boolean;
   /** makes the name editable inline (click, Enter commits, Esc reverts) */
   onNameChange?: (name: string) => void;
@@ -51,6 +55,22 @@ const mc = defineMessages(
   { label: "Aʼzolik kartasi", rename: "Ismni oʻzgartirish", "name.ph": "Ismingiz" },
   { label: "Member card", rename: "Edit name", "name.ph": "Your name" },
 );
+
+/** The stored flag: the card has flipped in on this profile (М13: once per account, not per screen). */
+const FLIPPED_KEY = "gargona.memberCard.flipped";
+/**
+ * May this mount play the flip-in? True once per profile: Onboarding, Activation and the subscription
+ * summary each ask, only the first one flips. A blocked storage lets it flip (a peak never breaks).
+ */
+export function claimFlipIn(): boolean {
+  try {
+    if (localStorage.getItem(FLIPPED_KEY) === "1") return false;
+    localStorage.setItem(FLIPPED_KEY, "1");
+  } catch {
+    /* no storage: the flip plays */
+  }
+  return true;
+}
 
 /** Member number with leading zeros: 427 → «0427». */
 export function formatMemberNo(n: number | string): string {
@@ -83,8 +103,9 @@ export function MemberCard({
   share,
   tone = "primary",
   flipIn = false,
+  flipEvery = false,
   flipDelay = 0,
-  tilt = true,
+  tilt = false,
   onNameChange,
   faceRef,
   className,
@@ -101,12 +122,15 @@ export function MemberCard({
   // no member number yet (no licence on this device): the «№» line is not drawn at all
   const hasNumber = number !== "" && !/^[—–-]+$/.test(number);
   const since = t("member.since", { date: memberSinceDate(lang, memberSince) });
+  // asked once per mount: a card already flipped on this profile appears in place (М13)
+  const [flip] = useState(() => flipIn && (flipEvery || claimFlipIn()));
 
-  // flip in at mount: the turn (360 ms, --ease-out) and a short rise run together, then one light sweep
+  // flip in at mount: the turn (360 ms, --ease-out) and a short rise run together (motion-id: member-card,
+  // М13 — once per account; the light sweep was rejected in redaction 2)
   useLayoutEffect(() => {
     const card = root.current;
     const el = inner.current;
-    if (!flipIn || !el || !card) return;
+    if (!flip || !el || !card) return;
     if (isReducedMotion()) {
       const f = card.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, delay: flipDelay, fill: "backwards" });
       return () => f.cancel();
@@ -128,7 +152,7 @@ export function MemberCard({
       window.clearTimeout(sweep);
       delete card.dataset.flipping;
     };
-  }, [flipIn, flipDelay]);
+  }, [flip, flipDelay]);
 
   useLayoutEffect(() => {
     if (editing) inputRef.current?.select();

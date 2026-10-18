@@ -12,6 +12,7 @@ import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE } from "../../shared/stt";
 import { fmtHuman } from "../ws/time";
 import { askClaudeNow, dur, useWidth } from "../ws/voices-shared";
 import { defaultSpeechLanguage } from "../ws/local-prefs";
+import { keyOf } from "../keys";
 import { vm, type VoicesT } from "../ws/voices.messages";
 import "../ws/voices.css";
 
@@ -491,7 +492,8 @@ export default function Transcript() {
 
   const onBodyKey = (e: KeyboardEvent) => {
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
-    const k = e.key.toLowerCase();
+    // by key position: Ctrl+A selects every word on the Russian and Uzbek layouts too (note 27 §2.4)
+    const k = keyOf(e);
     if (mod && k === "a" && allWords.length) {
       // Every word of the transcript, not every clip of the timeline.
       e.preventDefault();
