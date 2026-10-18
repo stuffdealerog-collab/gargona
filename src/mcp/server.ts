@@ -12,8 +12,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { EFFECT_CATALOG, EXPORT_PRESETS } from "../shared/types";
 import { bridgeFilePath } from "../shared/paths";
-import { registerStudioTools } from "./studio-tools";
+import { registerFastTools, registerStudioTools } from "./studio-tools";
 import { registerResearchTools } from "./research-tools";
+import { registerCloudTools } from "./cloud-tools";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
 const clientId = crypto.randomBytes(6).toString("hex");
@@ -138,12 +139,38 @@ async function ensureApp(): Promise<Bridge> {
   return launching;
 }
 
+/**
+ * Tool groups that exist only when the editor offers their commands (its session.hello lists them):
+ * the «Быстрый» run (engine fast.*, E10.1) and the «Облако» head (cloud.*, E6.2). They are registered
+ * on the first hello that lists the command (MCP clients get notifications/tools/list_changed), so
+ * Claude never sees tools this editor cannot run. GARGONA_FAST_TOOLS / GARGONA_CLOUD_TOOLS: "1" registers
+ * at start, "0" never.
+ */
+const gatedGroups: { command: string; env: string; register: () => void; done: boolean }[] = [];
+function enableGroups(commands?: unknown) {
+  const list = Array.isArray(commands) ? commands : [];
+  for (const g of gatedGroups) {
+    if (g.done) continue;
+    const env = (process.env[g.env] || "").trim();
+    if (env === "0") continue;
+    if (env !== "1" && !list.includes(g.command)) continue;
+    g.done = true;
+    try {
+      g.register();
+    } catch (e: any) {
+      process.stderr.write(`gargona mcp: could not register ${g.command} tools: ${e?.message || e}\n`);
+    }
+  }
+}
+
 let helloSent = false;
 async function rpc(method: string, params: any = {}, retry = true): Promise<any> {
   const b = await ensureApp();
   if (!helloSent) {
     helloSent = true;
-    await post(b, "session.hello", {}).catch(() => (helloSent = false));
+    await post(b, "session.hello", {})
+      .then((r) => enableGroups(r?.commands))
+      .catch(() => (helloSent = false));
   }
   try {
     return await post(b, method, params);
@@ -175,7 +202,7 @@ const image = (p: string, caption: string): Content[] => [
 const fail = (e: any) => ({ content: [{ type: "text" as const, text: `Error: ${e?.message || e}` }], isError: true });
 
 const server = new McpServer(
-  { name: "gargona", version: "0.2.0" },
+  { name: "gargona", version: "0.3.0" },
   {
     instructions: [
       "You are connected to Gargona, a creative studio (video editor + motion design + generation hub) whose brain is you. Every tool here acts on the open project and the creator sees changes live.",
@@ -469,17 +496,36 @@ const studioT: typeof T = (name, description, shape, handler) =>
   );
 registerStudioTools(studioT, studioRpc, server);
 registerResearchTools(T, rpc, server);
+gatedGroups.push(
+  { command: "fast.start", env: "GARGONA_FAST_TOOLS", register: () => registerFastTools(studioT, studioRpc), done: false },
+  { command: "cloud.generate", env: "GARGONA_CLOUD_TOOLS", register: () => registerCloudTools(T, rpc), done: false },
+);
+// Forced on by the environment: registered before the client connects (listed in the first tools/list).
+enableGroups();
 
 async function main() {
+  // Say hello if the editor is already open — before connecting, so the first tools/list already carries
+  // the tool groups it offers (the in-app Brain and the cloud brain's relay start this bridge while the
+  // editor runs; a client that ignores tools/list_changed still sees them). At most a few seconds. Never
+  // launch the editor here: Claude Code starts every registered server for every session (and for
+  // `claude mcp list` health checks); the editor opens on the first tool call.
+  const running = readBridge();
+  if (running) {
+    try {
+      if (await healthy(running)) {
+        let timer: NodeJS.Timeout | undefined;
+        const r = await Promise.race([post(running, "session.hello", {}), new Promise<null>((res) => (timer = setTimeout(() => res(null), 2500)))]).finally(() => clearTimeout(timer));
+        if (r) {
+          helloSent = true;
+          enableGroups(r.commands);
+        }
+      }
+    } catch {
+      /* the first tool call says hello again */
+    }
+  }
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // Say hello if the editor is already open. Never launch it here: Claude Code starts every registered
-  // server for every session (and for `claude mcp list` health checks); the editor opens on the first tool call.
-  const running = readBridge();
-  if (running)
-    healthy(running)
-      .then((ok) => (ok ? post(running, "session.hello", {}).then(() => (helloSent = true)) : undefined))
-      .catch(() => {});
   const bye = () => {
     const b = readBridge();
     if (b) post(b, "session.bye", {}).catch(() => {});

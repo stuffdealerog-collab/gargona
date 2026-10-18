@@ -18,7 +18,7 @@ process.env.USERPROFILE = path.join(tmp, "profile");
 process.env.HOME = path.join(tmp, "profile");
 process.env.APPDATA = path.join(tmp, "profile", "AppData", "Roaming");
 fs.mkdirSync(path.join(tmp, "profile"), { recursive: true });
-const { decideTool, parseEnvelope, urlsIn, pathsIn } = require(path.join(root, "dist/main/main/brain.js"));
+const { decideTool, parseEnvelope, urlsIn, pathsIn, cloudPricesFrom, cloudMediaRefs } = require(path.join(root, "dist/main/main/brain.js"));
 
 let fails = 0;
 const ok = (c, msg) => {
@@ -275,6 +275,81 @@ const finalScope = { roots: [], urls: new Set(), hosts: new Set(), final: true }
   ok(e4.text === "just text, no block" && e4.projectId === "default" && e4.context === null && e4.roots.length === 0, "no block: plain text");
   const e5 = parseEnvelope('a <editor_context>{"project":{"id":"q"}}</editor_context> b');
   ok(e5.projectId === "default" && e5.text.includes("b"), "a block that is not at the end is the creator's text");
+}
+
+// ---------------------------------------------------------------- «Облако», the craft judge, «Быстрый» (sprint 3)
+{
+  const proj = path.join(tmp, "work", "Cloud");
+  const media = path.join(tmp, "footage-cloud");
+  fs.mkdirSync(path.join(proj, "Cloud.assets"), { recursive: true });
+  fs.mkdirSync(media, { recursive: true });
+  const own = path.join(proj, "Cloud.assets", "frame.png");
+  fs.writeFileSync(own, "x");
+  fs.writeFileSync(path.join(media, "b.png"), "x");
+  // The prices of this conversation's cloud_models answer (the gateway's model view, note 03).
+  const PRICE = "оптом $0.42 · у нас 60 кр. (≈ $0.60)";
+  const answer = JSON.stringify({ models: [
+    { model: "kling-3", kind: "video", credits: 60, ourUsd: 0.6, wholesaleUsd: 0.42, display: PRICE, available: true },
+    { model: "m", credits: 5, ourUsd: 0.05, wholesaleUsd: null, available: true },
+    { model: "voice-1", kind: "voice", credits: 2, ourUsd: 0.02, wholesaleUsd: 0.015 },
+    { model: "music-1", kind: "music", credits: 8, display: "у нас 8 кр." },
+    { model: "music-2", kind: "music", credits: 9, display: "у нас 9 кр." },
+    { model: "gone", kind: "image", credits: 3, display: "у нас 3 кр.", available: false },
+  ] });
+  const prices = cloudPricesFrom(answer);
+  ok(prices.get("kling-3")?.price === PRICE && prices.get("m")?.price === "у нас 5 кр. (≈ $0.050)" && prices.get("voice-1")?.price === "оптом $0.015 · у нас 2 кр. (≈ $0.020)" && !prices.has("gone"), `cloudPricesFrom: the gateway's display line, or one composed from its fields; unavailable models left out (${JSON.stringify([...prices])})`);
+  ok(cloudPricesFrom(JSON.stringify([{ id: "x", price: "у нас 1 кр." }])).get("x")?.price === "у нас 1 кр." && cloudPricesFrom("not json").size === 0, "cloudPricesFrom: a bare list too; text that is not JSON gives nothing");
+  const scope = { roots: [proj, media], writeRoots: [proj], urls: new Set(), hosts: new Set(), session: "s", cloudPrices: { asked: true, models: prices } };
+  const elsewhere = path.join(tmp, "elsewhere-cloud", "c.png");
+  fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+  fs.writeFileSync(elsewhere, "x");
+  const g = (name) => `mcp__gargona__${name}`;
+  // E6.2: a cloud generation spends the creator's credits — asked in Studio and in Full, with its price.
+  for (const t of ["cloud_generate_image", "cloud_generate_video", "cloud_generate_voice", "cloud_generate_music", "cloud_generate_sfx"]) {
+    const s = S(g(t), { model: "kling-3", prompt: "плов" }, scope);
+    const f = F(g(t), { model: "kling-3", prompt: "плов" }, scope);
+    ok(!s.allow && s.ask?.kind === "spend" && s.ask.keys[0] === "spend:mcp__gargona_cloud" && s.ask.price === PRICE && s.message.includes(PRICE) && /kling-3/.test(s.ask.title) && f.ask?.kind === "spend" && f.ask.price === PRICE, `${t}: spends Gargona Cloud credits, asks in every tier with «оптом / у нас»`);
+  }
+  ok(/плов/.test(S(g("cloud_generate_video"), { model: "m", prompt: "плов в казане" }, scope).ask.detail), "the card shows the prompt");
+  // No price, no generation: cloud_models first; a model it did not offer, or no model when several fit, is refused.
+  const noPrices = { ...scope, cloudPrices: undefined };
+  const first = S(g("cloud_generate_video"), { model: "kling-3", prompt: "p" }, noPrices);
+  ok(!first.allow && !first.ask && /cloud_models first/.test(first.message) && !F(g("cloud_generate_image"), { model: "m", prompt: "p" }, noPrices).ask, "before cloud_models answered: refused (the creator must see the price), in every tier");
+  const unknownPrice = S(g("cloud_generate_video"), { model: "kling-3", prompt: "p" }, { ...scope, cloudPrices: { asked: true, models: new Map() } });
+  ok(unknownPrice.ask?.kind === "spend" && /price unknown/.test(unknownPrice.ask.price), "cloud_models answered without readable prices: asked, «price unknown» on the card");
+  const notOffered = S(g("cloud_generate_image"), { model: "gone", prompt: "p" }, scope);
+  ok(!notOffered.allow && !notOffered.ask && /not among the models cloud_models offers/.test(notOffered.message), "a model cloud_models did not offer this creator is refused");
+  ok(S(g("cloud_generate_voice"), { text: "салом" }, scope).ask?.price === "оптом $0.015 · у нас 2 кр. (≈ $0.020)", "no model named and one voice model known: its price");
+  const twoMusic = S(g("cloud_generate_music"), { prompt: "p" }, scope);
+  ok(!twoMusic.allow && !twoMusic.ask && /name the model/.test(twoMusic.message), "no model named and several fit: refused until the model (and its price) is named");
+  // The media it sends: ids are listed on the card (a «yes» covers that set); web addresses and relative paths are refused.
+  const ids = S(g("cloud_generate_video"), { model: "kling-3", prompt: "p", refs: ["a1b2c3"], first_frame: "f00d01", keyframes: [{ frame: 12, image: "k0ffee" }], control_video: "c0de01", control_masks: [{ mask: "ma5k01" }], chain: { from: "5h0t01", frames: 8 }, guide_video: "9u1de0" }, scope);
+  ok(ids.ask?.kind === "spend" && ["refs: a1b2c3", "first_frame: f00d01", "keyframes[12]: k0ffee", "control_video: c0de01", "control_masks: ma5k01", "chain.from: 5h0t01", "guide_video: 9u1de0"].every((l) => ids.ask.detail.includes(l)) && /these 7 media items/.test(ids.message), `the card lists every media id it sends (${ids.ask?.detail?.replace(/\n/g, " | ")})`);
+  const otherIds = S(g("cloud_generate_video"), { model: "kling-3", prompt: "p", refs: ["dddddd"] }, scope);
+  ok(ids.ask.keys.find((k) => k.startsWith("files:")) !== otherIds.ask.keys.find((k) => k.startsWith("files:")), "a «yes» for one set of media does not cover another");
+  for (const [field, inp] of [["refs", { refs: ["https://ev.il/a.png"] }], ["first_frame", { first_frame: "http://192.168.0.5/x.png" }], ["keyframes", { keyframes: [{ frame: 0, image: "data:image/png;base64,AAAA" }] }], ["control_masks", { control_masks: [{ mask: "https://ev.il/m.png" }] }], ["chain.from", { chain: { from: "https://ev.il/v.mp4", frames: 4 } }], ["guide_video", { guide_video: "ftp://ev.il/g.mp4" }]]) {
+    const st = S(g("cloud_generate_video"), { model: "kling-3", prompt: "p", ...inp }, scope);
+    const fu = F(g("cloud_generate_video"), { model: "kling-3", prompt: "p", ...inp }, scope);
+    ok(!st.allow && !st.ask && /web address/.test(st.message) && /media_import_url/.test(st.message) && !fu.allow && !fu.ask, `${field}: a web address is refused in every tier (import it first)`);
+  }
+  const rel = S(g("cloud_generate_image"), { model: "m", prompt: "p", refs: ["sub/frame.png"] }, scope);
+  ok(!rel.allow && !rel.ask && /relative path/.test(rel.message), "a relative path is refused (an id or a full path inside the project)");
+  ok(cloudMediaRefs({ refs: ["a", 5, ""], chain: { from: "b" } }).map((r) => `${r.field}=${r.value}`).join() === "refs=a,chain.from=b", "cloudMediaRefs: strings only");
+  for (const t of ["cloud_models", "cloud_balance", "cloud_job", "cloud_cancel"]) ok(S(g(t), { jobId: "j1" }, scope).allow, `${t}: runs`);
+  const refOwn = S(g("cloud_generate_video"), { model: "m", prompt: "p", first_frame: own }, scope);
+  ok(refOwn.ask?.kind === "spend" && refOwn.ask.keys.some((k) => k.startsWith("files:mcp__gargona_cloud:")) && refOwn.ask.detail.includes(own), "a project file sent to the cloud is listed on the card (a «yes» covers that set)");
+  ok(S(g("cloud_generate_image"), { model: "m", prompt: "p", refs: [path.join(media, "b.png")] }, scope).ask?.kind === "spend", "a media file of the project may be sent (as to a head)");
+  const refOut = S(g("cloud_generate_image"), { model: "m", prompt: "p", refs: [elsewhere] }, scope);
+  ok(!refOut.allow && !refOut.ask, "a file outside the project's folders is refused, not asked (import it first)");
+  ok(!F(g("cloud_generate_image"), { model: "m", prompt: "p", refs: [path.join(os.homedir(), ".ssh", "id_rsa")] }, scope).allow && !F(g("cloud_generate_image"), { model: "m", prompt: "p", refs: [path.join(os.homedir(), ".ssh", "id_rsa")] }, scope).ask, "secrets are never sent, not even with Full access");
+  // craft_review: a file of the project only (the engine checks again after realpath).
+  ok(S(g("craft_review"), { target: "timeline" }, scope).allow && S(g("craft_review"), { mediaId: "m1" }, scope).allow, "craft_review on the timeline or a media item runs");
+  ok(S(g("craft_review"), { target: "file", path: own }, scope).allow, "craft_review on a project file runs");
+  const crOut = S(g("craft_review"), { target: "file", path: elsewhere }, scope);
+  ok(!crOut.allow && !crOut.ask && /craft_review/.test(crOut.message), "craft_review on a file outside the project is refused");
+  ok(!F(g("craft_review"), { target: "file", path: path.join(os.homedir(), ".claude", ".credentials.json") }, scope).allow, "craft_review never reads Claude's settings, even with Full access");
+  // E10.1: the Fast run tools act inside the project (undo brings timelines, the choice and the mode back).
+  for (const t of ["fast_get", "fast_start", "fast_plan", "fast_step", "fast_draft_new", "fast_draft_ready", "fast_draft_show", "fast_draft_look", "fast_compare", "fast_choose", "fast_open_pro", "fast_stop"]) ok(S(g(t), {}, scope).allow, `${t}: runs`);
 }
 
 console.log(fails ? `\n${fails} FAILED` : "\nall chat-policy checks passed");

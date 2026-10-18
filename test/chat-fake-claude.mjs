@@ -6,6 +6,9 @@
 //                              message itself can carry other text, e.g. the creator's links)
 //   "slowtool"                 starts a tool and waits (to test Stop)
 //   "toolong" / "auth" / "crash" / "image"   error and edge cases
+//   "[Gargona Fast mode] …"    a Fast task (E10.1): logs it to $FAKE_FAST_DIR/received.jsonl and answers
+//                              with $FAKE_FAST_DIR/reply-<n>.txt (n counts Fast turns across processes,
+//                              in $FAKE_FAST_DIR/count), or a short reply without a drafts block
 // anything else: streams a short Markdown reply.
 // Like the real CLI, every result carries the process's RUNNING totals: total_cost_usd, duration_api_ms
 // and modelUsage grow over the life of the process (the Brain journals each turn's difference).
@@ -17,6 +20,7 @@
 //                    (its env = this process's env + the entry's env), and stop them on exit
 //   FAKE_AUTH_METHOD what `auth status --json` reports as authMethod (default claude.ai)
 import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 
@@ -209,6 +213,27 @@ async function turn(text) {
     if (interrupted) return end();
     await streamText(`Used ${names.length} tool(s).`);
     result({ result: `Used ${names.length} tool(s).` });
+    return end();
+  }
+  if (text.startsWith("[Gargona Fast mode]") && process.env.FAKE_FAST_DIR) {
+    const dir = process.env.FAKE_FAST_DIR;
+    let n = 0;
+    try {
+      n = Number(fs.readFileSync(path.join(dir, "count"), "utf8")) || 0;
+    } catch {
+      n = 0;
+    }
+    n++;
+    fs.writeFileSync(path.join(dir, "count"), String(n));
+    fs.appendFileSync(path.join(dir, "received.jsonl"), `${JSON.stringify({ n, pid: process.pid, text })}\n`);
+    let reply = "Drafts are on the timeline.";
+    try {
+      reply = fs.readFileSync(path.join(dir, `reply-${n}.txt`), "utf8");
+    } catch {
+      /* the default reply has no drafts block */
+    }
+    if (!(await streamText(reply))) return end();
+    result({ result: reply });
     return end();
   }
   if (text === "slowtool") {

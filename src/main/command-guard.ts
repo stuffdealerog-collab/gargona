@@ -84,6 +84,16 @@ export interface ToolScope {
   session?: string;
   /** Where Claude Code keeps its sessions (~/.claude/projects). */
   sessionsDir?: string;
+  /** Gargona Cloud prices from this conversation's cloud_models answers (shown on each generation's card). */
+  cloudPrices?: CloudPrices;
+}
+
+/** What the Brain learned from cloud_models in a conversation (note 03: the price before each generation). */
+export interface CloudPrices {
+  /** cloud_models answered in this conversation (even when no price could be read from it). */
+  asked: boolean;
+  /** Model id → its kind and the price line («оптом $X · у нас N кр. (≈ $Y)»). */
+  models: Map<string, { kind?: string; price: string }>;
 }
 
 export const ALLOW: Decision = { allow: true };

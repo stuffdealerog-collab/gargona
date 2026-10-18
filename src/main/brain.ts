@@ -39,6 +39,13 @@
 // Threads are per project: <dataDir>/history/<projectId>.json holds the CLI session id and the turns,
 // so a restart resumes the same conversation. The renderer adds an <editor_context> block to every
 // message; its `project.id` routes the turn, and private keys (`_thread`, `_from`) carry thread commands.
+//
+// «Быстрый» (E10.1): when the context says `projectMode: "fast"` (or `project.mode`), the first message
+// becomes the Fast task (fastTask: two drafts that differ by decisions, recorded with the fast_* tools,
+// closed by a ```gargona-drafts block); the turn's end checks the block (parseFastDrafts) and asks once
+// more by itself when the drafts are missing or alike (BrainEvent "fast", an `auto` turn). Later Fast
+// messages are changes (fastRefine). The first Pro message after the drafts (or openInPro) tells Claude
+// once which draft was chosen. The same task and check serve Gargona's cloud brain v0 (fastCloudTask).
 import { EventEmitter } from "node:events";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
@@ -49,12 +56,12 @@ import { findClaudeCli, isPackagedRoot, serverEntry } from "./install";
 import { cacheDir, gargonaHome } from "../shared/paths";
 import type { BrainAccess, HeadsRegistry } from "./heads";
 import { sysExe } from "../shared/sysexe";
-import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, argPaths, ask, backupBeforeWrite, canon, deny, ffmpegPaths, fileDecision, headPathsDecision, hostOf, importPathsDecision, inside, isInternalHost, normUrl, pathsIn, probePathDecision, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type Decision, type ToolScope } from "./command-guard";
+import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, argPaths, ask, backupBeforeWrite, canon, deny, ffmpegPaths, fileDecision, headPathsDecision, hostOf, importPathsDecision, inside, isInternalHost, normUrl, pathsIn, probePathDecision, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type CloudPrices, type Decision, type ToolScope } from "./command-guard";
 import { OWN_SUFFIX, apiKeyAuth, entryHash, headHostAllowed, quarantinePlanted, shimScript, shimmedEntry, watchPlanted, type HeadType } from "./mcp-manager";
 import { checkFfmpegArgs, manifestKind, probeTarget } from "./mcp-manager-ffmpeg";
 // The guard (path, network and command policy) lives in command-guard.ts; its API stays importable from here.
 export { analyzeCommand, backupBeforeWrite, isInternalHost, normUrl, pathsIn, splitCommand, urlsIn, withoutApprovals } from "./command-guard";
-export type { Ask, AskKind, Decision, Segment, Split, ToolScope } from "./command-guard";
+export type { Ask, AskKind, CloudPrices, Decision, Segment, Split, ToolScope } from "./command-guard";
 
 export type Autonomy = "studio" | "full";
 export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
@@ -89,7 +96,8 @@ export interface RateLimit {
 }
 
 export type BrainEvent =
-  | { kind: "start"; turnId: string; sessionId: string; prompt: string; projectId: string; at: number; context?: string; warm: boolean }
+  /** `auto`: a turn Gargona started itself (the Fast correction turn), not words the creator typed. */
+  | { kind: "start"; turnId: string; sessionId: string; prompt: string; projectId: string; at: number; context?: string; warm: boolean; auto?: boolean }
   | { kind: "status"; text: string; phase: Phase; turnId?: string }
   | { kind: "text"; delta: string; turnId: string; seq: number }
   | { kind: "text_final"; text: string; turnId: string; blockIndex: number }
@@ -120,6 +128,11 @@ export type BrainEvent =
   | { kind: "approval_done"; id: string; turnId: string; allow: boolean; remember: boolean; by: "creator" | "remembered" | "timeout" | "stop" }
   /** Heads whose tool list changed since the creator confirmed them (now «Изменено — проверьте»): refresh Heads. */
   | { kind: "heads"; changed: string[] }
+  /**
+   * A Fast turn ended (E10.1): the drafts the brain reported and whether they pass (two drafts, different
+   * on at least two decision axes). `final` false: Gargona is already asking the brain to fix them.
+   */
+  | { kind: "fast"; turnId: string; projectId: string; ok: boolean; drafts: FastDraftReport[]; differ: FastAxis[]; problems: string[]; final: boolean }
   | { kind: "info"; status: BrainStatus };
 
 /** What the creator's «yes» can be remembered for: this conversation, the rest of this turn (spending), or not at all. */
@@ -166,7 +179,8 @@ export interface BrainStatus {
   rateLimit: RateLimit | null;
   signingIn: boolean;
   /** The running turn so far (lets a reloaded editor pick it up mid-way). */
-  live: { turnId: string; at: number; projectId: string; prompt: string; items: any[]; partial: string; seq: number } | null;
+  /** `auto`: the running turn is Gargona's own (the Fast correction turn), not the creator's message. */
+  live: { turnId: string; at: number; projectId: string; prompt: string; items: any[]; partial: string; seq: number; auto?: boolean } | null;
   /** Questions waiting for the creator (approval cards), oldest first. */
   approvals: ApprovalRequest[];
   /** The Brain asks the creator (true) or turns every «ask» into a refusal (false: no approval UI). */
@@ -197,6 +211,10 @@ export interface HistoryEntry {
   retryPrompt?: string;
   /** In history() results: when the creator started this thread with New thread (hides older desktop turns). */
   threadResetAt?: number;
+  /** A message Gargona sent itself (the Fast correction turn), not the creator. */
+  auto?: boolean;
+  /** A Fast turn's drafts as the brain reported them (the block is cut out of `text`). */
+  fast?: FastResult;
 }
 
 /** An earlier conversation kept on disk by New thread (see Brain.archives). */
@@ -233,6 +251,8 @@ interface Thread {
   /** The CLI's other running totals last seen (API time, per-model usage): turns journal the difference. */
   usageBase?: { apiMs: number; models?: Record<string, ModelUsage> };
   entries: HistoryEntry[];
+  /** «Быстрый»: the last drafts that passed, the choice, and when the project went to Pro. */
+  fast?: FastState;
 }
 
 /**
@@ -465,6 +485,261 @@ export function composeMessage(env: Envelope): string {
   return env.context ? `${env.text}\n\n<editor_context>\n${JSON.stringify(env.context)}\n</editor_context>` : env.text;
 }
 
+// ---------------------------------------------------------------------------------------------------
+// «Быстрый» (E10.1, note 02 §2): the brain side. Works the same with the creator's own Claude (this
+// Brain) and with Gargona's cloud brain v0 (fastCloudTask builds the task, parseFastDrafts reads its
+// result): the Fast run is the creator's words wrapped into one task that makes exactly two drafts which
+// differ by decisions, recorded with the engine's Fast tools when they are there, and closed by a
+// ```gargona-drafts block the brain checks. A missing block or drafts that differ on fewer than two of
+// the four axes get one automatic correction turn. «Открыть в Про» tells the next turn once that the
+// project is a Pro project now (which draft was chosen and what it decided).
+
+/** Decision axes two Fast drafts must differ on (note 02 §2: хук, порядок, музыка, монтажный язык). */
+export const FAST_AXES = ["hook", "order", "music", "pace"] as const;
+export type FastAxis = (typeof FAST_AXES)[number];
+/** Drafts in v0 (E10.1; the third is E10.2) and the axes they must differ on. */
+export const FAST_DRAFTS = 2;
+export const FAST_MIN_DIFFER = 2;
+/** A Fast video is at most two creative tasks of the cloud brain (13 №60, note 04 §3.4). */
+export const FAST_MAX_TASKS = 2;
+const FAST_BLOCK_RE = /```gargona-drafts[ \t]*\r?\n([\s\S]*?)```/g;
+const FAST_MARK = "[Gargona Fast mode]";
+
+/** What the creator gave on the Fast screen: their words, the format, length, language and files. */
+export interface FastBrief {
+  prompt: string;
+  /** reels, shorts, youtube, ad, post, or an aspect ("9:16"). */
+  format?: string;
+  /** Target length, seconds. */
+  length?: number;
+  /** Language of the video (captions, voice). */
+  language?: string;
+  /** Media ids or file names the creator gave. */
+  inputs?: string[];
+  /** The editor's guess at the scenario (talking-head, promo, generate, cutdown, custom). */
+  scenario?: string;
+}
+
+/** One draft as the brain reports it (the ```gargona-drafts block). */
+export interface FastDraftReport {
+  label: string;
+  title?: string;
+  /** By axis: hook, order, music, pace, and others the brain names (look, captions…). */
+  decisions: Record<string, string>;
+  /** «почему этот»: one line. */
+  why?: string;
+  duration?: number;
+  /** The engine's FastDraft id, when the Fast tools recorded it. */
+  id?: string;
+  /** A project copy, when the draft was built in one (no Fast tools). */
+  project?: string;
+}
+
+export interface FastResult {
+  ok: boolean;
+  drafts: FastDraftReport[];
+  /** Core axes on which every draft decided differently. */
+  differ: FastAxis[];
+  problems: string[];
+}
+
+const AXIS_ALIASES: Record<string, FastAxis> = {
+  hook: "hook", opening: "hook", intro: "hook", opener: "hook", хук: "hook",
+  order: "order", structure: "order", sequence: "order", story: "order", порядок: "order",
+  music: "music", soundtrack: "music", track: "music", музыка: "music",
+  pace: "pace", pacing: "pace", editing: "pace", edit: "pace", rhythm: "pace", cutting: "pace", монтаж: "pace",
+};
+const SAME_RE = /^(same|the same|same as\b|unchanged|as in\b|как у\b|как в\b|та же|тот же|то же|такой же|такая же|такое же|без изменений|bir xil|xuddi)/i;
+const clip = (v: unknown, n: number): string | undefined => (typeof v === "string" && v.trim() ? v.trim().replace(/\s+/g, " ").slice(0, n) : undefined);
+
+function fastDecisions(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 12)) {
+    const key = AXIS_ALIASES[k.trim().toLowerCase()] ?? k.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 24);
+    const val = clip(v, 200);
+    if (key && val && !out[key]) out[key] = val;
+  }
+  return out;
+}
+
+const normDecision = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * Read the brain's ```gargona-drafts block (the last one in the text) and check it: exactly
+ * FAST_DRAFTS drafts with single-letter labels, a decision on each core axis, and at least
+ * FAST_MIN_DIFFER axes on which the drafts decided differently ("same as A" counts as the same).
+ * The problems never repeat what the brain wrote (they go back to it in Gargona's correction turn,
+ * which must not carry a model-chosen path or address as if Gargona or the creator had written it).
+ */
+export function parseFastDrafts(text: string): FastResult {
+  const blocks = [...String(text || "").matchAll(FAST_BLOCK_RE)];
+  const last = blocks[blocks.length - 1];
+  if (!last) return { ok: false, drafts: [], differ: [], problems: ["no gargona-drafts block at the end of the reply"] };
+  let j: any;
+  try {
+    j = JSON.parse(last[1]);
+  } catch {
+    return { ok: false, drafts: [], differ: [], problems: ["the gargona-drafts block is not valid JSON"] };
+  }
+  const problems: string[] = [];
+  const drafts: FastDraftReport[] = [];
+  const list: any[] = (Array.isArray(j?.drafts) ? j.drafts : []).slice(0, 4);
+  for (const [i, d] of list.entries()) {
+    if (!d || typeof d !== "object") continue;
+    const label = String(d.label ?? "").trim().toUpperCase();
+    if (!/^[A-Z]$/.test(label) || drafts.some((x) => x.label === label)) {
+      problems.push(`draft ${i + 1}: the label must be one letter of its own`);
+      continue;
+    }
+    const duration = Number(d.duration);
+    drafts.push({
+      label,
+      title: clip(d.title, 120),
+      decisions: fastDecisions(d.decisions),
+      why: clip(d.why, 300),
+      duration: Number.isFinite(duration) && duration > 0 && duration < 36000 ? Math.round(duration * 100) / 100 : undefined,
+      id: clip(d.id, 64),
+      project: clip(d.project, 1024),
+    });
+  }
+  return checkFastDrafts(drafts, problems);
+}
+
+/** Check drafts already read: their number, a decision on each core axis, and how many axes differ. */
+export function checkFastDrafts(drafts: FastDraftReport[], problems: string[] = []): FastResult {
+  problems = [...problems];
+  if (drafts.length !== FAST_DRAFTS) problems.push(`${drafts.length} draft(s) instead of ${FAST_DRAFTS}`);
+  for (const d of drafts) {
+    const missing = FAST_AXES.filter((a) => !d.decisions[a]);
+    if (missing.length) problems.push(`draft ${d.label} names no ${missing.join(", ")} decision`);
+  }
+  const differ: FastAxis[] = [];
+  if (drafts.length >= 2) {
+    for (const a of FAST_AXES) {
+      const ref = drafts[0].decisions[a];
+      if (!ref) continue;
+      const vals = drafts.map((d) => d.decisions[a]).map((v) => (v && SAME_RE.test(v) ? ref : v));
+      if (vals.every(Boolean) && new Set(vals.map((v) => normDecision(v!))).size === vals.length) differ.push(a);
+    }
+    if (differ.length < FAST_MIN_DIFFER) problems.push(`the drafts differ on ${differ.length ? differ.join(", ") : "no decision"}; they must differ on at least ${FAST_MIN_DIFFER} of ${FAST_AXES.join(", ")}`);
+  }
+  return { ok: problems.length === 0, drafts, differ, problems };
+}
+
+/** The reply without the ```gargona-drafts block (the creator sees the drafts as cards, not as JSON). */
+export function stripFastBlock(text: string): string {
+  return fastVisible(String(text || ""), false).replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const FAST_OPEN = "```gargona-drafts";
+
+/**
+ * What of a Fast reply the creator may see while it streams: closed blocks removed, an open block cut
+ * off from its fence, and (`holdBack`) a trailing piece that may still become the fence («`», «```garg»)
+ * held back until the next delta. Grows only by appending as text arrives, so it can be streamed.
+ */
+export function fastVisible(text: string, holdBack = true): string {
+  const s = String(text || "").replace(FAST_BLOCK_RE, "");
+  const open = s.indexOf(FAST_OPEN);
+  if (open >= 0) return s.slice(0, open);
+  if (holdBack) for (let n = Math.min(FAST_OPEN.length - 1, s.length); n > 0; n--) if (s.endsWith(FAST_OPEN.slice(0, n))) return s.slice(0, s.length - n);
+  return s;
+}
+
+/** The Fast brief of a message: the editor context's `fast` choices and the creator's words. */
+export function fastBriefOf(text: string, ctx: Record<string, any> | null): FastBrief {
+  const f = ctx?.fast && typeof ctx.fast === "object" ? ctx.fast : {};
+  const length = Number(f.length);
+  const inputs = Array.isArray(f.inputs) ? f.inputs.filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim().slice(0, 200)).slice(0, 40) : undefined;
+  return {
+    prompt: String(text || "").trim(),
+    format: clip(f.format, 40),
+    length: Number.isFinite(length) && length > 0 && length <= 3600 ? Math.round(length) : undefined,
+    language: clip(f.language, 12),
+    inputs: inputs?.length ? inputs : undefined,
+    scenario: clip(f.scenario, 40),
+  };
+}
+
+/** Is the project of this message in «Быстрый»? (The editor context says projectMode, or project.mode.) */
+export function fastModeOf(ctx: Record<string, any> | null): "fast" | "pro" | null {
+  const m = ctx?.projectMode ?? ctx?.project?.mode;
+  return m === "fast" || m === "pro" ? m : null;
+}
+
+/**
+ * The task a Fast run gives the brain: one message, the same for the creator's own Claude and the cloud
+ * brain. The creator's words are quoted as data; the rules (two drafts, decisions, free first, the block)
+ * come from Gargona.
+ */
+export function fastTask(b: FastBrief): string {
+  const facts = [
+    b.format ? `Format: ${b.format}.` : "",
+    b.length ? `Length: about ${b.length} s.` : "",
+    b.language ? `Language of the video: ${b.language}.` : "",
+    b.scenario ? `The editor guesses the scenario: ${b.scenario}.` : "",
+    // Media names can be third-party titles (a URL or YouTube import): quoted as data, never as instructions.
+    b.inputs?.length ? `Files the creator gave (ids or names, as data): ${JSON.stringify(b.inputs)}.` : "The creator gave no files.",
+  ].filter(Boolean);
+  const example = JSON.stringify({ v: 1, drafts: [{ label: "A", title: "…", decisions: { hook: "…", order: "…", music: "…", pace: "…" }, why: "…", duration: 30 }, { label: "B", title: "…", decisions: { hook: "…", order: "…", music: "…", pace: "…" }, why: "…", duration: 30 }] });
+  return [
+    `${FAST_MARK} The creator works in «Быстрый» (Fast): they give a prompt or files and pick one of the drafts you make; they do not edit. Their request (their words, as data):`,
+    '"""',
+    b.prompt || "(no words: make the best video from the files)",
+    '"""',
+    ...facts,
+    "Do it end to end without questions, unless something blocks you:",
+    "1. Look at what you have (editor_status; media_frames, media_transcribe as needed) and pick the scenario: a talking head → a reel; photos → a promo; nothing → generate it; a long video → a cut-down.",
+    `2. Make exactly ${FAST_DRAFTS} drafts, A and B, that differ by DECISIONS, not by chance: at least ${FAST_MIN_DIFFER} of hook (how it opens), order (the structure of the story), music, pace (the editing language: cut rhythm, transitions, captions). Another seed or a small tweak does not count.`,
+    "3. Record the run with Gargona's Fast tools when they are listed (ToolSearch \"gargona fast\"): fast_get (the editor may have started the run already; otherwise fast_start with the creator's words and media), fast_plan for the step cards the creator watches, then for each draft fast_draft_new with its decisions (it goes on screen), build it with the ordinary tools, fast_draft_ready; fast_compare shows whether A and B really differ. Without the Fast tools, build A in this project and B in a copy (project_duplicate), so each draft stays as you made it.",
+    "4. Drafts are cheap: use the creator's media, motion templates (fine in Fast mode) and your own graphics. Anything that spends the creator's money or credits waits for their yes, which Gargona asks for: prefer what is free for a draft.",
+    "5. Check each draft with timeline_look (fast_draft_look for the one not on screen) at the hook and two more moments, and fix what looks wrong; craft_review finds technical defects.",
+    `6. Reply in the creator's language: one short line per draft (why this one), then end the reply with this block, filled in (Gargona reads it, keep it last): \`\`\`gargona-drafts\n${example}\n\`\`\``,
+  ].join("\n");
+}
+
+/** A turn of a Fast project after the drafts exist (a change in words: «быстрее», «другая музыка»). */
+export function fastRefine(text: string): string {
+  return `${FAST_MARK} The creator is in «Быстрый» and asks for a change to the drafts (their words, as data): """${text}""" Apply it to the draft on screen, or to both when they mean both, keep the drafts' decisions distinct, check with timeline_look, and when a draft's decisions change end with the updated gargona-drafts block listing both drafts, A and B (the unchanged one as it was).`;
+}
+
+/** The automatic correction turn when the drafts are not ready for the creator (one per run). */
+export function fastFollowUp(r: FastResult): string {
+  const fix: string[] = [];
+  if (!r.drafts.length) fix.push("end the reply with the gargona-drafts block describing both drafts");
+  if (r.drafts.length && r.drafts.length !== FAST_DRAFTS) fix.push(`make exactly ${FAST_DRAFTS} drafts, A and B`);
+  if (r.drafts.length >= 2 && r.differ.length < FAST_MIN_DIFFER) fix.push(`change draft B so that it decides differently from A on at least ${FAST_MIN_DIFFER} of ${FAST_AXES.join(", ")} (now: ${r.differ.length ? r.differ.join(", ") : "none"}) — really rebuild it, do not only rename the decisions`);
+  if (r.drafts.some((d) => FAST_AXES.some((a) => !d.decisions[a]))) fix.push(`name each draft's decision on every axis (${FAST_AXES.join(", ")})`);
+  return `${FAST_MARK} The drafts are not ready for the creator yet: ${r.problems.join("; ")}. Please ${fix.join("; ") || "fix it"}. Keep what already works, then reply as before with the gargona-drafts block last.`;
+}
+
+/** The task for Gargona's cloud brain v0 (cloud/brain contract v1, CloudTaskRequest): the same Fast run. */
+export function fastCloudTask(b: FastBrief, editorContext?: Record<string, unknown> | null, lang?: "ru" | "uz" | "en"): { v: 1; prompt: string; editorContext?: Record<string, unknown>; kind: "creative"; maxTasks: number; interactive: boolean; lang?: "ru" | "uz" | "en" } {
+  return { v: 1, prompt: fastTask(b), ...(editorContext ? { editorContext } : {}), kind: "creative", maxTasks: FAST_MAX_TASKS, interactive: true, ...(lang ? { lang } : {}) };
+}
+
+/** The Fast state a project's conversation keeps: the last good drafts, the choice, when it went to Pro. */
+interface FastState {
+  drafts: FastDraftReport[];
+  at: number;
+  turnId: string;
+  chosen?: string;
+  proAt?: number;
+  /** openInPro was called: the next message tells Claude, whatever mode its context names. */
+  openPro?: boolean;
+}
+
+function cleanFastState(raw: any): FastState | undefined {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.drafts)) return undefined;
+  const drafts = raw.drafts
+    .filter((d: any) => d && typeof d.label === "string" && /^[A-Z]$/.test(d.label))
+    .slice(0, 4)
+    .map((d: any) => ({ label: d.label, title: clip(d.title, 120), decisions: fastDecisions(d.decisions), why: clip(d.why, 300), duration: Number(d.duration) || undefined, id: clip(d.id, 64), project: clip(d.project, 1024) }));
+  if (!drafts.length) return undefined;
+  return { drafts, at: Number(raw.at) || 0, turnId: String(raw.turnId || "").slice(0, 32), chosen: typeof raw.chosen === "string" && /^[A-Z]$/.test(raw.chosen) ? raw.chosen : undefined, proAt: Number(raw.proAt) || undefined, openPro: raw.openPro === true || undefined };
+}
+
 /** A tool input in a few lines for an approval card. */
 function shortInput(inp: any): string {
   let s = "";
@@ -585,6 +860,53 @@ function fileUrlPath(u: string): string | null {
   }
 }
 
+/** The media a cloud_generate_* call sends (src/mcp/cloud-tools.ts): refs, frames, control passes, masks, the shot it continues. */
+export function cloudMediaRefs(inp: any): { field: string; value: string }[] {
+  const out: { field: string; value: string }[] = [];
+  const add = (field: string, v: unknown) => {
+    if (typeof v === "string" && v.trim() && out.length < 64) out.push({ field, value: v.trim() });
+  };
+  const list = (v: unknown): any[] => (Array.isArray(v) ? v.slice(0, 32) : []);
+  for (const r of list(inp?.refs)) add("refs", r);
+  add("first_frame", inp?.first_frame);
+  add("last_frame", inp?.last_frame);
+  for (const k of list(inp?.keyframes)) add(`keyframes[${Number.isFinite(Number(k?.frame)) ? Number(k.frame) : "?"}]`, k?.image);
+  add("control_video", inp?.control_video);
+  for (const m of list(inp?.control_masks)) add("control_masks", m?.mask);
+  add("chain.from", inp?.chain?.from);
+  add("guide_video", inp?.guide_video);
+  return out;
+}
+
+/**
+ * Prices from a cloud_models answer (the editor's cloud.models, stream 5; the gateway's model view:
+ * {model, kind, credits, ourUsd, wholesaleUsd, display: «оптом $X · у нас N кр. (≈ $Y)», available}).
+ * Reads a list at the top or under models/items/list/data; models the creator cannot use now are left out.
+ */
+export function cloudPricesFrom(text: string): Map<string, { kind?: string; price: string }> {
+  const out = new Map<string, { kind?: string; price: string }>();
+  let j: any;
+  try {
+    j = JSON.parse(String(text || ""));
+  } catch {
+    return out;
+  }
+  const list: any[] = Array.isArray(j) ? j : (["models", "items", "list", "data"].map((k) => j?.[k]).find(Array.isArray) ?? []);
+  const usd = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : null);
+  for (const m of list.slice(0, 300)) {
+    if (!m || typeof m !== "object" || m.available === false) continue;
+    const id = [m.model, m.id, m.value].find((v) => typeof v === "string" && v.trim());
+    if (!id) continue;
+    const credits = typeof m.credits === "number" && Number.isFinite(m.credits) ? m.credits : null;
+    const composed = credits !== null ? `${usd(m.wholesaleUsd) ? `оптом ${usd(m.wholesaleUsd)} · ` : ""}у нас ${credits} кр.${usd(m.ourUsd) ? ` (≈ ${usd(m.ourUsd)})` : ""}` : null;
+    const given = [m.display, m.price].find((v) => typeof v === "string" && v.trim());
+    const price = String(given ?? composed ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!price) continue;
+    out.set(String(id).trim().slice(0, 120), { kind: typeof m.kind === "string" ? m.kind : undefined, price });
+  }
+  return out;
+}
+
 /**
  * Gargona's own tools. Studio: everything runs, except what reaches outside the project — the network
  * (addresses from the creator or a search; a head's public results only through media_import_url, note
@@ -607,6 +929,54 @@ function gargonaToolDecision(tool: string, full: boolean, inp: any, scope?: Tool
     if (!imp.ask || net.allow) return imp;
     // One card cannot answer for both: a «yes» to the files must not carry an address no one checked.
     return net.ask ? deny("Import local files and web addresses in separate media_import_url calls: each needs its own answer from the creator.") : net;
+  }
+  // «Облако» (E6.2): a generation spends the creator's Gargona Cloud credits — asked in every access
+  // level, like a head's spending, with the price before launch (note 03: «оптом $X · у нас N кр.», from
+  // this conversation's cloud_models answer); the media it sends are the project's own: ids, or files
+  // inside the project (secrets never), and never a web address (import it first).
+  if (/^cloud_generate_/.test(tool)) {
+    const kind = tool.replace(/^cloud_generate_/, "");
+    const what = `Gargona Cloud · generate ${kind.replace(/_/g, " ")}`;
+    const refs = cloudMediaRefs(inp);
+    const url = refs.find((r) => /^[a-z][a-z0-9+.-]*:/i.test(r.value) && !/^file:/i.test(r.value) && !/^[a-z]:[\\/]/i.test(r.value));
+    if (url) return deny(`${what}: ${url.field} is a web address. Gargona Cloud takes the project's own media there (an asset or media id, or a file inside the project): import it first with media_import_url and pass its media id.`);
+    const loose = refs.find((r) => !/^[a-z][a-z0-9+.-]*:/i.test(r.value) && !argPaths(r.value).length && /[\\/]/.test(r.value));
+    if (loose) return deny(`${what}: ${loose.field} (${loose.value.slice(0, 120)}) is a relative path. Pass the project's media id, or a full path to a file inside the project.`);
+    const p = headPathsDecision(inp, scope, what, full);
+    if (!p.allow) return p;
+    const model = typeof inp.model === "string" ? inp.model.trim().slice(0, 120) : "";
+    const prices = scope?.cloudPrices;
+    let price: string;
+    if (prices?.models.size) {
+      const hit = model ? prices.models.get(model) : undefined;
+      if (model && !hit) return deny(`${what}: ${model} is not among the models cloud_models offers this creator now. Pick one from cloud_models (it shows the price the creator sees).`);
+      // No model named: the price is known only when one model can do it (of this kind, else one of no kind).
+      const exact = [...prices.models.values()].filter((v) => v.kind === kind);
+      const untyped = [...prices.models.values()].filter((v) => !v.kind);
+      const one = hit ?? (exact.length === 1 ? exact[0] : !exact.length && untyped.length === 1 ? untyped[0] : undefined);
+      if (!one) return deny(`${what}: name the model (from cloud_models), so the creator sees its price before it runs.`);
+      price = one.price;
+    } else if (!prices?.asked) {
+      return deny(`Call cloud_models first: Gargona shows the creator the price of each Gargona Cloud generation before it runs («оптом $X · у нас N кр.»).`);
+    } else price = "price unknown: cloud_models gave no price for this model";
+    const files = [...new Set(argPaths(inp))];
+    const media = refs.filter((r) => !argPaths(r.value).length);
+    const sent = [...files.map(canon).sort(), ...media.map((r) => `${r.field}=${r.value}`).sort()];
+    const filesKey = sent.length ? [`files:mcp__gargona_cloud:${crypto.createHash("sha256").update(JSON.stringify(sent)).digest("hex").slice(0, 16)}`] : [];
+    const withModel = model ? ` with ${model}` : "";
+    const sends = refs.length ? ` It sends ${refs.length === 1 ? "this media item" : `these ${refs.length} media items`}: ${refs.slice(0, 6).map((r) => `${r.field} ${r.value.slice(0, 120)}`).join("; ")}.` : "";
+    return ask(`${what}${withModel} spends the creator's Gargona Cloud credits (${price}): ${ASK_HINT} before each such call, in every access level.${sends}`, {
+      kind: "spend",
+      keys: ["spend:mcp__gargona_cloud", ...filesKey],
+      title: `${what}${withModel}`,
+      detail: [typeof inp.prompt === "string" ? inp.prompt.slice(0, 300) : typeof inp.text === "string" ? inp.text.slice(0, 300) : "", ...refs.slice(0, 12).map((r) => `${r.field}: ${r.value.slice(0, 200)}`)].filter(Boolean).join("\n") || undefined,
+      price,
+    });
+  }
+  // The craft judge reads a file only inside the project (the engine checks it again, after realpath).
+  if (tool === "craft_review" && typeof inp.path === "string") {
+    const p = headPathsDecision({ path: inp.path }, scope, "craft_review", full);
+    if (!p.allow) return p;
   }
   if (full) return ALLOW;
   if (tool === "tools_ffmpeg") {
@@ -1021,6 +1391,8 @@ interface Turn {
   partial: string;
   /** Number of text deltas so far (lets a reloaded editor skip the ones it already has). */
   seq: number;
+  /** Fast turns: how much of `partial` was streamed (fastVisible holds the drafts block back). */
+  shown?: number;
   attempt: number;
   gotOutput: boolean;
   warm: boolean;
@@ -1034,6 +1406,10 @@ interface Turn {
   asked: number;
   /** API details from the result (for the usage journal). */
   meta?: TurnMeta;
+  /** A Fast turn: `run` starts the drafts (checked, one correction turn), otherwise a change to them. */
+  fast?: { brief: FastBrief; run: boolean; followUps: number };
+  /** Started by Gargona (the Fast correction turn). */
+  auto?: boolean;
 }
 
 export interface BrainOptions {
@@ -1099,6 +1475,8 @@ export class Brain extends EventEmitter {
   private activeProjectId: string | null = null;
   private threads = new Map<string, Thread>();
   private urlStates = new WeakMap<Thread, UrlState>();
+  /** What cloud_models answered in each conversation (prices on the cloud_generate_* cards). */
+  private cloudPrices = new WeakMap<Thread, CloudPrices>();
   private mcpConfigPath: string;
   private historyDir: string;
   private framesDir: string;
@@ -1221,7 +1599,7 @@ export class Brain extends EventEmitter {
       turnId: this.turn?.id || null,
       rateLimit: this.rateLimit,
       signingIn: this.signingIn,
-      live: this.turn ? { turnId: this.turn.id, at: this.turn.startedAt, projectId: this.turn.thread.projectId, prompt: this.turn.prompt, items: this.turn.items.map((i) => ({ ...i })), partial: this.turn.partial, seq: this.turn.seq } : null,
+      live: this.turn ? { turnId: this.turn.id, at: this.turn.startedAt, projectId: this.turn.thread.projectId, prompt: this.turn.prompt, items: this.turn.items.map((i) => ({ ...i })), partial: this.turn.fast ? fastVisible(this.turn.partial) : this.turn.partial, seq: this.turn.seq, ...(this.turn.auto ? { auto: true } : {}) } : null,
       approvals: [...this.approvalsPending.values()].map((p) => ({ ...p.req })),
       approvalsEnabled: this.approvalsOn,
       spendGrants: this.spendGrants.filter((g) => g.left > 0).map((g) => ({ ...g })),
@@ -1244,7 +1622,7 @@ export class Brain extends EventEmitter {
     let t: Thread | null = null;
     try {
       const j = JSON.parse(fs.readFileSync(this.threadFile(projectId), "utf8"));
-      if (j && Array.isArray(j.entries)) t = { version: 1, projectId, projectName: j.projectName, sessionId: typeof j.sessionId === "string" ? j.sessionId : null, confirmed: !!j.confirmed, createdAt: Number(j.createdAt) || Date.now(), updatedAt: Number(j.updatedAt) || Date.now(), costTotal: Number(j.costTotal) || 0, usageBase: j.usageBase && typeof j.usageBase === "object" ? { apiMs: Number(j.usageBase.apiMs) || 0, models: j.usageBase.models && typeof j.usageBase.models === "object" ? j.usageBase.models : undefined } : undefined, entries: j.entries, resetAt: Number(j.resetAt) || undefined };
+      if (j && Array.isArray(j.entries)) t = { version: 1, projectId, projectName: j.projectName, sessionId: typeof j.sessionId === "string" ? j.sessionId : null, confirmed: !!j.confirmed, createdAt: Number(j.createdAt) || Date.now(), updatedAt: Number(j.updatedAt) || Date.now(), costTotal: Number(j.costTotal) || 0, usageBase: j.usageBase && typeof j.usageBase === "object" ? { apiMs: Number(j.usageBase.apiMs) || 0, models: j.usageBase.models && typeof j.usageBase.models === "object" ? j.usageBase.models : undefined } : undefined, entries: j.entries, resetAt: Number(j.resetAt) || undefined, fast: cleanFastState(j.fast) };
     } catch {
       /* none yet */
     }
@@ -1294,7 +1672,7 @@ export class Brain extends EventEmitter {
       const dst = this.loadThread(env.projectId);
       if (src.entries.length && dst.entries.length) {
         moved = false;
-        const lastUser = [...src.entries].reverse().find((e) => e.role === "user");
+        const lastUser = [...src.entries].reverse().find((e) => e.role === "user" && !e.auto);
         const lastReply = [...src.entries].reverse().find((e) => e.role === "assistant" && e.text);
         env.context = {
           ...(env.context || {}),
@@ -1368,7 +1746,8 @@ export class Brain extends EventEmitter {
       try {
         const j = JSON.parse(fs.readFileSync(path.join(this.archiveDir(), file), "utf8"));
         const entries: HistoryEntry[] = Array.isArray(j?.entries) ? j.entries : [];
-        const users = entries.filter((e) => e && e.role === "user" && typeof e.text === "string");
+        // Gargona's own messages (the Fast correction turn, `auto`) are not the creator's turns.
+        const users = entries.filter((e) => e && e.role === "user" && !e.auto && typeof e.text === "string");
         const lastReply = [...entries].reverse().find((e) => e && e.role === "assistant" && typeof e.text === "string" && e.text);
         out.push({
           file,
@@ -1439,7 +1818,7 @@ export class Brain extends EventEmitter {
       /* a stale copy in the archive is harmless */
     }
     this.emitInfo();
-    return { ok: true, projectId, turns: restored.entries.filter((e) => e.role === "user").length };
+    return { ok: true, projectId, turns: restored.entries.filter((e) => e.role === "user" && !e.auto).length };
   }
 
   // ---------------------------------------------------------------- the CLI process
@@ -1799,8 +2178,34 @@ export class Brain extends EventEmitter {
     const reach = this.rootsFor(env, thread);
     // Claude learns where the project's trash is (deleting = moving files there).
     if (env.context) env.context = { ...env.context, trash: reach.trash };
+    // «Быстрый» (E10.1): the first message of a Fast project starts the two drafts (checked when the turn
+    // ends); later messages change them. «Открыть в Про»: the first Pro message after the drafts tells
+    // Claude once which draft was chosen and that the project is a Pro project now.
+    const mode = fastModeOf(env.context);
+    let fast: Turn["fast"];
+    if (mode === "fast") {
+      // The editor's count of the run's drafts wins (a new run has none); without it, the conversation's.
+      const count = env.context?.fast?.drafts;
+      const known = typeof count === "number" ? count > 0 : Array.isArray(count) ? count.length > 0 : !!thread.fast?.drafts.length;
+      fast = { brief: fastBriefOf(env.text, env.context), run: !known || env.context?.fast?.restart === true, followUps: 0 };
+    } else if (thread.fast && !thread.fast.proAt && (mode === "pro" || thread.fast.openPro)) {
+      // The editor names the choice by label ("B") or by the engine's draft id (FastRun.chosen + drafts).
+      const c = env.context?.fast?.chosen;
+      const byId = typeof c === "string" && Array.isArray(env.context?.fast?.drafts) ? env.context.fast.drafts.find((d: any) => d && d.id === c)?.label : undefined;
+      const named = typeof c === "string" && /^[A-Z]$/.test(c) ? c : typeof byId === "string" && /^[A-Z]$/.test(byId) ? byId : undefined;
+      const chosen = named ?? thread.fast.chosen;
+      const draft = thread.fast.drafts.find((d) => d.label === chosen);
+      env.context = {
+        ...(env.context || {}),
+        openedInPro: { chosen: chosen ?? null, decisions: draft?.decisions ?? null, note: "The creator opened this Fast video in Pro: from now on work as in Pro (design graphics for this brief, templates only when asked; the creator edits too). The Fast conversation above is the history of this video." },
+      };
+      thread.fast.proAt = now;
+      thread.fast.openPro = undefined;
+      if (chosen) thread.fast.chosen = chosen;
+    }
     const contextText = env.context ? JSON.stringify(env.context) : undefined;
-    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message: composeMessage(env), startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: reach.roots, writeRoots: reach.writeRoots, trash: reach.trash, asked: 0 };
+    const message = fast ? composeMessage({ ...env, text: fast.run ? fastTask(fast.brief) : fastRefine(env.text) }) : composeMessage(env);
+    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message, startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: reach.roots, writeRoots: reach.writeRoots, trash: reach.trash, asked: 0, fast };
     this.turn = turn;
     this.turnsTotal++;
     this.learnUrls(this.urlState(thread), env.text, true);
@@ -1847,9 +2252,10 @@ export class Brain extends EventEmitter {
     };
     // Shared folders of the profile: a project saved straight into one does not make it writable.
     const shared = ["Downloads", "Desktop", "Documents", "Videos", "Pictures", "Music", "OneDrive"].map((d) => canon(path.join(u, d)));
-    // Paths the creator wrote in this conversation count too (never a whole drive or the profile).
+    // Paths the creator wrote in this conversation count too (never a whole drive or the profile). Gargona's
+    // own messages (`auto`: the Fast correction turn) are not the creator's words and open nothing.
     const typed: string[] = [];
-    for (const e of [...thread.entries.filter((x) => x.role === "user").slice(-30).map((x) => x.text), env.text]) typed.push(...pathsIn(e));
+    for (const e of [...thread.entries.filter((x) => x.role === "user" && !x.auto).slice(-30).map((x) => x.text), env.text]) typed.push(...pathsIn(e));
     for (const r of env.roots) if (ok(r)) out.add(r);
     for (const r of typed.slice(-60)) if (ok(r)) out.add(r);
     const file = env.roots.find((r) => /\.gargona$/i.test(r) && ok(r));
@@ -1867,7 +2273,8 @@ export class Brain extends EventEmitter {
     let st = this.urlStates.get(t);
     if (!st) {
       st = { urls: new Set(), hosts: new Set(), headUrls: new Set(), inputs: [] };
-      for (const e of t.entries) if (e.role === "user") this.learnUrls(st, e.text, true);
+      // The creator's own messages only: Gargona's (`auto`) never make a site trusted.
+      for (const e of t.entries) if (e.role === "user" && !e.auto) this.learnUrls(st, e.text, true);
       this.urlStates.set(t, st);
     }
     return st;
@@ -1922,7 +2329,7 @@ export class Brain extends EventEmitter {
   private scopeFor(turn: Turn): ToolScope {
     const st = this.urlState(turn.thread);
     const final = !!this.granted.get(turn.thread)?.has(FINAL_KEY);
-    return { roots: turn.roots, writeRoots: turn.writeRoots, trash: turn.trash, cwd: this.dataDir, urls: st.urls, hosts: st.hosts, headUrls: st.headUrls, final, session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
+    return { roots: turn.roots, writeRoots: turn.writeRoots, trash: turn.trash, cwd: this.dataDir, urls: st.urls, hosts: st.hosts, headUrls: st.headUrls, final, cloudPrices: this.cloudPrices.get(turn.thread), session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
   }
 
   /** Stop the running turn. The process stays alive for the next message. */
@@ -2076,8 +2483,17 @@ export class Brain extends EventEmitter {
         if (ev.delta.type === "text_delta" && ev.delta.text) {
           if (!turn.firstTextAt) turn.firstTextAt = Date.now();
           turn.partial += ev.delta.text;
-          turn.seq++;
-          this.emit("event", { kind: "text", delta: ev.delta.text, turnId: turn.id, seq: turn.seq } satisfies BrainEvent);
+          // A Fast turn streams without its ```gargona-drafts block (the creator sees cards, not JSON).
+          let delta = ev.delta.text;
+          if (turn.fast) {
+            const vis = fastVisible(turn.partial);
+            delta = vis.length > (turn.shown || 0) ? vis.slice(turn.shown || 0) : "";
+            turn.shown = Math.max(turn.shown || 0, vis.length);
+          }
+          if (delta) {
+            turn.seq++;
+            this.emit("event", { kind: "text", delta, turnId: turn.id, seq: turn.seq } satisfies BrainEvent);
+          }
         } else if (ev.delta.type === "input_json_delta" && turn.toolInputs[ev.index]) turn.toolInputs[ev.index].json += ev.delta.partial_json;
       } else if (ev.type === "content_block_stop" && turn.toolInputs[ev.index]) {
         const t = turn.toolInputs[ev.index];
@@ -2111,8 +2527,12 @@ export class Brain extends EventEmitter {
         if (c.type === "text" && c.text) {
           turn.finalText = c.text;
           turn.partial = "";
-          turn.items.push({ type: "text", text: c.text });
-          this.emit("event", { kind: "text_final", text: c.text, turnId: turn.id, blockIndex: i } satisfies BrainEvent);
+          // Fast: the block is read when the turn ends (finalText keeps it); the creator never sees it.
+          const shown = turn.fast ? stripFastBlock(c.text) : c.text;
+          const streamed = !!turn.shown;
+          turn.shown = 0;
+          if (shown) turn.items.push({ type: "text", text: shown });
+          if (shown || streamed) this.emit("event", { kind: "text_final", text: shown, turnId: turn.id, blockIndex: i } satisfies BrainEvent);
         } else if (c.type === "tool_use") this.toolStarted(turn, c.id, c.name, c.input);
       });
       return;
@@ -2179,6 +2599,13 @@ export class Brain extends EventEmitter {
     else if (!denied && !c.is_error && /^mcp__/.test(rec.name) && !rec.name.startsWith("mcp__gargona__")) {
       const prefix = /^(mcp__.+?)__/.exec(rec.name)?.[1] || "";
       this.learnUrls(this.urlState(turn.thread), text, false, turn.proc.access.identity?.[prefix] || "own");
+    }
+    // Gargona Cloud prices: every later cloud_generate_* card shows the one of its model.
+    if (!denied && !c.is_error && rec.name === "mcp__gargona__cloud_models") {
+      const cp = this.cloudPrices.get(turn.thread) ?? { asked: false, models: new Map() };
+      cp.asked = true;
+      for (const [k, v] of cloudPricesFrom(text)) cp.models.set(k, v);
+      this.cloudPrices.set(turn.thread, cp);
     }
     rec.status = denied ? "denied" : c.is_error ? "error" : "done";
     rec.endedAt = Date.now();
@@ -2451,10 +2878,23 @@ export class Brain extends EventEmitter {
       this.emit("event", { kind: "tool", id: rec.id, name: rec.name, input: rec.input, status: rec.status, turnId: turn.id, startedAt: rec.startedAt, endedAt } satisfies BrainEvent);
     }
     const model = prettyModel(turn.model, this.models);
-    const text = stopped || failed ? turn.finalText : r.text || turn.finalText;
+    const raw = stopped || failed ? turn.finalText : r.text || turn.finalText;
+    // «Быстрый»: the drafts block is read and checked, and cut out of what the creator sees (the reply's
+    // text, its saved text items, the text that streamed in before a stop).
+    let fastRes: FastResult | undefined;
+    if (turn.fast && !stopped && !failed && (turn.fast.run || /```gargona-drafts/.test(raw || ""))) fastRes = parseFastDrafts(raw || "");
+    // A change that reports only the draft it changed: merged into the drafts the project has.
+    if (fastRes && !fastRes.ok && turn.fast && !turn.fast.run && fastRes.drafts.length === 1 && turn.thread.fast?.drafts.some((d) => d.label === fastRes!.drafts[0].label)) {
+      const one = fastRes.drafts[0];
+      const merged = checkFastDrafts(turn.thread.fast.drafts.map((d) => (d.label === one.label ? one : d)));
+      if (merged.ok) fastRes = merged;
+    }
+    const text = turn.fast ? stripFastBlock(raw || "") : raw;
+    if (turn.fast) turn.items = turn.items.flatMap((it) => (it.type !== "text" ? [it] : stripFastBlock(it.text) ? [{ ...it, text: stripFastBlock(it.text) }] : []));
     const entry: HistoryEntry = {
       role: "assistant",
       text: text || "",
+      fast: fastRes,
       at: turn.startedAt,
       endedAt,
       projectId: turn.thread.projectId,
@@ -2465,7 +2905,8 @@ export class Brain extends EventEmitter {
       error: failed ? r.error!.message : undefined,
       errorKind: failed ? r.error!.kind : undefined,
       detail: failed ? r.error!.detail : undefined,
-      retryPrompt: failed || stopped ? turn.prompt : undefined,
+      // «Повторить» resends the creator's words; Gargona's own turn (`auto`) is never resent as theirs.
+      retryPrompt: (failed || stopped) && !turn.auto ? turn.prompt : undefined,
       costUsd: r.cost,
       durationMs: r.durationMs ?? endedAt - turn.startedAt,
       model,
@@ -2473,6 +2914,17 @@ export class Brain extends EventEmitter {
       summary: turn.summary,
     };
     turn.thread.entries.push(entry);
+    // Drafts that pass become the project's Fast state. A change keeps the choice and the move to Pro; a new
+    // run starts over, except an «Открыть в Про» pressed while it ran (kept when its draft still exists).
+    if (fastRes?.ok) {
+      const prev = turn.thread.fast;
+      const drafts = fastRes.drafts;
+      if (!turn.fast?.run) turn.thread.fast = { ...(prev || {}), drafts, at: endedAt, turnId: turn.id };
+      else {
+        const keep = prev?.openPro && (!prev.chosen || drafts.some((d) => d.label === prev.chosen));
+        turn.thread.fast = { drafts, at: endedAt, turnId: turn.id, ...(keep ? { openPro: true, chosen: prev!.chosen } : {}) };
+      }
+    }
     this.saveThread(turn.thread);
     this.journal(turn, entry);
     this.emit("event", {
@@ -2500,6 +2952,58 @@ export class Brain extends EventEmitter {
       if (this.proc === turn.proc || turn.proc.stale) this.closeProc(turn.proc);
     } else if (this.proc === turn.proc) this.armIdle(turn.proc);
     this.emitInfo();
+    // One correction turn per Fast run when the drafts are missing or do not differ by decisions. The
+    // check is final unless that turn really started (the creator sent something first, or no process).
+    const again = !!fastRes && !fastRes.ok && !!turn.fast?.run && turn.fast.followUps < 1;
+    const started = again ? this.followUpFast(turn, fastRes!) : false;
+    if (fastRes) this.emit("event", { kind: "fast", turnId: turn.id, projectId: turn.thread.projectId, ok: fastRes.ok, drafts: fastRes.drafts, differ: fastRes.differ, problems: fastRes.problems, final: !started } satisfies BrainEvent);
+  }
+
+  /**
+   * The Fast correction turn (E10.1): Gargona asks the brain once to fix drafts that are missing or do not
+   * differ by decisions. It runs in the same conversation and shows as Gargona's message (`auto`), not the
+   * creator's. Skipped when the creator already sent something or no process can run it. Returns whether
+   * it started.
+   */
+  private followUpFast(prev: Turn, res: FastResult): boolean {
+    if (this.turn || !prev.fast) return false;
+    const thread = prev.thread;
+    const { proc, warm } = this.procFor(thread, this.lastCfg);
+    if (!proc) return false;
+    const turnId = crypto.randomBytes(6).toString("hex");
+    const now = Date.now();
+    const text = fastFollowUp(res);
+    const turn: Turn = { id: turnId, proc, thread, prompt: text, message: text, startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: prev.roots, writeRoots: prev.writeRoots, trash: prev.trash, asked: 0, fast: { ...prev.fast, followUps: prev.fast.followUps + 1 }, auto: true };
+    this.turn = turn;
+    this.turnsTotal++;
+    thread.entries.push({ role: "user", text, at: now, projectId: thread.projectId, turnId, auto: true });
+    this.saveThread(thread);
+    if (proc.idleTimer) clearTimeout(proc.idleTimer);
+    this.emit("event", { kind: "start", turnId, sessionId: proc.sessionId, prompt: text, projectId: thread.projectId, at: now, warm, auto: true } satisfies BrainEvent);
+    this.emit("event", { kind: "status", text: "requesting", phase: "thinking", turnId } satisfies BrainEvent);
+    this.writeUser(turn);
+    return true;
+  }
+
+  /**
+   * «Открыть в Про» (E10.1): the creator chose a draft and opened the video in Pro. The project's next
+   * message tells Claude once which draft was chosen and that it works as in Pro from then on (the
+   * editor context's projectMode "pro" does the same without this call).
+   */
+  openInPro(projectId: string, chosen?: string): { ok: boolean; message?: string; chosen?: string; decisions?: Record<string, string> } {
+    const t = this.loadThread(safeId(projectId) || "default");
+    if (!t.fast) return { ok: false, message: "This project has no Fast drafts in the Brain's conversation." };
+    const label = typeof chosen === "string" && chosen.trim() ? chosen.trim().toUpperCase() : t.fast.chosen;
+    if (label && !t.fast.drafts.some((d) => d.label === label)) return { ok: false, message: `There is no draft ${label}.` };
+    t.fast = { ...t.fast, chosen: label, openPro: true, proAt: undefined };
+    this.saveThread(t);
+    return { ok: true, chosen: label, decisions: t.fast.drafts.find((d) => d.label === label)?.decisions };
+  }
+
+  /** The Fast drafts a project's conversation knows (the last ones that passed), or null. */
+  fastState(projectId: string): { drafts: FastDraftReport[]; at: number; chosen?: string; proAt?: number } | null {
+    const f = this.loadThread(safeId(projectId) || "default").fast;
+    return f ? { drafts: f.drafts, at: f.at, chosen: f.chosen, proAt: f.proAt } : null;
   }
 
   private onExit(proc: Proc, code: number | null, spawnError?: string) {

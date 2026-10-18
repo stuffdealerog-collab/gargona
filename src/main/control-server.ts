@@ -6,6 +6,68 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Engine } from "../engine/engine";
 import type { BridgeInfo } from "../shared/types";
+import { assetFolder } from "../engine/assets";
+import { findBinaries } from "../engine/ffmpeg";
+import { judgeOrigin } from "../engine/provenance";
+import { runCraftReview, within, type CraftReviewArgs, type MediaLike, type ProjectLike } from "../craft/signals/tool";
+
+/**
+ * The craft judge for every client (plan 18 E1.2, stream 4's src/craft/signals/tool.ts; registration is
+ * the brain stream's): engine command `craft.review`, read-only. Origin comes from the decision log
+ * (judgeOrigin), never from the caller for a known medium. target=file only reads a file of this project:
+ * its asset folder (<name>.assets or the unsaved project's workspace) or a file a media item or a
+ * reference of the project is — compared after resolving links (realpath, `within`), and the resolved path
+ * is the one that is read.
+ */
+export function registerCraftReview(engine: Engine): boolean {
+  // An engine without a command registry (a stand-in in tests) or one that has the command already.
+  if (typeof engine.registerCommand !== "function" || engine.listCommands().includes("craft.review")) return false;
+  engine.registerCommand("craft.review", {
+    mutates: false,
+    handler: async (q) => {
+      const p = engine.project;
+      const real = (f: string) => {
+        try {
+          return fs.realpathSync.native(path.resolve(f));
+        } catch {
+          return null;
+        }
+      };
+      const allowPath = (file: string): boolean => {
+        if (within(assetFolder(p, engine.cacheDir), file)) return true;
+        const target = real(file);
+        if (!target) return false;
+        const own = [...p.media.map((m) => m.path), ...(p.references || []).map((r) => r.path)].filter((x): x is string => typeof x === "string" && x.length > 0);
+        return own.some((f) => real(f) === target);
+      };
+      let bins: { ffmpeg?: string; ffprobe?: string } = {};
+      try {
+        bins = findBinaries();
+      } catch {
+        /* the review says what it could not measure */
+      }
+      const args: CraftReviewArgs = {
+        target: q.target === "media" || q.target === "timeline" || q.target === "file" ? q.target : undefined,
+        mediaId: typeof q.mediaId === "string" ? q.mediaId : undefined,
+        path: typeof q.path === "string" ? q.path : undefined,
+        origin: typeof q.origin === "string" ? (q.origin as CraftReviewArgs["origin"]) : undefined,
+        mode: q.mode === "full" ? "full" : q.mode === "defects-only" ? "defects-only" : undefined,
+      };
+      const r = await runCraftReview(args, {
+        ffmpeg: bins.ffmpeg,
+        ffprobe: bins.ffprobe,
+        project: p as unknown as ProjectLike,
+        analysis: (id) => (p.media.some((m) => m.id === id) ? (engine.getAnalysis(id) as any) : null),
+        originOf: (m: MediaLike) => judgeOrigin(p, m.id) as any,
+        allowPath,
+      });
+      const gate = r.report.gates.find((g) => g.id === "defects");
+      return { text: r.text, notes: r.notes, gate: gate?.status ?? null, findings: r.report.findings.length, reportId: r.report.id };
+    },
+    summary: (q, r) => `Craft review (${q?.target || (q?.mediaId ? "media" : q?.path ? "file" : "timeline")}): ${r?.gate === "fail" ? "critical defects" : r?.gate === "pass" ? "no critical defects" : "not checked"}, ${r?.findings ?? 0} finding(s)`,
+  });
+  return true;
+}
 
 export interface ClientSession {
   id: string;
@@ -51,7 +113,10 @@ export class ControlServer {
     private engine: Engine,
     private bridgeFile: string,
     private launch: { cmd: string; args: string[]; appRoot: string },
-  ) {}
+  ) {
+    // The craft judge is a command of the editor for every client (MCP craft_review, the Brain, the UI).
+    registerCraftReview(engine);
+  }
 
   async start(preferredPort = 47831): Promise<number> {
     this.server = http.createServer((req, res) => this.handle(req, res));

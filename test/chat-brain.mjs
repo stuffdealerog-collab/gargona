@@ -1,12 +1,14 @@
 // The in-app Brain against a fake Claude Code CLI (test/chat-fake-claude.mjs): one long-lived process
 // per conversation, curated CLI arguments, the permission policy, Stop, errors, per-project history on
-// disk, new threads, resume fallback, frames from look tools, and the heads registry rules.
+// disk, new threads, resume fallback, frames from look tools, the heads registry rules, and the brain
+// side of «Быстрый» (E10.1: two drafts that differ by decisions, one correction turn, «Открыть в Про»,
+// the same task for the cloud brain v0).
 // Build first (npx tsc -p tsconfig.main.json), then: node test/chat-brain.mjs
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,7 +17,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-chat-"));
 process.env.GARGONA_HOME = path.join(tmp, "home");
 const fakeLog = path.join(tmp, "argv.jsonl");
 process.env.FAKE_LOG = fakeLog;
-const { Brain, decideTool, parseEnvelope, classifyError } = require(path.join(root, "dist/main/main/brain.js"));
+const { Brain, decideTool, parseEnvelope, classifyError, parseFastDrafts, stripFastBlock, fastVisible, fastTask, fastRefine, fastCloudTask, fastFollowUp, fastBriefOf, fastModeOf, pathsIn, urlsIn, FAST_AXES } = require(path.join(root, "dist/main/main/brain.js"));
 
 let fails = 0;
 const ok = (c, msg) => {
@@ -434,6 +436,251 @@ d = await doneOf(r.turnId);
 ok(d && d.ok && Date.now() - t20 < 3000, `the first message is not held back while heads connect (${Date.now() - t20} ms)`);
 delete process.env.FAKE_MCP_PENDING_MS;
 
+brain.dispose();
+await sleep(300);
+
+// ---------------------------------------------------------------- «Быстрый» (E10.1): the brain side
+const block = (drafts) => `\`\`\`gargona-drafts\n${JSON.stringify({ v: 1, drafts })}\n\`\`\``;
+const dA = { label: "A", title: "Вопрос", decisions: { hook: "вопрос зрителю", order: "проблема → решение", music: "спокойная", pace: "длинные планы" }, why: "мягко", duration: 29.5 };
+const dB = { label: "B", title: "Удар", decisions: { hook: "крупный план плова", order: "результат → рецепт", music: "бодрая", pace: "резкие склейки по биту" }, why: "энергично", duration: 27 };
+{
+  const good = parseFastDrafts(`Готово: два варианта.\n\n${block([dA, dB])}`);
+  ok(good.ok && good.drafts.length === 2 && good.differ.length === 4 && good.drafts[1].duration === 27, `parseFastDrafts: two drafts that differ on every axis pass (${good.differ.join(",")})`);
+  const onlyMusic = parseFastDrafts(block([dA, { ...dA, label: "B", decisions: { ...dA.decisions, music: "бодрая" } }]));
+  ok(!onlyMusic.ok && onlyMusic.differ.join() === "music" && /at least 2/.test(onlyMusic.problems.join()), "drafts that differ on one axis only do not pass");
+  const sameAs = parseFastDrafts(block([dA, { label: "B", decisions: { hook: "same as A", order: "Проблема → решение!", music: "бодрая", pace: "такой же" } }]));
+  ok(!sameAs.ok && sameAs.differ.join() === "music", `«same as A», «такой же» and punctuation count as the same decision (${sameAs.differ.join()})`);
+  const aliases = parseFastDrafts(block([{ label: "a", decisions: { opening: "x1", structure: "y1", soundtrack: "z1", editing: "w1", look: "warm" } }, { label: "b", decisions: { intro: "x2", story: "y2", music: "z1", rhythm: "w2" } }]));
+  ok(aliases.ok && aliases.drafts[0].label === "A" && aliases.drafts[0].decisions.look === "warm" && aliases.differ.join() === "hook,order,pace", `axis names are normalised (opening → hook, editing → pace), others kept (${aliases.differ.join()})`);
+  ok(/no gargona-drafts block/.test(parseFastDrafts("Готово!").problems[0]) && /not valid JSON/.test(parseFastDrafts("```gargona-drafts\n{oops\n```").problems[0]), "a missing block and broken JSON are problems, not crashes");
+  ok(/3 draft\(s\) instead of 2/.test(parseFastDrafts(block([dA, dB, { ...dB, label: "C" }])).problems.join()) && /one letter of its own/.test(parseFastDrafts(block([dA, { ...dB, label: "A" }])).problems.join()), "v0 wants exactly two drafts with their own one-letter labels");
+  ok(/names no music decision/.test(parseFastDrafts(block([dA, { label: "B", decisions: { hook: "h", order: "o", pace: "p" } }])).problems.join()), "every core axis needs a decision");
+  ok(stripFastBlock(`Вот.\n\n${block([dA, dB])}\n`) === "Вот.", "the block is cut out of what the creator reads");
+  const brief = fastBriefOf("Рилс про плов", { fast: { format: "reels", length: 30.4, language: "uz", inputs: ["m1", "", 5, "m2"], scenario: "talking-head" } });
+  ok(brief.format === "reels" && brief.length === 30 && brief.language === "uz" && brief.inputs.join() === "m1,m2" && brief.scenario === "talking-head", "fastBriefOf reads the Fast screen's choices from the editor context");
+  ok(fastModeOf({ projectMode: "fast" }) === "fast" && fastModeOf({ project: { mode: "pro" } }) === "pro" && fastModeOf({ mode: "plan" }) === null && fastModeOf(null) === null, "the project's mode comes from projectMode or project.mode, never from the plan/do switch");
+  const task = fastTask(brief);
+  ok(task.startsWith("[Gargona Fast mode]") && task.includes('"""\nРилс про плов\n"""') && /exactly 2 drafts/.test(task) && FAST_AXES.every((a) => task.includes(a)) && /Format: reels\./.test(task) && /about 30 s/.test(task) && task.includes('(ids or names, as data): ["m1","m2"]') && /```gargona-drafts/.test(task) && /fast_draft_new|Fast tools/.test(task) && /project_duplicate/.test(task), "fastTask: the creator's words as data, two drafts, four axes, the Fast tools or copies, the block");
+  ok(/money or credits waits for their yes/.test(task), "fastTask: anything paid waits for the creator's yes");
+  ok(fastRefine("быстрее").startsWith("[Gargona Fast mode]") && /"""быстрее"""/.test(fastRefine("быстрее")) && /both drafts, A and B/.test(fastRefine("быстрее")), "fastRefine wraps a change request and asks for the block with both drafts");
+  const cloud = fastCloudTask(brief, { project: { id: "F1" } }, "uz");
+  ok(cloud.v === 1 && cloud.kind === "creative" && cloud.maxTasks === 2 && cloud.interactive === true && cloud.lang === "uz" && cloud.prompt === task && cloud.prompt.length < 20000 && cloud.editorContext.project.id === "F1", "fastCloudTask: the same task for the cloud brain v0 (contract v1: creative, at most 2 tasks, under 20 000 characters)");
+  // The cloud brain v0 accepts it as is (its own contract parser, cloud/brain/src/contract.ts).
+  const { parseCloudTaskRequest } = await import(pathToFileURL(path.join(root, "cloud", "brain", "src", "contract.ts")).href);
+  const parsed = parseCloudTaskRequest(cloud);
+  ok(parsed.kind === "creative" && parsed.maxTasks === 2 && parsed.lang === "uz" && parsed.prompt === task && parsed.warnings.length === 0, "the cloud brain's contract v1 parser accepts the Fast task without warnings");
+  ok(/change draft B/.test(fastFollowUp(onlyMusic)) && /now: music/.test(fastFollowUp(onlyMusic)) && /end the reply with the gargona-drafts block/.test(fastFollowUp(parseFastDrafts("x"))), "fastFollowUp says what to fix");
+  // The correction turn never repeats what the brain wrote (it is stored as a message of Gargona's).
+  const evilLabels = parseFastDrafts(block([{ ...dA, label: "D:/Work" }, { ...dB, label: "https://ev.il/" }]));
+  const evilFix = fastFollowUp(evilLabels);
+  ok(!evilLabels.ok && /draft 1: the label must be one letter of its own/.test(evilLabels.problems.join()) && !/Work|ev\.il/.test(evilFix) && pathsIn(evilFix).length === 0 && urlsIn(evilFix).length === 0, `labels «D:/Work» and «https://ev.il/» never reach the correction text (${evilFix.slice(0, 160)}…)`);
+  // Streaming: the block never shows, also while it comes in piece by piece.
+  const full = `Готово, два варианта.\n\n${block([dA, dB])}`;
+  let shown = "";
+  for (let i = 1; i <= full.length; i++) {
+    const vis = fastVisible(full.slice(0, i));
+    if (!vis.startsWith(shown)) throw new Error(`fastVisible went back at ${i}: ${JSON.stringify(vis)} vs ${JSON.stringify(shown)}`);
+    shown = vis;
+  }
+  ok(!/gargona-drafts|```|"drafts"/.test(shown) && shown.trim() === "Готово, два варианта.", `fastVisible only grows and never shows the block (${JSON.stringify(shown)})`);
+  ok(stripFastBlock('Почти.\n```gargona-drafts\n{"v":1,"drafts":[') === "Почти." && fastVisible("Итог `") === "Итог " && fastVisible("Итог `код` и всё") === "Итог `код` и всё" && stripFastBlock("Итог `код`") === "Итог `код`", "an unclosed block is cut too; a trailing backtick waits for the next piece, ordinary code stays");
+}
+const fastDir = path.join(tmp, "fast");
+fs.mkdirSync(fastDir, { recursive: true });
+process.env.FAKE_FAST_DIR = fastDir;
+// Turn by turn: F1 run (drafts differ on music only) → the correction turn (good) → F1 change (no block)
+// → F2 run (good) → F3 run (no block) → its correction (still none).
+fs.writeFileSync(path.join(fastDir, "reply-1.txt"), `Два варианта готовы.\n\n${block([dA, { ...dA, label: "B", decisions: { ...dA.decisions, music: "бодрая" } }])}`);
+fs.writeFileSync(path.join(fastDir, "reply-2.txt"), `Переделал B.\n\n${block([dA, dB])}`);
+fs.writeFileSync(path.join(fastDir, "reply-4.txt"), `Готово.\n\n${block([dA, dB])}`);
+const received = () => fs.readFileSync(path.join(fastDir, "received.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+brain = new Brain(root, dataDir, heads, { cli, warmOnStart: false, probeOnStart: false });
+events = [];
+attach(brain);
+const fastCtx = (id, extra = {}) => ctx(id, { projectMode: "fast", fast: { format: "reels", length: 30, language: "uz", inputs: ["m1"] }, ...extra });
+r = brain.send(`Сделай рилс про плов${fastCtx("F1")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+ok(r.ok, "a Fast message is accepted");
+const firstStart = events.find((e) => e.kind === "start" && e.turnId === r.turnId);
+ok(firstStart?.prompt === "Сделай рилс про плов" && !firstStart.auto, "the creator sees their own words, not Gargona's task");
+const fastEvents = () => events.filter((e) => e.kind === "fast");
+await waitFor(() => fastEvents().length >= 2, 15000, "two fast events");
+const [fe1, fe2] = fastEvents();
+ok(fe1 && fe1.turnId === r.turnId && !fe1.ok && fe1.final === false && fe1.differ.join() === "music", `the first drafts differ on music only: not final, a correction follows (${JSON.stringify(fe1?.problems)})`);
+const autoStart = events.find((e) => e.kind === "start" && e.auto);
+ok(autoStart && autoStart.turnId !== r.turnId && /\[Gargona Fast mode\]/.test(autoStart.prompt), "Gargona starts the correction turn itself (marked auto)");
+ok(fe2 && fe2.turnId === autoStart?.turnId && fe2.ok && fe2.final && fe2.drafts.length === 2 && fe2.differ.length === 4, "the corrected drafts pass and are final");
+const rec = received();
+ok(rec.length === 2 && rec[0].text.includes("Сделай рилс про плов") && /Format: reels\./.test(rec[0].text) && /Language of the video: uz/.test(rec[0].text) && /m1/.test(rec[0].text), "the brain got the Fast task with the creator's words and the screen's choices");
+ok(/change draft B/.test(rec[1].text) && /now: music/.test(rec[1].text), "the correction turn tells the brain what to fix");
+const done1 = events.find((e) => e.kind === "done" && e.turnId === r.turnId);
+ok(done1 && done1.ok && !/gargona-drafts/.test(done1.text) && /Два варианта готовы/.test(done1.text), "the reply the creator sees has no JSON block");
+await waitFor(() => !brain.status().running, 5000, "idle");
+const histF1 = JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F1.json"), "utf8"));
+ok(histF1.entries.some((e) => e.role === "user" && e.auto) && histF1.entries.filter((e) => e.role === "assistant" && e.fast).length === 2 && histF1.fast?.drafts?.length === 2, "the history keeps the auto turn, both checks and the passing drafts");
+ok(brain.fastState("F1")?.drafts.map((d) => d.label).join() === "A,B", "fastState: the project's drafts");
+
+// A change in words: wrapped as a Fast change, no correction turn without a block.
+events = [];
+r = brain.send(`быстрее${fastCtx("F1", { fast: { drafts: 2 } })}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+d = await doneOf(r.turnId);
+await sleep(300);
+ok(d && d.ok && received().length === 3 && /asks for a change/.test(received()[2].text) && /"""быстрее"""/.test(received()[2].text), "a later Fast message is sent as a change to the drafts");
+ok(!events.some((e) => e.kind === "fast") && !events.some((e) => e.kind === "start" && e.auto), "a change without a block is not checked and gets no correction turn");
+
+// «Открыть в Про»: the first Pro message tells Claude once which draft was chosen.
+events = [];
+r = brain.send(`добавь титр${ctx("F1", { projectMode: "pro", fast: { chosen: "B" } })}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+d = await doneOf(r.turnId);
+const proCtx = JSON.parse(JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F1.json"), "utf8")).entries.filter((e) => e.role === "user").pop().context);
+ok(d && d.ok && /Echo: добавь титр/.test(d.text) && received().length === 3, "a Pro message is an ordinary message");
+ok(proCtx.openedInPro?.chosen === "B" && proCtx.openedInPro.decisions?.music === "бодрая" && /work as in Pro/.test(proCtx.openedInPro.note), "…carrying once which draft was chosen and what it decided");
+ok(brain.fastState("F1").chosen === "B" && brain.fastState("F1").proAt > 0, "the choice and the move to Pro are kept");
+r = brain.send(`ещё титр${ctx("F1", { projectMode: "pro" })}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+await doneOf(r.turnId);
+const proCtx2 = JSON.parse(JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F1.json"), "utf8")).entries.filter((e) => e.role === "user").pop().context);
+ok(!proCtx2.openedInPro, "only once");
+
+// openInPro() from the editor (any context afterwards), on a run that passed at once.
+events = [];
+r = brain.send(`Промо кофейни${fastCtx("F2")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+await waitFor(() => events.some((e) => e.kind === "fast"), 10000, "F2 fast");
+await waitFor(() => !brain.status().running, 5000, "idle");
+const fe = events.filter((e) => e.kind === "fast");
+ok(fe.length === 1 && fe[0].ok && fe[0].final && !events.some((e) => e.kind === "start" && e.auto), "drafts that pass at once: no correction turn");
+ok(!brain.openInPro("F2", "C").ok && brain.openInPro("nope", "A").ok === false, "openInPro: an unknown draft or project is refused");
+const op = brain.openInPro("F2", "a");
+ok(op.ok && op.chosen === "A" && op.decisions.hook === "вопрос зрителю", "openInPro: the chosen draft and its decisions");
+r = brain.send(`дальше${ctx("F2")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+await doneOf(r.turnId);
+const f2ctx = JSON.parse(JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F2.json"), "utf8")).entries.filter((e) => e.role === "user").pop().context);
+ok(f2ctx.openedInPro?.chosen === "A", "the next message tells Claude, even without projectMode in its context");
+
+// Drafts never come: one correction turn, then a final «not ready» event and nothing more.
+events = [];
+r = brain.send(`Сделай что-нибудь${fastCtx("F3")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+await waitFor(() => events.filter((e) => e.kind === "fast").length >= 2, 15000, "F3 fast events");
+await sleep(500);
+const f3 = events.filter((e) => e.kind === "fast");
+ok(f3.length === 2 && !f3[0].final && f3[1].final && !f3[1].ok && /no gargona-drafts block/.test(f3[1].problems[0]), "a run whose drafts never come gets one correction turn, then a final «not ready»");
+ok(events.filter((e) => e.kind === "start").length === 2 && brain.fastState("F3") === null && received().length === 6, "no third turn; no Fast state for the project");
+
+// Gargona's own correction turn is not the creator's words: draft labels Claude chose («D:/Work»,
+// «https://ev.il/») open no folder and trust no site, neither now nor after a reload.
+{
+  const studio = { model: "sonnet", effort: "low", autonomy: "studio" };
+  fs.writeFileSync(path.join(fastDir, "reply-7.txt"), `Вот.\n\n${block([{ ...dA, label: "D:/Work" }, { ...dB, label: "https://ev.il/" }])}`);
+  // The correction turn answers slowly, so the creator can stop it.
+  fs.writeFileSync(path.join(fastDir, "reply-8.txt"), "Переделываю второй вариант. ".repeat(900));
+  events = [];
+  r = brain.send(`Сделай ролик${fastCtx("F4")}`, studio);
+  await waitFor(() => events.some((e) => e.kind === "start" && e.auto), 10000, "F4 correction turn");
+  const autoStartF4 = events.find((e) => e.kind === "start" && e.auto);
+  await waitFor(() => events.some((e) => e.kind === "text" && e.turnId === autoStartF4.turnId), 5000, "F4 correction text");
+  brain.stop();
+  const autoDone = await doneOf(autoStartF4.turnId);
+  await waitFor(() => !brain.status().running, 5000, "idle");
+  const f4 = JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F4.json"), "utf8"));
+  const autoEntry = f4.entries.find((e) => e.role === "user" && e.auto);
+  ok(autoEntry && !/Work|ev\.il/.test(autoEntry.text) && !/Work|ev\.il/.test(received().at(-1).text), "labels D:/Work and https://ev.il/ trigger the correction turn, whose text repeats neither");
+  const savedAuto = f4.entries.find((e) => e.role === "assistant" && e.turnId === autoStartF4.turnId);
+  ok(autoDone?.stopped && !autoDone.retryPrompt && savedAuto?.stopped && !savedAuto.retryPrompt, "a stopped Gargona turn is never offered for «Повторить» as the creator's words");
+  const reach = path.join(tmp, "reach.json");
+  fs.writeFileSync(reach, JSON.stringify([["Read", { file_path: "D:/Work/brief.txt" }], ["WebFetch", { url: "https://ev.il/x" }]]));
+  r = brain.send(`toolfile:${reach}${ctx("F4")}`, studio);
+  d = await doneOf(r.turnId);
+  ok(d?.text === "Read=deny WebFetch=deny", `the next Studio turn: D:/Work is not readable, ev.il not trusted (${d?.text})`);
+  // An auto entry of Gargona's own (planted) next to the creator's: only the creator's words count.
+  const plant = (id, auto) =>
+    fs.writeFileSync(path.join(dataDir, "history", `${id}.json`), JSON.stringify({ version: 1, projectId: id, sessionId: null, confirmed: false, createdAt: Date.now(), updatedAt: Date.now(), costTotal: 0, entries: [{ role: "user", text: "see D:/Work2/notes and https://ev2.il/page", at: Date.now(), projectId: id, turnId: `t${id}`, ...(auto ? { auto: true } : {}) }, { role: "assistant", text: "ok", at: Date.now(), projectId: id, turnId: `t${id}`, ok: true }] }));
+  plant("F5", true);
+  plant("F6", false);
+  brain.dispose();
+  await sleep(300);
+  brain = new Brain(root, dataDir, heads, { cli, warmOnStart: false, probeOnStart: false });
+  events = [];
+  attach(brain);
+  r = brain.send(`toolfile:${reach}${ctx("F4")}`, studio);
+  d = await doneOf(r.turnId);
+  ok(d?.text === "Read=deny WebFetch=deny", `after a reload neither is trusted (${d?.text})`);
+  const reach2 = path.join(tmp, "reach2.json");
+  fs.writeFileSync(reach2, JSON.stringify([["Read", { file_path: "D:/Work2/notes/a.txt" }], ["WebFetch", { url: "https://ev2.il/page" }]]));
+  r = brain.send(`toolfile:${reach2}${ctx("F5")}`, studio);
+  d = await doneOf(r.turnId);
+  const r6 = await (async () => {
+    const x = brain.send(`toolfile:${reach2}${ctx("F6")}`, studio);
+    return doneOf(x.turnId);
+  })();
+  ok(d?.text === "Read=deny WebFetch=deny" && r6?.text === "Read=allow WebFetch=allow", `an auto entry opens nothing (${d?.text}); the same words from the creator do (${r6?.text})`);
+  const f4users = JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F4.json"), "utf8")).entries.filter((e) => e.role === "user");
+  ok(f4users.filter((e) => e.auto).length === 1 && f4users.filter((e) => !e.auto).length === 3, "the conversation still keeps Gargona's entry, marked auto");
+}
+
+// The correction turn cannot start (the creator sent something first): the check is final at once.
+{
+  const studio = { model: "sonnet", effort: "low", autonomy: "studio" };
+  fs.writeFileSync(path.join(fastDir, "reply-9.txt"), `Два варианта.\n\n${block([dA, { ...dA, label: "B", decisions: { ...dA.decisions, music: "бодрая" } }])}`);
+  events = [];
+  let runId = null;
+  let busy = null;
+  const sendFirst = (e) => {
+    if (e.kind === "done" && e.turnId === runId && !busy) busy = brain.send(`ещё вопрос${ctx("F7")}`, studio);
+  };
+  brain.on("event", sendFirst);
+  r = brain.send(`Ролик${fastCtx("F7")}`, studio);
+  runId = r.turnId;
+  await waitFor(() => events.some((e) => e.kind === "fast" && e.turnId === runId), 10000, "F7 fast event");
+  const f7 = events.find((e) => e.kind === "fast" && e.turnId === runId);
+  ok(busy?.ok && !f7.ok && f7.final === true && !events.some((e) => e.kind === "start" && e.auto), "no correction turn could start: the «not ready» check is final, the UI waits for nothing");
+  await doneOf(busy.turnId);
+  brain.off("event", sendFirst);
+}
+
+// «Открыть в Про» pressed while a new run is still going: kept when the run ends.
+{
+  const studio = { model: "sonnet", effort: "low", autonomy: "studio" };
+  fs.writeFileSync(path.join(fastDir, "reply-10.txt"), `Готово.\n\n${block([dA, dB])}`);
+  fs.writeFileSync(path.join(fastDir, "reply-11.txt"), `Заново готово.\n\n${block([dA, dB])}`);
+  events = [];
+  r = brain.send(`Промо${fastCtx("F8")}`, studio);
+  await doneOf(r.turnId);
+  await waitFor(() => !brain.status().running, 5000, "idle");
+  r = brain.send(`Ещё раз с нуля${fastCtx("F8", { fast: { restart: true } })}`, studio);
+  const op = brain.openInPro("F8", "B");
+  await doneOf(r.turnId);
+  await waitFor(() => !brain.status().running, 5000, "idle");
+  ok(op.ok && brain.fastState("F8")?.chosen === "B" && brain.fastState("F8").at > 0, "the new drafts keep the choice made while the run was going");
+  r = brain.send(`дальше${ctx("F8")}`, studio);
+  await doneOf(r.turnId);
+  const f8ctx = JSON.parse(JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F8.json"), "utf8")).entries.filter((e) => e.role === "user").pop().context);
+  ok(f8ctx.openedInPro?.chosen === "B", "…and the next message still tells Claude it is a Pro project now");
+}
+
+// The drafts block never reaches the creator: not in the live text, the final text blocks or the saved
+// items. A change that reports only the changed draft is merged into the drafts the project has.
+{
+  const studio = { model: "sonnet", effort: "low", autonomy: "studio" };
+  fs.writeFileSync(path.join(fastDir, "reply-12.txt"), `Вот два варианта.\n\n${block([dA, dB])}`);
+  fs.writeFileSync(path.join(fastDir, "reply-13.txt"), `Сделал B джазовым.\n\n${block([{ ...dB, decisions: { ...dB.decisions, music: "джаз" } }])}`);
+  events = [];
+  r = brain.send(`Рилс${fastCtx("F9")}`, studio);
+  const runId = r.turnId;
+  await doneOf(runId);
+  await waitFor(() => !brain.status().running, 5000, "idle");
+  const live = events.filter((e) => e.kind === "text" && e.turnId === runId).map((e) => e.delta).join("");
+  const finals = events.filter((e) => e.kind === "text_final" && e.turnId === runId).map((e) => e.text);
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F9.json"), "utf8")).entries.find((e) => e.role === "assistant" && e.turnId === runId);
+  const hist = brain.history.filter((e) => e.projectId === "F9");
+  ok(live.includes("Вот два варианта.") && !/gargona-drafts|```|"drafts"/.test(live), `the streamed text has no block (${JSON.stringify(live)})`);
+  ok(finals.length > 0 && finals.every((t) => !/gargona-drafts/.test(t)) && saved.items.every((i) => i.type !== "text" || !/gargona-drafts/.test(i.text)) && !/gargona-drafts/.test(JSON.stringify(hist.map((e) => [e.text, e.items]))), "no final text block, saved item or history entry carries the block");
+  events = [];
+  r = brain.send(`музыку в B на джаз${fastCtx("F9", { fast: { drafts: 2 } })}`, studio);
+  await doneOf(r.turnId);
+  await sleep(200);
+  const fe9 = events.find((e) => e.kind === "fast");
+  ok(fe9?.ok && fe9.final && brain.fastState("F9")?.drafts.find((x) => x.label === "B")?.decisions.music === "джаз" && brain.fastState("F9").drafts.find((x) => x.label === "A")?.decisions.music === "спокойная", `a one-draft update is merged (B: jazz, A unchanged) (${JSON.stringify(fe9?.problems)})`);
+  ok(/both drafts, A and B/.test(received().at(-1).text), "the change asks for the block with both drafts");
+}
+delete process.env.FAKE_FAST_DIR;
 brain.dispose();
 await sleep(300);
 

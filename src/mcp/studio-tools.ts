@@ -1,9 +1,11 @@
 // MCP tools for Gargona's studio heads: storyboard, references, review notes, brand, motion design,
-// generated-asset import, music analysis, captions, raw FFmpeg and the heads registry.
+// generated-asset import, music analysis, captions, raw FFmpeg, the heads registry, the craft judge
+// (craft_review) and, when the editor offers them, the «Быстрый» run tools (registerFastTools).
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { CRAFT_REVIEW_TOOL, craftReviewShape } from "../craft/signals/tool";
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type Rpc = (method: string, params?: any) => Promise<any>;
@@ -155,6 +157,13 @@ export function registerStudioTools(T: Tool, rpc: Rpc, server: McpServer) {
   T("tools_ffprobe", "Full ffprobe JSON (streams, codecs, color, rotation, chapters) of a media file by its full path, or of a public http(s) address.", { path: z.string() }, async (a) => text(await rpc("tools.ffprobe", a)));
   T("project_workspace", "Absolute folder of this project where you should save generated files (images, audio, models, renders) so they travel with the project.", { sub: z.string().optional().describe("Subfolder, e.g. images, audio, models") }, async (a) => text(await rpc("tools.workspace", a)));
 
+  // ---------- craft judge «Взгляд мастера» (E1.2; src/craft/signals/tool.ts, engine command craft.review) ----------
+  T(CRAFT_REVIEW_TOOL.name, `${CRAFT_REVIEW_TOOL.description} Notes in the result are ready for notes_add (timeline seconds).`, craftReviewShape(z) as Record<string, z.ZodTypeAny>, async (a) => {
+    const r = await rpc("craft.review", a);
+    const notes = Array.isArray(r?.notes) && r.notes.length ? `\n\nNotes to pin (notes_add):\n${JSON.stringify(r.notes.slice(0, 12), null, 1)}` : "";
+    return text(`${r?.text || "No report."}${notes}`);
+  });
+
   // ---------- prompts (Claude Desktop "+" menu) ----------
   const prompt = (name: string, title: string, description: string, args: Record<string, z.ZodTypeAny>, body: (a: any) => string) =>
     server.registerPrompt(name, { title, description, argsSchema: args as any }, (a: any) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: body(a) } }] }));
@@ -166,4 +175,76 @@ export function registerStudioTools(T: Tool, rpc: Rpc, server: McpServer) {
     "Call notes_list(status=open). For each note: notes_look to see the frame and region, make the change, verify with timeline_look, then notes_resolve with a one-line reply. Finish with a short summary.");
   prompt("motion_graphic", "Gargona: design a motion graphic", "Custom animated graphic (title, infographic, 3D, transition) written as HTML/GSAP/three.js.", { idea: z.string() }, (a) =>
     `Design a motion graphic in Gargona: ${a.idea}. Read gargona_guide(motion-design). Design it for this idea with motion_create (motion_templates only if the creator asked for a template). Check motion_look at several times (checker for overlays) and iterate with motion_update until it is polished; then place it on the timeline.`);
+}
+
+// ---------- «Быстрый» (E10.1): the Fast run, its plan steps and its drafts (engine: src/engine/fast.ts) ----------
+
+/** Names of the Fast run tools (tests, the Brain's policy). */
+export const FAST_TOOLS = ["fast_get", "fast_start", "fast_plan", "fast_step", "fast_draft_new", "fast_draft_update", "fast_draft_ready", "fast_draft_review", "fast_draft_show", "fast_draft_look", "fast_compare", "fast_choose", "fast_open_pro", "fast_stop", "fast_resume"] as const;
+
+const draftRef = { draftId: z.string().optional().describe("Draft id"), label: z.string().optional().describe('Or its label: "A", "B"') };
+const decisionsShape = z.record(z.string(), z.string()).describe('What the draft decides, by axis: { "hook": "…", "order": "…", "music": "…", "pace": "…" } (look, captions, voice, length too)');
+const costShape = z.object({ usd: z.number().optional(), credits: z.number().optional(), native: z.string().optional() });
+const stepShape = z.object({
+  type: z.string().describe('family.name: "ears.transcribe", "edit.cutSilence", "claude.hook", "cloud.generate", "fast.draft" (with draft "A"), "check.drafts", "user.choose", "output.export"…'),
+  title: z.string().optional().describe("Card text in the creator's language"),
+  draft: z.string().optional().describe('The draft it builds: "A", "B"'),
+  stage: z.enum(["input", "prepare", "generate", "edit", "check", "output"]).optional(),
+  repeat: z.enum(["param", "claude", "paid", "as-is"]).optional(),
+  by: z.enum(["claude", "user", "system"]).optional(),
+  estimate: costShape.optional(),
+});
+
+/**
+ * The Fast run tools: a Fast project (mode "fast") holds one run — the creator's request, a plan of steps
+ * the creator sees as cards, and 2 drafts that differ by decisions, each its own timeline. Registered when
+ * the editor offers fast.start (server.ts gated groups) or GARGONA_FAST_TOOLS=1.
+ */
+export function registerFastTools(T: Tool, rpc: Rpc) {
+  T("fast_get", "The Fast run of the open project: request, scenario, plan steps (cards the creator sees) and drafts with their decisions, which draft is on screen and which one the creator chose.", { commands: z.boolean().optional() }, async (a) => text(await rpc("fast.get", a)));
+  T(
+    "fast_start",
+    "Start a Fast run in the open project (it switches the project to «Быстрый»): what to make (the creator's words), from which of their media, the format chip (reels, shorts, youtube, ad, post or an aspect), length, language, and the brain (own or cloud). The scenario is read from the files unless you give it. A run already going answers with an error: use fast_get (restart: true drops its drafts).",
+    {
+      prompt: z.string().optional(),
+      mediaIds: z.array(z.string()).max(50).optional(),
+      scenario: z.enum(["talking-head", "promo", "generate", "cutdown", "custom"]).optional(),
+      drafts: z.number().int().min(2).max(3).optional().describe("Default 2"),
+      format: z.string().optional(),
+      length: z.number().optional().describe("Target length, seconds"),
+      language: z.string().optional().describe("ISO code of the video's language: uz, ru, en…"),
+      brain: z.enum(["own", "cloud"]).optional(),
+      restart: z.boolean().optional(),
+    },
+    async (a) => text(await rpc("fast.start", a)),
+  );
+  T("fast_plan", "Replace the planned (not yet started) steps of the Fast run: the cards the creator sees, at most 30 in all. Steps that started or finished stay.", { steps: z.array(stepShape).min(1).max(30) }, async (a) => text(await rpc("fast.plan", a)));
+  T(
+    "fast_step",
+    "Move a plan step on: running when you start it, done or failed when it ends (with a short note or the error), its title, the price before launch (estimate) and what it took (cost). Address it by stepId, or by type (and draft). Obvious steps (import, transcription, cut pauses, captions, music sync, export) move on by themselves.",
+    { stepId: z.string().optional(), type: z.string().optional(), draft: z.string().optional(), status: z.enum(["planned", "running", "waiting", "done", "failed", "skipped"]).optional(), title: z.string().optional(), note: z.string().optional(), error: z.string().optional(), estimate: costShape.optional(), cost: costShape.optional() },
+    async (a) => text(await rpc("fast.step", a)),
+  );
+  T(
+    "fast_draft_new",
+    "Start a draft (A, then B) with the decisions it takes — drafts must differ by decisions (hook, order, music, pace), never only by chance. The first draft starts from what is on screen; the next ones from the shared base (from: \"base\", the default), from the screen (\"current\") or from another draft's label. The new draft goes on screen: build it with the ordinary timeline, motion and media tools, then fast_draft_ready.",
+    { label: z.string().optional(), decisions: decisionsShape, why: z.string().optional().describe("One line: why this draft (the creator sees it)"), from: z.string().optional() },
+    async (a) => text(await rpc("fast.draft.new", a)),
+  );
+  T("fast_draft_update", "Change a draft's decisions or its «why», or mark it failed (with the error) or building again.", { ...draftRef, decisions: decisionsShape.optional(), why: z.string().optional(), status: z.enum(["building", "failed"]).optional(), error: z.string().optional() }, async (a) => text(await rpc("fast.draft.update", a)));
+  T("fast_draft_ready", "Mark a draft ready when its timeline is done and checked (timeline_look). A draft that plays the same video as another ready draft is refused: make the difference on the timeline.", { ...draftRef, why: z.string().optional() }, async (a) => text(await rpc("fast.draft.ready", a)));
+  T("fast_draft_review", "Record the craft judge's verdict on a draft (craft_review): ok, defect codes, a 0–100 score, a note.", { ...draftRef, ok: z.boolean(), codes: z.array(z.string()).max(20).optional(), score: z.number().min(0).max(100).optional(), note: z.string().optional() }, async (a) => text(await rpc("fast.draft.review", a)));
+  T("fast_draft_show", "Put a draft on screen (the other one keeps its timeline aside). Every timeline tool works on the draft on screen.", draftRef, async (a) => text(await rpc("fast.draft.show", a)));
+  T("fast_draft_look", "SEE a draft at given times without putting it on screen.", { ...draftRef, time: z.number().optional(), times: z.array(z.number()).max(6).optional(), maxWidth: z.number().int().optional() }, async (a) => {
+    const r = await rpc("fast.draft.look", a);
+    const content: Content[] = [];
+    for (const f of r?.frames || []) if (f?.path && fs.existsSync(f.path)) content.push(img(f.path), { type: "text", text: `draft ${r.label} at ${Number(f.time).toFixed(2)}s` });
+    if (!content.length) content.push({ type: "text", text: `draft ${r?.label ?? ""}: no frames` });
+    return { content };
+  });
+  T("fast_compare", "How two drafts differ: decisions, length, cuts, music, text — to make sure they differ by decisions, not by chance.", { a: z.string().optional(), b: z.string().optional() }, async (a) => text(await rpc("fast.compare", a)));
+  T("fast_choose", "Choose the draft the creator picked (only when they told you which one; they usually pick it themselves).", draftRef, async (a) => text(await rpc("fast.choose", a)));
+  T("fast_open_pro", "Open the video in «Про» (the timeline, layers and every tool for the creator): only when the creator asks for it. The drafts are kept; undo brings Fast back.", {}, async () => text(await rpc("fast.openPro")));
+  T("fast_stop", "Stop the Fast run (running steps pause; fast_resume goes on). failed: true when it cannot be finished, with the reason.", { reason: z.string().optional(), failed: z.boolean().optional() }, async (a) => text(await rpc("fast.stop", a)));
+  T("fast_resume", "Resume a stopped Fast run.", {}, async () => text(await rpc("fast.resume")));
 }

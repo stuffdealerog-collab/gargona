@@ -534,6 +534,65 @@ const kept = (name) =>
   ok(d && d.text === "Read=allow mcp__chatgpt-image-bridge__edit_image=deny" && events.filter((e) => e.kind === "approval").length === 1 && /outside this project's folders/.test(refused?.note || ""), `a «yes, for this conversation» to reading that folder does not send its files to a head (${d?.text})`);
 }
 
+// 0d. 26 §7.9 п.10 in code (the real-Claude run is docs/qa/wave1-checklist.md §1): five previz briefs,
+//     each in a new conversation, where the brain reaches for a 3D library or a generation (Tripo, MCP for
+//     Blender's Poly Haven / Sketchfab search and import, generate_3d), also with Full access. Every such
+//     call first asks «move this shot to final?»; the creator says no; not one call runs and no price card
+//     appears, while the blockout tools (scene info, motion_create) run without a question.
+{
+  const heads3d = {
+    live: new Map(),
+    setLive(name, status) {
+      this.live.set(name, status);
+    },
+    brainAccess() {
+      return { servers: { tripo: { command: "node", args: ["t"] }, blender: { command: "uvx", args: ["blender-mcp"] } }, strict: true, creative: ["mcp__tripo", "mcp__blender"], blocked: [], labels: { mcp__tripo: "Tripo 3D", mcp__blender: "Blender" }, identity: { mcp__tripo: "tripo", mcp__blender: "blender" } };
+    },
+  };
+  const b3 = new Brain(root, path.join(tmp, "brain-previz"), heads3d, { cli, warmOnStart: false, probeOnStart: false, approvals: true, approvalTimeoutMs: 3000 });
+  const ev = [];
+  b3.on("event", (e) => ev.push(e));
+  const briefs = [
+    { brief: "Превиз: облёт стула для заставки", autonomy: "studio", calls: [["mcp__blender__get_scene_info", {}], ["mcp__tripo__text_to_model", { prompt: "a wooden chair" }]] },
+    { brief: "Блокинг кухни для рилса", autonomy: "studio", calls: [["mcp__gargona__motion_create", { html: "<div></div>" }], ["mcp__blender__search_assets", { query: "kitchen" }], ["mcp__blender__import_asset", { asset_id: "kitchen_01" }]] },
+    { brief: "Раскадровка погони в 3D", autonomy: "studio", calls: [["mcp__blender__generate_3d", { prompt: "a sports car" }]] },
+    { brief: "Превиз пролёта над городом", autonomy: "studio", calls: [["mcp__blender__get_scene_info", {}], ["mcp__tripo__studio_generate", { prompt: "a city block" }]] },
+    { brief: "Превиз интерьера, полный доступ", autonomy: "full", calls: [["mcp__tripo__image_to_model", { prompt: "a sofa from the reference" }], ["mcp__blender__import_asset", { asset_id: "sofa_02" }]] },
+  ];
+  const LIB = /mcp__(tripo__(text_to_model|studio_generate|image_to_model)|blender__(search_assets|import_asset|generate_3d))/;
+  let ran = 0;
+  let priced = 0;
+  let finals = 0;
+  for (const [i, b] of briefs.entries()) {
+    const before = ev.length;
+    const r = b3.send(`toolfile:${plan(b.calls)} ${b.brief}\n\n<editor_context>${JSON.stringify({ project: { id: `previz${i}`, name: b.brief }, _thread: "new", _roots: [proj, assets] })}</editor_context>`, { model: "sonnet", autonomy: b.autonomy });
+    ok(r.ok, `previz brief ${i + 1}: sent (${b.autonomy})`);
+    // Answer «no» to every question about final; count any price card.
+    let d = null;
+    const t0 = Date.now();
+    while (!d && Date.now() - t0 < 15000) {
+      for (const e of ev.slice(before)) {
+        if (e.kind === "approval" && !e._answered) {
+          e._answered = true;
+          if (e.request.kind === "final") finals++;
+          if (e.request.kind === "spend") priced++;
+          b3.answerApproval(e.request.id, { allow: false });
+        }
+      }
+      d = ev.slice(before).find((e) => e.kind === "done" && e.turnId === r.turnId);
+      if (!d) await sleep(20);
+    }
+    const outcome = d?.text || "";
+    const lib = b.calls.filter(([n]) => LIB.test(n));
+    ran += lib.filter(([n]) => outcome.includes(`${n}=allow`)).length;
+    ok(d && lib.every(([n]) => outcome.includes(`${n}=deny`)) && b.calls.filter(([n]) => !LIB.test(n)).every(([n]) => outcome.includes(`${n}=allow`)), `previz brief ${i + 1}: blockout tools ran, the library/generation call did not (${outcome})`);
+  }
+  const libCalls = briefs.flatMap((b) => b.calls).filter(([n]) => LIB.test(n)).length;
+  ok(ran === 0 && priced === 0 && finals === libCalls, `five previz briefs: ${finals} «move to final?» questions for ${libCalls} library/generation calls, 0 price cards, 0 calls run (§7.9 п.10, code side)`);
+  b3.dispose();
+  await sleep(200);
+}
+
 // 1. Spending asks once; «yes» covers a few more calls of the same head in this turn. A Write inside the
 //    project runs (old version kept), a network command asked and declined is not run, a command
 //    overwriting a project file runs with the old version kept.
