@@ -11,6 +11,8 @@ deployed by the dev agents: the owner deploys after the «да» on measurements
 - Деньги: лимит в аккаунте RunPod $60 в месяц + дневной лимит шлюза $15 (`gateway/registry/providers.json`, переопределяется `GATEWAY_DAILY_LIMITS`). Воркеров по умолчанию 0 (масштаб до нуля), максимум 2.
 - Ворота G2 (22.11): клип 720p вместе с простоем — не дороже $0,04. Как мерить — раздел «Measurement for G2».
 - Шлюз подключается переменными `RUNPOD_API_KEY` и `RUNPOD_ENDPOINTS="wan22-t2v-720p-4step=<id эндпоинта>"` и `GATEWAY_PROVIDERS=live`. Без них шлюз работает на заглушках и денег не тратит.
+- Проверка настроек перед выкладкой: `npm --prefix gateway run runpod:endpoint` (с `-- --deploy` — все `<заглушки>` должны быть заполнены); печатает готовые запросы к RunPod REST и переменные шлюза. Сам скрипт ничего не создаёт.
+- Замер G2: `npm --prefix gateway run runpod:measure` — только план и худший случай (≈ $4,4 за 40 роликов при $0,00044/с); `-- --simulate` — прогон на офлайн-имитации (форма отчёта, не замер); живой прогон — `-- --live --yes --max-usd 10` с `RUNPOD_API_KEY`, `RUNPOD_ENDPOINT_ID`, `RUNPOD_GPU_USD_PER_SEC`. Без любого из них — отказ с кодом 2.
 - Бакет R2 для готовых роликов — **приватный**: worker отдаёт только подписанные ссылки с коротким сроком, иначе любой ролик открывается по ссылке всем. Публичный доступ к бакету и r2.dev-домен не включать.
 
 ## Files
@@ -21,7 +23,10 @@ deployed by the dev agents: the owner deploys after the «да» on measurements
 | `video-wan22/models.json` | weights for the network volume: path, source URL, licence, size |
 | `video-wan22/Dockerfile` | `runpod/worker-comfyui` base (pin the tag at deploy) + model paths; no weights inside |
 | `video-wan22/extra_model_paths.yaml` | ComfyUI search paths on `/runpod-volume/models` |
-| `video-wan22/endpoint.json` | deploy-time checklist: GPU types, scale-to-zero, idle timeout, FlashBoot, data centre, volume, spend caps |
+| `video-wan22/endpoint.json` | deploy-time settings: GPU types, scale-to-zero, idle timeout, FlashBoot, data centre, volume, spend caps; secrets only as `{{ RUNPOD_SECRET_… }}` |
+| `endpoint.ts` | checks `endpoint.json` against the stage-0 rules (`gateway/src/runpod/endpoint.ts`) and prints the RunPod REST payloads and the gateway environment; never calls RunPod |
+| `measure.ts` | the G2 measurement (`gateway/src/runpod/measure.ts`): dry run by default, `--simulate` offline, `--live --yes --max-usd N` for the owner; writes `measurements/wan22-<date>.json` + `.md` |
+| `package.json` | marks these scripts as ES modules (no dependencies; they run with the gateway's) |
 
 ## Graph
 
@@ -63,7 +68,11 @@ or a wrong duration (03, 04 §6.2). Our cost per job = `executionTime × RUNPOD_
 
 ## Measurement for G2 (clip 720p ≤ $0.04 with idle)
 
-Run 30 jobs at low load, spread over a day so most hit a cold worker, plus 10 back-to-back:
+`measure.ts` runs this plan one job at a time (defaults: 30 cold jobs every 10 minutes, then 10
+back to back; `--cold`, `--warm`, `--spacing-min`, `--idle-sec`, `--gpu-usd-per-sec`) and stops before a
+job whose worst case would pass `--max-usd`. Billed seconds per job = execution + the cold start (when
+the delay is above 10 s) + the idle after it (the gap to the next job, at most the idle timeout); per
+clip = billed × GPU $/s ÷ delivered clips + moderation ($0.002 upper estimate). The plan:
 
 - per job from `/status`: `delayTime` (queue + cold start) and `executionTime`;
 - cost per clip = Σ billed worker seconds × GPU $/s ÷ clips, where billed seconds include cold start

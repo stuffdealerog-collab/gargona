@@ -1,5 +1,5 @@
 {
-  "$comment": "Deploy-time settings of the video endpoint (our checklist, not a RunPod API document). Values marked <...> are filled by the owner when deploying; nothing here is deployed by the dev agents. The gateway connects with RUNPOD_API_KEY and RUNPOD_ENDPOINTS=\"wan22-t2v-720p-4step=<endpointId>\".",
+  "$comment": "Deploy-time settings of the video endpoint (E6.3). Checked and rendered as RunPod REST payloads by infra/runpod/endpoint.ts (`npm --prefix gateway run runpod:endpoint`; `-- --deploy` requires every <placeholder> filled). Secrets only as RunPod secret references {{ RUNPOD_SECRET_name }}, never values in git. Nothing here is deployed by the dev agents. The gateway connects with RUNPOD_API_KEY and RUNPOD_ENDPOINTS=\"wan22-t2v-720p-4step=<endpointId>\".",
   "name": "gargona-video-wan22-720p",
   "gatewayModel": "wan22-t2v-720p-4step",
   "template": {
@@ -8,8 +8,8 @@
     "env": {
       "REFRESH_WORKER": "false",
       "BUCKET_ENDPOINT_URL": "<Cloudflare R2 S3 endpoint>/<bucket>",
-      "BUCKET_ACCESS_KEY_ID": "<secret: RunPod secret, never in git>",
-      "BUCKET_SECRET_ACCESS_KEY": "<secret: RunPod secret, never in git>"
+      "BUCKET_ACCESS_KEY_ID": "{{ RUNPOD_SECRET_r2_access_key_id }}",
+      "BUCKET_SECRET_ACCESS_KEY": "{{ RUNPOD_SECRET_r2_secret_access_key }}"
     }
   },
   "outputBucket": {
@@ -17,16 +17,28 @@
     "urls": "presigned GET URLs with a short expiry only; check that the bare object URL is refused",
     "token": "R2 API token scoped to this one bucket"
   },
-  "gpuTypes": ["NVIDIA GeForce RTX 5090", "NVIDIA L40S"],
+  "gpuTypes": [
+    "NVIDIA GeForce RTX 5090",
+    "NVIDIA L40S"
+  ],
   "gpuCount": 1,
   "workersMin": 0,
   "workersMax": 2,
   "idleTimeoutSec": 5,
   "flashBoot": true,
-  "scaler": { "type": "QUEUE_DELAY", "value": 4 },
+  "scaler": {
+    "type": "QUEUE_DELAY",
+    "value": 4
+  },
   "executionTimeoutMs": 600000,
-  "dataCenters": ["CA-MTL-1"],
-  "networkVolume": { "id": "<volume-id>", "dataCenter": "CA-MTL-1", "sizeGb": 50 },
+  "dataCenters": [
+    "CA-MTL-1"
+  ],
+  "networkVolume": {
+    "id": "<volume-id>",
+    "dataCenter": "CA-MTL-1",
+    "sizeGb": 50
+  },
   "spend": {
     "runpodAccountMonthlyCapUsd": 60,
     "gatewayDailyLimitUsd": 15

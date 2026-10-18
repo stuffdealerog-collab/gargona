@@ -31,6 +31,8 @@ export interface Snapshot {
   checkedAt: string;
   /** UTC midnight of `checkedAt`. */
   checkedAtMs: number;
+  /** 1, or n of a "-n" id: another check on the same day (the higher is the newer). */
+  seq: number;
   policyEffectiveFrom: string | null;
   source: SnapshotSource;
   mode: SnapshotMode;

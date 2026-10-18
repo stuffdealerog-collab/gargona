@@ -17,8 +17,12 @@
  *   all captures of all users queue on one row lock. Fine for v0 traffic; under load split them into
  *   N shard accounts (sys:revenue:<n>, summed by the audit).
  *
- * Not yet run against a real Postgres (only a fake pool in tests): concurrency and the consistency of
- * the audit snapshot must be checked on Postgres before production.
+ * Checked three ways: a fake pool (transaction and retry mechanics, storage-postgres.test.ts); every
+ * suite on PGlite, the real Postgres parser and executor in-process (npm run test:pg); and the
+ * concurrency cases on a real PostgreSQL server — parallel reservations, a capture/refund storm with
+ * audits in between, duplicate keys, parallel creates, queue claims, the spend, monthly and cancel caps,
+ * parallel brain tasks, migrations from three processes (npm run test:pg-server; it finds local server
+ * binaries or takes GATEWAY_PG_BIN / GATEWAY_TEST_PG_URL; run on PostgreSQL 17.10, 2026-10-18).
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SqlDb, SqlValue, TxOptions } from "./db.ts";

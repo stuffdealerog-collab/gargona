@@ -1,10 +1,14 @@
 /** E6.4: the registry data loads, carries the dated facts of the 2026-10-18 check, and bad data is rejected. */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { buildRegistry, loadRegistry, readRawRegistry, RegistryError, DEFAULT_REGISTRY_DIR } from "../src/registry/load.ts";
-import { snapshotFor } from "../src/registry/route.ts";
+import { routeOk, snapshotFor } from "../src/registry/route.ts";
 import { T0 } from "./helpers.ts";
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const reg = loadRegistry();
 const EU = ["AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE"];
 
@@ -13,7 +17,7 @@ test("the shipped registry loads and every provider of the plan has a dated snap
     const s = snapshotFor(reg, p, T0);
     assert.ok(s, `${p} has a snapshot`);
     assert.equal(s.checkedAt, "2026-10-18", `${p} checked on 2026-10-18`);
-    assert.equal(s.id, `${p}-2026-10-18`, `${p} snapshot id is dated`);
+    assert.ok(s.id === `${p}-2026-10-18` || s.id === `${p}-2026-10-18-2`, `${p} snapshot id is dated (-2: the second check of the day)`);
   }
   assert.equal(reg.groups.get("EU")?.length, 27);
   assert.deepEqual([...reg.groups.get("EU")!].sort(), [...EU].sort());
@@ -146,4 +150,32 @@ test("loader: substitutes never cost more, owner terms name a provider with a sn
   assert.match(all, /ownerTerms names the offering's own provider/);
   assert.match(all, /snapshot runpod-2026-10-18: verifiedCountries only make sense/);
   assert.match(all, /CU is both excluded and verified to pass/);
+});
+
+test("a second check on the same day: the -2 snapshot wins; ids keep the provider and date", () => {
+  assert.equal(snapshotFor(reg, "openai", T0)?.id, "openai-2026-10-18-2");
+  assert.equal(snapshotFor(reg, "openai", T0)?.verification, "confirmed");
+  assert.equal(reg.snapshots.get("openai-2026-10-18")?.verification, "reconstructed", "the earlier check stays as it was");
+  const raw = readRawRegistry(path.resolve(HERE, "../registry"));
+  const bad = { ...(raw.snapshots[0] as Record<string, unknown>) };
+  bad.id = `${bad.provider}-${bad.checkedAt}-1`;
+  assert.throws(() => buildRegistry({ ...raw, snapshots: [...raw.snapshots, bad] }), /second check on the same day|-<2\.\.9>/);
+});
+
+test("the staged confirmed Anthropic snapshot loads and routes the live list (activation: handoff to stream 5)", () => {
+  const raw = readRawRegistry(path.resolve(HERE, "../registry"));
+  const staged = JSON.parse(fs.readFileSync(path.resolve(HERE, "../registry/staged/anthropic-2026-10-18-2.json"), "utf8")) as Record<string, unknown>;
+  const providers = structuredClone(raw.providers) as { providers: Array<{ id: string; snapshots: string[] }> };
+  providers.providers.find((p) => p.id === "anthropic")!.snapshots.push("anthropic-2026-10-18-2");
+  const withStaged = buildRegistry({ ...raw, providers, snapshots: [...raw.snapshots, { ...staged, $file: "anthropic-2026-10-18-2.json" }] });
+  const s = snapshotFor(withStaged, "anthropic", T0)!;
+  assert.deepEqual([s.id, s.verification], ["anthropic-2026-10-18-2", "confirmed"]);
+  const L = (country: string, region: string | null = null) => ({ country, region });
+  const ok = (c: string, region: string | null = null) => routeOk(withStaged, "anthropic", { declared: L(c), ip: L(c, region), at: T0 });
+  for (const c of ["UZ", "KZ", "KG", "US", "DE", "FR", "JP", "ET", "ZW", "PR", "GU"]) assert.equal(ok(c).ok, true, c);
+  for (const c of ["RU", "BY", "CN", "HK", "MO", "IR", "KP", "CU", "SY", "VE", "AF", "MM"]) assert.equal(ok(c).reason, "country_excluded", c);
+  assert.equal(ok("UA", "UA-30").ok, true);
+  for (const r of ["UA-43", "UA-40", "UA-14", "UA-65", "UA-09", "UA-23"]) assert.equal(ok("UA", r).reason, "region_excluded", r);
+  assert.equal(routeOk(withStaged, "anthropic", { declared: L("UZ"), ip: L("UZ"), kybRestricted: true, at: T0 }).reason, "kyb_unsupported_control");
+  assert.equal(snapshotFor(reg, "anthropic", T0)?.id, "anthropic-2026-10-18", "not active in the shipped registry yet");
 });

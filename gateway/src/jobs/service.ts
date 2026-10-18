@@ -5,25 +5,40 @@
  *   create   duration within the price → closed territory? → moderation cooldown? → route plan
  *            (route_ok + owner terms + licence + reservation ceiling) → job row and credit reservation
  *            in one transaction → submit to the first candidate whose daily spend limit has room; an
- *            outage of one provider falls through to the next (within the reservation)
- *   refresh  poll the provider (at most every few seconds); success → technical checks (empty, broken,
- *            wrong format or duration) → capture, or release on a defect; provider failure or a
- *            permanent poll error (job unknown, unreadable answer) → release
+ *            outage of one provider falls through to the next (within the reservation); a submit
+ *            whose answer was lost (timeout, reset, 5xx, unreadable) keeps its estimate counted as
+ *            spent (`submit_unknown`): the provider may have created the job
+ *   refresh  poll the provider (at most every few seconds); success → the delivered file is measured
+ *            (ffprobe: duration, streams) → technical checks (empty, broken, wrong format or duration)
+ *            → capture, or release on a defect; provider failure or a permanent poll error (job
+ *            unknown, unreadable answer) → release
  *   defect   a judge (E1.3) reports a defect after delivery → refund, only for codes on the list and
  *            for metric codes only when the metric's measured precision ≥ threshold (85 % beta, 90 % paid)
+ *   cancel   poll first (a finished job settles as usual and is charged when delivered) → per-user
+ *            daily cap → the provider's cancel (once per job per 30 s); only a confirmed cancel
+ *            settles the provider budget with the reported cost (the estimate when none is reported)
+ *            and gives the credits back; an unconfirmed one keeps both reserved until a poll reports
+ *            how the job ended (a failure without a cost then counts the estimate; a moderation
+ *            block keeps its code for the cooldown)
  *
- * Every route decision is written as a route event without the IP; every provider cost goes to the
- * cost journal. Prompts live only in the job row (needed to run it).
+ * Money we may owe a provider is never released on a guess: a timeout, an abandoned or ambiguous
+ * submit, an unreadable poll and an unpriced cancel settle the provider's daily budget with the
+ * estimate unless the provider confirmed a cancel with its cost. Every route decision is written as a route event without the IP; every
+ * provider cost (also of canceled and timed-out jobs) goes to the cost journal. Prompts live only in
+ * the job row (needed to run it).
  */
 import { randomUUID } from "node:crypto";
 import type { Ledger } from "../ledger/ledger.ts";
 import { DAY_MS, LedgerError } from "../ledger/ledger.ts";
+import { ProbeError, TIMED_KINDS, type MediaProbe } from "../media/probe.ts";
 import { isClosedRequest, type LicenceContext, type RouteRequest } from "../registry/route.ts";
 import type { LogicalModel, Registry } from "../registry/types.ts";
 import { int, type SqlDb } from "../storage/db.ts";
+import { lockUser } from "../storage/users.ts";
+import { cleanPrompt, cleansPrompt } from "../providers/byteplus.ts";
 import { microsToUsd, usdToMicros, type SpendLimits } from "../providers/limits.ts";
 import { planRoute, type RouterDecision, type RoutePlan } from "../providers/router.ts";
-import { ProviderError, type JobOutput, type JobParams, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "../providers/types.ts";
+import { ProviderError, type CancelResult, type JobOutput, type JobParams, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "../providers/types.ts";
 
 export type JobStatus = "queued" | "submitted" | "succeeded" | "failed" | "refunded" | "canceled";
 
@@ -76,6 +91,8 @@ export interface Job {
   error: string | null;
   refundReason: string | null;
   passport: Passport | null;
+  /** A cancel was sent to the provider and not confirmed yet (the job settles on a later poll). */
+  cancelRequestedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -90,7 +107,9 @@ export type JobErrorCode =
   | "not_found"
   | "invalid_state"
   | "defect_not_auto_refundable"
-  | "moderation_cooldown";
+  | "moderation_cooldown"
+  | "cancel_limit"
+  | "not_cancelable";
 
 export class JobError extends Error {
   readonly code: JobErrorCode;
@@ -119,8 +138,39 @@ export interface JobServiceDeps {
   licence?: LicenceContext;
   /** Blocks by provider moderation allowed per user in 24 hours before the cooldown (default 3). */
   blockedPerDay?: number;
+  /**
+   * Cancels a user may send to providers in 24 hours (default 10). A cancel gives the credits back
+   * while the provider may bill the part that ran, so submit-and-cancel loops stop here.
+   */
+  cancelsPerDay?: number;
+  /** A cancel is sent to the provider at most once per job in this window (default 30 s): repeated clicks do not hammer it. */
+  cancelResendMs?: number;
+  /** Measures delivered media before the checks (ffprobe); absent → outputs settle unmeasured. */
+  probe?: MediaProbe | null;
+  /** Server-side polling: called after a job is submitted (the queue polls it even when no client asks). */
+  schedule?: (jobId: string) => Promise<void>;
   now?: () => number;
   ids?: () => string;
+}
+
+/** A poll answer that ends the job. */
+type FinalPoll = Exclude<ProviderPoll, { status: "running" }>;
+
+/**
+ * Submit errors after which the provider may have created the job anyway: the request went out and
+ * the answer was lost (`unavailable`: timeout, connection reset, 5xx) or could not be read
+ * (`bad_response`). `rejected`, `rate_limited` and `not_configured` mean nothing was created.
+ */
+const AMBIGUOUS_SUBMIT: ReadonlySet<string> = new Set(["unavailable", "bad_response"]);
+
+/** Default window in which a repeated cancel of one job is not sent to the provider again. */
+export const CANCEL_RESEND_MS = 30_000;
+
+interface SettleExtra {
+  /** A defect found by measuring the file (overrides the output checks). */
+  defect?: DefectCode;
+  /** Cost-journal outcome when it is not the defect code / "succeeded". */
+  outcome?: string;
 }
 
 export interface Quote {
@@ -239,6 +289,8 @@ interface JobRow {
   refund_reason: string | null;
   passport: string | null;
   idempotency_key: string;
+  cancel_requested_at: unknown;
+  cancel_sent_at: unknown;
   created_at: unknown;
   updated_at: unknown;
 }
@@ -264,6 +316,7 @@ function toJob(r: JobRow): Job {
     error: r.error,
     refundReason: r.refund_reason,
     passport: r.passport ? (JSON.parse(r.passport) as Passport) : null,
+    cancelRequestedAt: intOrNull(r.cancel_requested_at),
     createdAt: int(r.created_at),
     updatedAt: int(r.updated_at),
   };
@@ -359,6 +412,12 @@ export class JobService {
     const substitute = input.allowSubstitute ?? null;
     if (substitute !== null && !model.substitutes.includes(substitute)) {
       throw new JobError("invalid_params", `${substitute} is not a substitute of ${model.id}`, { substitutes: model.substitutes });
+    }
+    // A prompt made only of "--" commands is empty for the providers that get the cleaned text: a
+    // 400 here, not a refusal inside the adapter that would fall through to 503 no_provider.
+    const mayServe = [model, ...(substitute ? [this.d.registry.models.get(substitute)] : [])];
+    if (mayServe.some((m) => m?.offerings.some((o) => cleansPrompt(o.provider, o.providerModel))) && !cleanPrompt(params.prompt)) {
+      throw new JobError("invalid_params", 'the prompt holds only commands ("--…"): describe the clip in words; length, ratio and seed are separate parameters', { field: "prompt" });
     }
     const closed = isClosedRequest(this.d.registry, input.location);
     if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
@@ -461,7 +520,20 @@ export class JobService {
       try {
         providerJobId = (await adapter.submit(input)).providerJobId;
       } catch (e) {
-        await db.tx((q) => this.d.limits.release(q, c.offering.provider, budget.day, est));
+        if (e instanceof ProviderError && AMBIGUOUS_SUBMIT.has(e.code)) {
+          // The request went out and the answer was lost (timeout, reset, 5xx, an unreadable 2xx):
+          // the provider may have created the job and will bill it, with nobody to poll or cancel
+          // it. The estimate stays counted against its budget and goes to the cost journal; the user
+          // pays nothing for this attempt and the job moves on to the next candidate.
+          await db.tx(async (q) => {
+            await this.d.limits.settle(q, c.offering.provider, budget.day, est, est);
+            await this.journal(q, { jobId: job.id, provider: c.offering.provider, model: c.model.id, costMicros: est, priceCredits: 0, refunded: true, outcome: "submit_unknown" });
+          });
+          console.warn(`[gateway] job ${job.id}: submit to ${c.offering.provider} may have created a job we cannot track (${e.message}); its estimate is counted`);
+        } else {
+          // Refused (4xx), rate limited, not configured, or a bug before the request: nothing was created.
+          await db.tx((q) => this.d.limits.release(q, c.offering.provider, budget.day, est));
+        }
         if (!(e instanceof ProviderError)) throw e;
         attempts.push({ provider: c.offering.provider, result: e.code });
         continue;
@@ -488,9 +560,18 @@ export class JobService {
         [c.offering.provider, c.offering.providerModel, providerJobId, est, budget.day, JSON.stringify(passport), this.now(), job.id],
       );
       if (marked.changes !== 1) {
-        // The stale sweep gave the credits back while the provider was answering: undo our side.
-        await adapter.cancel?.(providerJobId, input).catch(() => undefined);
-        await db.tx((q) => this.d.limits.release(q, c.offering.provider, budget.day, est));
+        // The stale sweep gave the credits back while the provider was answering: cancel the
+        // provider job; unless the provider confirms (with its cost), it may still run and bill, so
+        // the estimate stays counted against the provider's daily budget.
+        const result = await this.tryCancel(adapter, providerJobId, input);
+        const confirmed = result?.status === "canceled";
+        const actual = confirmed && result.costUsd !== undefined ? usdToMicros(result.costUsd) : est;
+        await db.tx(async (q) => {
+          await this.d.limits.settle(q, c.offering.provider, budget.day, est, actual);
+          await this.journal(q, { jobId: job.id, provider: c.offering.provider, model: c.model.id, costMicros: actual, priceCredits: 0, refunded: true, outcome: confirmed ? "abandoned_canceled" : "abandoned" });
+        });
+      } else if (this.d.schedule) {
+        await this.d.schedule(job.id).catch((e: unknown) => console.error("[gateway] could not schedule the job poll", e));
       }
       return (await this.get(job.id))!;
     }
@@ -505,6 +586,34 @@ export class JobService {
 
   // ----- poll and settle ------------------------------------------------------------------------
 
+  private inputOf(row: JobRow): ProviderJobInput {
+    const model = this.d.registry.models.get(row.served_model ?? row.model);
+    return { jobId: row.id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(JSON.parse(row.params) as JobParams, model) };
+  }
+
+  /**
+   * One poll of the provider: the final answer (settled through `finish`) or "running". A refused or
+   * unreadable poll (4xx: job unknown; garbage) does not get better with retries: the job fails with
+   * a refund, and the provider's budget keeps the estimate (we cannot know what it billed).
+   * Outages, 429 and not_configured are "running": poll again later; the stale sweep times it out.
+   */
+  private async pollOnce(row: JobRow, adapter: ProviderAdapter): Promise<{ done: Job } | { running: true }> {
+    const input = this.inputOf(row);
+    let poll: ProviderPoll;
+    try {
+      poll = await adapter.poll(row.provider_job_id!, input);
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      if (e.code === "rejected" || e.code === "bad_response") {
+        const est = microsToUsd(int(row.est_cost_micros));
+        return { done: await this.settle(row.id, { status: "failed", error: "provider_error", message: e.message, costUsd: est }, { outcome: "poll_error" }) };
+      }
+      return { running: true };
+    }
+    if (poll.status === "running") return { running: true };
+    return { done: await this.finish(row.id, poll, input.kind) };
+  }
+
   /**
    * Poll the provider of a submitted job and settle it; other states are returned as they are.
    * `minIntervalMs` (the HTTP API passes GATEWAY_POLL_MIN_INTERVAL_MS): a job polled or submitted
@@ -515,33 +624,47 @@ export class JobService {
     const row = await this.mustGet(this.d.db, id);
     if (row.status !== "submitted" || !row.provider || !row.provider_job_id) return toJob(row);
     const adapter = this.d.adapters.get(row.provider);
-    const job = toJob(row);
-    if (!adapter) return job;
-    if (opts.minIntervalMs && this.now() - int(row.updated_at) < opts.minIntervalMs) return job;
-    const model = this.d.registry.models.get(row.served_model ?? row.model);
-    const input: ProviderJobInput = { jobId: id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(job.params, model) };
-    let poll: ProviderPoll;
+    if (!adapter) return toJob(row);
+    if (opts.minIntervalMs && this.now() - int(row.updated_at) < opts.minIntervalMs) return toJob(row);
+    const r = await this.pollOnce(row, adapter);
+    if ("done" in r) return r.done;
+    await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
+    return (await this.get(id))!;
+  }
+
+  /**
+   * A final poll answer: a delivered file is measured first (outside any transaction: ffprobe may
+   * take seconds), then the job settles. Unreadable for ffprobe → broken_file; a video without a
+   * video stream or audio without an audio stream → wrong_format; ffprobe missing, slow or refused
+   * (non-public address) → settled unmeasured, as before E6.1.
+   */
+  private async finish(id: string, poll: FinalPoll, kind: string): Promise<Job> {
+    if (poll.status !== "succeeded" || !poll.output?.url || !this.d.probe) return this.settle(id, poll);
+    if (!TIMED_KINDS.has(kind as never) || poll.output.durationSec !== undefined) return this.settle(id, poll);
     try {
-      poll = await adapter.poll(row.provider_job_id, input);
+      const facts = await this.d.probe.probe(poll.output.url, kind as never);
+      const output: JobOutput = {
+        ...poll.output,
+        durationSec: facts.durationSec,
+        width: poll.output.width ?? facts.width,
+        height: poll.output.height ?? facts.height,
+        bytes: poll.output.bytes ?? facts.bytes,
+        measured: "ffprobe",
+      };
+      const noStream = kind === "video" ? !facts.hasVideo : !facts.hasAudio;
+      return this.settle(id, { ...poll, output }, noStream ? { defect: "wrong_format" } : {});
     } catch (e) {
-      if (!(e instanceof ProviderError)) throw e;
-      // 4xx (job unknown, request refused) and unreadable answers do not get better with retries.
-      if (e.code === "rejected" || e.code === "bad_response") return this.settle(id, { status: "failed", error: "provider_error", message: e.message });
-      // unavailable, rate_limited, not_configured: poll again later; the stale sweep times it out.
-      await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
-      return (await this.get(id))!;
+      if (!(e instanceof ProbeError)) throw e;
+      if (e.code === "unreadable") return this.settle(id, poll, { defect: "broken_file" });
+      console.warn(`[gateway] job ${id}: result not measured (${e.code}: ${e.message})`);
+      return this.settle(id, poll);
     }
-    if (poll.status === "running") {
-      await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
-      return (await this.get(id))!;
-    }
-    return this.settle(id, poll);
   }
 
   /**
    * Technical checks of a delivered file: the first defect found, or null. The duration is checked
-   * only when it was measured (`output.durationSec`): the HTTP adapters leave it unset until E6.2
-   * re-hosts the file and runs ffprobe, so wrong_duration fires on mocks today, on real providers then.
+   * only when it was measured (`output.durationSec`: ffprobe in `finish`, or a mock); adapters never
+   * copy the requested length into the output.
    */
   checkOutput(job: Job, output: JobOutput | null, served: LogicalModel | undefined): DefectCode | null {
     const kind = served?.kind ?? "video";
@@ -556,25 +679,62 @@ export class JobService {
     return null;
   }
 
-  private async settle(id: string, poll: Exclude<ProviderPoll, { status: "running" }>): Promise<Job> {
+  private async journal(
+    q: SqlDb,
+    e: { jobId: string; provider: string; model: string; costMicros: number; priceCredits: number; refunded: boolean; outcome: string },
+  ): Promise<void> {
+    await q.run(
+      "INSERT INTO cost_journal (id, job_id, provider, model, kind, cost_micros, price_credits, refunded, outcome, created_at) VALUES (?, ?, ?, ?, 'generation', ?, ?, ?, ?, ?)",
+      [this.ids(), e.jobId, e.provider, e.model, Math.max(0, e.costMicros), e.priceCredits, e.refunded ? 1 : 0, e.outcome, this.now()],
+    );
+  }
+
+  /**
+   * Settle a submitted job with a final answer: the provider's daily budget takes the reported cost
+   * (a success without one: the estimate), the cost journal records it, then capture or refund. A
+   * failure after our cancel request is a cancel (status canceled): without a reported cost it counts
+   * the estimate (the cancel may have stopped a job that ran and bills; fal never reports a cost), and
+   * a moderation block keeps its code so the cooldown still counts it. A "canceled" we never asked
+   * for is a provider error.
+   */
+  private async settle(id: string, poll: FinalPoll, extra: SettleExtra = {}): Promise<Job> {
     await this.d.db.tx(async (q) => {
       const row = await this.mustGet(q, id, true);
       if (row.status !== "submitted") return; // another poll settled it first
       const job = toJob(row);
       const model = this.d.registry.models.get(row.served_model ?? row.model);
       const est = int(row.est_cost_micros);
-      const actual = poll.costUsd !== undefined ? usdToMicros(poll.costUsd) : poll.status === "succeeded" ? est : 0;
+      const canceled = poll.status === "failed" && job.cancelRequestedAt !== null;
+      const blocked = poll.status === "failed" && poll.error === MODERATION_BLOCK;
+      // Unpriced cancel → the estimate (never released on a guess); a block ended the job itself.
+      const unpricedCancel = canceled && !blocked && poll.costUsd === undefined;
+      const actual = poll.costUsd !== undefined ? usdToMicros(poll.costUsd) : poll.status === "succeeded" || unpricedCancel ? est : 0;
       await this.d.limits.settle(q, row.provider!, row.spend_day!, est, actual);
-      const defect = poll.status === "succeeded" ? this.checkOutput(job, poll.output, model) : poll.error;
-      if (actual > 0 || poll.status === "succeeded") {
-        await q.run(
-          "INSERT INTO cost_journal (id, job_id, provider, model, kind, cost_micros, price_credits, refunded, created_at) VALUES (?, ?, ?, ?, 'generation', ?, ?, ?, ?)",
-          [this.ids(), id, row.provider, row.served_model ?? row.model, actual, defect ? 0 : int(row.price_credits), defect ? 1 : 0, this.now()],
-        );
+      const defect: string | null =
+        poll.status === "succeeded"
+          ? (extra.defect ?? this.checkOutput(job, poll.output, model))
+          : blocked
+            ? MODERATION_BLOCK
+            : canceled
+              ? "canceled"
+              : poll.error === "canceled"
+                ? "provider_error"
+                : poll.error;
+      if (actual > 0 || poll.status === "succeeded" || canceled) {
+        await this.journal(q, {
+          jobId: id,
+          provider: row.provider!,
+          model: row.served_model ?? row.model,
+          costMicros: actual,
+          priceCredits: defect ? 0 : int(row.price_credits),
+          refunded: defect !== null,
+          outcome: extra.outcome ?? (unpricedCancel ? "canceled_cost_estimated" : (defect ?? "succeeded")),
+        });
       }
       if (defect) {
         await this.d.ledger.refund({ reservationId: row.reservation_id!, reason: defect, meta: { jobId: id } });
-        await q.run("UPDATE jobs SET status = 'failed', error = ?, refund_reason = ?, cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [
+        await q.run("UPDATE jobs SET status = ?, error = ?, refund_reason = ?, cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [
+          canceled ? "canceled" : "failed",
           defect,
           defect,
           actual,
@@ -624,62 +784,143 @@ export class JobService {
     return (await this.get(id))!;
   }
 
-  async cancel(id: string): Promise<Job> {
+  /** A cancel request that did not get through counts as "requested": nothing is released on it. */
+  private async tryCancel(adapter: ProviderAdapter, providerJobId: string, input: ProviderJobInput): Promise<CancelResult | null> {
+    if (!adapter.cancel) return null;
+    try {
+      return await adapter.cancel(providerJobId, input);
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      return { status: "requested" };
+    }
+  }
+
+  /**
+   * Claim the right to send a provider cancel for this job, in one transaction under the user's row
+   * lock: the first request for a job counts against the user's daily cap (over the cap →
+   * cancel_limit: the job runs on and is charged when delivered); a repeated click does not count,
+   * and within `cancelResendMs` of the last cancel sent nothing is sent again (false).
+   */
+  private async claimCancelSend(row: JobRow): Promise<boolean> {
+    const cap = this.d.cancelsPerDay ?? 10;
+    const resendMs = this.d.cancelResendMs ?? CANCEL_RESEND_MS;
+    return this.d.db.tx(async (q) => {
+      // Serialise the cancels of one user (Postgres: the account row lock; SQLite: transactions are serial).
+      await lockUser(q, row.user_id, this.now());
+      const cur = await q.get<{ status: string; cancel_requested_at: unknown; cancel_sent_at: unknown }>(
+        `SELECT status, cancel_requested_at, cancel_sent_at FROM jobs WHERE id = ?${q.forUpdate}`,
+        [row.id],
+      );
+      if (!cur || cur.status !== "submitted") return false;
+      const now = this.now();
+      if (cur.cancel_sent_at !== null && cur.cancel_sent_at !== undefined && now - int(cur.cancel_sent_at) < resendMs) return false;
+      if (cur.cancel_requested_at !== null && cur.cancel_requested_at !== undefined) {
+        await q.run("UPDATE jobs SET cancel_sent_at = ? WHERE id = ?", [now, row.id]);
+        return true;
+      }
+      const recent = await q.all<{ cancel_requested_at: unknown }>(
+        "SELECT cancel_requested_at FROM jobs WHERE user_id = ? AND cancel_requested_at > ? ORDER BY cancel_requested_at",
+        [row.user_id, now - DAY_MS],
+      );
+      if (recent.length >= cap) {
+        throw new JobError("cancel_limit", `${recent.length} cancels in the last 24 hours (limit ${cap}): this job runs on`, {
+          limit: cap,
+          retryAfterMs: int(recent[recent.length - cap].cancel_requested_at) + DAY_MS - now,
+        });
+      }
+      await q.run("UPDATE jobs SET cancel_requested_at = ?, cancel_sent_at = ? WHERE id = ?", [now, now, row.id]);
+      return true;
+    });
+  }
+
+  /**
+   * Cancel a submitted job. The provider is polled first (at most every `minIntervalMs`, like
+   * refresh): a job that already finished settles through the normal path (a delivered clip is
+   * charged). Otherwise the cancel goes to the provider (within the per-user daily cap, and at most
+   * once per job every `cancelResendMs`: a client clicking in a loop cannot hammer the provider on
+   * our account): a confirmed cancel settles the provider budget with the cost the provider reports
+   * (the estimate when it says nothing), journals it and gives the credits back; an unconfirmed one
+   * (`requested`, `not_cancelable`, no answer) keeps credits and budget reserved and returns the job
+   * still submitted with `cancelRequestedAt` set — a later poll settles it with the cost the provider
+   * reports (a failure then counts as the cancel). A provider without cancel → not_cancelable.
+   */
+  async cancel(id: string, opts: { minIntervalMs?: number } = {}): Promise<Job> {
     const row = await this.mustGet(this.d.db, id);
     if (row.status === "canceled") return toJob(row);
-    if (row.status !== "submitted") throw new JobError("invalid_state", `job is ${row.status}`);
-    const adapter = row.provider ? this.d.adapters.get(row.provider) : undefined;
-    const model = this.d.registry.models.get(row.served_model ?? row.model);
-    if (adapter?.cancel && row.provider_job_id) {
-      await adapter
-        .cancel(row.provider_job_id, { jobId: id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(JSON.parse(row.params) as JobParams, model) })
-        .catch(() => undefined);
+    if (row.status !== "submitted" || !row.provider || !row.provider_job_id) throw new JobError("invalid_state", `job is ${row.status}`);
+    const adapter = this.d.adapters.get(row.provider);
+    if (!adapter) throw new JobError("not_cancelable", `provider ${row.provider} is not configured`, { provider: row.provider });
+    const now = this.now();
+    const sentAt = intOrNull(row.cancel_sent_at);
+    // The provider has our cancel already: neither poll nor send again (the queue's poll settles the job).
+    if (sentAt !== null && now - sentAt < (this.d.cancelResendMs ?? CANCEL_RESEND_MS)) return toJob(row);
+    if (!opts.minIntervalMs || now - int(row.updated_at) >= opts.minIntervalMs) {
+      const polled = await this.pollOnce(row, adapter);
+      if ("done" in polled) return polled.done;
+      await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ? AND status = 'submitted'", [now, id]);
     }
-    await this.d.db.tx(async (q) => {
-      const r = await this.mustGet(q, id, true);
-      if (r.status !== "submitted") return;
-      await this.d.limits.release(q, r.provider!, r.spend_day!, int(r.est_cost_micros));
-      await this.d.ledger.refund({ reservationId: r.reservation_id!, reason: "canceled", meta: { jobId: id } });
-      await q.run("UPDATE jobs SET status = 'canceled', updated_at = ? WHERE id = ?", [this.now(), id]);
-    });
+    if (!adapter.cancel) throw new JobError("not_cancelable", `${row.provider} cannot cancel a started job: it finishes and is charged when delivered`, { provider: row.provider });
+    if (!(await this.claimCancelSend(row))) return (await this.get(id))!;
+    const result = await this.tryCancel(adapter, row.provider_job_id, this.inputOf(row));
+    if (result?.status === "canceled") {
+      const costUsd = result.costUsd ?? microsToUsd(int(row.est_cost_micros));
+      return this.settle(id, { status: "failed", error: "canceled", message: "canceled by the user", costUsd }, { outcome: result.costUsd === undefined ? "canceled_cost_estimated" : "canceled" });
+    }
     return (await this.get(id))!;
   }
 
   /**
    * Recover jobs a crash or a silent provider left behind, so no credits stay held forever:
    * queued longer than `queuedMs` (the process died between reservation and submit) → released;
-   * submitted longer than `submittedMs` → one last poll, then a timeout with an automatic refund.
+   * submitted longer than `submittedMs` → one last poll, then a cancel and a timeout with an
+   * automatic refund. Unless the provider confirms the cancel with its cost, the job may still run
+   * and bill: the provider's daily budget keeps the estimate. One job that cannot be swept (a provider
+   * adapter bug, a lock timeout) is logged and counted in `failed`; the others are still swept.
    */
-  async sweepStale(opts: { queuedMs?: number; submittedMs?: number } = {}): Promise<{ released: number; timedOut: number }> {
+  async sweepStale(opts: { queuedMs?: number; submittedMs?: number } = {}): Promise<{ released: number; timedOut: number; failed: number }> {
     const db = this.d.db;
     const now = this.now();
     let released = 0;
     let timedOut = 0;
+    let failed = 0;
+    const each = async (id: string, fn: () => Promise<boolean>): Promise<boolean> => {
+      try {
+        return await fn();
+      } catch (e) {
+        failed++;
+        console.error(`[gateway] stale sweep: job ${id} not swept:`, e instanceof Error ? e.message : e);
+        return false;
+      }
+    };
     const queued = await db.all<{ id: string }>("SELECT id FROM jobs WHERE status = 'queued' AND updated_at <= ?", [now - (opts.queuedMs ?? 5 * 60_000)]);
     for (const { id } of queued) {
-      const done = await db.tx(async (q) => {
-        const row = await this.mustGet(q, id, true);
-        if (row.status !== "queued") return false;
-        if (row.reservation_id) await this.d.ledger.refund({ reservationId: row.reservation_id, reason: "no_provider", meta: { jobId: id, stale: true } });
-        await q.run("UPDATE jobs SET status = 'failed', error = 'no_provider', refund_reason = 'no_provider', updated_at = ? WHERE id = ?", [now, id]);
-        return true;
-      });
+      const done = await each(id, () =>
+        db.tx(async (q) => {
+          const row = await this.mustGet(q, id, true);
+          if (row.status !== "queued") return false;
+          if (row.reservation_id) await this.d.ledger.refund({ reservationId: row.reservation_id, reason: "no_provider", meta: { jobId: id, stale: true } });
+          await q.run("UPDATE jobs SET status = 'failed', error = 'no_provider', refund_reason = 'no_provider', updated_at = ? WHERE id = ?", [now, id]);
+          return true;
+        }),
+      );
       if (done) released++;
     }
     const submitted = await db.all<{ id: string }>("SELECT id FROM jobs WHERE status = 'submitted' AND created_at <= ?", [now - (opts.submittedMs ?? 60 * 60_000)]);
     for (const { id } of submitted) {
-      const fresh = await this.refresh(id);
-      if (fresh.status !== "submitted") continue;
-      const adapter = fresh.provider ? this.d.adapters.get(fresh.provider) : undefined;
-      const model = this.d.registry.models.get(fresh.servedModel ?? fresh.model);
-      if (adapter?.cancel && fresh.providerJobId) {
-        await adapter
-          .cancel(fresh.providerJobId, { jobId: id, kind: model?.kind ?? "video", providerModel: fresh.providerModel ?? "", params: servedParams(fresh.params, model) })
-          .catch(() => undefined);
-      }
-      if ((await this.settle(id, { status: "failed", error: "timeout", message: "no result before the deadline" })).status === "failed") timedOut++;
+      const done = await each(id, async () => {
+        const fresh = await this.refresh(id);
+        if (fresh.status !== "submitted") return false;
+        const row = await this.mustGet(db, id);
+        const adapter = row.provider ? this.d.adapters.get(row.provider) : undefined;
+        const result = adapter && row.provider_job_id ? await this.tryCancel(adapter, row.provider_job_id, this.inputOf(row)) : null;
+        const confirmed = result?.status === "canceled";
+        const costUsd = confirmed && result.costUsd !== undefined ? result.costUsd : microsToUsd(int(row.est_cost_micros));
+        const settled = await this.settle(id, { status: "failed", error: "timeout", message: "no result before the deadline", costUsd }, { outcome: confirmed ? "timeout_canceled" : "timeout" });
+        return settled.status === "failed" || settled.status === "canceled";
+      });
+      if (done) timedOut++;
     }
-    return { released, timedOut };
+    return { released, timedOut, failed };
   }
 
   /** Cost journal summary for the admin: our cost vs charged credits (the "price of a good clip" basis). */

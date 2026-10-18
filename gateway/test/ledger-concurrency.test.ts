@@ -80,7 +80,13 @@ test("4 worker threads × 40 reservations, one SQLite connection each on one dat
     assert.equal(int((await db2.get<{ n: unknown }>("SELECT COUNT(*) AS n FROM reservations"))?.n), reserved);
     await db2.close();
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Windows may hold the WAL files of a just-closed connection for a moment; a leftover temp
+    // folder must not hide the test's own result.
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (e) {
+      console.warn(`could not remove ${dir}: ${(e as NodeJS.ErrnoException).code}`);
+    }
   }
 });
 

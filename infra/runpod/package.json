@@ -1,0 +1,6 @@
+{
+  "name": "gargona-infra-runpod",
+  "private": true,
+  "description": "RunPod endpoint settings and the G2 measurement (E6.3); scripts run with the gateway (npm --prefix gateway run runpod:endpoint | runpod:measure).",
+  "type": "module"
+}

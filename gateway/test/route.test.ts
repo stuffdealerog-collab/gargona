@@ -87,8 +87,18 @@ test("only verified countries route: a reconstructed list passes the countries o
   // Anthropic's list is reconstructed: Germany is on it, but nobody compared it with the live page.
   const de = req(L("DE"), L("DE"));
   assert.equal(routeOk(reg, "anthropic", de).reason, "unverified_country");
-  assert.equal(routeOk(reg, "google", req(L("KZ"), L("KZ"))).reason, "unverified_country", "Google: only UZ was checked");
-  assert.equal(routeOk(reg, "openai", req(L("KZ"), L("KZ"))).ok, true, "OpenAI: KZ is a checked fact");
+  // OpenAI and Google: confirmed against the live pages on 2026-10-18 (second check): every listed country routes.
+  assert.equal(routeOk(reg, "google", req(L("KZ"), L("KZ"))).ok, true, "Google: confirmed list");
+  assert.equal(routeOk(reg, "google", req(L("DE"), L("DE"))).snapshotId, "google-2026-10-18-2");
+  assert.equal(routeOk(reg, "openai", req(L("FR"), L("FR"))).ok, true, "OpenAI: confirmed list");
+  assert.equal(routeOk(reg, "openai", req(L("RU"), L("RU", "RU-MOW"))).reason, "country_excluded");
+  assert.equal(routeOk(reg, "openai", req(L("UA"), L("UA", "UA-43"))).reason, "region_excluded", "Ukraine's unnamed exceptions: Crimea stays out");
+  assert.equal(routeOk(reg, "openai", req(L("UA"), L("UA", "UA-46"))).ok, true);
+  // BytePlus: the platform list is confirmed, Seedance's own list is not: UZ/KZ/KG route, countries off the list are excluded, the rest unverified.
+  assert.equal(routeOk(reg, "byteplus", req(L("UZ"), L("UZ"))).snapshotId, "byteplus-2026-10-18-2");
+  assert.equal(routeOk(reg, "byteplus", req(L("UZ"), L("UZ"))).ok, true);
+  assert.equal(routeOk(reg, "byteplus", req(L("UA"), L("UA", "UA-30"))).reason, "country_excluded");
+  assert.equal(routeOk(reg, "byteplus", req(L("DE"), L("DE"))).reason, "unverified_country");
   const lax = loadRegistry(undefined, { allowReconstructed: true });
   assert.equal(routeOk(lax, "anthropic", de).ok, true, "GATEWAY_ALLOW_RECONSTRUCTED=1");
   assert.equal(routeOk(lax, "anthropic", req(L("RU"), L("RU", "RU-MOW"))).reason, "country_excluded", "the flag never lets in what the list excludes");
@@ -108,7 +118,7 @@ test("partner models on fal carry their owner's terms: Veo for China or Hong Kon
     assert.equal(d.ok, false, c);
     assert.equal(d.reason, "country_excluded");
     assert.equal(d.route.provider, "google", "the decision that said no is Google's");
-    assert.equal(d.route.snapshotId, "google-2026-10-18");
+    assert.equal(d.route.snapshotId, "google-2026-10-18-2");
     assert.equal(routeOk(reg, "fal", req(L(c), L(c))).ok, true, "fal alone would have served it");
   }
   const uz = offeringOk(reg, veo, viaFal, req(L("UZ"), L("UZ")));

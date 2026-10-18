@@ -180,15 +180,129 @@ CREATE TABLE IF NOT EXISTS route_events (
 CREATE INDEX IF NOT EXISTS route_events_at ON route_events (at);
 `,
   },
+  {
+    version: 3,
+    name: "cancel_requests_cost_outcome",
+    sql: `
+-- A cancel the provider has not confirmed yet keeps the job submitted (credits and the provider's
+-- daily budget stay reserved); the time of the request also feeds the per-user daily cancel cap.
+ALTER TABLE jobs ADD COLUMN cancel_requested_at BIGINT;
+CREATE INDEX IF NOT EXISTS jobs_cancel ON jobs (user_id, cancel_requested_at);
+-- How the job ended for the cost journal: succeeded, a defect code, canceled, timeout, abandoned.
+ALTER TABLE cost_journal ADD COLUMN outcome TEXT;
+`,
+  },
+  {
+    version: 4,
+    name: "queue",
+    sql: `
+-- Background queue (queue/queue.ts): server-side polling of generation jobs, sweeps, expiry. Claimed
+-- with FOR UPDATE SKIP LOCKED on Postgres; a claim is a lease (locked_until) that a dead worker loses.
+CREATE TABLE IF NOT EXISTS queue_jobs (
+  id             TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  payload        TEXT NOT NULL,
+  state          TEXT NOT NULL CHECK (state IN ('pending', 'active', 'done', 'failed')),
+  singleton_key  TEXT,
+  priority       INTEGER NOT NULL DEFAULT 0,
+  attempts       INTEGER NOT NULL DEFAULT 0,
+  max_attempts   INTEGER NOT NULL CHECK (max_attempts >= 1),
+  run_at         BIGINT NOT NULL,
+  locked_by      TEXT,
+  locked_until   BIGINT,
+  last_error     TEXT,
+  created_at     BIGINT NOT NULL,
+  updated_at     BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queue_jobs_due ON queue_jobs (state, run_at);
+-- At most one pending or active job per singleton key ("poll:<jobId>", "cron:jobs.sweep").
+CREATE UNIQUE INDEX IF NOT EXISTS queue_jobs_singleton ON queue_jobs (singleton_key) WHERE singleton_key IS NOT NULL AND state IN ('pending', 'active');
+`,
+  },
+  {
+    version: 5,
+    name: "brain_tasks",
+    sql: `
+-- Cloud-brain tasks (POST /v1/brain/tasks, contract of cloud/brain/src/contract.ts): the gateway's
+-- journal of each run — route, units, our cost, the credits held and charged, the final wire result
+-- for an idempotent replay. No prompt here (the conversation keeps the history the brain needs).
+CREATE TABLE IF NOT EXISTS brain_tasks (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL,
+  idempotency_key   TEXT NOT NULL,
+  request_hash      TEXT NOT NULL,
+  conversation_id   TEXT,
+  status            TEXT NOT NULL,
+  kind              TEXT NOT NULL,
+  max_tasks         INTEGER NOT NULL,
+  units             INTEGER NOT NULL,
+  provider          TEXT,
+  route_ok          INTEGER,
+  route_reason      TEXT,
+  route_snapshot    TEXT,
+  declared_country  TEXT,
+  ip_country        TEXT,
+  reserved_micros   BIGINT NOT NULL DEFAULT 0,
+  spend_day         TEXT,
+  cost_micros       BIGINT,
+  reservation_id    TEXT,
+  held_credits      BIGINT NOT NULL DEFAULT 0,
+  charged_credits   BIGINT NOT NULL DEFAULT 0,
+  requests          INTEGER,
+  tool_calls        INTEGER,
+  error             TEXT,
+  result            TEXT,
+  created_at        BIGINT NOT NULL,
+  updated_at        BIGINT NOT NULL,
+  finished_at       BIGINT,
+  UNIQUE (user_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS brain_tasks_user ON brain_tasks (user_id, created_at);
+CREATE INDEX IF NOT EXISTS brain_tasks_status ON brain_tasks (status, updated_at);
+
+-- Conversations of the cloud brain (ConversationStore of cloud/brain/src/conversations.ts): the
+-- history the next task continues, images already replaced; forgotten at expires_at (7 days).
+CREATE TABLE IF NOT EXISTS brain_conversations (
+  user_id     TEXT NOT NULL,
+  id          TEXT NOT NULL,
+  messages    TEXT NOT NULL,
+  tasks       INTEGER NOT NULL,
+  created_at  BIGINT NOT NULL,
+  updated_at  BIGINT NOT NULL,
+  expires_at  BIGINT NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS brain_conversations_expiry ON brain_conversations (expires_at);
+`,
+  },
+  {
+    version: 6,
+    name: "cancel_sent_at",
+    sql: `
+-- When a cancel last went to the provider: a client clicking cancel in a loop sends at most one
+-- provider cancel per job every 30 s (cancel_requested_at, the first request, feeds the daily cap).
+ALTER TABLE jobs ADD COLUMN cancel_sent_at BIGINT;
+`,
+  },
 ];
 
+/** Key of the Postgres advisory lock that serialises migrations of several gateway processes. */
+const MIGRATION_LOCK = 61_120_001;
+
 export async function migrate(db: SqlDb, now: () => number = Date.now): Promise<number[]> {
-  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+  // On Postgres two instances starting together would race on CREATE TABLE (a unique violation in
+  // the catalog): every migration step holds a transaction-scoped advisory lock.
+  const lock = (q: SqlDb) => (q.dialect === "postgres" ? q.get(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK})`) : Promise.resolve());
+  await db.tx(async (q) => {
+    await lock(q);
+    await q.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at BIGINT NOT NULL)`);
+  });
   const applied: number[] = [];
   for (const m of MIGRATIONS) {
     // Checked inside the write transaction: another process may have applied it meanwhile.
     const ran = await db.tx(async (q) => {
+      await lock(q);
       if (await q.get("SELECT version FROM schema_migrations WHERE version = ?", [m.version])) return false;
       await q.exec(m.sql);
       await q.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [m.version, m.name, now()]);

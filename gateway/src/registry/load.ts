@@ -3,7 +3,8 @@
  *
  *   registry/groups.json          territory groups ("@EU")
  *   registry/providers.json       providers and the ids of their dated snapshots
- *   registry/snapshots/<provider>-<YYYY-MM-DD>.json   one file per check, never edited
+ *   registry/snapshots/<provider>-<YYYY-MM-DD>[-<n>].json   one file per check, never edited (-2, -3…: a
+ *                                 second check on the same day; the higher number is the newer)
  *   registry/licences.json        model licences with territory clauses
  *   registry/models.json          logical models, prices and offerings
  *
@@ -182,7 +183,9 @@ export function buildRegistry(raw: RawRegistry, dir: string | null = null, opts:
     const where = `snapshot ${id}`;
     const provider = str(s, "provider", where, { re: ID }) ?? "?";
     const checkedAt = str(s, "checkedAt", where, { re: DATE }) ?? "1970-01-01";
-    if (id !== `${provider}-${checkedAt}`) fail(where, `id must be "<provider>-<checkedAt>" (${provider}-${checkedAt}): dated snapshots are never edited`);
+    const seqMatch = id.startsWith(`${provider}-${checkedAt}`) ? /^(?:-([2-9]))?$/.exec(id.slice(`${provider}-${checkedAt}`.length)) : null;
+    if (!seqMatch) fail(where, `id must be "<provider>-<checkedAt>" or, for another check on the same day, "<provider>-<checkedAt>-<2..9>" (${provider}-${checkedAt}): dated snapshots are never edited`);
+    const seq = seqMatch?.[1] ? Number(seqMatch[1]) : 1;
     if (file && file !== `${id}.json`) fail(where, `file must be named ${id}.json`);
     if (snapshots.has(id)) fail(where, "duplicate id");
     const src = isObj(s.source) ? s.source : null;
@@ -207,6 +210,7 @@ export function buildRegistry(raw: RawRegistry, dir: string | null = null, opts:
       provider,
       checkedAt,
       checkedAtMs,
+      seq,
       policyEffectiveFrom: str(s, "policyEffectiveFrom", where, { nullable: true, re: DATE }),
       source: {
         document: src ? (str(src, "document", where) ?? "") : "",

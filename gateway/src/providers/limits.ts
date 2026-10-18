@@ -1,8 +1,14 @@
 /**
- * Per-provider daily spend limits (E6.1; 18 «регистрация у fal, RunPod, BytePlus, Google AI с дневными
+ * Per-provider spend limits (E6.1; 18 «регистрация у fal, RunPod, BytePlus, Google AI с дневными
  * лимитами трат»). Money in micro-dollars, days in UTC. A job reserves its estimated cost at submit;
  * the result settles the actual cost (or releases the estimate). A provider over its limit is skipped
  * by the router like an unavailable one; our accounts at the providers carry their own caps too.
+ * Optional monthly caps (calendar month, UTC) sit on top of the daily ones: the cloud brain's beta
+ * ceiling (E19.3: ≈ $50 shared by the testers) is one. A provider with a monthly cap has one more row
+ * per month (day = "YYYY-MM", always zero) that every reservation and settlement of that month locks
+ * first: reservations on two days of one month (around UTC midnight) and a late settlement of an
+ * earlier day are serialised with the month sum, so the cap cannot be passed by a race. The row sorts
+ * before "YYYY-MM-01", so no day range or daily view ever counts it.
  */
 import { int, type SqlDb } from "../storage/db.ts";
 
@@ -19,13 +25,23 @@ export interface SpendRow {
   limitMicros: number | null;
 }
 
+export interface ReserveResult {
+  ok: boolean;
+  day: string;
+  remainingMicros: number | null;
+  /** Which cap said no (or would say no first). */
+  period: "day" | "month" | null;
+}
+
 export class SpendLimits {
   private readonly limits: ReadonlyMap<string, number | null>;
+  private readonly monthly: ReadonlyMap<string, number>;
   private readonly now: () => number;
 
-  /** `limitsUsd`: provider → USD per day; null or absent = no cap (still recorded). */
-  constructor(limitsUsd: Record<string, number | null>, now: () => number = Date.now) {
+  /** `limitsUsd`: provider → USD per day; null or absent = no cap (still recorded). `monthlyUsd`: provider → USD per calendar month. */
+  constructor(limitsUsd: Record<string, number | null>, now: () => number = Date.now, monthlyUsd: Record<string, number> = {}) {
     this.limits = new Map(Object.entries(limitsUsd).map(([k, v]) => [k, v === null ? null : usdToMicros(v)]));
+    this.monthly = new Map(Object.entries(monthlyUsd).map(([k, v]) => [k, usdToMicros(v)]));
     this.now = now;
   }
 
@@ -33,23 +49,58 @@ export class SpendLimits {
     return this.limits.get(provider) ?? null;
   }
 
-  /** Reserve `micros` of today's budget inside the caller's transaction; false when over the limit. */
-  async tryReserve(q: SqlDb, provider: string, micros: number): Promise<{ ok: boolean; day: string; remainingMicros: number | null }> {
-    const day = utcDay(this.now());
+  monthlyLimitMicros(provider: string): number | null {
+    return this.monthly.get(provider) ?? null;
+  }
+
+  private async ensureRow(q: SqlDb, provider: string, day: string): Promise<void> {
     await q.run("INSERT INTO provider_spend (provider, day, reserved_micros, spent_micros) VALUES (?, ?, 0, 0) ON CONFLICT (provider, day) DO NOTHING", [provider, day]);
+  }
+
+  /** Lock the month row of a provider with a monthly cap (always before a day row: one lock order). */
+  private async lockMonth(q: SqlDb, provider: string, day: string): Promise<void> {
+    if (this.monthlyLimitMicros(provider) === null) return;
+    const month = day.slice(0, 7);
+    await this.ensureRow(q, provider, month);
+    await q.get(`SELECT provider FROM provider_spend WHERE provider = ? AND day = ?${q.forUpdate}`, [provider, month]);
+  }
+
+  /** Reserve `micros` of today's budget inside the caller's transaction; not ok when over a cap. */
+  async tryReserve(q: SqlDb, provider: string, micros: number): Promise<ReserveResult> {
+    const day = utcDay(this.now());
+    await this.lockMonth(q, provider, day);
+    await this.ensureRow(q, provider, day);
+    // Today's row is locked (after the month row, when there is a monthly cap): two submits of one provider queue here.
     const row = await q.get<{ reserved_micros: unknown; spent_micros: unknown }>(
       `SELECT reserved_micros, spent_micros FROM provider_spend WHERE provider = ? AND day = ?${q.forUpdate}`,
       [provider, day],
     );
     const used = int(row?.reserved_micros) + int(row?.spent_micros);
     const limit = this.limitMicros(provider);
-    if (limit !== null && used + micros > limit) return { ok: false, day, remainingMicros: Math.max(0, limit - used) };
+    let remaining = limit === null ? null : limit - used;
+    let period: ReserveResult["period"] = limit === null ? null : "day";
+    const monthLimit = this.monthlyLimitMicros(provider);
+    if (monthLimit !== null) {
+      // The whole month, not "up to today": around UTC midnight another process may already book the next day.
+      const month = await q.get<{ s: unknown }>(
+        "SELECT COALESCE(SUM(reserved_micros + spent_micros), 0) AS s FROM provider_spend WHERE provider = ? AND day >= ? AND day <= ?",
+        [provider, `${day.slice(0, 7)}-01`, `${day.slice(0, 7)}-31`],
+      );
+      const monthLeft = monthLimit - int(month?.s);
+      if (remaining === null || monthLeft < remaining) {
+        remaining = monthLeft;
+        period = "month";
+      }
+    }
+    if (remaining !== null && micros > remaining) return { ok: false, day, remainingMicros: Math.max(0, remaining), period };
     await q.run("UPDATE provider_spend SET reserved_micros = reserved_micros + ? WHERE provider = ? AND day = ?", [micros, provider, day]);
-    return { ok: true, day, remainingMicros: limit === null ? null : limit - used - micros };
+    return { ok: true, day, remainingMicros: remaining === null ? null : remaining - micros, period };
   }
 
   /** Replace a reservation by the actual cost (on the day it was reserved). */
   async settle(q: SqlDb, provider: string, day: string, reservedMicros: number, actualMicros: number): Promise<void> {
+    await this.lockMonth(q, provider, day);
+    await this.ensureRow(q, provider, day);
     await q.run(
       "UPDATE provider_spend SET reserved_micros = CASE WHEN reserved_micros >= ? THEN reserved_micros - ? ELSE 0 END, spent_micros = spent_micros + ? WHERE provider = ? AND day = ?",
       [reservedMicros, reservedMicros, Math.max(0, actualMicros), provider, day],
@@ -58,6 +109,11 @@ export class SpendLimits {
 
   async release(q: SqlDb, provider: string, day: string, reservedMicros: number): Promise<void> {
     await this.settle(q, provider, day, reservedMicros, 0);
+  }
+
+  /** Spend that was not reserved (a provider we did not plan for), counted today. */
+  async record(q: SqlDb, provider: string, micros: number): Promise<void> {
+    await this.settle(q, provider, utcDay(this.now()), 0, micros);
   }
 
   async usage(q: SqlDb, day: string = utcDay(this.now())): Promise<SpendRow[]> {

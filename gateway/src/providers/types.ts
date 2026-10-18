@@ -29,19 +29,34 @@ export interface JobOutput {
   url: string;
   mime: string;
   bytes?: number;
-  /** Measured length (ffprobe after re-hosting, E6.2). Adapters never copy the requested length here. */
+  /** Measured length (ffprobe of the delivered file, media/probe.ts). Adapters never copy the requested length here. */
   durationSec?: number;
   width?: number;
   height?: number;
+  /** Set when the gateway measured the file itself (durationSec, streams) before settling. */
+  measured?: "ffprobe";
 }
 
-/** Technical failures of the narrow auto-refund list (03, 04 §6.2) that a provider can report. */
-export type ProviderFailure = "provider_error" | "timeout" | "rejected" | "content_blocked";
+/**
+ * Technical failures of the narrow auto-refund list (03, 04 §6.2) that a provider can report, plus
+ * `canceled`: the provider stopped the job (after our cancel request; unrequested it counts as a
+ * provider error).
+ */
+export type ProviderFailure = "provider_error" | "timeout" | "rejected" | "content_blocked" | "canceled";
 
 export type ProviderPoll =
   | { status: "running" }
   | { status: "succeeded"; output: JobOutput | null; costUsd?: number }
   | { status: "failed"; error: ProviderFailure; message?: string; costUsd?: number };
+
+/**
+ * What a provider answered to a cancel request. Only `canceled` is a confirmation that nothing more
+ * will be billed: then the job's spend reservation is settled with `costUsd` (the estimate when the
+ * provider does not say) and the credits come back. `requested` (accepted, not confirmed — the job may
+ * still finish and bill) and `not_cancelable` (already running past the point of cancel, or done) keep
+ * everything reserved until a later poll settles the job with the cost the provider reports.
+ */
+export type CancelResult = { status: "canceled"; costUsd?: number } | { status: "requested" } | { status: "not_cancelable" };
 
 export type ProviderErrorCode = "not_configured" | "unavailable" | "rejected" | "rate_limited" | "bad_response";
 
@@ -59,7 +74,8 @@ export interface ProviderAdapter {
   readonly id: string;
   submit(input: ProviderJobInput): Promise<{ providerJobId: string }>;
   poll(providerJobId: string, input: ProviderJobInput): Promise<ProviderPoll>;
-  cancel?(providerJobId: string, input: ProviderJobInput): Promise<void>;
+  /** Throws ProviderError when the request did not get through (treated like `requested`). */
+  cancel?(providerJobId: string, input: ProviderJobInput): Promise<CancelResult>;
 }
 
 /** Settings shared by the HTTP adapters. Live calls need `live: true` AND a key (GATEWAY_PROVIDERS=live). */
@@ -77,7 +93,7 @@ export async function providerFetch(
   provider: string,
   opts: HttpAdapterOptions,
   url: string,
-  init: { method: "GET" | "POST" | "PUT"; headers: Record<string, string>; body?: unknown },
+  init: { method: "GET" | "POST" | "PUT" | "DELETE"; headers: Record<string, string>; body?: unknown; allowEmpty?: boolean },
 ): Promise<Record<string, unknown>> {
   if (!opts.live || !opts.apiKey) throw new ProviderError(provider, "not_configured", "live calls are off (set GATEWAY_PROVIDERS=live and the API key)");
   const f = opts.fetch ?? fetch;
@@ -96,6 +112,7 @@ export async function providerFetch(
   if (res.status === 429) throw new ProviderError(provider, "rate_limited", "rate limited");
   if (res.status >= 500) throw new ProviderError(provider, "unavailable", `HTTP ${res.status}`);
   if (res.status >= 400) throw new ProviderError(provider, "rejected", `HTTP ${res.status}: ${text.slice(0, 300)}`);
+  if (init.allowEmpty && !text.trim()) return {};
   try {
     const json = JSON.parse(text) as unknown;
     if (json && typeof json === "object" && !Array.isArray(json)) return json as Record<string, unknown>;

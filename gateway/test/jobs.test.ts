@@ -129,7 +129,43 @@ test("an outage of the primary provider falls through to the next offering; the 
   assert.equal(job.provider, "fal");
   assert.equal(job.passport?.provider, "fal");
   assert.equal(job.priceCredits, 75, "the price does not change with the provider");
-  assert.equal((await h.gw.limits.usage(h.gw.db)).find((s) => s.provider === "google")?.reservedMicros ?? 0, 0, "the failed provider's budget is released");
+  const google = (await h.gw.limits.usage(h.gw.db)).find((s) => s.provider === "google");
+  assert.deepEqual([google?.reservedMicros, google?.spentMicros], [0, 500_000], "the answer was lost: google may have created the job, so its estimate stays counted");
+  assert.deepEqual(
+    (await journalOf(h, job.id)).map((r) => [r.outcome, Number(r.cost_micros), Number(r.refunded), Number(r.price_credits)]),
+    [["submit_unknown", 500_000, 1, 0]],
+    "the cost journal shows the possible orphan; the user pays only for the job fal serves",
+  );
+  await auditOk(h);
+});
+
+test("a prompt made only of \"--\" commands is 400 invalid_params for models served with the cleaned text (not a 503 after every provider refused it)", async () => {
+  const h = await harness();
+  await fund(h, "u1", 500);
+  for (const p of ["--duration 12 --resolution 1080p", " ——duration 10 ", "－－cf --seed 3"]) {
+    await assert.rejects(
+      h.gw.jobs.create({ userId: "u1", model: "video.seedance25.720p", params: { prompt: p, durationSec: 5 }, location: h.uz, idempotencyKey: `s-${p}` }),
+      (e: unknown) => jobErr("invalid_params")(e) && (e as JobError).details.field === "prompt",
+      p,
+    );
+  }
+  assert.equal(h.mocks.byteplus.submits.length + h.mocks.fal.submits.length, 0, "nothing reached a provider");
+  assert.equal((await h.gw.ledger.balance("u1")).held, 0, "nothing reserved");
+  // Words with a command in them are fine (the adapter removes the command), and other models keep the text as typed.
+  assert.equal((await h.gw.jobs.create({ userId: "u1", model: "video.seedance25.720p", params: { prompt: "a fox --duration 12", durationSec: 5 }, location: h.uz, idempotencyKey: "words" })).status, "submitted");
+  assert.equal((await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: { prompt: "--just a style tag", durationSec: 5 }, location: h.uz, idempotencyKey: "wan" })).status, "submitted");
+});
+
+test("a submit refused outright (4xx, 429, not configured) created nothing: the provider's budget is released and nothing is journaled", async () => {
+  const h = await harness();
+  await fund(h, "u1", 300);
+  for (const [k, submitError] of [["a", "rejected"], ["b", "rate_limited"], ["c", "not_configured"]] as const) {
+    h.mocks.google.queue.push({ submitError });
+    const job = await h.gw.jobs.create({ userId: "u1", model: "video.veo31.fast.720p", params: prompt(), location: h.uz, idempotencyKey: k });
+    assert.equal(job.provider, "fal", submitError);
+    assert.deepEqual(await journalOf(h, job.id), [], submitError);
+  }
+  assert.deepEqual(await spendOf(h, "google"), { reserved: 0, spent: 0 });
   await auditOk(h);
 });
 
@@ -264,17 +300,194 @@ test("defects after delivery (E1.3): metric codes refund only above the precisio
   await auditOk(h);
 });
 
-test("cancel: the provider job is cancelled, credits and the day's budget come back", async () => {
+const spendOf = async (h: H, provider: string) => {
+  const row = (await h.gw.limits.usage(h.gw.db)).find((s) => s.provider === provider);
+  return { reserved: row?.reservedMicros ?? 0, spent: row?.spentMicros ?? 0 };
+};
+const journalOf = (h: H, jobId: string) =>
+  h.gw.db.all<{ cost_micros: unknown; outcome: string; refunded: unknown; price_credits: unknown }>("SELECT cost_micros, outcome, refunded, price_credits FROM cost_journal WHERE job_id = ?", [jobId]);
+
+test("cancel, confirmed by the provider: polled first, then cancelled; credits back, the budget settles with the reported cost, the journal records it", async () => {
   const h = await harness();
   await fund(h, "u1", 30);
-  h.mocks.runpod.queue.push({ pollsUntilDone: 10 });
+  h.mocks.runpod.queue.push({ pollsUntilDone: 10, cancel: "canceled", cancelCostUsd: 0.012 });
   const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
   const c = await h.gw.jobs.cancel(job.id);
   assert.equal(c.status, "canceled");
+  assert.equal(c.refundReason, "canceled");
+  assert.deepEqual(h.mocks.runpod.polls, [job.providerJobId], "the provider is asked how the job stands before the cancel");
   assert.deepEqual(h.mocks.runpod.cancels, [job.providerJobId]);
   assert.equal((await h.gw.ledger.balance("u1")).available, 30);
-  assert.equal((await h.gw.limits.usage(h.gw.db))[0].reservedMicros, 0);
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 12_000 }, "the part that ran counts against the daily cap");
+  const j = await journalOf(h, job.id);
+  assert.deepEqual(j.map((r) => [Number(r.cost_micros), r.outcome, Number(r.refunded), Number(r.price_credits)]), [[12_000, "canceled", 1, 0]]);
+  assert.equal((await h.gw.jobs.cancel(job.id)).status, "canceled", "a repeated cancel changes nothing");
+  assert.equal(h.mocks.runpod.cancels.length, 1);
+  await auditOk(h);
+});
+
+test("cancel of a job that already finished settles through the normal path: the clip is delivered and charged", async () => {
+  const h = await harness();
+  await fund(h, "u1", 30);
+  h.mocks.runpod.queue.push({ costUsd: 0.03 });
+  const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
+  const c = await h.gw.jobs.cancel(job.id);
+  assert.equal(c.status, "succeeded");
+  assert.equal(h.mocks.runpod.cancels.length, 0, "nothing to cancel");
+  assert.equal((await h.gw.ledger.balance("u1")).available, 22);
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 30_000 });
+  assert.equal((await h.gw.db.get<{ cancel_requested_at: unknown }>("SELECT cancel_requested_at FROM jobs WHERE id = ?", [job.id]))?.cancel_requested_at, null, "a cancel that came too late does not count against the cap");
+  await auditOk(h);
+});
+
+test("an unconfirmed cancel releases nothing: credits and the provider budget stay reserved until a poll settles the job with the provider's cost", async () => {
+  const h = await harness();
+  await fund(h, "u1", 100);
+  // 1. Accepted, not confirmed; the provider then reports the job canceled with the seconds it billed.
+  h.mocks.runpod.queue.push({ pollsUntilDone: 10, cancel: "requested", cancelCostUsd: 0.02 });
+  const a = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "a" });
+  const pending = await h.gw.jobs.cancel(a.id);
+  assert.equal(pending.status, "submitted");
+  assert.ok(pending.cancelRequestedAt !== null);
+  assert.equal((await h.gw.ledger.balance("u1")).held, 8, "credits stay held");
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 40_000, spent: 0 }, "the estimate stays reserved");
+  const settled = await h.gw.jobs.refresh(a.id);
+  assert.equal(settled.status, "canceled");
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 20_000 });
+  assert.deepEqual((await journalOf(h, a.id)).map((r) => [Number(r.cost_micros), r.outcome]), [[20_000, "canceled"]]);
+  assert.equal((await h.gw.ledger.balance("u1")).available, 100);
+
+  // 2. Accepted, but the provider finishes the job anyway: delivered and charged.
+  h.mocks.runpod.queue.push({ pollsUntilDone: 1, cancel: "requested", finishAfterCancel: true, costUsd: 0.035 });
+  const b = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "b" });
+  assert.equal((await h.gw.jobs.cancel(b.id)).status, "submitted");
+  assert.equal((await h.gw.jobs.refresh(b.id)).status, "succeeded");
+  assert.equal((await h.gw.ledger.balance("u1")).available, 92);
+
+  // 3. Too late to cancel (running past the point of no return).
+  h.mocks.runpod.queue.push({ pollsUntilDone: 1, cancel: "not_cancelable", costUsd: 0.04 });
+  const c = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "c" });
+  assert.equal((await h.gw.jobs.cancel(c.id)).status, "submitted");
+  assert.deepEqual((await spendOf(h, "runpod")).reserved, 40_000);
+  assert.equal((await h.gw.jobs.refresh(c.id)).status, "succeeded");
+
+  // 4. The cancel request does not get through: same as unconfirmed.
+  h.mocks.runpod.queue.push({ pollsUntilDone: 10, cancel: "error" });
+  const d = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "d" });
+  assert.equal((await h.gw.jobs.cancel(d.id)).status, "submitted");
+  assert.equal((await h.gw.ledger.balance("u1")).held, 8);
+  assert.deepEqual((await spendOf(h, "runpod")).reserved, 40_000);
+  await auditOk(h);
+});
+
+test("a confirmed cancel without a reported cost counts the estimate (the spend cap is never under-counted)", async () => {
+  const h = await harness();
+  await fund(h, "u1", 30);
+  h.mocks.runpod.queue.push({ pollsUntilDone: 10, cancel: "canceled" });
+  const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
   assert.equal((await h.gw.jobs.cancel(job.id)).status, "canceled");
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 40_000 });
+  assert.deepEqual((await journalOf(h, job.id)).map((r) => r.outcome), ["canceled_cost_estimated"]);
+  assert.equal((await h.gw.ledger.balance("u1")).available, 30);
+  await auditOk(h);
+});
+
+test("an unconfirmed cancel that later ends without a reported cost counts the estimate, not zero (fal never reports one)", async () => {
+  const h = await harness();
+  await fund(h, "u1", 30);
+  h.mocks.runpod.queue.push({ pollsUntilDone: 10, cancel: "requested" }); // no cancelCostUsd
+  const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
+  assert.equal((await h.gw.jobs.cancel(job.id)).status, "submitted");
+  const settled = await h.gw.jobs.refresh(job.id);
+  assert.deepEqual([settled.status, settled.refundReason], ["canceled", "canceled"]);
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 40_000 }, "the cancel may have stopped a job that ran: the estimate stays counted");
+  assert.deepEqual((await journalOf(h, job.id)).map((r) => [Number(r.cost_micros), r.outcome]), [[40_000, "canceled_cost_estimated"]]);
+  assert.equal((await h.gw.ledger.balance("u1")).available, 30);
+  await auditOk(h);
+});
+
+test("a moderation block that arrives after a cancel request keeps its code: submit-then-cancel probes still reach the cooldown", async () => {
+  const h = await harness();
+  await fund(h, "u1", 200);
+  for (const k of ["p1", "p2", "p3"]) {
+    h.mocks.runpod.queue.push({ pollsUntilDone: 1, outcome: "content_blocked", cancel: "requested", finishAfterCancel: true });
+    const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: k });
+    assert.equal((await h.gw.jobs.cancel(job.id)).status, "submitted");
+    const done = await h.gw.jobs.refresh(job.id);
+    assert.deepEqual([done.status, done.error, done.refundReason], ["canceled", "content_blocked", "content_blocked"], k);
+    h.clock.advance(60_000);
+  }
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 0 }, "a block ended the job itself: like any block, no estimate");
+  assert.equal((await h.gw.jobs.blockedJobs()).length, 3, "listed for the owner's review");
+  await assert.rejects(
+    h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "p4" }),
+    jobErr("moderation_cooldown"),
+  );
+  await auditOk(h);
+});
+
+test("cancel in a loop: the poll respects the minimum interval and the provider gets one cancel per job every 30 s", async () => {
+  const h = await harness();
+  await fund(h, "u1", 30);
+  h.mocks.runpod.queue.push({ pollsUntilDone: 1_000, cancel: "requested", finishAfterCancel: true });
+  const job = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
+  h.clock.advance(5_000);
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await h.gw.jobs.cancel(job.id, { minIntervalMs: 3_000 })).status, "submitted");
+    h.clock.advance(500);
+  }
+  assert.equal(h.mocks.runpod.cancels.length, 1, "20 clicks in 10 s: one provider cancel");
+  assert.equal(h.mocks.runpod.polls.length, 1, "and one poll (the first click; then the cancel is on its way)");
+  h.clock.advance(30_000);
+  await h.gw.jobs.cancel(job.id, { minIntervalMs: 3_000 });
+  assert.equal(h.mocks.runpod.cancels.length, 2, "after 30 s a repeated cancel goes to the provider again");
+  const row = await h.gw.db.get<{ cancel_requested_at: unknown; cancel_sent_at: unknown }>("SELECT cancel_requested_at, cancel_sent_at FROM jobs WHERE id = ?", [job.id]);
+  assert.ok(Number(row?.cancel_sent_at) > Number(row?.cancel_requested_at), "the first request (the cap's clock) stays; the last send moves");
+  // A just-polled job is not polled again by the cancel (the queue or GET polled it a moment ago).
+  h.mocks.runpod.queue.push({ pollsUntilDone: 1_000, cancel: "canceled" });
+  const fresh = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "fresh" });
+  const polls = h.mocks.runpod.polls.length;
+  assert.equal((await h.gw.jobs.cancel(fresh.id, { minIntervalMs: 3_000 })).status, "canceled");
+  assert.equal(h.mocks.runpod.polls.length, polls, "submitted a moment ago: cancel without a poll");
+  await auditOk(h);
+});
+
+test("a provider without cancel: not_cancelable, the job runs on and is charged when delivered", async () => {
+  const h = await harness();
+  await fund(h, "u1", 200);
+  h.mocks.google.queue.push({ pollsUntilDone: 5 });
+  const job = await h.gw.jobs.create({ userId: "u1", model: "video.veo31.fast.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
+  assert.equal(job.provider, "google");
+  const noCancel = { ...h.mocks.google, cancel: undefined };
+  h.gw.adapters.set("google", noCancel);
+  await assert.rejects(h.gw.jobs.cancel(job.id), jobErr("not_cancelable"));
+  assert.equal((await h.gw.jobs.get(job.id))!.status, "submitted");
+  assert.equal((await h.gw.ledger.balance("u1")).held, 75);
+});
+
+test("per-user daily cancel cap: over the cap the cancel is refused (429) and the job runs on; a repeated click does not count; the window passes", async () => {
+  const h = await harness({ GATEWAY_CANCELS_PER_DAY: "2" });
+  await fund(h, "u1", 200);
+  await fund(h, "u2", 50);
+  const make = async (user: string, k: string, cancel: "canceled" | "requested" = "canceled") => {
+    // "requested" + finishAfterCancel: the provider keeps the job running after the request.
+    h.mocks.runpod.queue.push({ pollsUntilDone: 100, cancel, finishAfterCancel: cancel === "requested" });
+    return h.gw.jobs.create({ userId: user, model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: k });
+  };
+  const a = await make("u1", "a", "requested");
+  assert.equal((await h.gw.jobs.cancel(a.id)).status, "submitted");
+  assert.equal((await h.gw.jobs.cancel(a.id)).status, "submitted", "the same job again: not a second cancel");
+  h.clock.advance(60_000);
+  const b = await make("u1", "b");
+  assert.equal((await h.gw.jobs.cancel(b.id)).status, "canceled");
+  const c = await make("u1", "c");
+  await assert.rejects(h.gw.jobs.cancel(c.id), (e: unknown) => jobErr("cancel_limit")(e) && (e as JobError).details.limit === 2 && ((e as JobError).details.retryAfterMs as number) > 0);
+  assert.equal((await h.gw.jobs.get(c.id))!.status, "submitted", "the job runs on");
+  assert.equal((await h.gw.ledger.balance("u1")).held, 16, "a and c stay held");
+  const other = await make("u2", "x");
+  assert.equal((await h.gw.jobs.cancel(other.id)).status, "canceled", "another user is not affected");
+  h.clock.advance(DAY);
+  assert.equal((await h.gw.jobs.cancel(c.id)).status, "canceled", "after 24 hours the cancel goes through");
   await auditOk(h);
 });
 
@@ -290,9 +503,9 @@ test("stale sweep: a provider that never answers times out with a refund; a cras
     [JSON.stringify(prompt()), res.id, h.clock.now, h.clock.now],
   );
   assert.equal((await h.gw.ledger.balance("u1")).available, 80);
-  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 0, timedOut: 0 }, "nothing is stale yet");
+  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 0, timedOut: 0, failed: 0 }, "nothing is stale yet");
   h.clock.advance(61 * 60_000);
-  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 1, timedOut: 1 });
+  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 1, timedOut: 1, failed: 0 });
   const s = (await h.gw.jobs.get(slow.id))!;
   assert.equal(s.status, "failed");
   assert.equal(s.refundReason, "timeout");
@@ -300,6 +513,47 @@ test("stale sweep: a provider that never answers times out with a refund; a cras
   assert.equal((await h.gw.jobs.get("crashed"))!.status, "failed");
   assert.equal((await h.gw.ledger.balance("u1")).available, 100);
   assert.equal((await h.gw.limits.usage(h.gw.db))[0].reservedMicros, 0);
+  assert.equal((await h.gw.limits.usage(h.gw.db))[0].spentMicros, 40_000, "confirmed cancel without a cost: the estimate is counted");
+  await auditOk(h);
+});
+
+test("stale sweep with an unconfirmed cancel: the user is refunded for the timeout, the provider budget keeps the estimate", async () => {
+  const h = await harness();
+  await fund(h, "u1", 100);
+  h.mocks.runpod.queue.push({ pollsUntilDone: 1_000, cancel: "requested", finishAfterCancel: true });
+  const slow = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "slow" });
+  h.clock.advance(61 * 60_000);
+  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 0, timedOut: 1, failed: 0 });
+  assert.equal((await h.gw.jobs.get(slow.id))!.refundReason, "timeout");
+  assert.equal((await h.gw.ledger.balance("u1")).available, 100);
+  assert.deepEqual(await spendOf(h, "runpod"), { reserved: 0, spent: 40_000 }, "the provider may still bill: not released");
+  assert.deepEqual((await journalOf(h, slow.id)).map((r) => [Number(r.cost_micros), r.outcome]), [[40_000, "timeout"]]);
+  await auditOk(h);
+});
+
+test("stale sweep: a job that cannot be swept is logged and counted; the other stale jobs are still swept", async () => {
+  const h = await harness();
+  await fund(h, "u1", 100);
+  h.mocks.runpod.fallback = { pollsUntilDone: 1_000 };
+  const bad = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "bad" });
+  const good = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "good" });
+  const poll = h.mocks.runpod.poll;
+  h.mocks.runpod.poll = async (id, input) => {
+    if (id === bad.providerJobId) throw new TypeError("adapter bug");
+    return poll(id, input);
+  };
+  h.clock.advance(61 * 60_000);
+  const consoleError = console.error;
+  const logged: string[] = [];
+  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+  try {
+    assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 0, timedOut: 1, failed: 1 });
+  } finally {
+    console.error = consoleError;
+  }
+  assert.ok(logged.some((l) => l.includes(`job ${bad.id} not swept:`) && l.includes("adapter bug")), logged.join(" | "));
+  assert.equal((await h.gw.jobs.get(bad.id))!.status, "submitted", "left for the next sweep");
+  assert.equal((await h.gw.jobs.get(good.id))!.refundReason, "timeout");
   await auditOk(h);
 });
 
@@ -315,19 +569,22 @@ test("stale sweep vs a slow submit: when the provider answers after the sweep, o
     poll: base.poll,
     cancel: async (id) => {
       cancels.push(id);
+      return { status: "requested" as const };
     },
   });
   const pending = h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "k" });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   h.clock.advance(6 * 60_000);
-  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 1, timedOut: 0 });
+  assert.deepEqual(await h.gw.jobs.sweepStale(), { released: 1, timedOut: 0, failed: 0 });
   answer({ providerJobId: "late-1" });
   const job = await pending;
   assert.equal(job.status, "failed");
   assert.deepEqual(cancels, ["late-1"]);
   assert.equal((await h.gw.ledger.balance("u1")).available, 100);
   assert.equal((await h.gw.limits.usage(h.gw.db))[0].reservedMicros, 0);
+  assert.equal((await h.gw.limits.usage(h.gw.db))[0].spentMicros, 40_000, "an unconfirmed cancel of the abandoned provider job keeps the estimate counted");
+  assert.deepEqual((await journalOf(h, job.id)).map((r) => r.outcome), ["abandoned"]);
   await auditOk(h);
 });
 
@@ -408,7 +665,7 @@ test("partner models follow their owner's terms: Veo and Nano Banana on fal are 
       });
     }
     const ev = await h.gw.db.get<{ snapshot_id: string }>("SELECT snapshot_id FROM route_events WHERE provider = 'fal' AND model = 'video.veo31.fast.720p' AND declared_country = ?", [c]);
-    assert.equal(ev?.snapshot_id, "google-2026-10-18", "the event names the owner's snapshot that said no");
+    assert.equal(ev?.snapshot_id, "google-2026-10-18-2", "the event names the owner's snapshot that said no");
   }
   assert.equal(h.mocks.fal.submits.length + h.mocks.google.submits.length, 0);
 
@@ -419,7 +676,7 @@ test("partner models follow their owner's terms: Veo and Nano Banana on fal are 
   const fallback = await h.gw.jobs.create({ userId: "u1", model: "video.veo31.fast.720p", params: prompt(), location: h.uz, idempotencyKey: "uz2" });
   assert.equal(fallback.provider, "fal");
   assert.equal(fallback.passport?.routeSnapshot, "fal-2026-10-18");
-  assert.equal(fallback.passport?.ownerTermsSnapshot, "google-2026-10-18");
+  assert.equal(fallback.passport?.ownerTermsSnapshot, "google-2026-10-18-2");
   await auditOk(h);
 });
 

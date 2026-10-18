@@ -1,0 +1,56 @@
+{
+  "id": "google-2026-10-18-2",
+  "provider": "google",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "Gemini API available regions (page \"Last updated 2026-04-28 UTC\"); covers Veo, Imagen, Lyria and TTS through the Gemini API",
+    "url": "https://ai.google.dev/gemini-api/docs/available-regions",
+    "research": "Live page read on 2026-10-18 by the dev agent (stream 6, sprint 2) twice with differently worded extraction prompts; both readings agreed entry for entry and with the page's own count; names mapped to ISO 3166-1 alpha-2 by a reviewed table (scratch script, recorded in the sprint-2 report)."
+  },
+  "mode": "allow",
+  "verification": "confirmed",
+  "countries": [
+    "AD", "AE", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
+    "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BW", "BZ",
+    "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CO", "CR", "CV", "CW", "CX", "CY", "CZ",
+    "DE", "DJ", "DK", "DM", "DO", "DZ",
+    "EC", "EE", "EG", "EH", "ER", "ES", "ET",
+    "FI", "FJ", "FK", "FM", "FO", "FR",
+    "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GQ", "GR", "GS", "GT", "GU", "GW", "GY",
+    "HM", "HN", "HR", "HT", "HU",
+    "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IS", "IT",
+    "JE", "JM", "JO", "JP",
+    "KE", "KG", "KH", "KI", "KM", "KN", "KR", "KW", "KY", "KZ",
+    "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY",
+    "MA", "MC", "MD", "ME", "MG", "MH", "MK", "ML", "MN", "MP", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ",
+    "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ",
+    "OM",
+    "PA", "PE", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY",
+    "QA",
+    "RE", "RO", "RS", "RW",
+    "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SZ",
+    "TC", "TD", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ",
+    "UA", "UG", "UM", "US", "UY", "UZ",
+    "VA", "VC", "VE", "VG", "VI", "VN", "VU",
+    "WF", "WS",
+    "XK",
+    "YE",
+    "ZA", "ZM", "ZW"
+  ],
+  "excludedRegions": [
+    "@UA_CRIMEA"
+  ],
+  "excludedOccupiedRegions": [
+    "@UA_OCCUPIED_ALL"
+  ],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "The page lists 230 countries and territories; all 230 are here (8 were missing from the reconstructed snapshot google-2026-10-18: AD, AX, GF, MC, MD, RE, SM, VA); none of the reconstructed entries is off the page",
+    "Russia (RU), Belarus (BY), China (CN), Hong Kong (HK), Iran (IR), North Korea (KP), Cuba (CU), Syria (SY) are not listed; Venezuela (VE) and Kosovo (XK) are listed",
+    "Uzbekistan (UZ) is listed; Kazakhstan (KZ) and Kyrgyzstan (KG) are listed",
+    "Ukraine is listed without a note on the page",
+    "The page names no paid-tier-only regions; the EEA / Switzerland / UK paid-tier rule of the Gemini API Additional Terms was not re-checked on 2026-10-18"
+  ],
+  "notes": "Replaces the reconstructed snapshot google-2026-10-18 (same day, second check). Crimea and the occupied parts of Donetsk, Luhansk, Kherson and Zaporizhzhia stay excluded: Google services are blocked there under US sanctions (the page does not say it). Vertex AI has its own document: treated like the Gemini API until checked."
+}

@@ -9,7 +9,8 @@
  *
  * fal ToS 4(b)(2): the API is never exposed to end users directly — only our gateway calls it.
  */
-import { asObj, asStr, providerFetch, ProviderError, videoDuration, type HttpAdapterOptions, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
+import { BYTEDANCE_ON_FAL, cleanPrompt } from "./byteplus.ts";
+import { asObj, asStr, providerFetch, ProviderError, videoDuration, type CancelResult, type HttpAdapterOptions, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
 
 const BASE = "https://queue.fal.run";
 
@@ -18,10 +19,18 @@ export function falAppRoot(model: string): string {
   return model.split("/").slice(0, 2).join("/");
 }
 
+/**
+ * ByteDance models on fal: whether fal forwards "--" commands in the text to Seedance is not
+ * documented, so the prompt is cleaned the same way; Seedance has no negative prompt, so none is sent
+ * (it would be one more uncleaned text field).
+ */
 export function falInput(input: ProviderJobInput): Record<string, unknown> {
   const p = input.params;
-  const body: Record<string, unknown> = { prompt: p.prompt };
-  if (p.negativePrompt) body.negative_prompt = p.negativePrompt;
+  const bytedance = BYTEDANCE_ON_FAL.test(input.providerModel);
+  const prompt = bytedance ? cleanPrompt(p.prompt) : p.prompt;
+  if (!prompt) throw new ProviderError("fal", "rejected", "nothing is left of the prompt once the commands are removed");
+  const body: Record<string, unknown> = { prompt };
+  if (p.negativePrompt && !bytedance) body.negative_prompt = p.negativePrompt;
   // Video: always explicit (the price covers this length); images take no duration.
   if (input.kind === "video") body.duration = String(Math.round(videoDuration("fal", input)));
   if (p.aspectRatio) body.aspect_ratio = p.aspectRatio;
@@ -65,8 +74,19 @@ export function createFalAdapter(opts: HttpAdapterOptions): ProviderAdapter {
         },
       };
     },
-    async cancel(providerJobId, input) {
-      await providerFetch("fal", opts, `${base}/${falAppRoot(input.providerModel)}/requests/${encodeURIComponent(providerJobId)}/cancel`, { method: "PUT", headers: auth() });
+    /**
+     * fal answers 202 CANCELLATION_REQUESTED for a request still in the queue and 400 when it is
+     * already done; a request in progress may still finish and bill, so a 202 is never taken as a
+     * confirmation: the job stays reserved until a poll reports how it ended.
+     */
+    async cancel(providerJobId, input): Promise<CancelResult> {
+      try {
+        await providerFetch("fal", opts, `${base}/${falAppRoot(input.providerModel)}/requests/${encodeURIComponent(providerJobId)}/cancel`, { method: "PUT", headers: auth() });
+      } catch (e) {
+        if (e instanceof ProviderError && e.code === "rejected") return { status: "not_cancelable" };
+        throw e;
+      }
+      return { status: "requested" };
     },
   };
 }

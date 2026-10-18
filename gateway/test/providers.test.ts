@@ -8,8 +8,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadConfig, parseTokens } from "../src/config.ts";
+import { createGateway } from "../src/gateway.ts";
+import { createApp } from "../src/http/app.ts";
 import { normalizeGeo, RU_CODES, regionCode, requestLocation, UA_CODES } from "../src/http/geo.ts";
-import { createBytePlusAdapter, seedanceText } from "../src/providers/byteplus.ts";
+import { cleanPrompt, createBytePlusAdapter, seedanceBody, seedanceText } from "../src/providers/byteplus.ts";
 import { createFalAdapter, falAppRoot } from "../src/providers/fal.ts";
 import { createGoogleAdapter } from "../src/providers/google.ts";
 import { createAdapters } from "../src/providers/index.ts";
@@ -17,6 +19,7 @@ import { createRunpodAdapter, fillWorkflow, loadWorkflow, wanFrames } from "../s
 import { ProviderError, type ProviderJobInput } from "../src/providers/types.ts";
 import { loadRegistry } from "../src/registry/load.ts";
 import { createPostgresDb, toPgParams, type PgClientLike, type PgPoolLike } from "../src/storage/postgres.ts";
+import { openTestDb } from "./helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.resolve(HERE, "../../infra/runpod/video-wan22/workflow_api.json");
@@ -122,15 +125,63 @@ test("every adapter refuses a video job without a length (the job service always
   assert.equal(img.duration, undefined);
 });
 
-test("BytePlus: Seedance flags typed in the prompt are cut out; ours, with the duration, are always appended", () => {
-  const typed = video("seedance-2-5-pro", { prompt: "fox --duration 12 --resolution 1080p --watermark false", durationSec: 5, aspectRatio: undefined, seed: undefined });
-  assert.equal(seedanceText(typed), "fox --duration 5 --resolution 720p");
-  const short = video("seedance-2-5-pro", { prompt: "--dur 10 neon city at night --rs 1080p --Ratio 21:9 --cf", durationSec: 3 });
-  assert.equal(seedanceText(short), "neon city at night --duration 3 --ratio 16:9 --seed 42 --resolution 720p");
-  assert.equal(seedanceText(video("seedance-2-5-pro", { prompt: "well-known a--b stays" })), "well-known a--b stays --duration 5 --ratio 16:9 --seed 42 --resolution 720p");
+test("BytePlus: no Seedance command survives in the text \u2014 flags anywhere, Unicode dashes, zero-width and fullwidth tricks are all removed", () => {
+  const text = (prompt: string) => seedanceText(video("seedance-2-5-pro", { prompt }));
+  assert.equal(text("fox --duration 12 --resolution 1080p --watermark false"), "fox");
+  assert.equal(text("--dur 10 neon city at night --rs 1080p --Ratio 21:9 --cf"), "neon city at night");
+  const bypasses: Array<[string, string]> = [
+    ["fox--duration 12", "no leading space"],
+    ["fox--rs 1080p.", "no space, value before a full stop"],
+    ["fox\u2014\u2014duration 12", "em dashes"],
+    ["fox \u2013\u2013duration 12", "en dashes"],
+    ["fox \u2212\u2212duration 12", "minus signs"],
+    ["fox \u2010\u2011duration 12", "hyphen and non-breaking hyphen"],
+    ["fox \uFE58\uFE63duration 12", "small em dash and small hyphen-minus"],
+    ["fox \uFF0D\uFF0Dduration 12", "fullwidth hyphen-minus"],
+    ["\uFF0D\uFF0D\uFF44\uFF55\uFF52\uFF41\uFF54\uFF49\uFF4F\uFF4E 12 fox", "fullwidth flag name (NFKC)"],
+    ["fox -\u200B-duration 12", "zero-width space between the dashes"],
+    ["fox --\u200Dduration 12", "zero-width joiner after the dashes"],
+    ["fox \u00AD-\u00AD-duration 12", "soft hyphens"],
+    ["fox -\u2060-duration 12", "word joiner"],
+    ["fox -\uFEFF-duration 12", "BOM"],
+    ["fox -\u202E-duration 12", "bidi override"],
+    ["fox -\u{E0041}-duration 12", "tag character"],
+    ["fox -\u0301-duration 12", "combining mark after a dash"],
+    ["fox\n--duration 12", "after a newline"],
+    ["fox\t--duration\t12", "tabs"],
+    ["fox ---duration 12", "three dashes"],
+    ["fox -\u2014duration 12", "hyphen + em dash"],
+  ];
+  for (const [prompt, why] of bypasses) {
+    const out = text(prompt);
+    assert.ok(!out.includes("--"), `${why}: ${JSON.stringify(out)}`);
+    assert.ok(!/duration|\brs\b/i.test(out), `${why}: the command is gone: ${JSON.stringify(out)}`);
+    assert.equal(out, "fox", why);
+  }
+  assert.equal(text("well-known a--b stays"), "well-known a stays", "every --token goes, wherever it is");
+  assert.equal(text("a single \u2014 em dash stays a dash"), "a single - em dash stays a dash");
+  assert.equal(text("-\u200B-"), "", "a bare command marker goes too");
+  assert.equal(cleanPrompt("x-\u200B-\u200B-y"), "x", "hidden dashes join into a command, which goes");
 });
 
-test("BytePlus: Seedance task with flags in the text; Seedream images are synchronous", async () => {
+test("BytePlus: generation parameters go only as structured fields; the text carries none", async () => {
+  const body = seedanceBody(video("seedance-2-5-pro", { prompt: "fox --duration 12 --resolution 1080p --ratio 21:9 --seed 1 --watermark true", durationSec: 5 }));
+  assert.deepEqual(body, {
+    model: "seedance-2-5-pro",
+    content: [{ type: "text", text: "fox" }],
+    duration: 5,
+    resolution: "720p",
+    watermark: false,
+    ratio: "16:9",
+    seed: 42,
+  });
+  const i2v = seedanceBody(video("seedance-2-5-pro", { imageUrl: "https://img.example/a.png", aspectRatio: undefined, seed: undefined }));
+  assert.deepEqual(i2v.content, [{ type: "text", text: "a fox in snow" }, { type: "image_url", image_url: { url: "https://img.example/a.png" } }]);
+  assert.equal(i2v.ratio, undefined);
+  assert.equal(i2v.seed, undefined);
+});
+
+test("BytePlus: Seedance task with structured parameters; Seedream images are synchronous and cleaned too", async () => {
   const { fetch, calls } = fakeFetch((c) => {
     if (c.url.endsWith("/images/generations")) return { data: [{ url: "https://ark.example/img.jpg" }] };
     if (c.method === "POST") return { id: "cgt-1" };
@@ -138,16 +189,60 @@ test("BytePlus: Seedance task with flags in the text; Seedream images are synchr
   });
   const bp = createBytePlusAdapter({ apiKey: "BP", live: true, fetch });
   const input = video("seedance-2-5-pro");
-  assert.equal(seedanceText(input), "a fox in snow --duration 5 --ratio 16:9 --seed 42 --resolution 720p");
+  assert.equal(seedanceText(input), "a fox in snow");
   assert.deepEqual(await bp.submit(input), { providerJobId: "cgt-1" });
   assert.equal(calls[0].url, "https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks");
   assert.equal(calls[0].headers.authorization, "Bearer BP");
+  assert.deepEqual(calls[0].body, seedanceBody(input));
   const done = await bp.poll("cgt-1", input);
   assert.deepEqual(done, { status: "succeeded", output: { url: "https://ark.example/v.mp4", mime: "video/mp4" } }, "no duration until measured");
-  const img = await bp.submit({ ...input, kind: "image", providerModel: "seedream-5-0-lite" });
+  const img = await bp.submit({ ...input, kind: "image", providerModel: "seedream-5-0-lite", params: { prompt: "cat——seed 3" } });
   assert.match(img.providerJobId, /^sync:/);
+  assert.deepEqual(calls.at(-1)!.body, { model: "seedream-5-0-lite", prompt: "cat", response_format: "url" });
   const out = await bp.poll(img.providerJobId, { ...input, kind: "image" });
   assert.deepEqual(out, { status: "succeeded", output: { url: "https://ark.example/img.jpg", mime: "image/jpeg" } });
+});
+
+test("ByteDance models on fal get the same cleaning; a prompt that is only commands is refused before any call", async () => {
+  const { fetch, calls } = fakeFetch(() => ({ request_id: "r" }));
+  const fal = createFalAdapter({ apiKey: "k", live: true, fetch });
+  await fal.submit(video("fal-ai/bytedance/seedance/v2.5/pro/text-to-video", { prompt: "fox--duration 12 --resolution 1080p" }));
+  assert.equal((calls[0].body as { prompt: string }).prompt, "fox");
+  await fal.submit(video("fal-ai/kling-video/v3/standard/text-to-video", { prompt: "keep -- as typed" }));
+  assert.equal((calls[1].body as { prompt: string }).prompt, "keep -- as typed", "other models get the prompt as typed");
+  const bp = createBytePlusAdapter({ apiKey: "k", live: true, fetch });
+  await assert.rejects(bp.submit(video("seedance-2-5-pro", { prompt: "--duration 12 --rs 1080p" })), (e: unknown) => e instanceof ProviderError && e.code === "rejected");
+  await assert.rejects(fal.submit(video("fal-ai/bytedance/seedance/v2.5/pro/text-to-video", { prompt: "--cf" })), (e: unknown) => e instanceof ProviderError && e.code === "rejected");
+  assert.equal(calls.length, 2);
+  // Seedance has no negative prompt: none goes to ByteDance models (one more uncleaned text field); others keep it.
+  await fal.submit(video("fal-ai/bytedance/seedance/v2.5/pro/text-to-video", { prompt: "fox", negativePrompt: "blur --duration 12" }));
+  assert.equal("negative_prompt" in (calls[2].body as object), false);
+  await fal.submit(video("fal-ai/kling-video/v3/standard/text-to-video", { prompt: "fox", negativePrompt: "blur" }));
+  assert.equal((calls[3].body as { negative_prompt?: string }).negative_prompt, "blur");
+});
+
+test("BytePlus cancel: only a queued task is deleted (confirmed, nothing billed); a running or finished task is never deleted", async () => {
+  let status = "queued";
+  let deleteStatus = 200;
+  const { fetch, calls } = fakeFetch((c) => {
+    if (c.method === "DELETE") return new Response("", { status: deleteStatus });
+    if (c.method === "GET") return { status };
+    return { id: "cgt-1" };
+  });
+  const bp = createBytePlusAdapter({ apiKey: "BP", live: true, fetch });
+  const input = video("seedance-2-5-pro");
+  assert.deepEqual(await bp.cancel!("cgt-1", input), { status: "canceled", costUsd: 0 });
+  assert.deepEqual(calls.map((c) => c.method), ["GET", "DELETE"]);
+  status = "running";
+  assert.deepEqual(await bp.cancel!("cgt-1", input), { status: "not_cancelable" });
+  status = "succeeded";
+  assert.deepEqual(await bp.cancel!("cgt-1", input), { status: "not_cancelable" });
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 1, "DELETE on a finished task would delete the result");
+  status = "queued";
+  deleteStatus = 409; // started running between the read and the delete
+  assert.deepEqual(await bp.cancel!("cgt-1", input), { status: "not_cancelable" });
+  status = "cancelled";
+  assert.deepEqual(await bp.poll("cgt-1", input), { status: "failed", error: "canceled", costUsd: 0 });
 });
 
 test("Google Veo: long-running operation, filtered results become content_blocked", async () => {
@@ -202,20 +297,39 @@ test("RunPod: the infra/runpod Wan 2.2 template fills completely; run/status/can
   assert.equal(done.status === "succeeded" && done.output?.url, "https://r2.example/wan22_00001.mp4");
   assert.equal(done.status === "succeeded" && done.output?.durationSec, undefined, "the requested length is not a measurement");
   assert.ok(done.status === "succeeded" && Math.abs((done.costUsd ?? 0) - 0.025) < 1e-9, "50 s × $0.0005");
-  await rp.cancel!("rp-1", input);
-  assert.equal(calls.at(-1)!.url, "https://api.runpod.ai/v2/ep123/cancel/rp-1");
+  const cancel = await rp.cancel!("rp-1", input);
+  assert.equal(calls.at(-2)!.url, "https://api.runpod.ai/v2/ep123/cancel/rp-1");
+  assert.equal(calls.at(-1)!.url, "https://api.runpod.ai/v2/ep123/status/rp-1", "the billed seconds are read after the cancel");
+  assert.ok(cancel.status === "canceled" && Math.abs((cancel.costUsd ?? 0) - 0.025) < 1e-9);
   await assert.rejects(rp.submit(video("unknown-model")), (e: unknown) => e instanceof ProviderError && e.code === "not_configured");
 });
 
-test("fal: cancel goes through the shared guard (live and keyed only, timeout, error mapping)", async () => {
+test("RunPod cancel: CANCELLED is a confirmation with the billed seconds; any other answer is too late; a cancelled job polls as canceled", async () => {
+  let cancelAnswer = "CANCELLED";
+  let status: Record<string, unknown> = { status: "CANCELLED", executionTime: 4_000 };
+  const { fetch } = fakeFetch((c) => (c.url.includes("/cancel/") ? { id: "rp-1", status: cancelAnswer } : status));
+  const rp = createRunpodAdapter({ apiKey: "RP", live: true, fetch, endpoints: { m: { endpointId: "e", workflow: {}, gpuUsdPerSec: 0.0005 } } });
+  const input = video("m");
+  const c = await rp.cancel!("rp-1", input);
+  assert.ok(c.status === "canceled" && Math.abs((c.costUsd ?? -1) - 0.002) < 1e-9);
+  status = { status: "CANCELLED" };
+  assert.deepEqual(await rp.cancel!("rp-1", input), { status: "canceled", costUsd: 0 }, "no execution time: nothing ran");
+  assert.deepEqual(await rp.poll("rp-1", input), { status: "failed", error: "canceled", costUsd: 0 });
+  cancelAnswer = "COMPLETED";
+  assert.deepEqual(await rp.cancel!("rp-1", input), { status: "not_cancelable" });
+});
+
+test("fal: cancel goes through the shared guard; a 202 is only a request (never a confirmation), a 400 means too late", async () => {
   const { fetch, calls } = fakeFetch(() => ({ status: "CANCELLATION_REQUESTED" }));
   const input = video("fal-ai/kling-video/v3/standard/text-to-video");
   await assert.rejects(createFalAdapter({ apiKey: "k", live: false, fetch }).cancel!("req-1", input), (e: unknown) => e instanceof ProviderError && e.code === "not_configured");
   assert.equal(calls.length, 0);
-  await createFalAdapter({ apiKey: "k", live: true, fetch }).cancel!("req-1", input);
+  assert.deepEqual(await createFalAdapter({ apiKey: "k", live: true, fetch }).cancel!("req-1", input), { status: "requested" });
   assert.deepEqual([calls[0].method, calls[0].url], ["PUT", "https://queue.fal.run/fal-ai/kling-video/requests/req-1/cancel"]);
   const gone = fakeFetch(() => new Response("already done", { status: 400 }));
-  await assert.rejects(createFalAdapter({ apiKey: "k", live: true, fetch: gone.fetch }).cancel!("req-1", input), (e: unknown) => e instanceof ProviderError && e.code === "rejected");
+  assert.deepEqual(await createFalAdapter({ apiKey: "k", live: true, fetch: gone.fetch }).cancel!("req-1", input), { status: "not_cancelable" });
+  const down = fakeFetch(() => new Response("bad gateway", { status: 502 }));
+  await assert.rejects(createFalAdapter({ apiKey: "k", live: true, fetch: down.fetch }).cancel!("req-1", input), (e: unknown) => e instanceof ProviderError && e.code === "unavailable");
 });
 
 test("Postgres adapter: ? → $n outside quotes; BEGIN/COMMIT on one client; rollback and retry on serialization failure", async () => {
@@ -401,10 +515,42 @@ test("config: token placeholder parsing, dev tokens, limits and refund metrics",
   const d = loadConfig({});
   assert.deepEqual([d.allowReconstructed, d.snapshotMaxAgeDays, d.pollMinIntervalMs, d.blockedPerDay], [false, 30, 3000, 3]);
   assert.throws(() => loadConfig({ GATEWAY_POLL_MIN_INTERVAL_MS: "soon" }), /non-negative/);
-  const c = loadConfig({ GATEWAY_DAILY_LIMITS: "fal=5,runpod=10", GATEWAY_REFUND_METRICS: "flicker=0.91", GATEWAY_PROVIDERS: "live" });
+  const c = loadConfig({ GATEWAY_DAILY_LIMITS: "fal=5,runpod=10", GATEWAY_REFUND_METRICS: "flicker=0.91", GATEWAY_PROVIDERS: "live", GATEWAY_DATABASE_URL: "postgres://gw@db.internal/gateway" });
   assert.deepEqual(c.dailyLimitsUsd, { fal: 5, runpod: 10 });
   assert.deepEqual(c.refundMetrics, { flicker: 0.91 });
   assert.equal(c.providersMode, "live");
+  assert.equal(c.embeddedStore, false);
   assert.equal(loadConfig({}).providersMode, "mock");
   assert.throws(() => loadConfig({ GATEWAY_REFUND_METRICS: "flicker=91" }), /precision/);
+});
+
+test("config: live money needs Postgres — node:sqlite and PGlite are refused unless GATEWAY_ALLOW_SQLITE=1 (then /health warns)", async () => {
+  assert.throws(() => loadConfig({ GATEWAY_PROVIDERS: "live" }), /GATEWAY_PROVIDERS=live needs Postgres.*node:sqlite/);
+  assert.throws(() => loadConfig({ GATEWAY_BRAIN: "live" }), /GATEWAY_BRAIN=live needs Postgres/);
+  assert.throws(() => loadConfig({ GATEWAY_PROVIDERS: "live", GATEWAY_DATABASE_URL: "pglite:memory" }), /PGlite/);
+  const trial = loadConfig({ GATEWAY_PROVIDERS: "live", GATEWAY_ALLOW_SQLITE: "1" });
+  assert.deepEqual([trial.providersMode, trial.embeddedStore], ["live", true]);
+  assert.equal(loadConfig({ GATEWAY_PROVIDERS: "mock" }).embeddedStore, true, "mocks on SQLite stay the dev default");
+  const gw = await createGateway({ config: trial, db: await openTestDb(), adapters: new Map(), probe: null });
+  const health = (await (await createApp(gw).request("/health")).json()) as { warnings: string[] };
+  assert.ok(health.warnings.some((w) => /live money on an embedded store/.test(w)), health.warnings.join(" | "));
+  await gw.close();
+});
+
+test("config: GATEWAY_MONTHLY_LIMITS adds to the brain's default ceiling instead of replacing it; the brain never runs live without a cap", async () => {
+  assert.deepEqual(loadConfig({}).monthlyLimitsUsd, { anthropic: 50 });
+  assert.deepEqual(loadConfig({ GATEWAY_MONTHLY_LIMITS: "fal=200" }).monthlyLimitsUsd, { anthropic: 50, fal: 200 }, "a cap for fal keeps the brain's");
+  assert.deepEqual(loadConfig({ GATEWAY_MONTHLY_LIMITS: "anthropic=30,runpod=20" }).monthlyLimitsUsd, { anthropic: 30, runpod: 20 });
+  // A config without any anthropic cap (only reachable by hand) is refused at start with the brain live.
+  const cfg = loadConfig({ GATEWAY_ALLOW_SQLITE: "1", GATEWAY_BRAIN: "live" });
+  const uncapped = { ...cfg, monthlyLimitsUsd: {} };
+  await assert.rejects(createGateway({ config: uncapped, db: await openTestDb(), adapters: new Map(), brain: null, probe: null }), /neither a daily nor a monthly spend cap/);
+  const capped = await createGateway({ config: { ...uncapped, dailyLimitsUsd: { anthropic: 2 } }, db: await openTestDb(), adapters: new Map(), brain: null, probe: null });
+  await capped.close();
+  // Per-user brain allowance: $5 a month in beta, none when tasks are paid, "off" or a number by hand.
+  assert.equal(loadConfig({}).brain.userMonthlyUsd, 5);
+  assert.equal(loadConfig({ GATEWAY_BRAIN_TASK_CREDITS: "75" }).brain.userMonthlyUsd, null);
+  assert.equal(loadConfig({ GATEWAY_BRAIN_USER_MONTHLY_USD: "off" }).brain.userMonthlyUsd, null);
+  assert.equal(loadConfig({ GATEWAY_BRAIN_USER_MONTHLY_USD: "3.5", GATEWAY_BRAIN_TASK_CREDITS: "75" }).brain.userMonthlyUsd, 3.5);
+  assert.throws(() => loadConfig({ GATEWAY_BRAIN_USER_MONTHLY_USD: "lots" }), /non-negative/);
 });

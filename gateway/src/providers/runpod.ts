@@ -11,7 +11,7 @@
  * separately for gate G2: clip 720p ≤ $0.04 including idle).
  */
 import fs from "node:fs";
-import { asObj, asStr, providerFetch, ProviderError, videoDuration, type HttpAdapterOptions, type JobParams, type ProviderAdapter, type ProviderPoll } from "./types.ts";
+import { asObj, asStr, providerFetch, ProviderError, videoDuration, type CancelResult, type HttpAdapterOptions, type JobParams, type ProviderAdapter, type ProviderPoll } from "./types.ts";
 
 const BASE = "https://api.runpod.ai/v2";
 
@@ -105,6 +105,7 @@ export function createRunpodAdapter(opts: RunpodOptions): ProviderAdapter {
       const costUsd = typeof res.executionTime === "number" ? (res.executionTime / 1000) * ep.gpuUsdPerSec : undefined;
       if (status === "IN_QUEUE" || status === "IN_PROGRESS") return { status: "running" };
       if (status === "TIMED_OUT") return { status: "failed", error: "timeout", costUsd };
+      if (status === "CANCELLED") return { status: "failed", error: "canceled", costUsd: costUsd ?? 0 };
       if (status !== "COMPLETED") return { status: "failed", error: "provider_error", message: asStr(res.error) ?? `status ${status ?? "?"}`, costUsd };
       // worker-comfyui returns the output files of the graph; with an S3 bucket configured each is an s3_url.
       const files = Array.isArray(asObj(res.output).images) ? (asObj(res.output).images as unknown[]) : [];
@@ -113,9 +114,20 @@ export function createRunpodAdapter(opts: RunpodOptions): ProviderAdapter {
       if (!url) return { status: "succeeded", output: null, costUsd };
       return { status: "succeeded", output: { url, mime: input.kind === "video" ? "video/mp4" : "image/png" }, costUsd };
     },
-    async cancel(providerJobId, input) {
+    /**
+     * RunPod stops a queued or running job and answers CANCELLED; the worker seconds already spent are
+     * billed, so the cost comes from a status read after the cancel (no execution time → nothing ran).
+     * Any other answer (COMPLETED, FAILED) means it was too late: the job settles on its next poll.
+     */
+    async cancel(providerJobId, input): Promise<CancelResult> {
       const ep = endpoint(input.providerModel);
-      await providerFetch("runpod", opts, `${base}/${ep.endpointId}/cancel/${encodeURIComponent(providerJobId)}`, { method: "POST", headers: auth(), body: {} });
+      const id = encodeURIComponent(providerJobId);
+      const res = await providerFetch("runpod", opts, `${base}/${ep.endpointId}/cancel/${id}`, { method: "POST", headers: auth(), body: {} });
+      if (asStr(res.status) !== "CANCELLED") return { status: "not_cancelable" };
+      const st = await providerFetch("runpod", opts, `${base}/${ep.endpointId}/status/${id}`, { method: "GET", headers: auth() }).catch(() => null);
+      if (!st) return { status: "canceled" }; // confirmed, cost unknown: the job service counts the estimate
+      const ms = typeof st.executionTime === "number" ? st.executionTime : 0;
+      return { status: "canceled", costUsd: (ms / 1000) * ep.gpuUsdPerSec };
     },
   };
 }

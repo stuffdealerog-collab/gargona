@@ -1,0 +1,43 @@
+{
+  "id": "byteplus-2026-10-18-2",
+  "provider": "byteplus",
+  "checkedAt": "2026-10-18",
+  "source": {
+    "document": "BytePlus ModelArk availability (page updated 2026-04-21): \"This BytePlus Model Service, with the exception of Restricted Models, is currently available in the following countries\" (185 entries); availability is decided at purchase; versions may differ by country",
+    "url": "https://docs.byteplus.com/docs/modelark/availability",
+    "research": "Live page read on 2026-10-18 by the dev agent (stream 6, sprint 2) twice (page order, then sorted ISO codes); both readings gave the same 185 codes and the page's own count"
+  },
+  "mode": "allow",
+  "verification": "partial",
+  "countries": [
+    "UZ",
+    "KZ",
+    "KG"
+  ],
+  "absentCountries": [
+    "US",
+    "UA",
+    "RU",
+    "BY",
+    "CN",
+    "IN",
+    "IR",
+    "CU",
+    "KP",
+    "SY",
+    "VE",
+    "MM"
+  ],
+  "excludedRegions": [],
+  "excludedOccupiedRegions": [],
+  "pendingCountries": [],
+  "kybApplies": false,
+  "confirmedFacts": [
+    "The platform list has 185 entries; Uzbekistan, Kazakhstan and Kyrgyzstan are on it; Hong Kong and Macao are on it",
+    "The USA, Ukraine, Russia, Belarus, China, India, Iran, Cuba, North Korea, Syria, Venezuela and Myanmar are not on it",
+    "Platform list (ISO codes): AD AE AF AG AL AM AO AQ AR AT AU AW AZ BA BB BD BE BF BG BH BI BJ BN BO BQ BR BS BT BW BZ CA CF CG CH CI CK CL CM CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FR GA GB GD GE GH GM GN GQ GR GT GW GY HK HN HR HT HU ID IE IL IS IT JM JO JP KE KG KH KI KM KN KR KW KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MK ML MN MO MR MT MU MV MW MX MY MZ NA NE NG NI NL NO NP NR NU NZ OM PA PE PG PH PK PL PS PT PY QA RO RS RW SA SB SC SE SG SI SK SL SM SN SR ST SV SX SZ TD TG TH TJ TL TM TN TO TR TT TV TW TZ UG UY UZ VA VC VN VU WS ZA ZM ZW",
+    "The list does not cover \"Restricted Models\" (tagged on their model cards); press reports put Seedance 2.0 at \"more than 100 countries\", fewer than the platform's 185, so Seedance may be restricted with its own list",
+    "The page says nothing about end users of a reseller (written question to BytePlus, 23 §7.3)"
+  ],
+  "notes": "Second check of the day. Still partial on purpose: the platform list is confirmed, but whether Seedance 2.5 and Seedream 5 are Restricted Models (with narrower lists) is not verifiable from the page — UNVERIFIABLE until their model cards are read with an account (E9.14). Routing stays UZ, KZ, KG; countries off the platform list are now explicit exclusions (country_excluded) instead of unverified."
+}

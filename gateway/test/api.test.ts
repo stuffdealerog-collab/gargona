@@ -209,7 +209,7 @@ test("health: snapshot age and the reconstructed-lists flag; a stale snapshot is
   const h = await call("GET", "/health");
   assert.deepEqual(h.body.warnings, []);
   assert.equal(h.body.registry.allowReconstructed, false);
-  assert.deepEqual([...h.body.registry.reconstructed].sort(), ["anthropic", "google", "openai"]);
+  assert.deepEqual([...h.body.registry.reconstructed].sort(), ["anthropic"], "OpenAI and Google were confirmed against the live pages; Anthropic's confirmed list is staged");
   assert.equal(h.body.registry.oldestCurrentAgeDays, 2);
   clock.advance(40 * 86_400_000);
   const old = await call("GET", "/health");
@@ -241,4 +241,28 @@ test("admin: audit, spend, costs, registry table, expiry sweep", async () => {
   assert.equal(anth.checkedAt, "2026-10-18");
   assert.ok(reg.body.anthropic.length >= 5);
   assert.deepEqual((await call("POST", "/admin/expire", { as: "owner" })).body, { grants: 0, credits: 0 });
+});
+
+test("cancel over HTTP: confirmed → canceled; unconfirmed → still submitted with cancelRequested; no cancel at the provider → 409; over the cap → 429", async () => {
+  const { gw, call } = await harness({ GATEWAY_CANCELS_PER_DAY: "2" });
+  await call("POST", "/admin/grants", { as: "owner", json: { userId: "alice", amount: 300 }, key: "g" });
+  const runpod = gw.adapters.get("runpod") as ReturnType<typeof createMockProvider>;
+  const start = async (key: string, script: Parameters<typeof runpod.queue.push>[0]) => {
+    runpod.queue.push(script);
+    return (await call("POST", "/v1/jobs", { as: "alice", json: { model: "video.wan22.720p", params }, geo: ["UZ"], key })).body.id as string;
+  };
+  const a = await start("a", { pollsUntilDone: 10, cancel: "canceled", cancelCostUsd: 0.01 });
+  const ca = await call("POST", `/v1/jobs/${a}/cancel`, { as: "alice" });
+  assert.deepEqual([ca.status, ca.body.status, ca.body.cancelRequested], [200, "canceled", false]);
+  const b = await start("b", { pollsUntilDone: 10, cancel: "requested", finishAfterCancel: true });
+  const cb = await call("POST", `/v1/jobs/${b}/cancel`, { as: "alice" });
+  assert.deepEqual([cb.status, cb.body.status, cb.body.cancelRequested], [200, "submitted", true]);
+  assert.equal((await call("POST", `/v1/jobs/${b}/cancel`, { as: "bob" })).status, 404, "not bob's job");
+  const c = await start("c", { pollsUntilDone: 10 });
+  const cc = await call("POST", `/v1/jobs/${c}/cancel`, { as: "alice" });
+  assert.deepEqual([cc.status, cc.body.error, cc.body.limit], [429, "cancel_limit", 2]);
+  gw.adapters.set("runpod", { ...runpod, cancel: undefined });
+  const d = await start("d", { pollsUntilDone: 10 });
+  const cd = await call("POST", `/v1/jobs/${d}/cancel`, { as: "alice" });
+  assert.deepEqual([cd.status, cd.body.error], [409, "not_cancelable"]);
 });

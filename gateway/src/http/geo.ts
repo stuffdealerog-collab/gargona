@@ -184,7 +184,7 @@ interface Folded {
 export function foldRegionName(raw: string): Folded {
   const tokens = raw
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036F]/g, "")
     .toLowerCase()
     .replace(/['’ʹʼʻ`]/g, "")
     .split(/[^a-z0-9]+/)

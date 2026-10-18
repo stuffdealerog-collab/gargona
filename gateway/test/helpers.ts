@@ -1,6 +1,16 @@
-/** Test harness: in-memory SQLite with the gateway schema, a controllable clock, deterministic ids. */
+/**
+ * Test harness: an in-memory database with the gateway schema, a controllable clock, deterministic ids.
+ *
+ * `openTestDb()` is node:sqlite by default. With GATEWAY_TEST_STORE=pglite (npm run test:pg) it is
+ * Postgres (PGlite, in-process): every suite then runs its SQL through the real Postgres parser and
+ * executor. One migrated template per process is cloned per database; all of them are closed after
+ * the file's tests (an open PGlite keeps the process alive).
+ */
+import { after } from "node:test";
 import { openSqlite, type SqlDb } from "../src/storage/db.ts";
 import { migrate } from "../src/storage/migrations.ts";
+import { createPostgresDb } from "../src/storage/postgres.ts";
+import { pglitePool, type PgliteLike } from "../src/storage/pglite.ts";
 
 export const T0 = Date.UTC(2026, 9, 20, 12, 0, 0); // 20 Oct 2026 12:00 UTC (after the 2026-10-18 snapshots)
 export const DAY = 86_400_000;
@@ -26,7 +36,38 @@ export function createClock(start = T0): Clock {
   return c;
 }
 
+type PgliteWithClone = PgliteLike & { clone(): Promise<PgliteLike> };
+let template: Promise<PgliteWithClone> | null = null;
+const opened: SqlDb[] = [];
+
+// Registered at import time, so it belongs to the file's root test (inside a test it would run
+// after that test only): every PGlite this process opened is closed when the file's tests end.
+after(async () => {
+  for (const db of opened.splice(0)) await db.close().catch(() => undefined);
+  if (template) {
+    const t = await template.catch(() => null);
+    template = null;
+    await t?.close().catch(() => undefined);
+  }
+});
+
+/** A fresh PGlite (Postgres) database with the gateway schema. */
+export async function openPgliteTestDb(): Promise<SqlDb> {
+  template ??= (async () => {
+    const { PGlite } = (await import("@electric-sql/pglite")) as unknown as { PGlite: { create(): Promise<PgliteWithClone> } };
+    const t = await PGlite.create();
+    await migrate(createPostgresDb(pglitePool(t, { closeOnEnd: false })));
+    return t;
+  })();
+  const db = createPostgresDb(pglitePool(await (await template).clone()));
+  opened.push(db);
+  return db;
+}
+
+export const testStore = (): "sqlite" | "pglite" => (process.env.GATEWAY_TEST_STORE === "pglite" ? "pglite" : "sqlite");
+
 export async function openTestDb(file = ":memory:"): Promise<SqlDb> {
+  if (file === ":memory:" && testStore() === "pglite") return openPgliteTestDb();
   const db = openSqlite(file);
   await migrate(db);
   return db;

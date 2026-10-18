@@ -10,15 +10,21 @@
  *                                     (allowSubstitute names the substitute the client was shown in
  *                                     `substitutes` of a no_route answer, with its price and text (д))
  *   GET  /v1/jobs/:id                 polls the provider (at most every GATEWAY_POLL_MIN_INTERVAL_MS) unless ?refresh=0
- *   POST /v1/jobs/:id/cancel
+ *   POST /v1/jobs/:id/cancel          polls first (a finished job is settled, not canceled; at most every
+ *                                     GATEWAY_POLL_MIN_INTERVAL_MS); then the provider's cancel within
+ *                                     GATEWAY_CANCELS_PER_DAY, sent at most once per job every 30 s; unconfirmed →
+ *                                     still submitted, `cancelRequested: true`; 409 not_cancelable, 429 cancel_limit
  *   POST /v1/jobs/:id/defect          { code, evidence }   judge or admin (E1.3 server-side auto-refund)
  *   GET  /v1/route/:provider          route_ok for this request: reason and its category («Почему?»)
  *   POST /admin/grants                bonus credits (beta keys) and other buckets   Idempotency-Key required
  *   PUT  /admin/users/:id             declared country / region / KYB, only the fields sent (placeholder until the site syncs profiles)
- *   GET  /admin/audit | /admin/spend | /admin/costs | /admin/registry | /admin/blocked ;  POST /admin/expire
+ *   GET  /admin/audit | /admin/spend | /admin/costs | /admin/registry | /admin/blocked | /admin/queue | /admin/brain ;  POST /admin/expire
+ *   /v1/brain/*                       the cloud task endpoint (brain/routes.ts, contract v1 of cloud/brain)
  *
- * Auth is a placeholder: bearer tokens from GATEWAY_TOKENS. The production gateway verifies the
- * licence JWT issued by the site (Ed25519) and reads the account's declared country from it.
+ * Auth: a licence JWT issued by the site (Ed25519, auth/licence.ts) → a user whose id is the site's
+ * user id (its declared country comes from the token once the site adds it, else from the account
+ * row); or a static bearer token from GATEWAY_TOKENS (the owner's admin, the judge, dev, testers
+ * before their licences). A licence token that fails verification is 401 with the reason.
  *
  * The IP location comes only from X-Gargona-Geo-* set by our Caddy (GATEWAY_TRUST_GEO_HEADERS=1);
  * Caddy must strip those headers from client requests and the gateway must not be reachable around
@@ -26,7 +32,11 @@
  */
 import { Hono, type Context, type Next } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import type { Principal, Role } from "../config.ts";
+import { LicenceError, looksLikeJwt, verifyLicence } from "../auth/licence.ts";
+import { BrainGateError } from "../brain/journal.ts";
+import { BrainUnavailable, registerBrainRoutes } from "../brain/routes.ts";
+import { isContractError } from "../brain/types.ts";
+import { parseLocation, type Principal, type Role } from "../config.ts";
 import type { Gateway } from "../gateway.ts";
 import { JobError, type Job } from "../jobs/service.ts";
 import { BUCKETS, DAY_MS, LedgerError, type Bucket } from "../ledger/ledger.ts";
@@ -51,6 +61,8 @@ const JOB_STATUS: Record<string, 400 | 402 | 403 | 404 | 409 | 422 | 429> = {
   invalid_state: 409,
   defect_not_auto_refundable: 422,
   moderation_cooldown: 429,
+  cancel_limit: 429,
+  not_cancelable: 409,
 };
 const LEDGER_STATUS: Record<string, 400 | 402 | 404 | 409> = {
   insufficient_credits: 402,
@@ -65,12 +77,16 @@ const LEDGER_STATUS: Record<string, 400 | 402 | 404 | 409> = {
 class HttpError extends Error {
   readonly status: 400 | 401 | 403 | 404 | 428;
   readonly code: string;
-  constructor(status: 400 | 401 | 403 | 404 | 428, code: string, message = code) {
+  readonly details: Record<string, unknown>;
+  constructor(status: 400 | 401 | 403 | 404 | 428, code: string, message = code, details: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
+
+const DEFAULT_BODY_LIMIT = 64 * 1024;
 
 async function jsonBody(c: Ctx): Promise<Record<string, unknown>> {
   const body = (await c.req.json().catch(() => null)) as unknown;
@@ -97,6 +113,8 @@ function jobView(j: Job, admin = false) {
     error: j.error,
     refundReason: j.refundReason,
     passport: j.passport,
+    /** A cancel is on its way to the provider: the job settles (and is charged only if delivered) on a later poll. */
+    cancelRequested: j.status === "submitted" && j.cancelRequestedAt !== null,
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
   };
@@ -110,20 +128,53 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
   const { db } = gw;
 
   app.onError((err, c) => {
-    if (err instanceof HttpError) return c.json({ error: err.code, message: err.message }, err.status);
+    if (err instanceof HttpError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
     if (err instanceof JobError) return c.json({ error: err.code, message: err.message, ...err.details }, JOB_STATUS[err.code] ?? 400);
     if (err instanceof LedgerError) return c.json({ error: err.code, message: err.message, ...err.details }, LEDGER_STATUS[err.code] ?? 400);
+    if (err instanceof BrainGateError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
+    if (err instanceof BrainUnavailable) return c.json({ error: "brain_unavailable", message: err.message }, 503);
+    if (isContractError(err)) return c.json(err.toJSON(), err.status as 400 | 404 | 409);
     console.error("[gateway] unhandled", err);
     return c.json({ error: "internal" }, 500);
   });
   app.notFound((c) => c.json({ error: "not_found" }, 404));
-  app.use("*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "payload_too_large" }, 413) }));
+  // Bodies: 64 KB everywhere except the brain task (the contract's 256 KB) and relay replies (16 MB: frames).
+  const tooLarge = (c: Context) => c.json({ error: "payload_too_large" }, 413);
+  const limits = gw.brain?.limits;
+  const smallBody = bodyLimit({ maxSize: DEFAULT_BODY_LIMIT, onError: tooLarge });
+  const taskBody = bodyLimit({ maxSize: limits?.maxRequestBytes ?? DEFAULT_BODY_LIMIT, onError: tooLarge });
+  const relayBody = bodyLimit({ maxSize: limits?.maxRelayReplyBytes ?? DEFAULT_BODY_LIMIT, onError: tooLarge });
+  app.use("*", async (c, next) => {
+    const p = c.req.path;
+    if (p === "/v1/brain/tasks") return taskBody(c, next);
+    if (/^\/v1\/brain\/tasks\/[^/]+\/relay$/.test(p)) return relayBody(c, next);
+    return smallBody(c, next);
+  });
+
+  /** A licence token → the site's user (verified on every request; ≤ 7 days old, Ed25519 is cheap). */
+  const licencePrincipal = (token: string): Principal => {
+    const lic = gw.config.licence;
+    if (!lic) throw new HttpError(401, "unauthorized", "licence tokens are not accepted by this gateway yet");
+    try {
+      const claims = verifyLicence(token, lic, gw.now());
+      return {
+        role: "user",
+        id: claims.sub,
+        declared: claims.country ? parseLocation(claims.region ? `${claims.country}/${claims.region}` : claims.country) : null,
+        licence: { deviceId: claims.device_id, plan: claims.plan, tier: claims.tier, jti: claims.jti, exp: claims.exp },
+      };
+    } catch (e) {
+      if (e instanceof LicenceError) throw new HttpError(401, "unauthorized", "licence token refused", { reason: e.code });
+      throw e;
+    }
+  };
 
   /** Users whose row exists: the account row is written once per process, not on every request. */
   const knownUsers = new Set<string>();
   const auth = async (c: Ctx, next: Next) => {
     const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "");
-    const p = m ? gw.config.tokens.get(m[1]) : undefined;
+    const token = m?.[1];
+    const p = token ? (gw.config.tokens.get(token) ?? (looksLikeJwt(token) ? licencePrincipal(token) : undefined)) : undefined;
     if (!p) throw new HttpError(401, "unauthorized");
     c.set("principal", p);
     if (p.role === "user" && !knownUsers.has(p.id)) {
@@ -150,8 +201,11 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       "SELECT declared_country, declared_region, kyb_restricted FROM users WHERE id = ?",
       [p.id],
     );
+    // A licence token that carries the declared country is the site's word (the source of truth); the
+    // account row (admin placeholder) fills in until the site adds the claim.
+    const fromToken = p.licence && p.declared ? p.declared : null;
     return {
-      declared: u?.declared_country ? { country: u.declared_country, region: u.declared_region } : p.declared,
+      declared: fromToken ?? (u?.declared_country ? { country: u.declared_country, region: u.declared_region } : p.declared),
       ip: requestLocation(c.req, gw.config),
       kybRestricted: int(u?.kyb_restricted) === 1,
       at: gw.now(),
@@ -184,11 +238,18 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     const warnings = [
       ...stale.map((s) => `snapshot ${s.snapshot} is ${s.ageDays} days old (limit ${gw.config.snapshotMaxAgeDays}): check the provider's list`),
       ...(gw.registry.allowReconstructed && reconstructed.length ? [`GATEWAY_ALLOW_RECONSTRUCTED=1: reconstructed lists route as written (${reconstructed.join(", ")})`] : []),
+      ...(gw.config.embeddedStore && (gw.config.providersMode === "live" || gw.config.brain.mode === "live")
+        ? [`live money on an embedded store (${gw.db.dialect === "sqlite" ? "node:sqlite" : "PGlite"}, GATEWAY_ALLOW_SQLITE=1): one process only, move to Postgres before users`]
+        : []),
     ];
     return c.json({
       ok: true,
       service: "gargona-gateway",
       providers: gw.config.providersMode,
+      store: gw.db.dialect,
+      licenceAuth: gw.config.licence !== null,
+      brain: gw.brain !== null,
+      worker: gw.config.worker,
       registry: {
         providers: gw.registry.providers.size,
         snapshots: gw.registry.snapshots.size,
@@ -266,7 +327,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
 
   app.post("/v1/jobs/:id/cancel", role("user", "admin"), async (c) => {
     const job = await ownJob(c);
-    return c.json(jobView(await gw.jobs.cancel(job.id)));
+    return c.json(jobView(await gw.jobs.cancel(job.id, { minIntervalMs: gw.config.pollMinIntervalMs })));
   });
 
   app.post("/v1/jobs/:id/defect", role("judge", "admin"), async (c) => {
@@ -275,6 +336,20 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     if (typeof body.code !== "string") throw new HttpError(400, "bad_request", "code is required");
     const evidence = body.evidence && typeof body.evidence === "object" ? (body.evidence as Record<string, unknown>) : {};
     return c.json(jobView(await gw.jobs.reportDefect(job.id, body.code, evidence), true));
+  });
+
+  // ----- cloud brain (contract v1 of cloud/brain) ------------------------------------------------
+
+  registerBrainRoutes(app, {
+    module: gw.brain,
+    tasks: gw.brainTasks,
+    active: gw.brainActive,
+    locate,
+    userId: (c) => (c as Ctx).get("principal").id,
+    idempotencyKey: (c) => idempotencyKey(c as Ctx),
+    requireUser: (c) => {
+      if ((c as Ctx).get("principal").role !== "user") throw new HttpError(403, "forbidden", "cloud-brain tasks are started by users");
+    },
   });
 
   // ----- admin (the owner) ---------------------------------------------------------------------
@@ -373,6 +448,21 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
 
   /** Moderation blocks for manual review (MODERATION_BLOCK in jobs/service.ts). */
   app.get("/admin/blocked", async (c) => c.json(await gw.jobs.blockedJobs(sinceParam(c))));
+
+  app.get("/admin/queue", async (c) => c.json(await gw.queue.stats()));
+
+  /** Cloud-brain tasks since `since`: by status, our cost and the credits charged (no prompts anywhere). */
+  app.get("/admin/brain", async (c) => {
+    const rows = await db.all<{ status: string; n: unknown; cost: unknown; charged: unknown }>(
+      "SELECT status, COUNT(*) AS n, COALESCE(SUM(cost_micros), 0) AS cost, COALESCE(SUM(charged_credits), 0) AS charged FROM brain_tasks WHERE created_at >= ? GROUP BY status ORDER BY status",
+      [sinceParam(c)],
+    );
+    return c.json({
+      enabled: gw.brain !== null,
+      running: gw.brainActive.size,
+      byStatus: rows.map((r) => ({ status: r.status, tasks: int(r.n), costUsd: microsToUsd(int(r.cost)), chargedCredits: int(r.charged) })),
+    });
+  });
 
   app.get("/admin/registry", (c) =>
     c.json({

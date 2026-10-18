@@ -1,0 +1,55 @@
+{
+  "id": "anthropic-2026-10-18-2",
+  "provider": "anthropic",
+  "checkedAt": "2026-10-18",
+  "policyEffectiveFrom": "2026-11-12",
+  "source": {
+    "document": "Supported Regions Policy (one list for Claude apps, API and resellers), effective 2026-11-12",
+    "url": "https://www.anthropic.com/supported-countries",
+    "research": "Live page read on 2026-10-18 by the dev agent (stream 6, sprint 2) twice with differently worded extraction prompts; both readings agreed entry for entry and with the page's own count; names mapped to ISO 3166-1 alpha-2 by a reviewed table (scratch script, recorded in the sprint-2 report)."
+  },
+  "mode": "allow",
+  "verification": "confirmed",
+  "countries": [
+    "AD", "AE", "AG", "AI", "AL", "AM", "AO", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
+    "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BZ",
+    "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CL", "CM", "CO", "CR", "CV", "CW", "CX", "CY", "CZ",
+    "DE", "DJ", "DK", "DM", "DO", "DZ",
+    "EC", "EE", "EG", "ER", "ES", "ET",
+    "FI", "FJ", "FK", "FM", "FO", "FR",
+    "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY",
+    "HM", "HN", "HR", "HT", "HU",
+    "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IS", "IT",
+    "JE", "JM", "JO", "JP",
+    "KE", "KG", "KH", "KI", "KM", "KN", "KR", "KW", "KY", "KZ",
+    "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY",
+    "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MN", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ",
+    "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NZ",
+    "OM",
+    "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY",
+    "QA",
+    "RE", "RO", "RS", "RW",
+    "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SZ",
+    "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ",
+    "UA", "UG", "UM", "US", "UY", "UZ",
+    "VA", "VC", "VG", "VI", "VN", "VU",
+    "WF", "WS",
+    "YT",
+    "ZA", "ZM", "ZW"
+  ],
+  "excludedRegions": [
+    "@UA_ANTHROPIC_EXCLUDED"
+  ],
+  "excludedOccupiedRegions": [],
+  "pendingCountries": [],
+  "kybApplies": true,
+  "confirmedFacts": [
+    "The page lists 185 countries and regions; all 185 are here (12 were missing from the reconstructed snapshot anthropic-2026-10-18: BI, CD, CF, ER, ET, LY, ML, NI, SD, SO, SS, ZW); none of the reconstructed entries is off the page",
+    "\"Any country or region not listed is unsupported\": Russia (RU), Belarus (BY), China (CN), Hong Kong (HK), Macao (MO), Afghanistan (AF), Venezuela (VE), Myanmar (MM), Cuba (CU), Iran (IR), North Korea (KP) and Syria (SY) are not listed",
+    "Ukraine is listed \"except Crimea, Donetsk, Kherson, Luhansk, and Zaporizhzhia regions\" (whole regions; Sevastopol counted with Crimea)",
+    "\"Territories and dependencies of a listed country are also supported\": added 47 dependencies of listed countries (AS, GU, MP, PR, UM, VI, AI, BM, IO, VG, KY, FK, GI, GG, IM, JE, MS, PN, SH, GS, TC, GF, PF, TF, GP, MQ, YT, NC, RE, BL, MF, PM, WF, AW, CW, SX, BQ, FO, GL, SJ, BV, AX, CX, CC, HM, NF, TK); the Cook Islands and Niue (free association with New Zealand) and Western Sahara are not added",
+    "Not supported: use while physically located in an unsupported region; entities incorporated or headquartered there; entities majority-owned or controlled, directly or indirectly, from there (KYB flag)",
+    "Effective November 12, 2026"
+  ],
+  "notes": "Replaces the reconstructed snapshot anthropic-2026-10-18 (same day, second check). STAGED, not routed yet: cloud/brain mirrors the Anthropic snapshot (src/region.ts ANTHROPIC_SNAPSHOT and its tests), so activation moves this file to registry/snapshots/, adds its id to providers.json and updates the mirror in one commit (handoff to stream 5 and the integrator). The policy takes effect on 2026-11-12; until then the list of the earlier policy may differ — re-check on 2026-11-12 (weekly check 23 §3.13)."
+}

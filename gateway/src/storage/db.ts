@@ -48,6 +48,12 @@ export function int(v: unknown): number {
   return 0;
 }
 
+/** A unique-constraint violation on either store (Postgres 23505, SQLite "UNIQUE constraint failed"). */
+export function isUniqueViolation(e: unknown): boolean {
+  const err = e as { code?: unknown; message?: unknown } | null;
+  return !!err && (err.code === "23505" || /UNIQUE constraint failed/.test(String(err.message ?? "")));
+}
+
 /** A FIFO async mutex: one holder at a time, in arrival order. */
 export class Mutex {
   private tail: Promise<unknown> = Promise.resolve();

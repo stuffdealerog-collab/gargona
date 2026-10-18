@@ -1,9 +1,10 @@
 /**
  * Mock provider for local dev and tests (the default: GATEWAY_PROVIDERS=mock). No network. Each
  * submit follows a scripted outcome so tests can drive success, provider failures, timeouts, empty
- * or wrong outputs and outages of one provider while another takes over.
+ * or wrong outputs, outages of one provider while another takes over, and every answer a provider can
+ * give to a cancel request.
  */
-import { ProviderError, type JobOutput, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
+import { ProviderError, type CancelResult, type JobOutput, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
 
 export type MockOutcome =
   | "ok"
@@ -17,6 +18,15 @@ export type MockOutcome =
   /** half the requested duration */
   | "short";
 
+/**
+ * How the mock answers a cancel request:
+ *   canceled        confirmed (default); later polls report the job as canceled with `cancelCostUsd`
+ *   requested       accepted, not confirmed; later polls: canceled, or the normal outcome with `finishAfterCancel`
+ *   not_cancelable  too late to cancel; polls go on to the normal outcome
+ *   error           the request does not get through (ProviderError unavailable)
+ */
+export type MockCancel = "canceled" | "requested" | "not_cancelable" | "error";
+
 export interface MockScript {
   /** submit throws ProviderError(code) instead of accepting. */
   submitError?: "unavailable" | "rejected" | "rate_limited" | "not_configured";
@@ -24,6 +34,13 @@ export interface MockScript {
   /** Polls answering "running" before the result. */
   pollsUntilDone?: number;
   costUsd?: number;
+  /** Duration reported in the output (default: the requested one, as if measured; null: not reported). */
+  durationSec?: number | null;
+  cancel?: MockCancel;
+  /** What the provider bills for the part of the job that ran before the cancel (reported with the cancel). */
+  cancelCostUsd?: number;
+  /** cancel "requested": the provider finishes the job anyway. */
+  finishAfterCancel?: boolean;
 }
 
 export interface MockProvider extends ProviderAdapter {
@@ -32,10 +49,11 @@ export interface MockProvider extends ProviderAdapter {
   fallback: MockScript;
   submits: ProviderJobInput[];
   cancels: string[];
+  polls: string[];
 }
 
 export function createMockProvider(id: string, fallback: MockScript = {}): MockProvider {
-  const jobs = new Map<string, { script: MockScript; polls: number; input: ProviderJobInput }>();
+  const jobs = new Map<string, { script: MockScript; polls: number; input: ProviderJobInput; canceled: boolean }>();
   let n = 0;
   const p: MockProvider = {
     id,
@@ -43,27 +61,31 @@ export function createMockProvider(id: string, fallback: MockScript = {}): MockP
     fallback,
     submits: [],
     cancels: [],
+    polls: [],
     async submit(input) {
       const script = p.queue.shift() ?? p.fallback;
       if (script.submitError) throw new ProviderError(id, script.submitError, `mock ${script.submitError}`);
       p.submits.push(input);
       const providerJobId = `${id}-job-${++n}`;
-      jobs.set(providerJobId, { script, polls: 0, input });
+      jobs.set(providerJobId, { script, polls: 0, input, canceled: false });
       return { providerJobId };
     },
     async poll(providerJobId): Promise<ProviderPoll> {
+      p.polls.push(providerJobId);
       const j = jobs.get(providerJobId);
       if (!j) return { status: "failed", error: "provider_error", message: "unknown job" };
+      if (j.canceled) return { status: "failed", error: "canceled", message: "mock canceled", costUsd: j.script.cancelCostUsd };
       j.polls++;
       if (j.polls <= (j.script.pollsUntilDone ?? 0)) return { status: "running" };
       const cost = j.script.costUsd;
       const want = j.input.params.durationSec;
       const video = j.input.kind === "video";
+      const reported = j.script.durationSec === null ? undefined : (j.script.durationSec ?? want);
       const output = (over: Partial<JobOutput> = {}): JobOutput => ({
         url: `mock://${id}/${j.input.jobId}.${video ? "mp4" : "png"}`,
         mime: video ? "video/mp4" : "image/png",
         bytes: 1_048_576,
-        durationSec: video ? want : undefined,
+        durationSec: video ? reported : undefined,
         width: 1280,
         height: 720,
         ...over,
@@ -85,9 +107,19 @@ export function createMockProvider(id: string, fallback: MockScript = {}): MockP
           return { status: "succeeded", output: output({ durationSec: want ? want / 2 : 1 }), costUsd: cost };
       }
     },
-    async cancel(providerJobId) {
+    async cancel(providerJobId): Promise<CancelResult> {
       p.cancels.push(providerJobId);
-      jobs.delete(providerJobId);
+      const j = jobs.get(providerJobId);
+      const mode = j?.script.cancel ?? "canceled";
+      if (mode === "error") throw new ProviderError(id, "unavailable", "mock cancel failed");
+      if (!j) return { status: "not_cancelable" };
+      if (mode === "not_cancelable") return { status: "not_cancelable" };
+      if (mode === "requested") {
+        if (!j.script.finishAfterCancel) j.canceled = true;
+        return { status: "requested" };
+      }
+      j.canceled = true;
+      return j.script.cancelCostUsd === undefined ? { status: "canceled" } : { status: "canceled", costUsd: j.script.cancelCostUsd };
     },
   };
   return p;

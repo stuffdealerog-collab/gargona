@@ -49,7 +49,7 @@ export interface RouteDecision {
 /** Countries whose regions matter: the IP region is required when a snapshot excludes regions. */
 const REGION_SENSITIVE = new Set(["UA", "RU"]);
 
-/** The newest snapshot of a provider checked on or before `at`. */
+/** The newest snapshot of a provider checked on or before `at` (a later check of the same day wins). */
 export function snapshotFor(reg: Registry, providerId: string, at: number = Date.now()): Snapshot | null {
   const p = reg.providers.get(providerId);
   if (!p) return null;
@@ -57,7 +57,7 @@ export function snapshotFor(reg: Registry, providerId: string, at: number = Date
   for (const id of p.snapshotIds) {
     const s = reg.snapshots.get(id);
     if (!s || s.checkedAtMs > at) continue;
-    if (!best || s.checkedAtMs > best.checkedAtMs) best = s;
+    if (!best || s.checkedAtMs > best.checkedAtMs || (s.checkedAtMs === best.checkedAtMs && s.seq > best.seq)) best = s;
   }
   return best;
 }
