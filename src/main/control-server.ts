@@ -24,6 +24,16 @@ export interface ClientSession {
 /** Client snapshots go to the UI at most this often while calls stream in. */
 const PUSH_INTERVAL_MS = 400;
 
+/**
+ * Management actions of the connections manager (note 26 §3.2 «Действия управления», МП0а): confirming,
+ * taking over, enabling or revoking a connection, and anything that hands out a secret. They belong to
+ * the editor UI only (IPC on a click): never to a client with the bridge token, so neither Claude nor a
+ * program that read bridge.json can approve a server for the Brain. Refused here even if one is ever
+ * registered as an engine command by mistake. The same goes for the creator's answers to the Brain's
+ * questions (approvals) and its access level: only the Brain panel gives them.
+ */
+export const UI_ONLY = /^(heads\.(confirm|confirmAll|revoke|enable|disable|takeOver)|connectors\.|secrets?\.|license\.|brain\.(answerApproval|setApprovals|setAutonomy))/i;
+
 const MAX_BODY = 50_000_000;
 
 export class ControlServer {
@@ -199,6 +209,7 @@ export class ControlServer {
       this.pushClients(true);
       return this.send(res, 200, { result: { ok: true } });
     }
+    if (UI_ONLY.test(msg.method)) return this.send(res, 200, { error: `${msg.method} is done by the creator in Gargona's window (Heads), not over the bridge.` });
     // A real call: count it and let the UI show that this client is working right now.
     const session = c;
     session.calls++;

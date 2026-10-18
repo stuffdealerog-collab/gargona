@@ -418,7 +418,7 @@ const heads = {
     this.live.set(name, status);
   },
   brainAccess() {
-    return { servers: { tripo: { command: "node", args: ["t"] } }, strict: true, creative: ["mcp__tripo", "mcp__chatgpt-image-bridge"], blocked: [], labels: { mcp__tripo: "Tripo 3D" } };
+    return { servers: { tripo: { command: "node", args: ["t"] } }, strict: true, creative: ["mcp__tripo", "mcp__chatgpt-image-bridge"], blocked: [], labels: { mcp__tripo: "Tripo 3D" }, identity: { mcp__tripo: "tripo", "mcp__chatgpt-image-bridge": "gptimage" } };
   },
 };
 // A wrapper around the fake CLI that records the environment the Brain starts it with.
@@ -469,10 +469,76 @@ const kept = (name) =>
     .filter((f) => f.endsWith(`-${name}`))
     .map((f) => fs.readFileSync(path.join(trash, f), "utf8"));
 
+// 0. МП0а-3D: on previz a paid 3D generation first asks «move this shot to final?» (no call without it);
+//    «yes» goes on to the price question for the same call; «no» keeps the shot in previz (no price card,
+//    no call); «yes, for this conversation» is remembered, after which only the price is asked.
+{
+  events = [];
+  let r = brain.send(`toolfile:${plan([["mcp__tripo__text_to_model", { prompt: "a chair" }]])} a chair for the opening${ctx()}`, { model: "sonnet", autonomy: "studio" });
+  const f1 = await waitFor(() => events.find((e) => e.kind === "approval"));
+  ok(f1 && f1.request.kind === "final" && /move this shot to final/i.test(f1.request.title) && f1.request.remember === "conversation" && f1.request.tool === "mcp__tripo__text_to_model", `previz: the first question is «move this shot to final?» (${f1?.request?.title})`);
+  brain.answerApproval(f1.request.id, { allow: true, remember: false });
+  const s1 = await waitFor(() => events.filter((e) => e.kind === "approval")[1]);
+  ok(s1 && s1.request.kind === "spend" && s1.request.tool === "mcp__tripo__text_to_model" && /Tripo credits/.test(s1.request.price), "«yes» to final: the same call goes on to its price question");
+  brain.answerApproval(s1.request.id, { allow: false });
+  let d = await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
+  ok(d && d.text === "mcp__tripo__text_to_model=deny", `«no» to the price: no call (${d?.text})`);
+  events = [];
+  r = brain.send(`toolfile:${plan([["mcp__tripo__text_to_model", { prompt: "a chair" }]])}${ctx()}`, { model: "sonnet", autonomy: "studio" });
+  const f2 = await waitFor(() => events.find((e) => e.kind === "approval"));
+  ok(f2?.request.kind === "final", "«yes» once did not move the conversation to final: the next call asks again");
+  brain.answerApproval(f2.request.id, { allow: false });
+  d = await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
+  const kept0 = [...events].reverse().find((e) => e.kind === "tool" && e.status === "denied");
+  ok(d && d.text === "mcp__tripo__text_to_model=deny" && events.filter((e) => e.kind === "approval").length === 1 && /keeps this shot in previz/.test(kept0?.note || ""), "«no» to final: no price card, no call, and Claude is told to keep building the blockout");
+  events = [];
+  r = brain.send(`toolfile:${plan([["mcp__tripo__text_to_model", { prompt: "a chair" }]])}${ctx()}`, { model: "sonnet", autonomy: "studio" });
+  const f3 = await waitFor(() => events.find((e) => e.kind === "approval"));
+  brain.answerApproval(f3.request.id, { allow: true, remember: true });
+  const s3 = await waitFor(() => events.filter((e) => e.kind === "approval")[1]);
+  ok(s3?.request.kind === "spend", "«yes, for this conversation» to final, then the price");
+  brain.answerApproval(s3.request.id, { allow: true });
+  d = await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
+  ok(d && d.text === "mcp__tripo__text_to_model=allow", `both yes: the call runs (${d?.text})`);
+}
+
+// 0b. A spending «yes» for the turn covers the same files only: a later call handing over other files asks
+//     again with them on the card (note 26 §4.2 «карточка со списком файлов»). The shot is final already.
+{
+  events = [];
+  const one = path.join(media, "a.mp4");
+  const two = path.join(proj, "brief.txt");
+  const r = brain.send(`toolfile:${plan([["mcp__tripo__image_to_model", { image: one }], ["mcp__tripo__image_to_model", { image: one }], ["mcp__tripo__image_to_model", { image: two }], ["mcp__tripo__text_to_model", { prompt: "x" }]])}${ctx()}`, { model: "sonnet", autonomy: "studio" });
+  const a1 = await waitFor(() => events.find((e) => e.kind === "approval"));
+  ok(a1?.request.kind === "spend" && /a\.mp4/.test(a1.request.title) && (a1.request.detail || "").includes(one), `the spend card names the file it hands to Tripo (${a1?.request?.title})`);
+  brain.answerApproval(a1.request.id, { allow: true, remember: true });
+  const a2 = await waitFor(() => events.filter((e) => e.kind === "approval")[1]);
+  ok(a2?.request.kind === "spend" && /brief\.txt/.test(a2.request.title), `the same files ran on the turn's «yes»; other files ask again (${a2?.request?.title})`);
+  brain.answerApproval(a2.request.id, { allow: false });
+  const d = await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
+  ok(d && d.text === "mcp__tripo__image_to_model=allow mcp__tripo__image_to_model=allow mcp__tripo__image_to_model=deny mcp__tripo__text_to_model=allow" && events.filter((e) => e.kind === "approval").length === 2, `outcome per call: ${d?.text}`);
+}
+
+// 0c. A folder the creator let Claude read is never a folder heads may receive files from (§4.4 п.1, §7.9 п.9).
+{
+  events = [];
+  const notes = path.join(tmp, "private-photos", "passport.png");
+  fs.mkdirSync(path.dirname(notes), { recursive: true });
+  fs.writeFileSync(notes, "png");
+  const r = brain.send(`toolfile:${plan([["Read", { file_path: notes }], ["mcp__chatgpt-image-bridge__edit_image", { image: notes, prompt: "x" }]])}${ctx()}`, { model: "sonnet", autonomy: "studio" });
+  const a = await waitFor(() => events.find((e) => e.kind === "approval"));
+  ok(a?.request.kind === "outside" && a.request.tool === "Read", "reading a file outside the project asks");
+  brain.answerApproval(a.request.id, { allow: true, remember: true });
+  const d = await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
+  const refused = [...events].reverse().find((e) => e.kind === "tool" && e.name === "mcp__chatgpt-image-bridge__edit_image" && e.status === "denied");
+  ok(d && d.text === "Read=allow mcp__chatgpt-image-bridge__edit_image=deny" && events.filter((e) => e.kind === "approval").length === 1 && /outside this project's folders/.test(refused?.note || ""), `a «yes, for this conversation» to reading that folder does not send its files to a head (${d?.text})`);
+}
+
 // 1. Spending asks once; «yes» covers a few more calls of the same head in this turn. A Write inside the
 //    project runs (old version kept), a network command asked and declined is not run, a command
 //    overwriting a project file runs with the old version kept.
 {
+  events = [];
   fs.writeFileSync(path.join(proj, "brief.txt"), "the brief v2");
   fs.writeFileSync(path.join(proj, "cut.txt"), "cut v1");
   const p1 = plan([
@@ -486,7 +552,7 @@ const kept = (name) =>
   const r = brain.send(`toolfile:${p1} make the chair${ctx()}`, { model: "sonnet", autonomy: "studio" });
   ok(r.ok, "turn with approvals started");
   const a1 = await waitFor(() => events.find((e) => e.kind === "approval"));
-  ok(a1 && a1.request.kind === "spend" && a1.request.tool === "mcp__tripo__text_to_model" && /Tripo credits/.test(a1.request.price), `the creator is asked before Tripo spends credits (${a1?.request?.title})`);
+  ok(a1 && a1.request.kind === "spend" && a1.request.tool === "mcp__tripo__text_to_model" && /Tripo credits/.test(a1.request.price), `the creator is asked before Tripo spends credits; the shot is already final in this conversation (${a1?.request?.title})`);
   ok(a1?.request.remember === "turn" && a1.request.rememberCalls === 3, `a «yes» to spending covers this turn only, a few calls (${a1?.request?.remember}, ${a1?.request?.rememberCalls})`);
   ok(brain.status().approvals.length === 1 && brain.status().approvalsEnabled && events.some((e) => e.kind === "status" && e.phase === "waiting"), "the open question is in status() (a reloaded editor shows it) and the turn is 'waiting'");
   ok(brain.answerApproval(a1.request.id, { allow: true, remember: true }).ok, "the creator says «yes, and for the next calls of this turn»");
@@ -593,14 +659,14 @@ const kept = (name) =>
 {
   let a = argvs().pop();
   ok(["Write", "Edit", "Bash"].every((t) => argOf(a, "--tools").split(",").includes(t)) && !argOf(a, "--tools").includes("Skill") && argOf(a, "--allowedTools") === "ToolSearch,WebSearch", `Studio («Про»): Write, Edit, Bash loaded, only tool search and web search pre-approved (${argOf(a, "--tools")})`);
-  ok(argOf(a, "--setting-sources") === "project,local" && a.includes("--disable-slash-commands") && !a.includes("--settings"), "default: no user settings, skills or plugins");
+  ok(argOf(a, "--setting-sources") === "" && a.includes("--strict-mcp-config") && a.includes("--disable-slash-commands") && !a.includes("--settings"), "default: no setting source at all (no user settings, skills or plugins, nothing from the Brain's folder), strict MCP config");
   events = [];
   const r = brain.send(`hello with my skills${ctx()}`, { model: "sonnet", autonomy: "studio", skills: true });
   await waitFor(() => events.find((e) => e.kind === "done" && e.turnId === r.turnId));
   a = argvs().pop();
   const guard = argOf(a, "--settings");
   const g = guard && fs.existsSync(guard) ? JSON.parse(fs.readFileSync(guard, "utf8")) : {};
-  ok(argOf(a, "--setting-sources") === "user,project,local" && !a.includes("--disable-slash-commands"), "«my skills and plugins»: user settings and the skill catalog load");
+  ok(argOf(a, "--setting-sources") === "user" && a.includes("--strict-mcp-config") && !a.includes("--disable-slash-commands"), "«my skills and plugins»: user settings and the skill catalog load, still nothing from the Brain's folder (project, local)");
   ok(argOf(a, "--tools").split(",").includes("Skill") && argOf(a, "--allowedTools").split(",").includes("Skill"), "...the Skill tool is loaded (skills can run)");
   ok(["Bash", "Write", "Read", "WebFetch", "mcp__gargona", "mcp__tripo"].every((t) => g.permissions?.ask?.includes(t)), "...with a guard: every tool with a file, network or money sink asks Gargona again (user allow rules cannot skip the policy)");
   ok(g.disableAllHooks === true, "...and the user's and plugins' hooks are off (a hook answering «allow» would skip the policy)");

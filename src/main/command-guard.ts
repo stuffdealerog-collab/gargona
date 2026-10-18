@@ -2,7 +2,9 @@
 // project (Studio, the «Про» sandbox), decided by path and network rather than by tool set. Tool inputs of
 // Read / Glob / Grep / Write / Edit and web addresses (fileDecision, writeDecision, urlDecision), and the
 // static reading of Bash / PowerShell command lines (splitCommand, analyzeCommand). Before a command
-// overwrites a project file, backupBeforeWrite keeps a copy in the project's trash.
+// overwrites a project file, backupBeforeWrite keeps a copy in the project's trash. Files named in the
+// arguments of heads (headPathsDecision: the project's own only, never secrets in any tier), files
+// imported into the project (importPathsDecision) and files FFprobe reads (probePathDecision).
 //
 // An «ask» decision is a refusal with a question attached; brain.ts (decideTool, Brain.answerApproval)
 // shows the question to the creator and turns it into allow or deny. Moved out of brain.ts unchanged.
@@ -10,14 +12,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { cacheDir, gargonaHome } from "../shared/paths";
 
 /**
  * What a «ask» decision is about: files outside the project, the network, installing packages,
  * spending a head's money or credits, starting or stopping programs, commands Gargona cannot read,
- * a script that deletes files, or overwriting a project file too big to keep a copy of.
+ * a script that deletes files, overwriting a project file too big to keep a copy of, the first use of a
+ * tool of a head Gargona has not checked («own», note 26 §4.2), or moving a previz shot to final before
+ * a library or a paid 3D generation (МП0а-3D, note 26 §4.5).
  */
-export type AskKind = "outside" | "network" | "install" | "spend" | "process" | "opaque" | "script" | "overwrite";
+export type AskKind = "outside" | "network" | "install" | "spend" | "process" | "opaque" | "script" | "overwrite" | "head" | "final";
 
 export interface Ask {
   kind: AskKind;
@@ -64,10 +69,17 @@ export interface ToolScope {
   trash?: string;
   /** Where the CLI's commands start (the Brain's own folder): relative paths resolve here. */
   cwd?: string;
-  /** Exact URLs the creator wrote, or a web search, a web page or a head returned, in this conversation. */
+  /** Exact URLs the creator wrote, or a web search or a web page returned, in this conversation. */
   urls: Set<string>;
   /** Hosts of the URLs the creator wrote. */
   hosts: Set<string>;
+  /**
+   * Public URLs a head (an external MCP server) returned: trusted only for importing them into the
+   * project (media_import_url), never for web pages, commands, FFmpeg or other heads (note 26 §7.4).
+   */
+  headUrls?: Set<string>;
+  /** The creator moved this conversation's 3D shots from previz to final (МП0а-3D). */
+  final?: boolean;
   /** The CLI session: its saved tool outputs (frames, long results) may be read. */
   session?: string;
   /** Where Claude Code keeps its sessions (~/.claude/projects). */
@@ -88,6 +100,7 @@ export const ask = (message: string, a: Ask): Decision => ({ allow: false, messa
  */
 export function withoutApprovals(message: string, a: Ask): string {
   if (a.kind === "spend") return `${a.title}: this may spend the creator's money or credits (${a.price || "a paid call"}), and spending through heads is off in this version, so Gargona did not run it.${a.detail ? ` ${a.detail}` : ""} Tell the creator in one sentence what you wanted to make; they can do it in the head themselves.`;
+  if (a.kind === "final") return "This is previz: libraries and 3D generation are for final shots, and spending through heads is off in this version (Gargona cannot ask the creator to move the shot to final), so Gargona did not run it. Build the blockout yourself in code (three.js in motion_create, or primitives in Blender); tell the creator in one sentence what a final model would add.";
   return message.split(ASK_HINT).join(NO_ASK_HINT).replace("This command needs the creator's yes", "Studio does not run this command on its own");
 }
 
@@ -147,11 +160,16 @@ export function isInternalHost(host: string): boolean {
   return !!host && INTERNAL_HOST.test(host);
 }
 
-export function urlDecision(urls: string[], scope: ToolScope | undefined, what: string): Decision {
+/**
+ * Web addresses a call may reach: the creator's links and sites, search results and pages, reference
+ * docs; `opts.headUrls` (only media_import_url) also accepts public results a head returned.
+ */
+export function urlDecision(urls: string[], scope: ToolScope | undefined, what: string, opts: { headUrls?: boolean } = {}): Decision {
   const unknown = new Set<string>();
   const shown: string[] = [];
   for (const u of urls) {
     if (knownUrl(u, scope)) continue;
+    if (opts.headUrls && scope?.headUrls?.has(normUrl(u)) && !isInternalHost(hostOf(u))) continue;
     const host = hostOf(u);
     if (!host || isInternalHost(host)) return deny(`${what} (${host || u.slice(0, 60)}) is on this computer or the local network and did not come from you, so Studio does not open it. Paste the link in your message, or ${FULL_HINT}.`);
     unknown.add(host);
@@ -159,7 +177,7 @@ export function urlDecision(urls: string[], scope: ToolScope | undefined, what: 
   }
   if (!unknown.size) return ALLOW;
   const hosts = [...unknown];
-  return ask(`${what} (${hosts.join(", ")}) did not come from you, a web search or a head, so Studio does not open it on its own: ${ASK_HINT}. You can also paste the link in your message, or ${FULL_HINT}.`, { kind: "network", keys: hosts.map((h) => `network:${h}`), title: `${what}: ${hosts.join(", ")}`, detail: shown.join("\n") });
+  return ask(`${what} (${hosts.join(", ")}) did not come from you or a web search (a head's results only come in with media_import_url), so Studio does not open it on its own: ${ASK_HINT}. You can also paste the link in your message, or ${FULL_HINT}.`, { kind: "network", keys: hosts.map((h) => `network:${h}`), title: `${what}: ${hosts.join(", ")}`, detail: shown.join("\n") });
 }
 
 /** Absolute, symlinks resolved, case-folded on Windows. */
@@ -309,6 +327,193 @@ export function writeDecision(name: string, input: any, scope?: ToolScope): Deci
   if (scope.trash && inside(c.canon, canon(scope.trash)) && fs.existsSync(c.canon)) return deny(`${p} is a copy kept in the project's trash: leave it as it is, and write the new version elsewhere.`);
   if (c.cls === "write") return ALLOW;
   return ask(`${name} ${p}: this file is outside this project's folders, so ${ASK_HINT}. Write inside the project instead (project_workspace), or ${FULL_HINT}.`, { kind: "outside", keys: [outsideKey(c.canon)], title: "Write files outside the project", detail: p });
+}
+
+/**
+ * A local path named by a whole string value of a tool input (not a path inside free text): `abs` when it
+ * resolves to an absolute path (absolute, file://, «~», %VAR%, $VAR, ${VAR}, $env:VAR), or why it cannot
+ * be placed: a relative path that climbs with «..», or a form Gargona cannot resolve (an unknown
+ * variable, «~user», a drive-relative path). A head resolves such paths against its own folder.
+ */
+export interface ArgPathRef {
+  raw: string;
+  abs?: string;
+  why?: "climbs" | "unresolved";
+}
+
+/** A variable of this process's environment by name (case-insensitive on Windows). */
+function envVar(name: string): string | undefined {
+  const v = process.env[name];
+  if (v !== undefined || process.platform !== "win32") return v;
+  const k = Object.keys(process.env).find((x) => x.toLowerCase() === name.toLowerCase());
+  return k ? process.env[k] : undefined;
+}
+
+const ABS_PATH = (s: string) => /^[a-z]:[\\/]/i.test(s) || /^\\\\[^\\]/.test(s) || (process.platform !== "win32" && s.startsWith("/") && !s.startsWith("//"));
+
+function argPathRef(v: string): ArgPathRef | null {
+  let s = v.trim();
+  if (!s || s.length >= 1024 || /[\r\n]/.test(s)) return null;
+  if (/^file:\/\//i.test(s)) {
+    try {
+      s = fileURLToPath(s);
+    } catch {
+      return { raw: v.trim(), why: "unresolved" };
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null; // a web address (checked as one), not a path
+  // Win32 namespace prefixes (\\?\C:\…, \\.\C:\…, \\?\UNC\server\share) name the same files.
+  s = s.replace(/^[\\/]{2}[?.][\\/](UNC[\\/])?/i, (_m, unc) => (unc ? "\\\\" : ""));
+  if (ABS_PATH(s)) return { raw: v.trim(), abs: s };
+  // «~», «~/…», «~\…» (the home folder); «~user/…» cannot be placed.
+  const tilde = /^~([\\/].*)?$/s.exec(s);
+  if (tilde) return { raw: s, abs: path.join(os.homedir(), tilde[1] || "") };
+  if (/^~[^\\/\s]+[\\/]/.test(s)) return { raw: s, why: "unresolved" };
+  // A variable at the start: %NAME%\…, $NAME/…, ${NAME}/…, $env:NAME\…
+  const env = /^(?:%([A-Za-z_][\w()]*)%|\$env:([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*))(?=$|[\\/])(.*)$/s.exec(s);
+  if (env) {
+    const val = envVar(env[1] || env[2] || env[3] || env[4]);
+    const full = val ? val + env[5] : "";
+    return full && ABS_PATH(full) ? { raw: s, abs: full } : { raw: s, why: "unresolved" };
+  }
+  // A drive-relative path (C:foo\bar) is relative to that drive's current folder.
+  if (/^[a-z]:(?![\\/])[^\s]*[\\/]/i.test(s)) return { raw: s, why: "unresolved" };
+  // A relative path climbing with «..» (a head resolves it against its own folder).
+  if (s.length < 400 && /[\\/]|^\.\.$/.test(s) && PARENT.test(s)) return { raw: s, why: "climbs" };
+  return null;
+}
+
+/** Local paths named by whole string values of a tool input, a few levels deep (see ArgPathRef). */
+export function argPathRefs(v: any, depth = 0, out: ArgPathRef[] = []): ArgPathRef[] {
+  if (out.length > 64 || depth > 5 || v == null) return out;
+  if (typeof v === "string") {
+    const r = argPathRef(v);
+    if (r) out.push(r);
+  } else if (Array.isArray(v)) for (const x of v.slice(0, 200)) argPathRefs(x, depth + 1, out);
+  else if (typeof v === "object") for (const x of Object.values(v).slice(0, 200)) argPathRefs(x, depth + 1, out);
+  return out;
+}
+
+/** Absolute local paths that are whole string values of a tool input (not paths inside free text). */
+export function argPaths(v: any): string[] {
+  return argPathRefs(v)
+    .map((r) => r.abs)
+    .filter((p): p is string => !!p);
+}
+
+/** Why a path is never handed to a tool in any access level (secrets, Gargona's data, settings), or null. */
+function neverPath(p: string): string | null {
+  const c = canon(p);
+  if (SECRET_FILE.test(c)) return SECRET_MSG;
+  const why = protectedReason(c);
+  return why ? `is ${why}, which the Brain never hands out` : null;
+}
+
+/**
+ * Local paths in the arguments of a head (an external MCP server), note 26 §4.4 п.1, §7.9 п.9: in Studio
+ * only the project's own folders (the same classes as Read) — a path outside, a relative path climbing
+ * with «..» or one Gargona cannot resolve is refused, not asked: a «yes» to reading a folder must never
+ * let a head receive files from it. In every access level secrets, Gargona's data and Claude's settings
+ * are never handed to a head; Full access only skips the project-folder rule.
+ */
+export function headPathsDecision(input: any, scope: ToolScope | undefined, what: string, full = false): Decision {
+  const refs = argPathRefs(input);
+  if (!refs.length) return ALLOW;
+  for (const r of refs) {
+    const never = r.abs ? neverPath(r.abs) : null;
+    if (never) return deny(`${what}: ${r.raw} ${never}.`);
+  }
+  if (full) return ALLOW;
+  const how = `A head gets every file it is given, so Studio hands heads only this project's own files. Import the file into the project first (media_import) and pass that, or ${FULL_HINT}.`;
+  if (!scope) return deny(`${what} names files (${refs[0].raw}), and the Brain does not know this project's folders yet.`);
+  const climbing = refs.find((r) => r.why === "climbs");
+  if (climbing) return deny(`${what}: ${climbing.raw} climbs out of a folder with «..», and Studio cannot tell where it leads. ${how}`);
+  const unresolved = refs.find((r) => r.why === "unresolved");
+  if (unresolved) return deny(`${what}: Gargona cannot tell where ${unresolved.raw} points. ${how}`);
+  const outside = refs.filter((r) => r.abs && classifyPath(r.abs, scope).cls === "outside").map((r) => r.raw);
+  if (outside.length) return deny(`${what} names files outside this project's folders (${outside.slice(0, 3).join("; ")}). ${how}`);
+  return ALLOW;
+}
+
+/**
+ * Files Gargona imports into the project (media_import, a file: URL in media_import_url): never secrets,
+ * Gargona's data or Claude's settings (every tier). In Studio the project's folders and paths the creator
+ * wrote import at once; another folder asks first (remembered per folder, apart from reading it), since an
+ * imported file becomes part of the project that Claude reads and may hand to heads.
+ */
+export function importPathsDecision(paths: string[], scope: ToolScope | undefined, full = false): Decision {
+  const list = paths.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim());
+  for (const p of list) {
+    if (!path.isAbsolute(p)) continue; // the engine refuses relative paths itself
+    const never = neverPath(p);
+    if (never) return deny(`Importing ${p}: it ${never}.`);
+  }
+  if (full || !list.length) return ALLOW;
+  if (!scope) return deny("Importing files: the Brain does not know this project's folders yet.");
+  const outside: string[] = [];
+  const keys: string[] = [];
+  for (const p of list) {
+    if (!path.isAbsolute(p)) continue;
+    const c = classifyPath(p, scope);
+    if (c.cls === "outside") {
+      outside.push(p);
+      keys.push(outsideKey(c.canon).replace(/^outside:/, "import:"));
+    }
+  }
+  if (!outside.length) return ALLOW;
+  return ask(`Importing ${outside.slice(0, 3).join("; ")}: these files are outside this project's folders and the creator did not name them, so ${ASK_HINT}. Once imported they are part of the project.`, { kind: "outside", keys: [...new Set(keys)], title: "Import files from outside the project", detail: outside.slice(0, 8).join("\n") });
+}
+
+/**
+ * A file FFprobe reads (tools_ffprobe) in Studio: secrets and settings never (every tier), the project's
+ * folders at once, another folder asks like Read.
+ */
+export function probePathDecision(p: string, scope: ToolScope | undefined, full = false): Decision {
+  const never = neverPath(p);
+  if (never) return deny(`FFprobe: ${p} ${never}.`);
+  if (full) return ALLOW;
+  if (!scope) return deny("FFprobe works on the open project's files, and the Brain does not know them yet.");
+  const c = classifyPath(p, scope);
+  if (c.cls === "read" || c.cls === "write" || pathAllowed(p, scope)) return ALLOW;
+  return ask(`FFprobe ${p}: this file is outside this project's folders, so ${ASK_HINT}; you can also import it with media_import, or ${FULL_HINT}.`, { kind: "outside", keys: [outsideKey(c.canon)], title: "Read files outside the project", detail: p });
+}
+
+/** The first bytes of a file as text (FFmpeg checks look for playlists and manifests), or null. */
+function peekFile(p: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(p, "r");
+    const buf = Buffer.alloc(2048);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined)
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* closed */
+      }
+  }
+}
+
+/**
+ * The folder checks tools_ffmpeg (mcp-manager-ffmpeg.ts) needs for a Studio turn: what may be read and
+ * written, a look at the first bytes of an input, and where relative paths resolve (the engine's renders
+ * folder inside the project's .assets, when the turn knows it).
+ */
+export function ffmpegPaths(scope: ToolScope): { canRead(p: string): boolean; canWrite(p: string): boolean; peek(p: string): string | null; base?: string } {
+  const assets = (scope.writeRoots || []).find((r) => /\.assets[\\/]?$/i.test(r));
+  return {
+    canRead: (p) => {
+      const c = classifyPath(p, scope).cls;
+      return c === "read" || c === "write";
+    },
+    canWrite: (p) => classifyPath(p, scope).cls === "write",
+    peek: (p) => (path.isAbsolute(p) ? peekFile(p) : null),
+    ...(assets ? { base: path.join(assets, "renders") } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------

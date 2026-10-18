@@ -1,8 +1,8 @@
 // The Brain's usage journal (E2.4): one JSON line per finished turn in <dataDir>/usage/<projectId>.jsonl
 // with the model, input/output/cache/thinking tokens, cost, duration and head calls; readUsage /
 // summarizeUsage read it back for the admin summary. Pure functions first, then the Brain against the
-// fake Claude Code CLI (test/chat-fake-claude.mjs) behind a wrapper that adds what the real CLI reports
-// as running totals for the whole process (modelUsage, duration_api_ms): the journal must keep each
+// fake Claude Code CLI (test/chat-fake-claude.mjs), which reports what the real CLI reports as running
+// totals for the whole process (total_cost_usd, modelUsage, duration_api_ms): the journal must keep each
 // turn's own share. Private GARGONA_HOME; no real Claude.
 // Build first (npx tsc -p tsconfig.main.json), then: node test/usage-log.mjs
 import { createRequire } from "node:module";
@@ -77,36 +77,13 @@ const near = (a, b) => Math.abs(a - b) < 1e-9;
     live: new Map(),
     setLive() {},
     brainAccess() {
-      return { servers: {}, strict: true, creative: ["mcp__chatgpt-image-bridge"], blocked: [], labels: {} };
+      return { servers: {}, strict: true, creative: ["mcp__chatgpt-image-bridge"], blocked: [], labels: {}, identity: { "mcp__chatgpt-image-bridge": "gptimage" } };
     },
   };
   const dataDir = path.join(tmp, "home", "brain");
-  // The fake CLI behind a wrapper that adds the running totals the real CLI reports (modelUsage and
-  // duration_api_ms grow over the process's life, like total_cost_usd).
-  const wrapper = path.join(tmp, "wrap-claude.mjs");
-  fs.writeFileSync(
-    wrapper,
-    `import { spawn } from "node:child_process";
-import readline from "node:readline";
-const c = spawn(process.execPath, [${JSON.stringify(path.join(here, "chat-fake-claude.mjs"))}, ...process.argv.slice(2)], { stdio: ["inherit", "pipe", "inherit"] });
-let n = 0;
-readline.createInterface({ input: c.stdout }).on("line", (l) => {
-  try {
-    const j = JSON.parse(l);
-    if (j.type === "result" && j.subtype === "success" && !j.is_error) {
-      n++;
-      j.duration_api_ms = 30 * n;
-      j.modelUsage = { "claude-sonnet-5-5": { inputTokens: 10 * n, outputTokens: 20 * n, thinkingTokens: 5 * n, cacheReadInputTokens: 5000 * n, cacheCreationInputTokens: 1000 * n, webSearchRequests: 0, costUSD: j.total_cost_usd } };
-      j.usage = { ...j.usage, output_tokens_details: { thinking_tokens: 5 } };
-      l = JSON.stringify(j);
-    }
-  } catch {}
-  process.stdout.write(l + "\\n");
-});
-c.on("close", (code) => { process.exitCode = code ?? 0; });
-`,
-  );
-  const cli = { node: process.execPath, script: wrapper };
+  // The fake CLI reports running totals like the real one (modelUsage and duration_api_ms grow over the
+  // process's life, like total_cost_usd).
+  const cli = { node: process.execPath, script: path.join(here, "chat-fake-claude.mjs") };
   const brain = new Brain(root, dataDir, heads, { cli, warmOnStart: false, probeOnStart: false });
   const events = [];
   brain.on("event", (e) => events.push(e));

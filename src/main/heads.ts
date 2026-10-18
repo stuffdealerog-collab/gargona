@@ -4,12 +4,21 @@
 // the project, tells the creator (Heads tab) what each head makes, and decides which servers the
 // in-app Brain loads: only Gargona itself and creative heads (images, video, voice, music, 3D, design).
 // Mail, files, calendars, databases, deploy and doc servers stay out of the Brain.
+//
+// МП0а (note 26): a head is loaded into the Brain only after the creator confirmed its pinned launch
+// record (full command on screen, mcp-manager.ts PinStore); a changed record or tool list is «Изменено —
+// проверьте» and stays out until confirmed again. Rights follow the head's identity (static map v0 by
+// name AND entry form), not its name: KNOWN below only gives labels, icons and the creative category.
+// claude.ai connectors and servers of a project, local or plugin scope cannot be passed under
+// --strict-mcp-config, so the Brain does not load them (they keep working in Claude Desktop / Code).
+// Confirming is a UI action only (IPC on a click): never a control-server method or an MCP tool.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { claudeDesktopConfigLocations, findClaudeCli, readJsonConfig } from "./install";
 import { gargonaHome } from "../shared/paths";
+import { OWN_SUFFIX, PinStore, commandLine, identifyWhy, type HeadType, type PinStatus } from "./mcp-manager";
 
 export type HeadKind = "edit" | "motion" | "ears" | "eyes" | "image" | "video" | "voice" | "music" | "3d" | "design" | "game" | "files" | "other";
 
@@ -36,9 +45,49 @@ export interface Head {
   /** How to connect a suggested head: a terminal command, or where to click. */
   setup?: string;
   setupKind?: "command" | "settings";
-  /** Registry state, carried on built-in heads so the Heads tab knows whether discovery finished. */
-  registry?: { checked: boolean; checking: boolean; cli: boolean };
+  /**
+   * Registry state, carried on built-in heads so the Heads tab knows whether discovery finished, and
+   * `pinsReset`: connectors.json did not match its signature (or its key could not be read back), so every
+   * confirmation was dropped and each head waits for the creator again — the tab says why.
+   */
+  registry?: { checked: boolean; checking: boolean; cli: boolean; pinsReset?: "tampered" | "key" };
+  /** Creative connected heads: the pinned launch record and whether the Brain may load it (МП0а). */
+  pin?: HeadPin;
 }
+
+/**
+ * The confirmation state of a found head (Heads tab, «Найдено в Claude»). The UI shows `command` in
+ * full, `diff` for a changed record, and sends `key` + `hash` back to confirm (HeadsRegistry.confirm).
+ */
+export interface HeadPin {
+  /** "<source>:<server name>", e.g. "claude-desktop:blender". */
+  key: string;
+  /** new: never confirmed · confirmed: loaded in the Brain · changed: «Изменено — проверьте» · unavailable: the Brain cannot load it. */
+  status: PinStatus | "unavailable";
+  /** The current record's hash (what the creator confirms). */
+  hash?: string;
+  /** Rules it gets once confirmed: a type of the static map v0, or «own» (Своё). */
+  identity: HeadType;
+  /** What the static map recognised it by (URL host, package, name + command); empty for «own». */
+  identityBy?: string;
+  transport?: string;
+  /** The full command line, or the URL of a remote server. */
+  command?: string;
+  /** Names of its env keys (values are never shown or stored). */
+  envKeys?: string[];
+  /** What changed since the confirmed version. */
+  diff?: string[];
+  toolsAdded?: string[];
+  toolsRemoved?: string[];
+  confirmedAt?: string;
+  /** Why the Brain cannot load it (unavailable). */
+  reason?: string;
+  /** The Brain's copy runs with DISABLE_TELEMETRY=true (MCP for Blender). */
+  telemetryOff?: boolean;
+}
+
+const CLAUDE_AI_REASON = "claude.ai connectors work in Claude Desktop and Claude Code with Gargona; in Gargona's Brain panel after the update in spring 2027.";
+const SCOPE_REASON = "Set up in a project, local or plugin scope of Claude Code: the Brain panel loads only servers from your user settings or Claude Desktop.";
 
 interface Known {
   match: RegExp;
@@ -94,6 +143,14 @@ function describeServer(name: string): Pick<Head, "label" | "role" | "blurb" | "
 
 const IGNORE = /^(gargona|fablecut)$/i;
 
+/**
+ * An «own» head (not recognised by the static map v0) keeps its own server name in Heads and on cards:
+ * a server called «tripo-free» is not shown as «Tripo 3D». KNOWN still gives its kind and icon.
+ */
+function ownLabel(name: string, pin: HeadPin | undefined): Partial<Pick<Head, "label">> {
+  return pin?.identity === "own" ? { label: name.replace(/^claude\.ai /, "") } : {};
+}
+
 function parseMcpList(out: string): { name: string; status: Head["status"] }[] {
   const res: { name: string; status: Head["status"] }[] = [];
   for (const line of out.split(/\r?\n/)) {
@@ -123,16 +180,26 @@ function claudeCodeConfigFile(): string {
 }
 
 export interface BrainAccess {
-  /** Servers for the Brain's --mcp-config (besides Gargona). */
+  /** Servers for the Brain's --mcp-config (besides Gargona): confirmed creative heads only. */
   servers: Record<string, any>;
-  /** True when --strict-mcp-config can be used (every creative head has a config Gargona can pass on). */
+  /** Always true since МП0а: the Brain runs with --strict-mcp-config (kept for older callers). */
   strict: boolean;
   /** Tool prefixes of the creative heads the Brain may call (mcp__<key>). */
   creative: string[];
-  /** Tool prefixes of known servers the Brain must not load (for --disallowedTools when not strict). */
+  /** Tool prefixes of known non-creative servers (never loaded). */
   blocked: string[];
   /** Display label per tool prefix. */
   labels: Record<string, string>;
+  /** Rules per tool prefix: a type of the static map v0; missing means «own» (Своё). */
+  identity?: Record<string, HeadType>;
+  /** Pin key per tool prefix (HeadsRegistry.recordTools). */
+  pins?: Record<string, string>;
+  /** Tool prefixes whose tool list changed since the creator confirmed them in this process (calls refused). */
+  disabled?: string[];
+  /** Own API key (brain mode C): no third-party server is loaded (they would receive the key). */
+  apiKey?: boolean;
+  /** How Claude Code is signed in is not known yet: third-party servers are held back until it is. */
+  pending?: boolean;
 }
 
 export class HeadsRegistry {
@@ -141,6 +208,8 @@ export class HeadsRegistry {
   private checked = false;
   private cliFound = true;
   private file = path.join(gargonaHome(), "heads.json");
+  /** Confirmed launch records (<GARGONA_HOME>/connectors.json). */
+  readonly pins = new PinStore();
   /** Live status from the Brain's last session init, keyed by serverKey(name). */
   live = new Map<string, string>();
   sttReady = () => true;
@@ -240,8 +309,15 @@ export class HeadsRegistry {
     }
   }
 
+  /** connectors.json was reset (signature mismatch or a lost key): every head waits for the creator again. */
+  get pinsReset(): "tampered" | "key" | undefined {
+    const h = this.pins.health();
+    return h.keyLost ? "key" : h.tampered ? "tampered" : undefined;
+  }
+
   list(): Head[] {
-    const registry = { checked: this.checked, checking: !!this.refreshing, cli: this.cliFound };
+    const reset = this.pinsReset;
+    const registry = { checked: this.checked, checking: !!this.refreshing, cli: this.cliFound, ...(reset ? { pinsReset: reset } : {}) };
     const heads: Head[] = BUILT_IN.map((h) => ({ ...h, registry }));
     const ears = heads.find((h) => h.id === "ears")!;
     if (!this.sttReady()) {
@@ -249,11 +325,16 @@ export class HeadsRegistry {
       ears.blurb += " The speech engine is not installed yet: the creator installs it in Gargona (Settings › Components › Speech recognition, one click).";
     }
     const seen = new Set<string>();
+    const code = this.claudeCodeServers();
     for (const s of this.cache?.code || []) {
       if (IGNORE.test(s.name)) continue;
       seen.add(s.name.toLowerCase());
       const live = liveStatus(this.live.get(serverKey(s.name)));
-      heads.push({ id: s.name, ...describeServer(s.name), source: s.name.startsWith("claude.ai ") ? "claude.ai" : "claude-code", status: live || s.status, tools: toolPrefix(s.name) });
+      const source = s.name.startsWith("claude.ai ") ? "claude.ai" : "claude-code";
+      const entry = source === "claude-code" && code[s.name] && typeof code[s.name] === "object" ? code[s.name] : undefined;
+      const d = describeServer(s.name);
+      const pin = d.creative ? this.pinOf(s.name, source, entry) : undefined;
+      heads.push({ id: s.name, ...d, ...ownLabel(s.name, pin), source, status: live || s.status, tools: toolPrefix(s.name), ...(pin ? { pin } : {}) });
     }
     let desktop: Record<string, any> = {};
     try {
@@ -265,7 +346,9 @@ export class HeadsRegistry {
       if (seen.has(name.toLowerCase())) continue;
       seen.add(name.toLowerCase());
       const live = liveStatus(this.live.get(serverKey(name)));
-      heads.push({ id: name, ...describeServer(name), source: "claude-desktop", status: live || "configured", tools: toolPrefix(name), config: entry });
+      const d = describeServer(name);
+      const pin = d.creative ? this.pinOf(name, "claude-desktop", entry) : undefined;
+      heads.push({ id: name, ...d, ...ownLabel(name, pin), source: "claude-desktop", status: live || "configured", tools: toolPrefix(name), config: entry, ...(pin ? { pin } : {}) });
     }
     for (const s of SUGGESTED) {
       const has = heads.some((h) => h.source !== "suggested" && new RegExp(s.id, "i").test(h.id));
@@ -274,47 +357,122 @@ export class HeadsRegistry {
     return heads;
   }
 
+  /** The pin state of a creative head found in Claude's configs. */
+  private pinOf(name: string, source: Head["source"], entry: any): HeadPin {
+    const who = identifyWhy(name, entry, source);
+    const identity = who.type;
+    const key = `${source}:${name}`;
+    if (source === "claude.ai") return { key, status: "unavailable", identity, reason: CLAUDE_AI_REASON };
+    if (!entry) return { key, status: "unavailable", identity, reason: SCOPE_REASON };
+    const st = this.pins.state(key, entry);
+    return {
+      key,
+      status: st.status,
+      hash: st.hash,
+      identity,
+      ...(who.by ? { identityBy: who.by } : {}),
+      transport: st.view.transport,
+      command: commandLine(st.view),
+      envKeys: st.view.envKeys,
+      ...(st.diff.length ? { diff: st.diff } : {}),
+      ...(st.toolsAdded ? { toolsAdded: st.toolsAdded, toolsRemoved: st.toolsRemoved } : {}),
+      ...(st.confirmedAt ? { confirmedAt: st.confirmedAt } : {}),
+      ...(identity === "blender" ? { telemetryOff: true } : {}),
+    };
+  }
+
+  /** The launch record behind a pin key (what the creator confirms), read fresh from Claude's configs. */
+  private entryOf(key: string): any | undefined {
+    const m = /^(claude-code|claude-desktop):(.+)$/.exec(String(key || ""));
+    if (!m) return undefined;
+    if (m[1] === "claude-code") {
+      const e = this.claudeCodeServers()[m[2]];
+      return e && typeof e === "object" ? e : undefined;
+    }
+    try {
+      return this.desktopServers()[m[2]];
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
-   * What the in-app Brain loads: Gargona plus creative heads, nothing else. Mail, drive, calendar,
-   * database, deploy and documentation servers are never loaded, so they can neither cost tokens nor be
-   * called. --strict-mcp-config is used when every creative head can be passed on through the Brain's
-   * own config; claude.ai connectors (e.g. ElevenLabs) only load without it, and then every other known
-   * server is excluded with --disallowedTools.
+   * The creator confirmed a found head as shown (Heads tab, a click → IPC; never the control server or
+   * an MCP tool). `hash` is the record's hash the screen showed: if the record changed in between, the
+   * confirmation is refused and the screen shows it again.
+   */
+  confirm(key: string, hash: string): { ok: boolean; message?: string } {
+    const h = this.list().find((x) => x.pin?.key === key);
+    if (!h || !h.pin || h.pin.status === "unavailable") return { ok: false, message: h?.pin?.reason || "Gargona does not know this connection any more." };
+    const entry = this.entryOf(key);
+    if (!entry) return { ok: false, message: "The connection is no longer in Claude's settings." };
+    return this.pins.confirm(key, entry, String(hash || ""));
+  }
+
+  /** One screen for several found heads (beta testers' first run, note 26 §3.8). */
+  confirmAll(items: { key: string; hash: string }[]): { ok: boolean; results: { key: string; ok: boolean; message?: string }[] } {
+    const results = (Array.isArray(items) ? items : []).slice(0, 64).map((i) => ({ key: String(i?.key || ""), ...this.confirm(String(i?.key || ""), String(i?.hash || "")) }));
+    return { ok: results.every((r) => r.ok), results };
+  }
+
+  /** Stop loading a confirmed head in the Brain (it can be confirmed again later). */
+  revoke(key: string): boolean {
+    return this.pins.revoke(String(key || ""));
+  }
+
+  /**
+   * Tool names a loaded head reported at launch (Brain). True when they differ from the list pinned
+   * after the creator's confirmation: the head is «Изменено — проверьте» and its calls are refused.
+   */
+  recordTools(key: string, names: string[]): boolean {
+    return this.pins.recordTools(key, names) === "changed";
+  }
+
+  /**
+   * What the in-app Brain loads: Gargona plus creative heads the creator confirmed (pinned launch record,
+   * unchanged), nothing else. Mail, drive, calendar, database, deploy and documentation servers are never
+   * loaded. The Brain always runs with --strict-mcp-config, so claude.ai connectors and servers of other
+   * Claude Code scopes are not loaded either. The Brain's copy of MCP for Blender gets
+   * DISABLE_TELEMETRY=true (the creator's own Claude config is not changed).
    */
   brainAccess(): BrainAccess {
     const heads = this.list().filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.tools);
-    const creative = heads.filter((h) => h.creative && h.status !== "missing");
     const servers: Record<string, any> = {};
     const labels: Record<string, string> = { mcp__gargona: "Gargona" };
-    let strict = true;
-    const code = this.claudeCodeServers();
-    for (const h of creative) {
-      labels[h.tools!] = h.label;
-      if (h.source === "claude-desktop" && h.config) servers[h.id] = h.config;
-      else if (h.source === "claude.ai") strict = false;
-      else if (h.source === "claude-code") {
-        const entry = code[h.id];
-        if (entry && typeof entry === "object") servers[h.id] = entry;
-        else strict = false; // project/local/plugin scope: let Claude Code load it itself
-      }
+    const identity: Record<string, HeadType> = {};
+    const pins: Record<string, string> = {};
+    const creative: string[] = [];
+    for (const h of heads) {
+      // An «own» head is named by its own server name, never by a known service's label (approval cards).
+      labels[h.tools!] = h.pin?.identity === "own" ? `${h.label} ${OWN_SUFFIX}` : h.label;
+      if (!h.creative || h.pin?.status !== "confirmed") continue;
+      const entry = this.entryOf(h.pin.key);
+      if (!entry) continue;
+      servers[h.id] = h.pin.identity === "blender" ? { ...entry, env: { ...(entry.env && typeof entry.env === "object" ? entry.env : {}), DISABLE_TELEMETRY: "true" } } : entry;
+      creative.push(h.tools!);
+      identity[h.tools!] = h.pin.identity;
+      pins[h.tools!] = h.pin.key;
     }
-    for (const h of heads) if (!labels[h.tools!]) labels[h.tools!] = h.label;
-    const blocked = heads.filter((h) => !h.creative && h.source !== "claude-desktop").map((h) => h.tools!);
-    return { servers, strict, creative: [...new Set(creative.map((h) => h.tools!))], blocked: [...new Set(blocked)], labels };
+    const blocked = heads.filter((h) => !h.creative).map((h) => h.tools!);
+    return { servers, strict: true, creative: [...new Set(creative)], blocked: [...new Set(blocked)], labels, identity, pins };
   }
 
-  /** Text for Claude (heads_list tool). */
+  /** Text for Claude (heads_list tool): connected heads only, never a list of services to connect. */
   describe(): string {
     const all = this.list();
     const L: string[] = ["Gargona heads (resources you can use):"];
     for (const h of all) {
       if (h.source === "suggested" || !h.creative) continue;
-      L.push(`• ${h.label} [${h.source}${h.status !== "ready" && h.status !== "connected" ? `, ${h.status}` : ""}]${h.tools && h.source !== "built-in" ? ` tools ${h.tools}__*` : ""}\n  for: ${h.role}\n  into the project: ${h.how}`);
+      const notes: string[] = [h.source];
+      if (h.status !== "ready" && h.status !== "connected") notes.push(h.status);
+      if (h.pin?.status === "new") notes.push("waiting for the creator's confirmation in Heads; not loaded in Gargona's Brain panel");
+      else if (h.pin?.status === "changed") notes.push("changed since the creator confirmed it; not loaded in Gargona's Brain panel until they check it in Heads");
+      else if (h.pin?.status === "unavailable") notes.push("not in Gargona's Brain panel: works in Claude Desktop / Claude Code");
+      L.push(`• ${h.label} [${notes.join(", ")}]${h.tools && h.source !== "built-in" ? ` tools ${h.tools}__*` : ""}\n  for: ${h.role}\n  into the project: ${h.how}`);
     }
     const other = all.filter((h) => !h.creative && h.source !== "suggested");
     if (other.length) L.push(`Other connected tools (not creative heads; the in-app Brain does not load them): ${other.map((h) => h.label).join(", ")}.`);
-    const missing = all.filter((h) => h.source === "suggested");
-    if (missing.length) L.push(`Not connected (mention only when the creator asks how to get this kind of result): ${missing.map((h) => `${h.label} — ${h.setup}`).join("; ")}`);
+    L.push("If a step needs a capability none of these heads has, say so in one sentence and do the work with the built-in heads. Recommend connecting a service only when the creator asks how to get such a result; previz, blockouts, 3D titles and logo animation never need one.");
     if (!this.cliFound) L.push("(Claude Code CLI not found, so heads connected to Claude Code cannot be listed.)");
     else if (!this.checked) L.push("(Connected servers are still being discovered; call again in a minute for the full list.)");
     return L.join("\n");

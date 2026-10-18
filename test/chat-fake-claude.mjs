@@ -7,13 +7,24 @@
 //   "slowtool"                 starts a tool and waits (to test Stop)
 //   "toolong" / "auth" / "crash" / "image"   error and edge cases
 // anything else: streams a short Markdown reply.
+// Like the real CLI, every result carries the process's RUNNING totals: total_cost_usd, duration_api_ms
+// and modelUsage grow over the life of the process (the Brain journals each turn's difference).
+// Environment switches:
+//   FAKE_ENV_LOG     a JSON line per start: argv, the names of the environment variables it got, and
+//                    CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR (values of other variables are not logged)
+//   FAKE_MCP_TOOLS   {"<server>": ["tool", ...]}: tools of those servers listed in system/init
+//   FAKE_START_MCP=1 start every stdio server of --mcp-config (except gargona) the way Claude Code does
+//                    (its env = this process's env + the entry's env), and stop them on exit
+//   FAKE_AUTH_METHOD what `auth status --json` reports as authMethod (default claude.ai)
 import fs from "node:fs";
 import readline from "node:readline";
+import { spawn } from "node:child_process";
 
 const argv = process.argv.slice(2);
 const log = process.env.FAKE_LOG;
 const t0 = Date.now();
 if (log) fs.appendFileSync(log, `${JSON.stringify({ pid: process.pid, argv, t: t0 })}\n`);
+if (process.env.FAKE_ENV_LOG) fs.appendFileSync(process.env.FAKE_ENV_LOG, `${JSON.stringify({ pid: process.pid, argv, keys: Object.keys(process.env).sort(), maintain: process.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR ?? null })}\n`);
 // MCP servers (mcp_status): gargona connects after FAKE_MCP_PENDING_MS.
 const mcpPendingMs = Number(process.env.FAKE_MCP_PENDING_MS || 0);
 const mcpServers = () => [
@@ -36,9 +47,48 @@ if (argv[0] === "--help") {
   process.exit(0);
 }
 if (argv[0] === "auth" && argv[1] === "status") {
-  console.log(JSON.stringify({ loggedIn: process.env.FAKE_LOGGED_IN !== "0", authMethod: "claude.ai", subscriptionType: "max" }));
+  console.log(JSON.stringify({ loggedIn: process.env.FAKE_LOGGED_IN !== "0", authMethod: process.env.FAKE_AUTH_METHOD || "claude.ai", subscriptionType: "max" }));
   process.exit(0);
 }
+
+// The servers of --mcp-config (stdio ones can be started like Claude Code starts them).
+let mcpConfig = {};
+try {
+  const i = argv.indexOf("--mcp-config");
+  if (i >= 0) mcpConfig = JSON.parse(fs.readFileSync(argv[i + 1], "utf8")).mcpServers || {};
+} catch {
+  mcpConfig = {};
+}
+const started = [];
+if (process.env.FAKE_START_MCP === "1") {
+  for (const [name, e] of Object.entries(mcpConfig)) {
+    if (name === "gargona" || !e || typeof e.command !== "string") continue;
+    try {
+      const c = spawn(e.command, e.args || [], { env: { ...process.env, ...(e.env || {}) }, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      c.on("error", () => {});
+      started.push(c);
+    } catch {
+      /* the test sees no output from it */
+    }
+  }
+}
+const stopServers = () => {
+  for (const c of started) {
+    try {
+      c.stdin.end();
+    } catch {
+      /* gone */
+    }
+  }
+};
+process.on("exit", stopServers);
+let mcpTools = {};
+try {
+  mcpTools = JSON.parse(process.env.FAKE_MCP_TOOLS || "{}") || {};
+} catch {
+  mcpTools = {};
+}
+const initTools = () => ["Read", "ToolSearch", ...Object.entries(mcpTools).flatMap(([s, list]) => (Object.prototype.hasOwnProperty.call(mcpConfig, s) ? list.map((t) => `mcp__${s.replace(/[^A-Za-z0-9_-]/g, "_")}__${t}`) : []))];
 
 const resume = arg("--resume");
 const sessionId = resume || arg("--session-id") || "no-session";
@@ -63,9 +113,23 @@ function ask(name, input, toolUseId) {
   });
 }
 
+// Running totals of this process, as the real CLI reports them (they only grow until the process ends).
+let apiMsTotal = 0;
+let turnsDone = 0;
+const modelTotal = { inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0 };
+const modelId = () => (arg("--model") === "haiku" ? "claude-haiku-4-5-20251001" : "claude-sonnet-5-5");
+
 function result(extra = {}) {
   total = Number((total + 0.01).toFixed(4));
-  out({ type: "result", subtype: "success", is_error: false, result: extra.result ?? "", session_id: sessionId, total_cost_usd: total, duration_ms: 42, usage: { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5000, output_tokens: 20 }, ...extra });
+  turnsDone++;
+  apiMsTotal += 30;
+  modelTotal.inputTokens += 10;
+  modelTotal.outputTokens += 20;
+  modelTotal.thinkingTokens += 5;
+  modelTotal.cacheReadInputTokens += 5000;
+  modelTotal.cacheCreationInputTokens += 1000;
+  modelTotal.costUSD = Number((modelTotal.costUSD + 0.01).toFixed(6));
+  out({ type: "result", subtype: "success", is_error: false, result: extra.result ?? "", session_id: sessionId, total_cost_usd: total, duration_ms: 42, duration_api_ms: apiMsTotal, num_turns: turnsDone, usage: { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5000, output_tokens: 20, output_tokens_details: { thinking_tokens: 5 } }, modelUsage: { [modelId()]: { ...modelTotal } }, ...extra });
 }
 
 async function streamText(text) {
@@ -101,7 +165,7 @@ async function useTool(name, input, id, opts = {}) {
 async function turn(text) {
   busy = true;
   interrupted = false;
-  out({ type: "system", subtype: "init", session_id: sessionId, model: arg("--model") === "haiku" ? "claude-haiku-4-5-20251001" : "claude-sonnet-5-5", tools: ["Read", "ToolSearch"], mcp_servers: [{ name: "gargona", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }] });
+  out({ type: "system", subtype: "init", session_id: sessionId, model: modelId(), tools: initTools(), mcp_servers: [{ name: "gargona", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }] });
   out({ type: "system", subtype: "status", status: "requesting" });
   const end = () => {
     if (interrupted) {
@@ -226,4 +290,7 @@ rl.on("line", (line) => {
     void turn(text.split("\n\n<editor_context>")[0].trim());
   }
 });
-rl.on("close", () => setTimeout(() => process.exit(0), 20));
+rl.on("close", () => {
+  stopServers();
+  setTimeout(() => process.exit(0), 20);
+});

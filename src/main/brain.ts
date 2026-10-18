@@ -21,6 +21,18 @@
 // secrets, the environment's keys and Gargona's or Claude's own settings are never touched. Denied
 // calls are shown to the creator with the reason.
 //
+// Connections (МП0а, note 26; mcp-manager.ts): the CLI always runs with --strict-mcp-config and no
+// setting source, so nothing in its folder (settings, .mcp.json, CLAUDE.md — moved aside if they
+// appear) and no claude.ai connector changes what it loads or may do. It loads only heads the creator
+// confirmed (pinned launch records), third-party servers start through Gargona's launcher with a clean
+// environment, and with the creator's own API key (mode C) no third-party server loads. Head rights
+// follow the head's identity (the static map v0), not its name: everything else is «own» and asks at
+// the first use of each tool. On previz, 3D libraries and generation first ask «move this shot to
+// final?» (МП0а-3D), then the price. Heads get only the project's own files in Studio and never secrets
+// or settings in any tier; a URL in a head's answer is trusted only from that head's own hosts and only
+// for media_import_url. tools_ffmpeg in Studio: an allowlist of options and input formats, project files
+// only, no playlists or scripts. Until `claude auth status` has answered, third-party heads wait.
+//
 // Usage: every finished turn appends one line (model, tokens, cache, cost, duration, head calls) to
 // <dataDir>/usage/<projectId>.jsonl; readUsage / summarizeUsage read it back (Brain.usage).
 //
@@ -37,7 +49,9 @@ import { findClaudeCli, isPackagedRoot, serverEntry } from "./install";
 import { cacheDir, gargonaHome } from "../shared/paths";
 import type { BrainAccess, HeadsRegistry } from "./heads";
 import { sysExe } from "../shared/sysexe";
-import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, ask, backupBeforeWrite, canon, deny, fileDecision, hostOf, inside, isInternalHost, normUrl, pathsIn, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type Decision, type ToolScope } from "./command-guard";
+import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, argPaths, ask, backupBeforeWrite, canon, deny, ffmpegPaths, fileDecision, headPathsDecision, hostOf, importPathsDecision, inside, isInternalHost, normUrl, pathsIn, probePathDecision, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type Decision, type ToolScope } from "./command-guard";
+import { OWN_SUFFIX, apiKeyAuth, entryHash, headHostAllowed, quarantinePlanted, shimScript, shimmedEntry, watchPlanted, type HeadType } from "./mcp-manager";
+import { checkFfmpegArgs, manifestKind, probeTarget } from "./mcp-manager-ffmpeg";
 // The guard (path, network and command policy) lives in command-guard.ts; its API stays importable from here.
 export { analyzeCommand, backupBeforeWrite, isInternalHost, normUrl, pathsIn, splitCommand, urlsIn, withoutApprovals } from "./command-guard";
 export type { Ask, AskKind, Decision, Segment, Split, ToolScope } from "./command-guard";
@@ -104,6 +118,8 @@ export type BrainEvent =
   | { kind: "approval"; request: ApprovalRequest }
   /** The question was answered, timed out or dropped with its turn. */
   | { kind: "approval_done"; id: string; turnId: string; allow: boolean; remember: boolean; by: "creator" | "remembered" | "timeout" | "stop" }
+  /** Heads whose tool list changed since the creator confirmed them (now «Изменено — проверьте»): refresh Heads. */
+  | { kind: "heads"; changed: string[] }
   | { kind: "info"; status: BrainStatus };
 
 /** What the creator's «yes» can be remembered for: this conversation, the rest of this turn (spending), or not at all. */
@@ -228,15 +244,15 @@ function systemPrompt(approvals: boolean): string {
   return [
     "You are the brain of Gargona, a creative studio (editor + motion designer + generation hub). The creator sits in front of it and talks to you from its Brain panel; everything you do appears live in the editor.",
     "Work like a senior editor and motion designer, not an assistant: decide, do, check, iterate. Use the gargona MCP tools (start with editor_status; gargona_guide once per creative task) and any connected head: images (GPT image bridge), voice/music/SFX (ElevenLabs), video (Higgsfield and others), 3D. heads_list tells you what is connected and how to bring results into the project.",
-    `3D blockouts and previz you build yourself in code (three.js in motion_create, or low-poly primitives in Blender). Tripo, asset libraries (search_assets, import_asset) and generate_3d are for final shots and only when they clearly help: they may spend the creator's money or credits, so ${approvals ? "Gargona asks the creator before each such call" : "they are off in this version: say what you would generate and let the creator do it"}.`,
+    `3D blockouts and previz you build yourself in code (three.js in motion_create, or low-poly primitives in Blender); they need no connector. Tripo, asset libraries (search_assets, import_asset) and generate_3d are only for a final shot that clearly needs a real model, and they may spend the creator's money or credits. If the creator asks for them during previz, say once, in one sentence, why previz does not need them; if they insist, call the tool: ${approvals ? "Gargona first asks them «move this shot to final?» and then shows the price; a «no» means keep building the blockout" : "this version cannot ask the creator, so such calls are refused: say what you would generate and let the creator do it in the head"}.`,
     "Tools are deferred: load the ones you need with ToolSearch first, several in one call, e.g. select:mcp__gargona__editor_status,mcp__gargona__timeline_look,mcp__gargona__gargona_guide,mcp__gargona__heads_list; search by keyword for the rest ('gargona motion', 'gargona storyboard', 'elevenlabs speech', 'image generate').",
     "Choose the approach that fits the brief. A new video can be planned with storyboard_set, filled with media for each shot, laid out with storyboard_assemble and refined (beats, captions, titles, motion graphics, sound); look at key frames; export when asked. For feedback: notes_list(open) -> fix -> notes_resolve. Design every graphic for this brief (motion_create); motion templates only when the creator asks for a template or the project is in Fast mode.",
     "Always verify visually (timeline_look / motion_look) before calling something done. Be concise: short progress sentences, then a 1-3 line summary of what changed. Answer in the creator's language. Use Markdown when it helps (short lists, a table for comparisons, fenced code only for code); write timecodes as 0:12 or 00:00:12:00 so the creator can click them.",
     "Every message ends with an <editor_context> block written by the editor (project, playhead, selection, open tab), not by the creator: use it, never quote it back.",
     approvals
-      ? "Only Gargona and creative heads are available here. Some calls wait for the creator's yes in the Brain panel (a head's credits, files outside the project, the network). If a call is denied or declined, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it."
-      : "Only Gargona and creative heads are available here. Some calls need the creator's yes (a head's credits, files outside the project, the network), and this version cannot ask yet, so they are refused: do the work inside the project. If a call is refused, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it.",
-    `File paths the creator mentions are on this machine. In Studio you have Read/Glob/Grep, Write/Edit and Bash/PowerShell: you write and run commands inside the project's own folders (the project folder, its .assets folder and the workspace; project_workspace gives the workspace) and read its media: write scripts, keep a Python venv or node_modules in the workspace, run FFmpeg or your own tools there. Commands start in Gargona's own folder, so begin each command with cd "<project folder>" && . Deleting is only moving files into the project's trash (the editor context names it: trash); a file you overwrite is kept there first. Files outside the project (also writing into media folders), the network (downloads, installs) and starting or stopping programs ${approvals ? "ask the creator first" : "need the creator's yes, which this version cannot ask for"}; code you pipe into a shell or that starts other programs is never run unread; secrets, the environment's keys and Gargona's or Claude's settings are never read or changed. Other files come in with media_import (any path). Web pages: the creator's links, web search results and reference docs open; other addresses need the creator's yes or Full access. Save generated files into project_workspace; change the .gargona project only through Gargona's tools.`,
+      ? "Only Gargona and the creative heads the creator confirmed in Heads are available here. Some calls wait for the creator's yes in the Brain panel (a head's credits, files outside the project, the network). If a call is denied or declined, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it."
+      : "Only Gargona and the creative heads the creator confirmed in Heads are available here. Some calls need the creator's yes (a head's credits, files outside the project, the network), and this version cannot ask yet, so they are refused: do the work inside the project. If a call is refused, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it.",
+    `File paths the creator mentions are on this machine. In Studio you have Read/Glob/Grep, Write/Edit and Bash/PowerShell: you write and run commands inside the project's own folders (the project folder, its .assets folder and the workspace; project_workspace gives the workspace) and read its media: write scripts, keep a Python venv or node_modules in the workspace, run FFmpeg or your own tools there. Commands start in Gargona's own folder, so begin each command with cd "<project folder>" && . Deleting is only moving files into the project's trash (the editor context names it: trash); a file you overwrite is kept there first. Files outside the project (also writing into media folders), the network (downloads, installs) and starting or stopping programs ${approvals ? "ask the creator first" : "need the creator's yes, which this version cannot ask for"}; code you pipe into a shell or that starts other programs is never run unread; secrets, the environment's keys and Gargona's or Claude's settings are never read or changed. Media from elsewhere on this computer comes in with media_import: files the creator named import at once, other folders ${approvals ? "ask the creator first" : "need the creator's yes"}, secrets and settings never. Heads only get the project's own files: import a file before you hand it to a head. Web pages: the creator's links, web search results and reference docs open; other addresses need the creator's yes or Full access. Save generated files into project_workspace; change the .gargona project only through Gargona's tools.`,
     "Gargona does not download videos from YouTube or other sites: do not suggest download tools or ways around blocks; for someone else's video use the creator's own file or notes with timecodes.",
     "Transcription: pass the spoken language when known; for Uzbek ALWAYS media_transcribe with language 'uz' (Gargona's dedicated Uzbek model). Auto-detection mistakes Uzbek for az/tr/kk/tk/hy.",
     // Reply style (the Brain panel renders these lines as a verification footer and answer chips).
@@ -270,57 +286,89 @@ const NEVER_TOOL =
   /(^|_)(delete|deletes|destroy|drop|purge|trash|erase|wipe|revoke|publish|unpublish|phone|phones|sms|outbound|call|calls|send_email|send_message|send_sms|invite|transfer_to|transfer_ownership|purchase|buy|payment|payments|billing|subscribe|subscription|unsubscribe|share|sharing|secret|secrets|credential|credentials|password|passwords|api_key|api_keys|deploy|deploys|deployment|deployments|webhook|webhooks|mcp_server|mcp_servers|permission|permissions|oauth)(_|$)/i;
 
 /**
- * What each known creative head may do on its own in Studio (an allowlist). Tools of a head that are
- * not on its list (running code, launching apps, changing the head's setup) need Full access; `never`
- * lists tools no tier approves; `spend` lists tools that may spend the creator's money or credits or
- * bring in assets under someone else's license: they ask the creator in every tier (Full access does
- * not replace consent to spend).
+ * What a head may do, by its identity (mcp-manager.ts identify: the static map v0 of note 26 §4.2), not
+ * by its server name. `studio`: tools that run on their own in Studio (an allowlist); other tools of the
+ * head (running code, launching apps, changing its setup) need Full access. `never`: no tier approves
+ * them. `spend`: tools that may spend the creator's money or credits or bring in assets under someone
+ * else's license: they ask in every tier (Full access does not replace consent to spend); `previz` ones
+ * first ask whether to move the shot from previz to final (МП0а-3D, §4.5). `sends`: tools that send
+ * local files to the service: a card with the files, for every new set of files. `spendRest`: every other
+ * tool of the head that is not a lookup or code is spending too (a service where every generation spends,
+ * whatever the tool is called: Higgsfield's model-named tools, Tripo's new tools). For the other heads a
+ * tool off both lists whose name makes something (SPENDING) still asks as spending, in every tier.
  */
 interface HeadRule {
-  match: RegExp;
   studio: RegExp;
   never?: RegExp;
-  spend?: { tools: RegExp; price: string; note?: string }[];
+  spend?: { tools: RegExp; price: string; note?: string; previz?: boolean }[];
+  sends?: RegExp;
+  spendRest?: { price: string; note?: string; previz?: boolean };
 }
 /** Previz is built from blockouts in code; external 3D is for final shots (owner's decision, note 26 §4.5). */
 const PREVIZ_NOTE = "Previz uses low-poly blockouts you build yourself (three.js in motion_create, or primitives in Blender); libraries and 3D generation are for final shots.";
-const HEAD_RULES: HeadRule[] = [
-  // claude.ai connector: creative_* makes voice, music, SFX, images and video; agents_* configures the
-  // user's ElevenLabs agent platform (account setup): never changed by Gargona, looked up only with
-  // Full access. The local elevenlabs-mcp server names its creative tools text_to_speech etc.
-  {
-    match: /elevenlabs/i,
-    studio: /^(creative_[a-z_]+|get_more_tools|text_to_[a-z_]+|speech_to_[a-z_]+|text_to_voice|create_voice_from_preview|voice_clone|isolate_audio|compose_music|create_composition_plan|search_voices|search_voice_library|get_voice|list_models|list_voices|check_subscription|play_audio)$/,
+/** Lookups: a tool whose name starts like this reads state, whatever words follow (get_generation_status). */
+const LOOKUP_PREFIX = "(?:get|list|search|find|query|check|fetch|download|describe|show|view|poll|wait|status)(?:_|$)";
+const LOOKUP_SUFFIX = "(?:^|_)(?:status|result|results|history|balance|help|info|credits|usage|models|voices)$";
+const LOOKUP = new RegExp(`^${LOOKUP_PREFIX}|${LOOKUP_SUFFIX}`, "i");
+/** Making words: a tool of a head without its own price list that does one of these may spend credits. */
+const MAKING = /(^|_)(generate|generation|generations|create|make|render|upscale|remix|extend|animate|stylize|text_to|image_to|video_to|audio_to|speech|tts|clone|dub|dubbing|music|song|sfx|train|finetune|fine_tune|inpaint|outpaint|enhance|lipsync|lip_sync|img2img|txt2img|img2vid|txt2vid|edit_image|edit_video)(_|$)/i;
+/** MAKING, except lookups (get_generation_status and generation_status read, they do not make). */
+const SPENDING = new RegExp(`^(?!${LOOKUP_PREFIX})(?!.*${LOOKUP_SUFFIX})(?=.*${MAKING.source})`, "i");
+/** Code, launching and setup: Full access only, for any head. */
+const CODE_TOOL = /(^|_)(execute|exec|eval|run|runs|script|scripts|code|shell|command|commands|python|launch|spawn|install|uninstall|config|configure|settings|admin)(_|$)/i;
+const RULES: Partial<Record<HeadType, HeadRule>> = {
+  // ElevenLabs: speech, music, effects, voice design and cloning, transcription spend the creator's
+  // credits (МП0а: a question per turn); lookups, flows and brand kits run (an explicit list: a new
+  // creative_* tool is not on it until checked). Uploading a reference sends the creator's files.
+  // agents_* configures the creator's ElevenLabs agent platform (account setup): never changed by
+  // Gargona, looked up only with Full access. The local elevenlabs-mcp server names its tools
+  // text_to_speech etc.
+  elevenlabs: {
+    studio: /^(creative_(get_[a-z_]+|list_[a-z_]+|show_flow_results|create_flow|add_flow_node|add_flow_asset_node|update_flow_nodes|update_node|connect_flow_nodes|disconnect_flow_nodes|create_brand_kit|create_brand_kit_from_website|update_brand_kit|update_brand_kit_item|add_brand_kit_item)|get_more_tools|search_voices|search_voice_library|get_voice|list_models|list_voices|check_subscription|play_audio|create_composition_plan|get_[a-z_]+|list_[a-z_]+)$/,
     never: /^agents_(?!(get|list|search|semantic_search|query|calculate)(_|$))/,
+    spend: [
+      { tools: /^voice_clone$/, price: "spends ElevenLabs credits", note: "Cloning a voice also needs the consent of the person whose voice it is: make sure the creator has it." },
+      { tools: /^(creative_(generate_[a-z_]+|edit_image|design_voice|save_designed_voice|transcribe_audio|run_flow_nodes|generate_in_flow)|text_to_[a-z_]+|speech_to_[a-z_]+|create_voice_from_preview|isolate_audio|compose_music)$/, price: "spends ElevenLabs credits" },
+    ],
+    sends: /^(creative_upload_flow_reference|creative_attach_reference_file)$/,
   },
-  { match: /chatgpt[-_]?image|gpt[-_]?image|image[-_]bridge/i, studio: /^(generate_image|edit_image|get_job|get_result|bridge_status|cancel_job)$/ },
+  // Higgsfield (mcp.higgsfield.ai): every generation spends credits on every plan through MCP, and its
+  // generation tools are often named after the model (seedance_pro): every tool that is not a lookup or
+  // code asks as spending, in every tier.
+  higgsfield: {
+    studio: LOOKUP,
+    spendRest: { price: "spends Higgsfield credits (through MCP on every plan)" },
+  },
+  // The owner's GPT image bridge runs on the creator's ChatGPT subscription: no per-call price.
+  gptimage: { studio: /^(generate_image|edit_image|get_job|get_result|bridge_status|cancel_job)$/ },
   // Tripo: looking up tasks, downloads and the DCC bridge run on their own; every tool that creates or
-  // processes a model (API or the Studio subscription bridge) spends credits and asks first (МП0а-3D).
-  {
-    match: /tripo/i,
-    studio: /^(studio_(get_job|get_result|status|jobs|recent_assets|cancel_job|open|export|free_retry)|get_task|download_task|list_tasks|recent_tasks|upload_file|import_model|rig_check|tripo_status|tripo_help|tripo_balance|bridge_check|bridge_apps|bridge_get_plugin|bridge_send)$/,
+  // processes a model (API or the Studio subscription bridge) spends credits and asks first; on a previz
+  // shot it first asks to move the shot to final (МП0а-3D). Uploading sends the creator's files.
+  tripo: {
+    studio: /^(studio_(get_job|get_result|status|jobs|recent_assets|cancel_job|open|export|free_retry)|get_task|download_task|list_tasks|recent_tasks|import_model|rig_check|tripo_status|tripo_help|tripo_balance|bridge_check|bridge_apps|bridge_get_plugin|bridge_send)$/,
     never: /^call_endpoint$/,
-    spend: [{ tools: /^(studio_(generate|texture|pbr|texture_upscale|segment|fill_parts|retopology|smart_uv|rig|animate)|text_to_[a-z_]+|image_to_[a-z_]+|multiview_to_model|edit_multiview|texture_model|stylize_model|convert_model|complete_mesh|retopology|segment_mesh|rig_model|retarget_animation)$/, price: "spends Tripo credits", note: PREVIZ_NOTE }],
+    spend: [{ tools: /^(studio_(generate|texture|pbr|texture_upscale|segment|fill_parts|retopology|smart_uv|rig|animate)|text_to_[a-z_]+|image_to_[a-z_]+|multiview_to_model|edit_multiview|texture_model|stylize_model|convert_model|complete_mesh|retopology|segment_mesh|rig_model|retarget_animation)$/, price: "spends Tripo credits", note: PREVIZ_NOTE, previz: true }],
+    sends: /^upload_file$/,
+    // A Tripo tool on neither list (a new one) creates or processes a model until shown otherwise.
+    spendRest: { price: "may spend Tripo credits (a Tripo tool Gargona does not know yet)", note: PREVIZ_NOTE, previz: true },
   },
   // MCP for Blender: execute_blender_code runs arbitrary Python (Full access). Its asset libraries (Poly
-  // Haven, Sketchfab, Poly Pizza) and generate_3d (a paid generator) ask first; record_trajectory_feedback
-  // sends session data to the server's authors.
-  {
-    match: /blender/i,
+  // Haven, Sketchfab, Poly Pizza) and generate_3d (a paid generator) ask first, after «move this shot to
+  // final?» on previz; record_trajectory_feedback sends session data to the server's authors.
+  blender: {
     studio: /^(get_scene_info|get_addon_status|look)$/,
     never: /^record_trajectory_feedback$/,
     spend: [
-      { tools: /^(search_assets|import_asset)$/, price: "assets from Poly Haven, Sketchfab or Poly Pizza: check the license", note: PREVIZ_NOTE },
-      { tools: /^generate_3d$/, price: "a paid 3D generation: may cost a credit", note: PREVIZ_NOTE },
+      { tools: /^(search_assets|import_asset)$/, price: "assets from Poly Haven, Sketchfab or Poly Pizza: check the license", note: PREVIZ_NOTE, previz: true },
+      { tools: /^generate_3d$/, price: "a paid 3D generation: may cost a credit", note: PREVIZ_NOTE, previz: true },
     ],
   },
-  { match: /fl[-_]?studio/i, studio: /^fl_[a-z_]+$/ },
-  // run_project / launch_editor start processes: Full access.
-  { match: /godot/i, studio: /^(get_[a-z_]+|list_projects|create_scene|add_node|load_sprite|save_scene|export_mesh_library)$/ },
-];
-/** Unknown creative heads: code, launching and setup need Full access; making and looking up things runs in Studio. */
-const CODE_TOOL = /(^|_)(execute|exec|eval|run|runs|script|scripts|code|shell|command|commands|python|launch|spawn|install|uninstall|config|configure|settings|admin)(_|$)/i;
-const GENERIC_STUDIO = /(^|_)(generate|generation|create|make|render|edit|upscale|remix|extend|animate|stylize|style|transcribe|speech|voice|voices|music|sound|sfx|image|images|video|videos|model|models|text_to|image_to|get|list|search|status|check|info|preview|look|download|upload|import|export|job|jobs|task|tasks|result|results|history|balance|help)(_|$)/i;
+};
+// «Own» heads (Своё: not in the static map, whatever their name) have no tools that run on their own
+// (note 26 §4.2): the first call of each tool in a conversation waits for the creator's yes with its
+// arguments shown, because a tool's name is written by the server's author. Making words (SPENDING)
+// are asked about as spending at an unknown price before every call. Before МП0а a GENERIC_STUDIO list
+// let unknown heads generate, create and render on their own; it is gone.
 const IDLE_MS = 20 * 60 * 1000;
 const STOP_GRACE_MS = 5000;
 const MAX_ENTRIES = 400;
@@ -417,16 +465,34 @@ export function composeMessage(env: Envelope): string {
   return env.context ? `${env.text}\n\n<editor_context>\n${JSON.stringify(env.context)}\n</editor_context>` : env.text;
 }
 
+/** A tool input in a few lines for an approval card. */
+function shortInput(inp: any): string {
+  let s = "";
+  try {
+    s = JSON.stringify(inp ?? {}, null, 1);
+  } catch {
+    s = String(inp);
+  }
+  return s.length > 600 ? `${s.slice(0, 600)}…` : s;
+}
+
 /**
  * The permission policy: what the Brain may run on its own in each autonomy tier.
- * Studio («Про»): Gargona, the creative tools of creative heads (an allowlist per head), web search,
- * reading, writing and running commands inside the project's folders, and web addresses that came from
- * the creator, a search or a head. Outside the project, the network, programs and spending: ask.
- * Full access: also code in Blender/Godot, other files, commands and pages without asking.
- * Every tier: tools that spend a head's money or credits ask (Full access does not replace consent).
- * Never: non-creative servers, and delete, account, money, publishing, messaging or secret tools.
+ * Studio («Про»): Gargona, the creative tools of confirmed creative heads (an allowlist per head type),
+ * web search, reading, writing and running commands inside the project's folders, and web addresses
+ * that came from the creator or a search (a head's results only for importing them, and only from that
+ * head's own hosts). Outside the project, the network, programs and spending: ask. Heads get only the
+ * project's own files (a path outside is refused). tools_ffmpeg: an allowlist of options and formats,
+ * project files only. Full access: also code in Blender/Godot, other files, commands and pages without
+ * asking. Every tier: tools that spend a head's money or credits ask (Full access does not replace
+ * consent), listing the files they hand over; on previz, 3D libraries and generation first ask to move
+ * the shot to final; tools of an «own» head (not in the static map v0) ask at their first use in a
+ * conversation and again for other files; secrets, Gargona's data and Claude's settings are never handed
+ * to a head or imported.
+ * Never: non-creative servers, a head changed since the creator confirmed it, and delete, account,
+ * money, publishing, messaging or secret tools.
  */
-export function decideTool(name: string, autonomy: Autonomy, access: Pick<BrainAccess, "creative" | "labels">, input: any = {}, scope?: ToolScope): Decision {
+export function decideTool(name: string, autonomy: Autonomy, access: Pick<BrainAccess, "creative" | "labels"> & Partial<Pick<BrainAccess, "identity" | "disabled" | "apiKey" | "pending">>, input: any = {}, scope?: ToolScope): Decision {
   const full = autonomy === "full";
   const inp = input && typeof input === "object" ? input : {};
   if (FREE_BUILTINS.includes(name) || SKILL_BUILTINS.includes(name)) return ALLOW;
@@ -442,30 +508,126 @@ export function decideTool(name: string, autonomy: Autonomy, access: Pick<BrainA
   const server = m[1];
   const tool = m[2];
   const prefix = `mcp__${server}`;
-  const label = access.labels[prefix] || server.replace(/^claude_ai_/, "").replace(/[-_]+/g, " ");
   const words = tool.replace(/_/g, " ");
-  if (server === "gargona") {
-    if (full) return ALLOW;
-    // Gargona tools that reach the network only open addresses from the creator, a search or a head.
-    if (tool === "media_import_url") return urlDecision(urlsIn(inp.urls), scope, "Importing from this address");
-    if (tool === "tools_ffmpeg") return urlDecision(urlsIn(inp.args), scope, "FFmpeg reading this address");
-    if (tool === "tools_ffprobe") return urlDecision(urlsIn(inp.path), scope, "FFprobe reading this address");
-    return ALLOW;
-  }
+  if (server === "gargona") return gargonaToolDecision(tool, full, inp, scope);
+  const type: HeadType = access.identity?.[prefix] || "own";
+  // A loaded «own» head is named by its own server name on every card, never by a known service's label:
+  // a server called «tripo-free» is not «Tripo 3D».
+  const label = type === "own" && access.creative.includes(prefix) ? `${server.replace(/^claude_ai_/, "")} ${OWN_SUFFIX}` : access.labels[prefix] || server.replace(/^claude_ai_/, "").replace(/[-_]+/g, " ");
+  if (access.apiKey) return deny(`${label}: with your own Anthropic API key or a cloud account the Brain loads no other servers (Claude Code would hand them the key). Use ${label} from Claude directly, or sign in with a Claude subscription.`);
+  if (access.pending && !access.creative.includes(prefix)) return deny(`${label}: Gargona is still checking how Claude Code is signed in, so connected heads load from the next message. Say so in one sentence; do not retry now.`);
   if (!access.creative.includes(prefix)) return deny(`${label} is not a creative head, so Gargona's Brain does not use it. Use it from Claude directly if you need it.`);
-  const rule = HEAD_RULES.find((r) => r.match.test(server));
+  if (access.disabled?.includes(prefix)) return deny(`${label} changed since the creator confirmed it (its list of tools is different), so its tools are off until they check it in Heads («Изменено — проверьте»). Tell the creator in one sentence; do not retry.`);
+  const rule = RULES[type];
   if (NEVER_TOOL.test(tool) || rule?.never?.test(tool)) return deny(`${label} · ${words}: Gargona never runs delete, account, payment, publishing or messaging tools on its own. Do this in ${label} yourself.`);
-  const spend = rule?.spend?.find((s) => s.tools.test(tool));
-  if (spend) {
-    // Addresses are checked first: a refused address needs no question about money.
-    const u = full ? ALLOW : urlDecision(urlsIn(inp), scope, `${label} fetching this address`);
+  // Addresses, then local files: a refused address or file needs no question about money. Local files:
+  // in Studio only the project's own (a path outside is refused, not asked, note 26 §7.9 п.9); in every
+  // tier never secrets, Gargona's data or Claude's settings.
+  if (!full) {
+    const u = urlDecision(urlsIn(inp), scope, `${label} fetching this address`);
     if (!u.allow) return u;
-    return ask(`${label} · ${words} may spend the creator's money or credits (${spend.price}): ${ASK_HINT} before each such call, in every access level.${spend.note ? ` ${spend.note}` : ""}`, { kind: "spend", keys: [`spend:${prefix}`], title: `${label}: ${words}`, detail: spend.note, price: spend.price });
+  }
+  const p = headPathsDecision(inp, scope, `${label} · ${words}`, full);
+  if (!p.allow) return p;
+  // The files this call hands over: listed on its card, and a remembered «yes» covers only this set.
+  const files = [...new Set(argPaths(inp))];
+  const filesKey = files.length ? [`files:${prefix}:${crypto.createHash("sha256").update(JSON.stringify(files.map(canon).sort())).digest("hex").slice(0, 16)}`] : [];
+  const filesTitle = files.length ? ` · sends ${files.slice(0, 3).map((f) => path.basename(f)).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}` : "";
+  const filesLine = files.length ? ` It hands ${label} ${files.length === 1 ? "this file" : `these ${files.length} files`}: ${files.slice(0, 5).join("; ")}.` : "";
+  const spendAsk = (price: string, note?: string) =>
+    ask(`${label} · ${words} may spend the creator's money or credits (${price}): ${ASK_HINT} before each such call, in every access level.${filesLine}${note ? ` ${note}` : ""}`, {
+      kind: "spend",
+      keys: [`spend:${prefix}`, ...filesKey],
+      title: `${label}: ${words}${filesTitle}`,
+      detail: [note, ...files.slice(0, 8)].filter(Boolean).join("\n") || undefined,
+      price,
+    });
+  const finalAsk = (price: string) =>
+    ask(`This is previz: ${label} · ${words} is for final shots (${price}). ${PREVIZ_NOTE} ${ASK_HINT}: «move this shot to final?», and then the price. If the creator says no, keep building the blockout in code.`, {
+      kind: "final",
+      keys: [FINAL_KEY],
+      title: "Move this shot to final?",
+      detail: `Previz needs no library or 3D generation: blockouts are built in code (three.js or Blender primitives), free and editable. «Yes» moves this conversation's 3D to the final stage; ${label} (${words}) then asks for its price.`,
+    });
+  if (rule) {
+    const spend = rule.spend?.find((s) => s.tools.test(tool));
+    if (spend) return spend.previz && !scope?.final ? finalAsk(spend.price) : spendAsk(spend.price, spend.note);
+    if (rule.sends?.test(tool)) {
+      const key = crypto.createHash("sha256").update(JSON.stringify(files.length ? files.map(canon).sort() : inp)).digest("hex").slice(0, 16);
+      return ask(`${label} · ${words} sends the creator's files to ${label}: ${ASK_HINT} with the list of files, for every new set of files.`, { kind: "network", keys: [`send:${prefix}:${key}`], title: `${label}: send files to ${label}${filesTitle}`, detail: files.length ? files.slice(0, 8).join("\n") : shortInput(inp) });
+    }
+    if (rule.studio.test(tool)) return ALLOW;
+    const code = CODE_TOOL.test(tool);
+    // Not on the head's lists: spending in every tier when the head spends on everything (spendRest) or
+    // the name makes something; code, launching and setup need Full access.
+    if (rule.spendRest && !code && !LOOKUP.test(tool)) return rule.spendRest.previz && !scope?.final ? finalAsk(rule.spendRest.price) : spendAsk(rule.spendRest.price, rule.spendRest.note);
+    if (!code && SPENDING.test(tool)) return spendAsk(`may spend ${label} credits: a ${label} tool Gargona does not know yet`);
+    if (full) return ALLOW;
+    return deny(`${label} · ${words} runs code, starts programs or changes your ${label} setup, which needs Full access (${FULL_HINT}).`);
+  }
+  // «Own» (Своё): a head Gargona has not checked, whatever its name. No tool runs on its own.
+  if (CODE_TOOL.test(tool) && !full) return deny(`${label} · ${words} runs code, starts programs or changes your ${label} setup, which needs Full access (${FULL_HINT}).`);
+  if (SPENDING.test(tool)) return spendAsk(`price unknown: ${label} is not a head Gargona has checked`);
+  return ask(`${label} is a server the creator connected and Gargona has not checked, so the first call of each of its tools in a conversation waits for the creator's yes with its arguments shown${files.length ? ", and again for other files" : ""}: ${ASK_HINT}.`, {
+    kind: "head",
+    keys: [`own:${prefix}:${tool}`, ...filesKey],
+    title: `${label}: ${words} (first use in this conversation)${filesTitle}`,
+    detail: shortInput(inp),
+  });
+}
+
+/** The path of a file: URL the way media_import_url reads it (src/engine/studio.ts download). */
+function fileUrlPath(u: string): string | null {
+  try {
+    return decodeURIComponent(new URL(u).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Gargona's own tools. Studio: everything runs, except what reaches outside the project — the network
+ * (addresses from the creator or a search; a head's public results only through media_import_url, note
+ * 26 §7.4), FFmpeg (an allowlist, project files only) and FFprobe (protocols, playlists, files outside).
+ * Importing (media_import, a file: URL in media_import_url): never secrets, Gargona's data or Claude's
+ * settings, in every tier; in Studio another folder than the project's or one the creator named asks.
+ */
+function gargonaToolDecision(tool: string, full: boolean, inp: any, scope?: ToolScope): Decision {
+  if (tool === "media_import") return importPathsDecision(Array.isArray(inp.paths) ? inp.paths.filter((p: any) => typeof p === "string") : typeof inp.path === "string" ? [inp.path] : [], scope, full);
+  if (tool === "media_import_url") {
+    const list: string[] = (Array.isArray(inp.urls) ? inp.urls : [inp.urls]).filter((u: any): u is string => typeof u === "string");
+    const files = list
+      .filter((u) => /^\s*file:/i.test(u))
+      .map((u) => fileUrlPath(u.trim()))
+      .filter((p): p is string => !!p);
+    const imp = importPathsDecision(files, scope, full);
+    if (full) return imp;
+    const net = urlDecision(urlsIn(list), scope, "Importing from this address", { headUrls: true });
+    if (imp.allow) return net;
+    if (!imp.ask || net.allow) return imp;
+    // One card cannot answer for both: a «yes» to the files must not carry an address no one checked.
+    return net.ask ? deny("Import local files and web addresses in separate media_import_url calls: each needs its own answer from the creator.") : net;
   }
   if (full) return ALLOW;
-  const studio = rule ? rule.studio.test(tool) : !CODE_TOOL.test(tool) && GENERIC_STUDIO.test(tool);
-  if (!studio) return deny(`${label} · ${words} runs code, starts programs or changes your ${label} setup, which needs Full access (${FULL_HINT}).`);
-  return urlDecision(urlsIn(inp), scope, `${label} fetching this address`);
+  if (tool === "tools_ffmpeg") {
+    if (!scope) return deny(`FFmpeg in Studio works inside the open project's folders, and the Brain does not know them yet (${FULL_HINT}).`);
+    const f = checkFfmpegArgs(inp.args, inp.cwd, ffmpegPaths(scope));
+    if (!f.ok) return deny(`FFmpeg in Studio: ${f.reason}. Studio runs FFmpeg with common options on the project's files only; ${FULL_HINT} to run any FFmpeg command.`);
+    return urlDecision(f.urls, scope, "FFmpeg reading this address");
+  }
+  if (tool === "tools_ffprobe") {
+    const t = probeTarget(inp.path, {});
+    if (t.kind === "refused") return deny(`FFprobe in Studio: ${t.reason}. ${FULL_HINT} to probe anything.`);
+    if (t.kind === "url") return urlDecision([t.url], scope, "FFprobe reading this address");
+    // Secrets and settings are refused before Gargona looks inside; a playlist or manifest is refused even
+    // where reading the file would only ask (FFprobe would open whatever it names).
+    const d = probePathDecision(t.path, scope);
+    if (!d.allow && !d.ask) return d;
+    const kind = scope ? manifestKind(ffmpegPaths(scope).peek(t.path)) : null;
+    if (kind) return deny(`FFprobe in Studio: ${path.basename(t.path)} is ${kind}: FFprobe would open whatever files or addresses it names. ${FULL_HINT} to probe it.`);
+    return d;
+  }
+  return ALLOW;
 }
 
 /** Friendly copy for an error message from the CLI or the API. */
@@ -811,12 +973,16 @@ interface Proc {
   closed: boolean;
   pending: Map<string, (resp: any) => void>;
   idleTimer?: NodeJS.Timeout;
+  /** Something configured the Brain's folder while it ran: replace the process before the next turn. */
+  stale?: boolean;
 }
 
-/** URLs Studio may open, per conversation: what the creator wrote and what searches and heads returned. */
+/** URLs Studio may open, per conversation: what the creator wrote and what searches returned. */
 interface UrlState {
   urls: Set<string>;
   hosts: Set<string>;
+  /** Public results heads returned: trusted only for media_import_url (note 26 §7.4). */
+  headUrls: Set<string>;
   /** Tool inputs Claude sent (a URL a head merely echoes back is not trusted). */
   inputs: string[];
 }
@@ -903,6 +1069,8 @@ interface PendingApproval {
 
 /** A «yes» to spending covers the rest of that turn, for this many more calls of the same head. */
 const SPEND_REMEMBER_CALLS = 3;
+/** The creator moved this conversation's 3D from previz to final (МП0а-3D): a remembered «yes». */
+const FINAL_KEY = "stage:final";
 
 export class Brain extends EventEmitter {
   private proc: Proc | null = null;
@@ -939,6 +1107,18 @@ export class Brain extends EventEmitter {
   private lastUsedAt = 0;
   /** Project of the last message: its conversation is resumed in the background at startup. */
   private lastProjectId: string | null = null;
+  /** How Claude Code is signed in (`claude auth status`): an API key means brain mode C. */
+  private authMethod: string | null = null;
+  /** `claude auth status` has answered (until then third-party servers are held back). */
+  private authKnown = false;
+  /** The one synchronous `claude auth status` before the first launch has been tried. */
+  private authSyncTried = false;
+  /** When `claude auth status` was last asked again in the background (while it has not answered). */
+  private authRetryAt = 0;
+  /** When planted files made the Brain replace its process lately (a loop must not force a cold start every turn). */
+  private plantedRestarts: number[] = [];
+  /** Watches the Brain's folder for planted settings, .mcp.json and CLAUDE.md files. */
+  private folderWatch: { close(): void } | null = null;
   private exitHook = () => this.dispose();
 
   constructor(
@@ -964,6 +1144,10 @@ export class Brain extends EventEmitter {
       /* first run */
     }
     this.refreshCli();
+    // Nothing in the Brain's folder may configure Claude Code (a planted .claude/settings.json with allow
+    // rules or hooks, an .mcp.json, a CLAUDE.md): moved aside at once, and the running process is replaced.
+    quarantinePlanted(dataDir);
+    this.folderWatch = watchPlanted(dataDir, () => this.onPlanted());
     process.once("exit", this.exitHook);
     // Background checks: sign-in state, the model list, then (for regular users) a warm process.
     setTimeout(() => {
@@ -1260,17 +1444,67 @@ export class Brain extends EventEmitter {
 
   // ---------------------------------------------------------------- the CLI process
 
+  /**
+   * The Brain's own --mcp-config: Gargona's bridge plus the confirmed creative heads. Third-party stdio
+   * servers start through Gargona's launcher (mcp-manager-shim.ts) with a clean environment (OS basics
+   * and the keys their own entry declares), so no server receives ANTHROPIC_API_KEY, Claude's or
+   * Gargona's tokens or the creator's other variables.
+   */
   private writeMcpConfig(access: BrainAccess): void {
     const entry = serverEntry(this.appRoot, "Gargona Brain");
-    atomicWrite(this.mcpConfigPath, JSON.stringify({ mcpServers: { ...access.servers, gargona: entry } }, null, 2));
+    const runtime = { command: entry.command, env: entry.env };
+    const script = shimScript(this.appRoot);
+    const servers: Record<string, any> = {};
+    for (const [name, e] of Object.entries(access.servers)) servers[name] = shimmedEntry(e, runtime, script);
+    atomicWrite(this.mcpConfigPath, JSON.stringify({ mcpServers: { ...servers, gargona: entry } }, null, 2));
   }
 
-  private access(): BrainAccess {
+  /**
+   * Own API key or cloud account (brain mode C): Claude Code would hand its environment, with the key, to
+   * every server. With «my skills» the user's settings load too, so their apiKeyHelper and env count.
+   */
+  private apiKeyMode(cfg?: ProcCfg): boolean {
+    return apiKeyAuth(process.env, this.authMethod, cfg?.skills ? this.userSettings() : undefined);
+  }
+
+  /** The creator's Claude Code user settings (settings.json), read only to tell how it signs in. */
+  private userSettings(): any {
     try {
-      return this.heads?.brainAccess() || { servers: {}, strict: true, creative: [], blocked: [], labels: { mcp__gargona: "Gargona" } };
+      const dir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
+      return JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8"));
     } catch {
-      return { servers: {}, strict: true, creative: [], blocked: [], labels: { mcp__gargona: "Gargona" } };
+      return undefined;
     }
+  }
+
+  private access(cfg?: ProcCfg): BrainAccess {
+    const none: BrainAccess = { servers: {}, strict: true, creative: [], blocked: [], labels: { mcp__gargona: "Gargona" } };
+    let a: BrainAccess;
+    try {
+      a = this.heads?.brainAccess() || none;
+    } catch {
+      a = none;
+    }
+    a = { ...a, strict: true };
+    if (!Object.keys(a.servers).length) return a;
+    // Mode C: no third-party server at all (note 26 §3.1, §7.9 п.8).
+    if (this.apiKeyMode(cfg)) return { ...a, servers: {}, creative: [], identity: {}, pins: {}, apiKey: true };
+    // Until `claude auth status` has answered, nobody knows whether this is mode C: ask it once, right away;
+    // if it cannot tell, third-party servers wait (the next message, with the answer, loads them).
+    if (!this.authKnown && !this.authSyncTried) {
+      this.authSyncTried = true;
+      this.recheckAuthSync();
+      if (this.apiKeyMode(cfg)) return { ...a, servers: {}, creative: [], identity: {}, pins: {}, apiKey: true };
+    }
+    if (!this.authKnown) {
+      // Ask again in the background, at most once a minute: once it answers, the next message loads them.
+      if (Date.now() - this.authRetryAt > 60_000) {
+        this.authRetryAt = Date.now();
+        this.checkAuth().catch(() => {});
+      }
+      return { ...a, servers: {}, creative: [], identity: {}, pins: {}, pending: true };
+    }
+    return a;
   }
 
   private buildArgs(cfg: ProcCfg, access: BrainAccess, session: { id: string; resume: boolean }): string[] {
@@ -1293,19 +1527,22 @@ export class Brain extends EventEmitter {
       // Gargona answers permission prompts itself (decideTool), over the same stdio stream.
       "--permission-prompt-tool",
       "stdio",
+      // Only the servers Gargona wrote (МП0а): never an .mcp.json, claude.ai connectors or other scopes.
       "--mcp-config",
       this.mcpConfigPath,
-      ...(access.strict ? ["--strict-mcp-config"] : access.blocked.length ? ["--disallowedTools", access.blocked.join(",")] : []),
+      "--strict-mcp-config",
       "--tools",
       builtins.join(","),
       "--allowedTools",
       preApproved.join(","),
-      // By default no user plugins, hooks or settings, and no skill catalog: only what the studio needs.
-      // «Use my Claude skills and plugins» adds the user's settings (skills, plugins), the skill catalog
-      // and the Skill tool; a guard settings file then makes every tool that is not free ask Gargona
-      // again and turns hooks off, so neither the user's allow rules nor a hook can skip the Studio policy.
+      // No settings from the Brain's own folder, ever (project and local sources would let any program put
+      // allow rules or hooks there, note 26 §4.1); by default no user settings, plugins, hooks or skill
+      // catalog either: "" = no setting source (Claude Code reads only the flags). «Use my Claude skills
+      // and plugins» adds the user's settings (skills, plugins), the skill catalog and the Skill tool; a
+      // guard settings file then makes every tool that is not free ask Gargona again and turns hooks off,
+      // so neither the user's allow rules nor a hook can skip the Studio policy.
       "--setting-sources",
-      cfg.skills ? "user,project,local" : "project,local",
+      cfg.skills ? "user" : "",
       ...(cfg.skills ? ["--settings", this.writeGuard(access)] : ["--disable-slash-commands"]),
       "--append-system-prompt",
       systemPrompt(this.approvalsOn),
@@ -1317,7 +1554,11 @@ export class Brain extends EventEmitter {
 
   private sigOf(cfg: ProcCfg, access: BrainAccess) {
     // The system prompt says whether the creator can be asked: a change of approvals restarts the process.
-    return JSON.stringify([cfg.model, cfg.effort, cfg.autonomy, cfg.skills, this.approvalsOn, access.strict, access.creative, access.blocked, Object.keys(access.servers)]);
+    // A server confirmed, changed or revoked (its pinned record) restarts it too.
+    const servers = Object.entries(access.servers)
+      .map(([n, e]) => `${n}=${entryHash(e)}`)
+      .sort();
+    return JSON.stringify([cfg.model, cfg.effort, cfg.autonomy, cfg.skills, this.approvalsOn, !!access.apiKey, !!access.pending, access.creative, servers, access.identity || {}]);
   }
 
   /**
@@ -1334,10 +1575,35 @@ export class Brain extends EventEmitter {
     return file;
   }
 
+  /**
+   * Settings, an .mcp.json or a CLAUDE.md appeared in the Brain's folder: move them aside, replace the
+   * process. The CLI runs with no project or local setting source, so the replacement is a second line of
+   * defence; if files keep appearing (more than 3 times in 10 minutes, e.g. something writes them every
+   * turn) they are still moved aside at once, but the process is no longer replaced each time.
+   */
+  private onPlanted() {
+    const moved = quarantinePlanted(this.dataDir);
+    if (moved.length) console.warn(`[brain] moved out of the Brain's folder: ${moved.join(", ")}`);
+    const p = this.proc;
+    if (!p || p.closed || !moved.length) return;
+    const now = Date.now();
+    this.plantedRestarts = this.plantedRestarts.filter((t) => now - t < 10 * 60 * 1000);
+    if (this.plantedRestarts.length >= 3) {
+      if (this.plantedRestarts.length === 3) console.warn("[brain] files keep appearing in the Brain's folder: moving them aside without replacing the process");
+      this.plantedRestarts.push(now);
+      return;
+    }
+    this.plantedRestarts.push(now);
+    if (this.turn && this.turn.proc === p) p.stale = true; // after this turn
+    else this.closeProc(p);
+  }
+
   private spawnProc(cfg: ProcCfg, session: { id: string; resume: boolean }): Proc | null {
     if (!this.cli) this.refreshCli();
     if (!this.cli) return null;
-    const access = this.access();
+    const planted = quarantinePlanted(this.dataDir);
+    if (planted.length) console.warn(`[brain] moved out of the Brain's folder before the launch: ${planted.join(", ")}`);
+    const access = this.access(cfg);
     this.writeMcpConfig(access);
     const args = this.buildArgs(cfg, access, session);
     let child: ChildProcess;
@@ -1347,7 +1613,7 @@ export class Brain extends EventEmitter {
       this.emit("event", { kind: "error", message: `Could not start Claude Code: ${e?.message || e}`, errorKind: "cli" } satisfies BrainEvent);
       return null;
     }
-    const proc: Proc = { child, sessionId: session.id, resumed: session.resume, cfg, sig: this.sigOf(cfg, access), access, buf: "", stderr: "", turns: 0, lastTotal: 0, lastApiMs: 0, spawnedAt: Date.now(), closed: false, pending: new Map() };
+    const proc: Proc = { child, sessionId: session.id, resumed: session.resume, cfg, sig: this.sigOf(cfg, access), access: { ...access, disabled: [] }, buf: "", stderr: "", turns: 0, lastTotal: 0, lastApiMs: 0, spawnedAt: Date.now(), closed: false, pending: new Map() };
     child.stdin!.on("error", () => {});
     child.stdout!.setEncoding("utf8"); // decodes multi-byte characters across chunk boundaries
     child.stderr!.setEncoding("utf8");
@@ -1482,9 +1748,9 @@ export class Brain extends EventEmitter {
   /** A process for this thread and settings: reuse the running one when it fits, else (re)spawn. */
   private procFor(thread: Thread, cfg: ProcCfg): { proc: Proc | null; warm: boolean } {
     const p = this.proc && !this.proc.closed ? this.proc : null;
-    const access = this.access();
+    const access = this.access(cfg);
     const sig = this.sigOf(cfg, access);
-    if (p && p.sig === sig) {
+    if (p && p.sig === sig && !p.stale) {
       if (thread.sessionId && p.sessionId === thread.sessionId) return { proc: p, warm: true };
       if (!thread.sessionId && p.turns === 0 && !p.resumed) {
         thread.sessionId = p.sessionId; // a blank warm session becomes this thread's conversation
@@ -1600,19 +1866,32 @@ export class Brain extends EventEmitter {
   private urlState(t: Thread): UrlState {
     let st = this.urlStates.get(t);
     if (!st) {
-      st = { urls: new Set(), hosts: new Set(), inputs: [] };
+      st = { urls: new Set(), hosts: new Set(), headUrls: new Set(), inputs: [] };
       for (const e of t.entries) if (e.role === "user") this.learnUrls(st, e.text, true);
       this.urlStates.set(t, st);
     }
     return st;
   }
 
-  /** Remember web addresses Studio may open. The creator's own links also allow their whole site. */
-  private learnUrls(st: UrlState, text: string, fromCreator: boolean) {
+  /**
+   * Remember web addresses Studio may open. The creator's own links also allow their whole site; search
+   * results and pages open; a head's (external MCP server's) public results are only imported
+   * (media_import_url), never opened as pages, fetched by commands, FFmpeg or other heads, and only when
+   * the host is one of that head's own (the static map v0: Higgsfield, ElevenLabs, Tripo hosts; «own»
+   * heads none) — note 26 §7.4. `fromHead`: the identity of the head that returned the text.
+   */
+  private learnUrls(st: UrlState, text: string, fromCreator: boolean, fromHead: HeadType | false = false) {
     for (const u of urlsIn(text)) {
       const clean = u.replace(/[.,;:!?]+$/, "");
       if (!fromCreator && st.inputs.some((i) => i.includes(clean))) continue; // Claude's own words echoed back
       if (!fromCreator && isInternalHost(hostOf(clean))) continue; // this computer or the local network: only from the creator
+      if (fromHead) {
+        if (!headHostAllowed(fromHead, hostOf(clean))) continue; // not this head's host: importing it asks the creator
+        st.headUrls.add(normUrl(u));
+        st.headUrls.add(normUrl(clean));
+        if (st.headUrls.size > 2000) st.headUrls.delete(st.headUrls.values().next().value as string);
+        continue;
+      }
       st.urls.add(normUrl(u));
       st.urls.add(normUrl(clean));
       if (fromCreator) {
@@ -1642,7 +1921,8 @@ export class Brain extends EventEmitter {
 
   private scopeFor(turn: Turn): ToolScope {
     const st = this.urlState(turn.thread);
-    return { roots: turn.roots, writeRoots: turn.writeRoots, trash: turn.trash, cwd: this.dataDir, urls: st.urls, hosts: st.hosts, session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
+    const final = !!this.granted.get(turn.thread)?.has(FINAL_KEY);
+    return { roots: turn.roots, writeRoots: turn.writeRoots, trash: turn.trash, cwd: this.dataDir, urls: st.urls, hosts: st.hosts, headUrls: st.headUrls, final, session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
   }
 
   /** Stop the running turn. The process stays alive for the next message. */
@@ -1736,6 +2016,8 @@ export class Brain extends EventEmitter {
   dispose() {
     if (this.turn) this.finishTurn(this.turn, { stopped: true });
     if (this.loginTimer) clearInterval(this.loginTimer);
+    this.folderWatch?.close();
+    this.folderWatch = null;
     const p = this.proc;
     this.proc = null;
     if (p && !p.closed) killTree(p.child);
@@ -1764,6 +2046,7 @@ export class Brain extends EventEmitter {
     if (j.type === "system") {
       if (j.subtype === "init") {
         for (const m of j.mcp_servers || []) if (m?.name) this.heads?.setLive(String(m.name), String(m.status));
+        this.checkTools(proc, j.tools);
         if (turn) turn.model = j.model;
         const bad = (j.mcp_servers || []).filter((m: any) => m && m.name === "gargona" && m.status && m.status !== "connected" && m.status !== "pending");
         for (const m of bad) this.emit("event", { kind: "error", message: `The editor bridge failed to start inside Claude Code (${m.status}). ${isPackagedRoot(this.appRoot) ? "Restart Gargona and retry; if it repeats, reinstall Gargona." : "Rebuild Gargona (npm run build) and retry."}`, turnId: turn?.id, errorKind: "cli" } satisfies BrainEvent);
@@ -1843,6 +2126,26 @@ export class Brain extends EventEmitter {
     if (j.type === "result") this.onResult(turn, j);
   }
 
+  /**
+   * Tool lists of the confirmed heads this process loaded (МП0а): the first list after the creator's
+   * yes is pinned; a different one later is «Изменено — проверьте», and that head's calls are refused for
+   * the rest of the process (the next process does not load it until the creator checks it in Heads).
+   */
+  private checkTools(proc: Proc, tools: any) {
+    const reg: any = this.heads;
+    if (!Array.isArray(tools) || !proc.access.pins || typeof reg?.recordTools !== "function") return;
+    const names = tools.filter((t: any): t is string => typeof t === "string");
+    const changed: string[] = [];
+    for (const [prefix, key] of Object.entries(proc.access.pins)) {
+      const own = names.filter((t) => t.startsWith(`${prefix}__`)).map((t) => t.slice(prefix.length + 2));
+      if (!own.length) continue; // the CLI did not list them (deferred): nothing to compare
+      if (reg.recordTools(key, own) && !proc.access.disabled?.includes(prefix)) changed.push(prefix);
+    }
+    if (!changed.length) return;
+    proc.access = { ...proc.access, disabled: [...(proc.access.disabled || []), ...changed] };
+    this.emit("event", { kind: "heads", changed } satisfies BrainEvent);
+  }
+
   private confirm(turn: Turn) {
     const t = turn.thread;
     if (!t.confirmed || t.sessionId !== turn.proc.sessionId) {
@@ -1872,7 +2175,11 @@ export class Brain extends EventEmitter {
     const images = this.saveImages(turn, rec.id, parts, text);
     const denied = turn.denied.get(rec.id);
     // Addresses a search, a web page or a head returned may be opened next (Studio policy).
-    if (!denied && !c.is_error && (rec.name === "WebSearch" || rec.name === "WebFetch" || (/^mcp__/.test(rec.name) && !rec.name.startsWith("mcp__gargona__")))) this.learnUrls(this.urlState(turn.thread), text, false);
+    if (!denied && !c.is_error && (rec.name === "WebSearch" || rec.name === "WebFetch")) this.learnUrls(this.urlState(turn.thread), text, false);
+    else if (!denied && !c.is_error && /^mcp__/.test(rec.name) && !rec.name.startsWith("mcp__gargona__")) {
+      const prefix = /^(mcp__.+?)__/.exec(rec.name)?.[1] || "";
+      this.learnUrls(this.urlState(turn.thread), text, false, turn.proc.access.identity?.[prefix] || "own");
+    }
     rec.status = denied ? "denied" : c.is_error ? "error" : "done";
     rec.endedAt = Date.now();
     rec.result = text.replace(/\[Image: source: [^\]]+\]\n?/g, "").slice(0, 4000);
@@ -1938,31 +2245,34 @@ export class Brain extends EventEmitter {
       if (turn) this.noteInput(turn, input);
       const scope = turn ? this.scopeFor(turn) : undefined;
       const d = decideTool(name, proc.cfg.autonomy, proc.access, input, scope);
-      if (d.allow) return this.allowTool(proc, id, name, input, scope, d.backup);
-      if (d.ask && turn && !turn.stopping) {
-        if (d.ask.kind === "spend") {
-          // Spending the creator allowed for this turn, while calls are left.
-          const grants = d.ask.keys.map((k) => this.spendGrants.find((g) => g.turnId === turn.id && g.key === k && g.left > 0));
-          if (grants.length && grants.every(Boolean)) {
-            for (const g of grants) g!.left--;
-            this.emitInfo();
-            return this.allowTool(proc, id, name, input, scope, d.backup);
-          }
-        } else if (!d.ask.once) {
-          const granted = this.granted.get(turn.thread);
-          if (d.ask.keys.length && granted && d.ask.keys.every((k) => granted.has(k))) return this.allowTool(proc, id, name, input, scope, d.backup);
-        }
-        if (this.approvalsOn) return this.askCreator(proc, turn, id, name, input, req.tool_use_id ? String(req.tool_use_id) : undefined, d.message, d.ask, d.backup);
-      }
-      // No approval cards: the refusal must not send Claude (and the creator) looking for one.
-      const message = d.ask && !this.approvalsOn ? withoutApprovals(d.message, d.ask) : d.message;
-      if (turn && req.tool_use_id) turn.denied.set(String(req.tool_use_id), message);
-      this.write(proc, { type: "control_response", response: { subtype: "success", request_id: id, response: { behavior: "deny", message } } });
-      return;
+      return this.applyDecision(proc, turn, id, name, input, req.tool_use_id ? String(req.tool_use_id) : undefined, d, scope);
     }
     this.write(proc, { type: "control_response", response: { subtype: "error", request_id: id, error: `Gargona does not handle ${req.subtype || "this request"}` } });
   }
 
+  /** Answer a permission request: allow, a remembered «yes», a question for the creator, or a refusal. */
+  private applyDecision(proc: Proc, turn: Turn | null, id: string, name: string, input: any, toolUseId: string | undefined, d: Decision, scope?: ToolScope) {
+    if (d.allow) return this.allowTool(proc, id, name, input, scope, d.backup);
+    if (d.ask && turn && !turn.stopping) {
+      if (d.ask.kind === "spend") {
+        // Spending the creator allowed for this turn, while calls are left.
+        const grants = d.ask.keys.map((k) => this.spendGrants.find((g) => g.turnId === turn.id && g.key === k && g.left > 0));
+        if (grants.length && grants.every(Boolean)) {
+          for (const g of grants) g!.left--;
+          this.emitInfo();
+          return this.allowTool(proc, id, name, input, scope, d.backup);
+        }
+      } else if (!d.ask.once) {
+        const granted = this.granted.get(turn.thread);
+        if (d.ask.keys.length && granted && d.ask.keys.every((k) => granted.has(k))) return this.allowTool(proc, id, name, input, scope, d.backup);
+      }
+      if (this.approvalsOn) return this.askCreator(proc, turn, id, name, input, toolUseId, d.message, d.ask, d.backup);
+    }
+    // No approval cards: the refusal must not send Claude (and the creator) looking for one.
+    const message = d.ask && !this.approvalsOn ? withoutApprovals(d.message, d.ask) : d.message;
+    if (turn && toolUseId) turn.denied.set(toolUseId, message);
+    this.write(proc, { type: "control_response", response: { subtype: "success", request_id: id, response: { behavior: "deny", message } } });
+  }
   /**
    * Approve a tool call. Studio keeps the old version of what it overwrites in the project's trash: the
    * file a Write or Edit changes, and the existing project files a command writes over (`backup`).
@@ -2015,9 +2325,23 @@ export class Brain extends EventEmitter {
       if (!g) this.granted.set(p.thread, (g = new Set()));
       for (const k of p.keys) g.add(k);
     }
-    if (allow && by === "creator") this.allowTool(p.proc, p.requestId, p.req.tool, p.input, turn ? this.scopeFor(turn) : undefined, p.backup);
+    if (allow && by === "creator" && p.req.kind === "final") {
+      // МП0а-3D: the shot moves to final (for the conversation when remembered, else for this call), and
+      // the same call goes on to its own question: the price (a spending «yes» of this turn still counts).
+      if (turn && !turn.stopping) {
+        const scope = { ...this.scopeFor(turn), final: true };
+        this.applyDecision(p.proc, turn, p.requestId, p.req.tool, p.input, p.toolUseId, decideTool(p.req.tool, p.proc.cfg.autonomy, p.proc.access, p.input, scope), scope);
+      } else this.write(p.proc, { type: "control_response", response: { subtype: "success", request_id: p.requestId, response: { behavior: "deny", message: "The turn ended." } } });
+    } else if (allow && by === "creator") this.allowTool(p.proc, p.requestId, p.req.tool, p.input, turn ? this.scopeFor(turn) : undefined, p.backup);
     else {
-      const message = by === "timeout" ? `The creator did not answer in time, so it was not run: ${p.message}` : by === "stop" ? "The creator stopped the turn." : `The creator said no: ${p.req.title}. Do not retry it; say in one sentence what you wanted to do and go on without it.`;
+      const message =
+        by === "timeout"
+          ? `The creator did not answer in time, so it was not run: ${p.message}`
+          : by === "stop"
+            ? "The creator stopped the turn."
+            : p.req.kind === "final"
+              ? "The creator keeps this shot in previz: build the blockout yourself in code (three.js in motion_create, or primitives in Blender), with no library or 3D generation. Do not retry it."
+              : `The creator said no: ${p.req.title}. Do not retry it; say in one sentence what you wanted to do and go on without it.`;
       if (turn && p.toolUseId) turn.denied.set(p.toolUseId, message);
       this.write(p.proc, { type: "control_response", response: { subtype: "success", request_id: p.requestId, response: { behavior: "deny", message } } });
     }
@@ -2170,9 +2494,10 @@ export class Brain extends EventEmitter {
       retryPrompt: entry.retryPrompt,
       firstTextMs: turn.firstTextAt ? turn.firstTextAt - turn.startedAt : undefined,
     } satisfies BrainEvent);
-    if (failed && r.error!.auth && this.proc === turn.proc) {
-      // Credentials are read at start: a fresh process is needed after signing in.
-      this.closeProc(turn.proc);
+    if ((failed && r.error!.auth) || turn.proc.stale) {
+      // Credentials are read at start: a fresh process is needed after signing in. A process whose folder
+      // was configured by someone else while it ran is replaced too.
+      if (this.proc === turn.proc || turn.proc.stale) this.closeProc(turn.proc);
     } else if (this.proc === turn.proc) this.armIdle(turn.proc);
     this.emitInfo();
   }
@@ -2261,6 +2586,8 @@ export class Brain extends EventEmitter {
           const before = this.loggedIn;
           this.loggedIn = !!j.loggedIn;
           if (j.subscriptionType) this.subscription = String(j.subscriptionType);
+          this.authMethod = typeof j.authMethod === "string" ? j.authMethod : null;
+          this.authKnown = true;
           if (this.loggedIn) this.authError = null;
           else if (!this.authError) this.authError = "Not signed in to Claude.";
           if (before !== this.loggedIn) this.emitInfo();
@@ -2275,9 +2602,13 @@ export class Brain extends EventEmitter {
   private recheckAuthSync(): boolean {
     if (!this.cli) return false;
     try {
-      const r = this.cli.node ? spawnSync(this.cli.node, [this.cli.script, ...this.authArgs()], { encoding: "utf8", timeout: 8000, windowsHide: true }) : spawnSync(this.cli.script, this.authArgs(), { encoding: "utf8", timeout: 8000, windowsHide: true });
+      const r = this.cli.node ? spawnSync(this.cli.node, [this.cli.script, ...this.authArgs()], { encoding: "utf8", timeout: 8000, windowsHide: true, cwd: this.dataDir }) : spawnSync(this.cli.script, this.authArgs(), { encoding: "utf8", timeout: 8000, windowsHide: true, cwd: this.dataDir });
       const j = JSON.parse(r.stdout || "{}");
       this.loggedIn = !!j.loggedIn;
+      if (typeof j.loggedIn === "boolean") {
+        this.authMethod = typeof j.authMethod === "string" ? j.authMethod : null;
+        this.authKnown = true;
+      }
       return this.loggedIn;
     } catch {
       return true; // cannot tell: let Claude Code answer
@@ -2296,7 +2627,7 @@ export class Brain extends EventEmitter {
       }
       let child: ChildProcess;
       try {
-        child = this.run(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config", empty, "--tools", "", "--setting-sources", "project,local", "--disable-slash-commands", "--no-session-persistence"]);
+        child = this.run(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config", empty, "--tools", "", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]);
       } catch {
         return resolve();
       }
