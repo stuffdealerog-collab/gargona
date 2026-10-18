@@ -1,0 +1,46 @@
+{
+  "runId": "B01-gargona-v2-01",
+  "briefId": "B01",
+  "env": "gargona-v2",
+  "startedAt": "2026-11-03T10:05:00+05:00",
+  "endedAt": "2026-11-03T10:41:00+05:00",
+  "wallMinutes": 36,
+  "operator": "owner",
+  "machine": { "cpu": "", "gpu": "RTX 5080", "os": "Windows 11" },
+  "versions": {
+    "gargona": { "version": "", "commit": "" },
+    "claudeCode": "",
+    "model": "",
+    "effort": "",
+    "guides": { "gargona-director": "sha256:", "gargona-editing-craft": "sha256:", "gargona-motion-design": "sha256:", "gargona-sound": "sha256:", "gargona-references": "sha256:" },
+    "profileSkills": { "gargona-director": "sha256:", "gargona-editing-craft": "sha256:", "gargona-motion-design": "sha256:", "gargona-sound": "sha256:", "gargona-references": "sha256:" },
+    "allowlist": "sha256:",
+    "rubric": "rubric.md@<commit>"
+  },
+  "config": {
+    "brainMode": "pro",
+    "userSkills": true,
+    "claudeConfigDir": "bench/claude/A",
+    "gargonaClaudeConfigDir": "bench/B01-gargona-v2-01/claude-standin",
+    "skills": ["<folder names in bench/claude/A/skills>"],
+    "plugins": ["<enabled plugins>"],
+    "mcpServers": ["gargona"],
+    "downloaderOnPath": "yt-dlp: not found",
+    "generationHeads": "off",
+    "gargonaHome": "bench/B01-gargona-v2-01/home"
+  },
+  "prompt": { "text": "Сделай рилс на 30–45 секунд из этого монолога. Субтитры на узбекском.\nЭкспортируй итог в bench/B01-gargona-v2-01/out/final.mp4", "sha256": "" },
+  "replies": [{ "at": "10:22", "code": "reply-decide", "text": "Решай сам, как считаешь лучше." }],
+  "usage": { "inputTokens": 0, "outputTokens": 0, "cacheRead": 0, "cacheWrite": 0, "thinkingTokens": 0, "costUsdEquivalent": 0, "turns": 0 },
+  "tools": [{ "name": "media_transcribe", "calls": 1, "seconds": 0, "errors": 0 }],
+  "files": { "packages": [], "engines": [], "fonts": [{ "family": "", "source": "bundled" }] },
+  "deviations": [],
+  "deliverable": { "path": "out/final.mp4", "sha256": "", "blindedSha256": "" },
+  "measures": {
+    "durationS": 0, "width": 1080, "height": 1920, "fps": 30,
+    "loudness": { "integratedLufs": 0, "shortTermMaxOverIntegratedLu": 0, "truePeakDbtp": 0 },
+    "shots": { "count": 0, "medianS": 0, "iqrS": [0, 0] },
+    "typography": { "fallbackGlyphs": 0, "interUsed": false, "apostropheErrors": 0 },
+    "defectsV0": []
+  }
+}
