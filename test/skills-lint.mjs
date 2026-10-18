@@ -100,7 +100,7 @@ const FALLBACK_NOTE = /^_Only when the brief, the brand kit, the references and 
 const FACTS_HEADING = /^(Runtime contract|Platform facts|Engine facts|Tool facts)\b/;
 const CHECK_HEADING = /^Anti-template self-check\b/;
 const TEMPLATE_RULE = /templates?\b[^\n]*only when the creator asks for (?:one|a template|them)[\s\S]{0,60}?(?:Быстрый|Fast)/i;
-const TOOL_PREFIX = /`((?:editor|media|timeline|motion|storyboard|notes|refs|brand|captions|export|history|markers|playback|project|selection|tools|youtube|channel|style|telegram|web|research|ideas|gaze|heads|gargona|montage|job|link)_[a-z0-9_]+)`/g;
+const TOOL_PREFIX = /`((?:editor|media|timeline|motion|storyboard|notes|refs|brand|captions|export|history|markers|playback|project|selection|tools|youtube|channel|style|telegram|web|research|ideas|gaze|heads|gargona|montage|job|link|craft)_[a-z0-9_]+)`/g;
 
 // ---------------------------------------------------------------- guide parsing
 
@@ -314,6 +314,18 @@ function mcpToolSchemas() {
       const keys = args[2] ? shapeKeys(args[2], src) : new Map();
       // A tool that takes free-form arguments (tools_ffmpeg `args`): words after it are its values.
       tools.set(m[1], { keys, freeform: keys.has("args") });
+    }
+  }
+  // The craft judge's tool is defined next to the judge (src/craft/signals/tool.ts: CRAFT_REVIEW_TOOL and its zod
+  // shape craftReviewShape) and registered by the MCP server from there (E1.2): read its name and parameters too.
+  const craft = path.join(root, "src/craft/signals/tool.ts");
+  if (fs.existsSync(craft)) {
+    const src = fs.readFileSync(craft, "utf8");
+    const name = src.match(/CRAFT_REVIEW_TOOL\s*=\s*\{\s*name:\s*"([a-z][a-z0-9_]+)"/)?.[1];
+    const fn = /export function craftReviewShape\([^)]*\)[^{]*\{\s*return\s*/.exec(src);
+    if (name && fn) {
+      const open = fn.index + fn[0].length;
+      tools.set(name, { keys: shapeKeys(src.slice(open, skipGroup(src, open)), src), freeform: false });
     }
   }
   return tools;
@@ -849,6 +861,10 @@ section("Self-test: rules on known-bad and known-good lines");
   ]);
   const gp = paramFindings(good, schemas, subkeys);
   ok(gp.found.length === 0 && gp.checked >= 8, `correct parameters pass (${gp.checked} checked)${gp.found.length ? " — " + gp.found.map((x) => `\`${x.tool}\` ${x.what}`).join("; ") : ""}`);
+  // the craft judge's tool (src/craft/signals/tool.ts) is checked like the MCP tools
+  const craftBad = paramFindings(probe(["- `craft_review` with `target: everything` and `strict: true`."]), schemas, subkeys).found;
+  const craftGood = paramFindings(probe(["- `craft_review` with `target: timeline`, then `mode: full`."]), schemas, subkeys);
+  ok(schemas.has("craft_review") && craftBad.some((x) => /target/.test(x.what)) && craftBad.some((x) => /strict/.test(x.what)) && craftGood.found.length === 0 && craftGood.checked >= 2, `craft_review: its parameters and enum values are checked (${craftBad.length} findings on the bad line)`);
   ok(contentFindings(good).length === 0, "quoted old words and code identifiers are not flagged");
   const badYaml = parseFrontmatter("name: probe\ndescription: Use it: for anything");
   ok(!!badYaml.error, `a YAML error in the frontmatter is caught (${badYaml.parser}: ${badYaml.error || "none"})`);

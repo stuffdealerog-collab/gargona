@@ -2825,5 +2825,127 @@
         }
       ]
     }
+  },
+  "public": {
+    "ru": {
+      "title": "Где что работает",
+      "summary": "Публичные тексты о регионах и сторонних сервисах: блок на странице скачивания, блок на странице Founders, страница «Где что работает» и строка в описании роликов основателя.",
+      "sections": [
+        {
+          "id": "download",
+          "title": "Где что работает",
+          "body": [
+            "Gargona работает в любой стране. Мозг и сторонние сервисы — те, что вы подключаете сами, и они работают по своим правилам: часть поставщиков (например, Anthropic, OpenAI, Google) не обслуживает некоторые страны, в том числе Россию и Беларусь. Облачные функции, которые Gargona выполняет через свои аккаунты, в таких странах идут через других поставщиков или появятся позже. Оплата из России и Беларуси пока недоступна.",
+            "Подробнее — на странице «Где что работает»."
+          ]
+        },
+        {
+          "id": "founders",
+          "title": "Где что работает",
+          "body": [
+            "Gargona работает в любой стране. Мозг и сторонние сервисы — те, что вы подключаете сами, и они работают по своим правилам: часть поставщиков (например, Anthropic, OpenAI, Google) не обслуживает некоторые страны, в том числе Россию и Беларусь. Облачные функции, которые Gargona выполняет через свои аккаунты, в таких странах идут через других поставщиков или появятся позже. Оплата из России и Беларуси пока недоступна.",
+            "В Founders входят облачная часть Studio (хранилище, рендер на сервере, синхронизация) и бонус-кредиты. Кредитами поштучно оплачиваются генерации на наших серверах и задачи облачного мозга Gargona: сам облачный мозг в Founders не входит. Облачные функции работают там, где это разрешают поставщики. Где Anthropic не работает, облачный мозг Gargona не идёт через Anthropic: облачные задачи пойдут через облачный мозг на открытых моделях, когда он появится, а срок облачной части на это время можно поставить на паузу через поддержку. Монтаж, моушн, экспорт и мозг, который вы подключаете сами, работают как обычно.",
+            "Подробнее — на странице «Где что работает»."
+          ]
+        },
+        {
+          "id": "page",
+          "title": "Где что работает",
+          "body": [
+            "Gargona — студия на вашем компьютере. Монтаж, моушн, рендер и экспорт, распознавание речи (в том числе узбекская модель) и проверки брака работают в любой стране и от поставщиков не зависят.",
+            "Мозг и сторонние сервисы — те, что вы подключаете сами: своя подписка, свой ключ поставщика ИИ, локальная модель, свои головы MCP. Они работают по своим правилам: часть поставщиков не обслуживает некоторые страны, в том числе Россию и Беларусь. Соблюдать их условия там, где вы находитесь, — ваша задача; Gargona подключение не блокирует и не помогает обходить ограничения.",
+            "Облачные функции, которые Gargona выполняет через свои аккаунты (облачный мозг, генерация через шлюз Gargona, облачный рендер, функции YouTube API), работают там, где это разрешают поставщики. Где поставщик не работает, мы выполняем запрос через другого поставщика — с пометкой — или пишем, что функция пока недоступна. Какие функции через каких поставщиков идут, — в таблице ниже (Приложение 2 к оферте) с датой сверки.",
+            "Оплата из России и Беларуси пока недоступна. Условия — в разделе оферты «Регионы и сторонние сервисы»."
+          ]
+        },
+        {
+          "id": "video-line",
+          "title": "Строка в описании роликов",
+          "body": [
+            "Оплата из России и Беларуси пока недоступна; бесплатная версия работает везде. Часть сторонних сервисов ИИ по своим правилам не работает в некоторых странах — подробнее на странице «Где что работает»"
+          ]
+        }
+      ]
+    },
+    "uz": {
+      "title": "Nima qayerda ishlaydi",
+      "summary": "Hududlar va uchinchi tomon xizmatlari haqida ommaviy matnlar: yuklab olish sahifasidagi blok, Founders sahifasidagi blok, «Nima qayerda ishlaydi» sahifasi va asoschi videolari tavsifidagi qator.",
+      "sections": [
+        {
+          "id": "download",
+          "title": "Nima qayerda ishlaydi",
+          "body": [
+            "Gargona istalgan mamlakatda ishlaydi. Miya va uchinchi tomon xizmatlari — siz oʻzingiz ulaydiganlari, ular oʻz qoidalari asosida ishlaydi: yetkazib beruvchilarning bir qismi (masalan, Anthropic, OpenAI, Google) ayrim mamlakatlarga, jumladan, Rossiya va Belarusga xizmat koʻrsatmaydi. Gargona oʻz hisoblari orqali bajaradigan bulutli funksiyalar bunday mamlakatlarda boshqa yetkazib beruvchilar orqali ishlaydi yoki keyinroq paydo boʻladi. Rossiya va Belarusdan toʻlov hozircha mavjud emas.",
+            "Batafsil — «Nima qayerda ishlaydi» sahifasida."
+          ]
+        },
+        {
+          "id": "founders",
+          "title": "Nima qayerda ishlaydi",
+          "body": [
+            "Gargona istalgan mamlakatda ishlaydi. Miya va uchinchi tomon xizmatlari — siz oʻzingiz ulaydiganlari, ular oʻz qoidalari asosida ishlaydi: yetkazib beruvchilarning bir qismi (masalan, Anthropic, OpenAI, Google) ayrim mamlakatlarga, jumladan, Rossiya va Belarusga xizmat koʻrsatmaydi. Gargona oʻz hisoblari orqali bajaradigan bulutli funksiyalar bunday mamlakatlarda boshqa yetkazib beruvchilar orqali ishlaydi yoki keyinroq paydo boʻladi. Rossiya va Belarusdan toʻlov hozircha mavjud emas.",
+            "Founders tarkibiga Studio bulutli qismi (bulutli xotira, serverda render, sinxronlash) va bonus kreditlar kiradi. Kreditlar bilan serverlarimizdagi generatsiyalar va Gargona bulutli miyasining vazifalari donalab toʻlanadi: bulutli miyaning oʻzi Founders tarkibiga kirmaydi. Bulutli funksiyalar yetkazib beruvchilar ruxsat bergan joyda ishlaydi. Anthropic ishlamaydigan joyda Gargona bulutli miyasi Anthropic orqali ishlamaydi: bulutli vazifalar ochiq modellardagi bulutli miya paydo boʻlganda u orqali bajariladi, bu vaqt uchun esa bulutli qism muddatini yordam xizmati orqali pauzaga qoʻyish mumkin. Montaj, moushn, eksport va siz oʻzingiz ulagan miya odatdagidek ishlaydi.",
+            "Batafsil — «Nima qayerda ishlaydi» sahifasida."
+          ]
+        },
+        {
+          "id": "page",
+          "title": "Nima qayerda ishlaydi",
+          "body": [
+            "Gargona — kompyuteringizdagi studiya. Montaj, moushn, render va eksport, nutqni tanib olish (jumladan, oʻzbek tili modeli) va nuqsonlarni tekshirish istalgan mamlakatda ishlaydi va yetkazib beruvchilarga bogʻliq emas.",
+            "Miya va uchinchi tomon xizmatlari — siz oʻzingiz ulaydiganlari: oʻz obunangiz, sunʼiy intellekt yetkazib beruvchisining oʻz kalitingiz, lokal model, oʻz MCP boshlaringiz. Ular oʻz qoidalari asosida ishlaydi: yetkazib beruvchilarning bir qismi ayrim mamlakatlarga, jumladan, Rossiya va Belarusga xizmat koʻrsatmaydi. Siz turgan joyda ularning shartlariga rioya qilish — sizning vazifangiz; Gargona ulanishni bloklamaydi va cheklovlarni chetlab oʻtishga yordam bermaydi.",
+            "Gargona oʻz hisoblari orqali bajaradigan bulutli funksiyalar (bulutli miya, Gargona shlyuzi orqali generatsiya, bulutli render, YouTube API funksiyalari) yetkazib beruvchilar ruxsat bergan joyda ishlaydi. Yetkazib beruvchi ishlamaydigan joyda soʻrovni boshqa yetkazib beruvchi orqali — belgi bilan — bajaramiz yoki funksiya hozircha mavjud emasligini yozamiz. Qaysi funksiyalar qaysi yetkazib beruvchilar orqali ishlashi — quyidagi jadvalda (ofertaning 2-ilovasi), tekshiruv sanasi bilan.",
+            "Rossiya va Belarusdan toʻlov hozircha mavjud emas. Shartlar — ofertaning «Hududlar va uchinchi tomon xizmatlari» boʻlimida."
+          ]
+        },
+        {
+          "id": "video-line",
+          "title": "Videolar tavsifidagi qator",
+          "body": [
+            "Rossiya va Belarusdan toʻlov hozircha mavjud emas; bepul versiya hamma joyda ishlaydi. Baʼzi uchinchi tomon sunʼiy intellekt xizmatlari oʻz qoidalariga koʻra ayrim mamlakatlarda ishlamaydi — batafsil «Nima qayerda ishlaydi» sahifasida"
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Where things work",
+      "summary": "Public texts about regions and third-party services: the block on the download page, the block on the Founders page, the page \"Where things work\" and the line in the descriptions of the founder's videos.",
+      "sections": [
+        {
+          "id": "download",
+          "title": "Where things work",
+          "body": [
+            "Gargona works in any country. The brain and third-party services are the ones you connect yourself, and they follow their own rules: some providers (for example, Anthropic, OpenAI, Google) do not serve some countries, including Russia and Belarus. Cloud features that Gargona runs through its own accounts go through other providers in those countries or will come later. Payment from Russia and Belarus is not available yet.",
+            "More on the page \"Where things work\"."
+          ]
+        },
+        {
+          "id": "founders",
+          "title": "Where things work",
+          "body": [
+            "Gargona works in any country. The brain and third-party services are the ones you connect yourself, and they follow their own rules: some providers (for example, Anthropic, OpenAI, Google) do not serve some countries, including Russia and Belarus. Cloud features that Gargona runs through its own accounts go through other providers in those countries or will come later. Payment from Russia and Belarus is not available yet.",
+            "Founders includes the cloud part of Studio (storage, server-side rendering, sync) and bonus credits. Credits pay for generation on our servers and for Gargona cloud brain tasks, task by task: the cloud brain itself is not part of Founders. Cloud features work where the providers allow it. Where Anthropic does not operate, Gargona's cloud brain does not run on Anthropic: cloud tasks will go through a cloud brain on open models once it is available, and for that time the cloud part of your term can be paused through support. Editing, motion, export and the brain you connect yourself work as usual.",
+            "More on the page \"Where things work\"."
+          ]
+        },
+        {
+          "id": "page",
+          "title": "Where things work",
+          "body": [
+            "Gargona is a studio on your computer. Editing, motion, rendering and export, speech recognition (the Uzbek model included) and defect checks work in any country and do not depend on providers.",
+            "The brain and third-party services are the ones you connect yourself: your own subscription, your own AI provider key, a local model, your own MCP heads. They follow their own rules: some providers do not serve some countries, including Russia and Belarus. Following their terms where you are is up to you; Gargona does not block the connection and does not help to get around restrictions.",
+            "Cloud features that Gargona runs through its own accounts (the cloud brain, generation through the Gargona gateway, cloud rendering, YouTube API features) work where the providers allow it. Where a provider does not operate, we run the request through another provider, with a note, or tell you the feature is not available there yet. Which features go through which providers is in the table below (Appendix 2 to the offer), with the date of the last check.",
+            "Payment from Russia and Belarus is not available yet. The terms are in the offer's section \"Regions and third-party services\"."
+          ]
+        },
+        {
+          "id": "video-line",
+          "title": "Line in video descriptions",
+          "body": [
+            "Payment from Russia and Belarus is not available yet; the free version works everywhere. Some third-party AI services do not work in some countries under their own rules — more on the page \"Where things work\""
+          ]
+        }
+      ]
+    }
   }
 }

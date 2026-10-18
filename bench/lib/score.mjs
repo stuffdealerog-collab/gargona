@@ -172,14 +172,19 @@ export function scoreSeries({ key, rows: rawRows, primary = "gargona-v2", baseli
   const v = vendiCheck(vendi, primary, baseline, vendiSignature);
   const notes = [];
   if (!clean) notes.push(`${errors.length} sheet error(s): G4 and stage 1 stay open until the sheets are fixed`);
+  // G4 is defined on the 30 briefs of the main series («не больше чем в 6 из 30»): a pilot, «как было» or a
+  // partial series reports its score, never a G4 verdict
+  const applicable = main.n === STAGE1_N;
+  if (!applicable) notes.push(`G4 is defined for ${STAGE1_N} briefs (have ${main.n}): not applicable to this score`);
   if (v.note) notes.push(v.note);
-  else if (v.ok == null && main.L <= G4_MAX_LOSSES) notes.push("losses within the limit; Vendi Score not computed yet — G4 is open until it is");
+  else if (applicable && v.ok == null && main.L <= G4_MAX_LOSSES) notes.push("losses within the limit; Vendi Score not computed yet — G4 is open until it is");
   const g4 = {
+    applicable,
     losses: main.L,
     maxLosses: G4_MAX_LOSSES,
     lossesOk: main.L <= G4_MAX_LOSSES,
     vendi: { primary: v.primary, baseline: v.baseline, signature: vendiSignature, spec: vendi?.spec ?? null, ok: v.ok, excluded: v.excluded },
-    pass: !clean ? null : main.L <= G4_MAX_LOSSES ? v.ok : false,
+    pass: !clean || !applicable ? null : main.L <= G4_MAX_LOSSES ? v.ok : false,
     note: notes.length ? notes.join("; ") : null,
   };
   const stage1 = {
@@ -249,7 +254,7 @@ export function scoreMarkdown(s) {
     "",
     `| W | L | T | n | G4 (L ≤ ${G4_MAX_LOSSES} и Vendi не ниже) | Этап 1 (W ≥ ${STAGE1_MIN_WINS}) | p знакового критерия |`,
     "|---|---|---|---|---|---|---|",
-    `| ${s.score.W} | ${s.score.L} | ${s.score.T} | ${s.score.n} | ${yes(s.g4.pass)} | ${yes(s.stage1.pass)} | ${s.stage1.pSignTest.toFixed(3)} |`,
+    `| ${s.score.W} | ${s.score.L} | ${s.score.T} | ${s.score.n} | ${s.g4.applicable === false ? "не применимо" : yes(s.g4.pass)} | ${s.g4.applicable === false ? "не применимо" : yes(s.stage1.pass)} | ${s.stage1.pSignTest.toFixed(3)} |`,
     "",
     `Vendi Score (${s.g4.vendi.signature}, ${s.g4.vendi.spec ?? "не посчитан"}): ${s.g4.vendi.primary?.toFixed(3) ?? "—"} против ${s.g4.vendi.baseline?.toFixed(3) ?? "—"}.`,
     `Согласие оценщиков по Q0 (Gwet AC1): ${s.agreement.gwetAC1?.toFixed(2) ?? "—"}. Доля выборов первого показанного: ${pct(s.positionBias.shownFirstShare)} из ${s.positionBias.votes}.`,

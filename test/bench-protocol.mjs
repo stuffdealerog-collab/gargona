@@ -389,6 +389,9 @@ try {
   const noParity = scoreSeries({ key, rows, vendi: { spec: vendi.spec, groups: vendi.groups } });
   ok(noParity.g4.pass === null && /coverageParity/.test(noParity.g4.note), "a Vendi report without equal feature coverage leaves G4 open");
   ok(scoreSeries({ key, rows, vendi: { ...vendi, spec: "gargona.vendi/0" } }).g4.pass === null, "a Vendi report of another spec leaves G4 open");
+  const ten = { ...key, pairs: Object.fromEntries(Object.entries(key.pairs).slice(0, 10)) };
+  const s10 = scoreSeries({ key: ten, rows: rows.filter((r) => r.pair in ten.pairs), vendi });
+  ok(s10.score.n === 10 && s10.g4.applicable === false && s10.g4.pass === null && /defined for 30 briefs/.test(s10.g4.note) && /не применимо/.test(scoreMarkdown(s10)), "a 10-brief score (the pilot) never gets a G4 verdict: not applicable");
   ok(s.dimensions.q2_brief.T === 30 && s.dimensions.q1_idea.W === 20, "Q1–Q7 scored by the same rule");
   ok(s.defects["claude-code"].text_outside === 3 && s.defects["claude-code"].audio_clip === 3 && !s.defects["gargona-v2"].text_outside, "Q8 defects are unblinded to environments (three raters marked X of p01 = Claude Code)");
   const decidedVotes = rows.filter((r) => r.q0_main !== "=");
@@ -462,9 +465,14 @@ try {
   ok(mr.status === 0 && mr2.status === 0 && run1.measures.shots.count === 3 && run1.signatures.spec === "gargona.vendi/1" && run1.deliverable.sha256 === run1.measures.sha256, "measure --run writes measures, signatures and the deliverable hash into run.json");
   ok(run1.signatures.edit.beatCuts != null && run1.signatures.motion.durationMedian > 0 && run1.signatures.sound.musicUnderSpeech === -14, "the annotation and motion templates feed the signatures");
   ok(run2.signatures.motion && run2.signatures.motion.durationMedian === null && !("beatCuts" in run2.signatures.edit), "--no-motion: motion measured as 'none'; unannotated features are absent (not measured), not null");
+  // the operator's outcome: only "delivered" runs count; an annulled run with signatures stays out
+  for (const [dir, run] of [[r1.runDir, run1], [r2.runDir, run2]]) writeJson(path.join(dir, "run.json"), { ...run, outcome: "delivered" });
+  const r3 = planRun({ briefId: "B16", env: "B", root: runsRoot, profilesRoot, allowlist: testAllow, safety });
+  writeJson(path.join(r3.runDir, "run.json"), { ...readJson(path.join(r3.runDir, "run.json")), signatures: run1.signatures, outcome: "annulled" });
   const vr = cli("vendi", "--runs", runsRoot);
   const vj = vr.status === 0 ? JSON.parse(vr.stdout) : null;
   ok(vj && vj.groups["claude-code"].n === 1 && vj.groups["gargona-v2"].n === 1 && vj.spec === "gargona.vendi/1" && vj.coverageParity === true, "vendi --runs groups the measured runs by environment");
+  ok(new RegExp(`${r3.runId}: outcome annulled`).test(vr.stderr) && /series vendi/.test(vr.stderr), "vendi --runs leaves out runs whose outcome is not delivered and points to series vendi");
   ok(vj && vj.excluded.edit?.beatCuts?.measured === 1 && !vj.active.edit.includes("beatCuts") && vj.active.motion.length > 0 && /left out/.test(vr.stderr), "features annotated for one environment only are left out for both, and the CLI says so");
   const vr2 = cli("vendi", "--runs", runsRoot, "--env", "claude-code");
   ok(vr2.status === 0 && Object.keys(JSON.parse(vr2.stdout).groups).join() === "claude-code", "vendi --env filters the pool");

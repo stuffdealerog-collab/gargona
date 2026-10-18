@@ -7,6 +7,7 @@
 //   node docs/legal/build.mjs --check --vault "<Obsidian vault>"
 //                                        also compare source/23-2.5.md with the live note 23 §2.5
 //   node docs/legal/build.mjs --self-test  prove that every check catches what it claims to
+//   node docs/legal/build.mjs --placeholders [--locale ru]  every [placeholder] the owner fills, with where it is
 //   node docs/legal/build.mjs --lock-ack   record the current acknowledgement versions in ack-lock.json (a version
 //                                        already locked to another text is refused: change ACK_VERSION)
 //
@@ -133,7 +134,12 @@ function loadLocale(locale) {
   ack.sha256 = hash(ackText(ack));
   const s = read("support");
   const support = { title: s.title, summary: s.summary ?? "", templates: s.sections.map(({ id, title, note, body }) => ({ id, title, when: note ?? null, body })) };
-  return { legal, acknowledgement: ack, support };
+  // R0.3: the public texts «Где что работает» (download page, Founders page, the page itself, the video line)
+  const p = read("public");
+  if (p.preamble?.length) throw new Error(`${locale}/public.md: text before the first section`);
+  for (const x of p.sections) if (x.note != null) throw new Error(`${locale}/public.md#${x.id}: quoted notes belong to support templates only`);
+  const pub = { title: p.title, summary: p.summary ?? "", sections: p.sections.map(({ id, title, body }) => ({ id, title, body })) };
+  return { legal, acknowledgement: ack, support, public: pub };
 }
 
 export function build() {
@@ -147,15 +153,20 @@ export function build() {
     legal: {},
     acknowledgement: {},
     support: {},
+    public: {},
   };
   for (const l of LOCALES) {
     const r = loadLocale(l);
     out.legal[l] = r.legal;
     out.acknowledgement[l] = r.acknowledgement;
     out.support[l] = r.support;
+    out.public[l] = r.public;
   }
   return out;
 }
+
+/** R0.3 sections of public.md: where each text goes (the site imports legal.json → public.<locale>). */
+export const PUBLIC_SECTIONS = { download: "внизу страницы скачивания", founders: "страница Founders", page: "страница «Где что работает» (под текстом — offer#where)", "video-line": "описание русскоязычных роликов основателя (23 §2.6 п. 3)" };
 
 // ---------------------------------------------------------------- checks
 
@@ -178,6 +189,22 @@ export function canonicalBlocks(text) {
 }
 
 const sectionText = (s) => canon(s.body.map(blockText).join("\n"));
+
+/**
+ * R0.3 from source/23-2.4-2.6.md (or from the note itself): the quoted block «Где что работает» of §2.4 (after
+ * «**Сайт и скачивание.**») and the line of §2.6 p. 3 (inside the outer «…»).
+ */
+export function canonicalPublic(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const i = lines.findIndex((l) => /^\*\*Сайт и скачивание\.\*\*/.test(l));
+  const j = lines.findIndex((l) => /\*\*Строка в описании русскоязычных роликов основателя\*\*/.test(l));
+  if (i < 0 || j < 0) throw new Error("§2.4 «Сайт и скачивание» or §2.6 p. 3 not found");
+  const quote = [];
+  for (let k = i + 1; k < lines.length && /^>/.test(lines[k]); k++) quote.push(lines[k]);
+  const m = lines[j].match(/для всех стран:\s*«(.*)»\.?\s*$/);
+  if (!m) throw new Error("§2.6 p. 3: the quoted line not found");
+  return { download: canon(quote.join("\n")), videoLine: canon(m[1]) };
+}
 
 export function check(built, { vault = null } = {}) {
   const findings = [];
@@ -228,24 +255,39 @@ export function check(built, { vault = null } = {}) {
     if (!a.checkbox || !a.button || !a.title) f(`${l}.acknowledgement: title, checkbox and button are required`);
     shape(`${l}.acknowledgement`, ra, a);
     if (a.id !== ra.id) f(`${l}.acknowledgement: id ${a.id} differs from ru ${ra.id}`);
+    // R0.3 public texts: the same sections, blocks and placeholders in every locale
+    const pu = built.public?.[l];
+    const pr = built.public?.ru;
+    if (!pu || !pr) f(`${l}.public: public.md missing`);
+    else {
+      if (!pu.title.trim() || !pu.summary.trim()) f(`${l}.public: title or summary missing`);
+      const ids = pu.sections.map((s) => s.id).join();
+      if (ids !== pr.sections.map((s) => s.id).join()) f(`${l}.public: sections ${ids} differ from ru`);
+      pu.sections.forEach((s, i) => {
+        if (!pr.sections[i]) return;
+        shape(`${l}.public.${s.id}`, pr.sections[i], s);
+        if (placeholders(s) !== placeholders(pr.sections[i])) f(`${l}.public.${s.id}: placeholders differ from ru`);
+      });
+      for (const id of Object.keys(PUBLIC_SECTIONS)) if (!pu.sections.some((s) => s.id === id)) f(`${l}.public: section #${id} (R0.3) missing`);
+    }
   }
   // 2. the provider and data operator (site test)
   for (const l of LOCALES) {
     const sec = (d, id) => JSON.stringify(built.legal[l][d].sections.find((s) => s.id === id) ?? "");
     for (const [d, id] of [["offer", "terms"], ["offer", "contacts"], ["privacy", "operator"], ["privacy", "contacts"]]) if (!/ARTIFICIUM \[/.test(sec(d, id))) f(`${l}.${d}.${id}: ARTIFICIUM [legal details] missing`);
-    const all = JSON.stringify(built.legal[l]) + JSON.stringify(built.support[l]) + JSON.stringify(built.acknowledgement[l]);
+    const all = JSON.stringify(built.legal[l]) + JSON.stringify(built.support[l]) + JSON.stringify(built.acknowledgement[l]) + JSON.stringify(built.public?.[l] ?? "");
     if (/artificium/i.test(all.replaceAll("ARTIFICIUM", ""))) f(`${l}: ARTIFICIUM must be in capitals`);
     if (/(Канал|Kanal|Channel) ?[—:]/.test(JSON.stringify(built.legal[l].offer))) f(`${l}.offer: no «Channel» term`);
     // 3. what the texts must never contain
     if (/\b(yt-dlp|youtube-dl|savefrom|ssyoutube|y2mate|4k video downloader|gallery-dl)\b/i.test(all)) f(`${l}: names a download tool`);
     if (/\bJev\b/.test(all)) f(`${l}: names Jev (owner decision: no Jev)`);
     if (/рецепт|retsept|\brecipe/i.test(all)) f(`${l}: «рецепт» — workflows are called Спиры`);
-    const withoutCirc = JSON.stringify(built.legal[l]) + JSON.stringify(built.acknowledgement[l]) + JSON.stringify(built.support[l].templates.filter((t) => t.id !== "circumvention"));
+    const withoutCirc = JSON.stringify(built.legal[l]) + JSON.stringify(built.acknowledgement[l]) + JSON.stringify(built.support[l].templates.filter((t) => t.id !== "circumvention")) + JSON.stringify(built.public?.[l] ?? "");
     if (/\bVPN\b/i.test(withoutCirc)) f(`${l}: VPN is named only in the refusal template (support#circumvention)`);
     if (l !== "ru" && /[А-Яа-яЁё]/.test(all.replace(/"(id|version|locale)":"[^"]*"/g, ""))) f(`${l}: Cyrillic letters left in the ${l} text`);
   }
   // 4. Uzbek orthography: ʻ (U+02BB) in oʻ gʻ, ʼ (U+02BC) for tutuq belgisi
-  const uz = JSON.stringify(built.legal.uz) + JSON.stringify(built.support.uz) + JSON.stringify(built.acknowledgement.uz);
+  const uz = JSON.stringify(built.legal.uz) + JSON.stringify(built.support.uz) + JSON.stringify(built.acknowledgement.uz) + JSON.stringify(built.public?.uz ?? "");
   if (/[A-Za-z]['`‘’][A-Za-z]/.test(uz)) f("uz: ASCII or curly apostrophe inside a word (use ʻ U+02BB or ʼ U+02BC)");
   if (/[og]ʼ/i.test(uz)) f("uz: oʼ / gʼ — use ʻ (U+02BB)");
   if (!uz.includes("ʻ")) f("uz: no ʻ at all — encoding problem?");
@@ -266,11 +308,22 @@ export function check(built, { vault = null } = {}) {
   if (!regions || regions.title !== "Регионы и сторонние сервисы") f("ru.offer: section «Регионы и сторонние сервисы» (#regions) missing");
   else if (sectionText(regions) !== c.k) f(`ru.offer#regions differs from 23 §2.5 (к):\n  have: ${sectionText(regions)}\n  want: ${c.k}`);
   for (const l of LOCALES) if (!built.legal[l].offer.sections.some((s) => s.id === "sanctions") || !built.legal[l].offer.sections.some((s) => s.id === "where")) f(`${l}.offer: the appendices of (к) p. 8 and p. 9 are missing`);
+  // R0.3: the download block (and the first paragraph of the Founders block) and the video line are word for word
+  //       note 23 §2.4 and §2.6 p. 3
+  const cp = canonicalPublic(fs.readFileSync(path.join(here, "source", "23-2.4-2.6.md"), "utf8"));
+  const pubRu = (id) => built.public?.ru?.sections.find((s) => s.id === id);
+  const first = (id) => (pubRu(id)?.body?.[0] != null ? canon(blockText(pubRu(id).body[0])) : null);
+  if (first("download") !== cp.download) f(`ru.public#download differs from 23 §2.4:\n  have: ${first("download")}\n  want: ${cp.download}`);
+  if (first("founders") !== cp.download) f(`ru.public#founders (first paragraph) differs from 23 §2.4:\n  have: ${first("founders")}\n  want: ${cp.download}`);
+  if (first("video-line") !== cp.videoLine || pubRu("video-line")?.body.length !== 1) f(`ru.public#video-line differs from 23 §2.6 p. 3 (one paragraph):\n  have: ${first("video-line")}\n  want: ${cp.videoLine}`);
   if (vault) {
     const note = path.join(vault, "Projects", "Gargona", "Стратегия 2026-10", "23 Пользователи из России.md");
-    const live = canonicalBlocks(fs.readFileSync(note, "utf8"));
+    const text = fs.readFileSync(note, "utf8");
+    const live = canonicalBlocks(text);
     if (live.a !== c.a) f("source/23-2.5.md (а) differs from the live note 23 — update the excerpt and the Russian acknowledgement");
     if (live.k !== c.k) f("source/23-2.5.md (к) differs from the live note 23 — update the excerpt and ru/offer.md#regions");
+    const lp = canonicalPublic(text);
+    if (lp.download !== cp.download || lp.videoLine !== cp.videoLine) f("source/23-2.4-2.6.md differs from the live note 23 §2.4 / §2.6 — update the excerpt and ru/public.md");
   }
   // 7. the confirmed text is tied to its version: the log stores version + sha256, so a changed text under an
   //    old version would make the log lie about what a person confirmed (ack-lock.json, never rewritten)
@@ -344,6 +397,12 @@ export function selfTest() {
     ["an appendix removed", (b) => (b.legal.uz.offer.sections = b.legal.uz.offer.sections.filter((s) => s.id !== "where")), /appendices/],
     ["an acknowledgement text changed under the same version", (b) => (b.acknowledgement.en.title += " (edited)"), /text changed but its version/],
     ["an acknowledgement version that is not locked", (b) => (b.acknowledgement.uz.version = "regions-ack/uz/2099-01-01"), /not in ack-lock\.json/],
+    ["the Russian download block edited (R0.3)", (b) => (b.public.ru.sections.find((s) => s.id === "download").body[0] += " Изменено."), /public#download differs from 23 §2\.4/],
+    ["the Founders block without the verbatim paragraph", (b) => b.public.ru.sections.find((s) => s.id === "founders").body.shift(), /public#founders \(first paragraph\) differs/],
+    ["the video line edited", (b) => (b.public.ru.sections.find((s) => s.id === "video-line").body[0] = "Оплата недоступна."), /public#video-line differs/],
+    ["a public section missing in Uzbek", (b) => (b.public.uz.sections = b.public.uz.sections.filter((s) => s.id !== "founders")), /uz\.public: sections/],
+    ["VPN on a public page", (b) => (b.public.en.sections[0].body[0] += " Use a VPN."), /VPN/],
+    ["Cyrillic in the Uzbek public texts", (b) => (b.public.uz.summary += " Где"), /uz: Cyrillic/],
   ];
   let failed = 0;
   const baseline = check(base);
@@ -359,6 +418,25 @@ export function selfTest() {
   return failed;
 }
 
+/**
+ * Every [placeholder] the owner fills, by document and section (README «Что заполняет владелец»): one line per
+ * place, so the reading on 08.11 can go through them in order.
+ */
+export function placeholderList(built, locale = "ru") {
+  const out = [];
+  const scan = (where, v) => {
+    const texts = typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap((x) => (typeof x === "string" ? [x] : x.list ?? [])) : [];
+    for (const t of texts) for (const m of t.matchAll(/\[[^\]]+\]/g)) out.push({ where, placeholder: m[0] });
+  };
+  for (const d of DOCS) for (const s of built.legal[locale][d].sections) {
+    scan(`${d}#${s.id}`, s.title);
+    scan(`${d}#${s.id}`, s.body);
+  }
+  for (const t of built.support[locale].templates) scan(`support#${t.id}`, t.body);
+  for (const s of built.public?.[locale]?.sections ?? []) scan(`public#${s.id}`, s.body);
+  return out;
+}
+
 // ---------------------------------------------------------------- CLI
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -370,6 +448,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(failed ? 1 : 0);
     }
     const built = build();
+    if (argv.includes("--placeholders")) {
+      const locale = argv.includes("--locale") ? argv[argv.indexOf("--locale") + 1] : "ru";
+      if (!LOCALES.includes(locale)) throw new Error(`--locale ${locale ?? ""}: one of ${LOCALES.join(", ")}`);
+      const list = placeholderList(built, locale);
+      const by = new Map();
+      for (const x of list) by.set(x.placeholder, [...(by.get(x.placeholder) ?? []), x.where]);
+      for (const [p, where] of [...by].sort(([a], [b]) => a.localeCompare(b))) console.log(`${p}  —  ${[...new Set(where)].join(", ")}`);
+      console.log(`\n${by.size} different placeholders in ${list.length} places (${locale}); the owner fills them (README «Что заполняет владелец»)`);
+      process.exit(0);
+    }
     if (argv.includes("--lock-ack")) {
       const added = lockAck(built);
       console.log(added.length ? `locked ${added.join(", ")} in ${path.relative(process.cwd(), LOCK)}` : "ack-lock.json already holds every current version");
@@ -380,7 +468,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const findings = check(built, { vault });
       for (const x of findings) console.log(`✗ ${x}`);
       const n = (o) => Object.values(o).reduce((s, d) => s + d.sections.length, 0);
-      console.log(findings.length ? `\n${findings.length} finding(s)` : `✓ legal drafts: ${DOCS.length} documents × ${LOCALES.length} locales (${LOCALES.map((l) => `${l} ${n(built.legal[l])} sections`).join(", ")}), acknowledgement ${built.acknowledgement.ru.version} ${built.acknowledgement.ru.sha256.slice(0, 19)}…, ${built.support.ru.templates.length} support templates${vault ? ", excerpt matches note 23" : ""}`);
+      console.log(findings.length ? `\n${findings.length} finding(s)` : `✓ legal drafts: ${DOCS.length} documents × ${LOCALES.length} locales (${LOCALES.map((l) => `${l} ${n(built.legal[l])} sections`).join(", ")}), acknowledgement ${built.acknowledgement.ru.version} ${built.acknowledgement.ru.sha256.slice(0, 19)}…, ${built.support.ru.templates.length} support templates, R0.3 public texts (${built.public.ru.sections.map((s) => "#" + s.id).join(" ")})${vault ? ", excerpt matches note 23" : ""}`);
       process.exit(findings.length ? 1 : 0);
     }
     fs.writeFileSync(OUT, JSON.stringify(built, null, 2) + "\n");

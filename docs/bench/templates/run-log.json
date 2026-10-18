@@ -39,12 +39,15 @@
   "files": { "packages": [], "engines": [], "fonts": [{ "family": "", "source": "bundled" }] },
   "deviations": [],
   "deliverable": { "path": "work/out/final.mp4", "sha256": "", "blindedSha256": "" },
+  "outcome": "delivered",
+  "typography": { "fallbackGlyphs": 0 },
   "measures": {
     "durationS": 0, "width": 1080, "height": 1920, "fps": 30,
     "loudness": { "integratedLufs": 0, "shortTermMaxOverIntegratedLu": 0, "truePeakDbtp": 0 },
     "shots": { "count": 0, "medianS": 0, "iqrS": [0, 0] },
-    "typography": { "fallbackGlyphs": 0, "interUsed": false, "apostropheErrors": 0 },
+    "typography": { "interUsed": false, "apostropheErrors": 0 },
     "defectsV0": []
   },
-  "signatures": { "spec": "gargona.vendi/1", "edit": {}, "motion": {}, "sound": {} }
+  "signatures": { "spec": "gargona.vendi/1", "edit": {}, "motion": {}, "sound": {} },
+  "series": { "name": "pilot", "kind": "pilot", "slot": "s01", "side": "gargona-v2", "attempt": 1, "repeat": 1, "variant": null, "build": "", "sources": { "ids": ["A1", "M2"], "sha256": { "A1/monolog.mp4": "sha256:", "M2/track.mp3": "sha256:" } } }
 }

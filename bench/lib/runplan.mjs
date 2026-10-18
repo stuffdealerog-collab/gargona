@@ -23,7 +23,7 @@ const slash = (p) => p.replaceAll("\\", "/");
 /** Words that would tell the model it is being benchmarked, in a path it sees. */
 const REVEALING = /bench|gargona|claude|anthropic|rubric|blind/i;
 
-function guidesHashes(dir) {
+export function guidesHashes(dir) {
   const out = {};
   if (!dir || !fs.existsSync(dir)) return out;
   for (const name of fs.readdirSync(dir).sort()) {
@@ -49,7 +49,7 @@ export function cmdValue(v) {
 }
 
 /** The operator's launch script (Windows cmd). It is written, never executed by the scripts. */
-function launchScript({ env, runId, workDir, profileDir, home, standin, allowlist, mcpEmpty }) {
+function launchScript({ env, runId, workDir, profileDir, home, standin, allowlist, mcpEmpty, build = null }) {
   const q = cmdValue;
   const lines = [
     "@echo off",
@@ -66,19 +66,34 @@ function launchScript({ env, runId, workDir, profileDir, home, standin, allowlis
     lines.push(
       `set "GARGONA_HOME=${q(home)}"`,
       `set "GARGONA_CLAUDE_CONFIG_DIR=${q(standin)}"`,
-      `rem Start the Gargona build of environment ${env}${env === "C" ? " (commit 4930bed)" : ""} from its own checkout. Do not press "Connect to Claude", do not pass --register-claude.`,
+      `rem Start the Gargona build of environment ${env}${env === "C" ? " (commit 4930bed)" : build ? ` (commit ${build}, the series freeze: log it in run.json versions.gargona.commit)` : ""} from its own checkout. Do not press "Connect to Claude", do not pass --register-claude.`,
       env === "C" ? "rem Brain panel: mode Studio." : "rem Brain panel: mode Pro, \"My Claude skills and plugins\" on.",
     );
   }
   return lines.join("\r\n") + "\r\n";
 }
 
+/** Relative file paths of a folder tree (links were refused before). */
+function treeFiles(dir, rel = "") {
+  const out = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    const p = path.join(dir, name);
+    const r = rel ? `${rel}/${name}` : name;
+    if (fs.statSync(p).isDirectory()) out.push(...treeFiles(p, r));
+    else out.push(r);
+  }
+  return out;
+}
+
 /**
  * Plan one run. Returns { runId, runDir, workDir, files, record, warnings, hazards }; with dryRun nothing
- * is written. `root`: the data folder (required). `sources`: a folder copied into work/in (the brief's
- * source pack, briefs.md §1). `acceptContext`: plan despite context hazards (they are logged).
+ * is written. `root`: the data folder (required). `sources`: a folder, or several folders merged, copied
+ * into work/in (the brief's sources from the pack, briefs.md §1; two folders must not carry the same
+ * relative path). `promptExtra`: a line added after the brief and before the delivery line (variant C,
+ * "notes" kind, briefs.md §4). `series`: { name, slot, attempt, repeat, variant, sources } written into
+ * run.json (series.mjs). `acceptContext`: plan despite context hazards (they are logged). `copyTree`: the copy of a source folder (fs.cpSync; tests replace it to fail half-way).
  */
-export function planRun({ briefId, env, root, runId = null, sources = null, briefsFile = path.join(repoRoot, "docs", "bench", "briefs.md"), profilesRoot = null, allowlist = loadAllowlist(), dryRun = false, pathEnv = process.env, safety = {}, acceptContext = false, now = new Date().toISOString() }) {
+export function planRun({ briefId, env, root, runId = null, sources = null, promptExtra = null, series = null, briefsFile = path.join(repoRoot, "docs", "bench", "briefs.md"), profilesRoot = null, allowlist = loadAllowlist(), dryRun = false, pathEnv = process.env, safety = {}, acceptContext = false, now = new Date().toISOString(), copyTree = fs.cpSync }) {
   if (!root) throw new Error("the data folder is required (GARGONA_BENCH_DATA or --data: outside the repository and the home folder, e.g. C:\\runs)");
   const envCfg = allowlist.environments[env];
   if (!envCfg) throw new Error(`unknown environment ${env} (A, B or C)`);
@@ -102,7 +117,8 @@ export function planRun({ briefId, env, root, runId = null, sources = null, brie
   if (runId != null && (runId.toLowerCase().includes(briefId.toLowerCase()) || REVEALING.test(runId) || runId.toLowerCase().includes(envCfg.name.toLowerCase()))) warnings.push(`run id ${runId} names the brief, the environment or the benchmark; the model sees it in its path`);
   if (REVEALING.test(workDir)) warnings.push(`the path the model sees (${workDir}) contains a word that names the benchmark (bench, gargona, claude…): use a neutral data folder name`);
   const typed = slash(workDir);
-  const promptText = `${brief.prompt}\n${deliveryLine(env, typed, { threeClips: brief.threeClips })}`;
+  if (promptExtra != null && (/[\r\n]/.test(promptExtra) || !String(promptExtra).trim())) throw new Error("promptExtra: one non-empty line");
+  const promptText = `${brief.prompt}\n${promptExtra != null ? `${promptExtra}\n` : ""}${deliveryLine(env, typed, { threeClips: brief.threeClips })}`;
   const profileDir = path.join(profiles, env);
   const home = path.join(runDir, "home");
   const standin = path.join(runDir, "claude-standin");
@@ -163,22 +179,55 @@ export function planRun({ briefId, env, root, runId = null, sources = null, brie
     deliverable: { path: brief.threeClips ? ["work/out/final-1.mp4", "work/out/final-2.mp4", "work/out/final-3.mp4"] : "work/out/final.mp4", sha256: null, blindedSha256: null },
     measures: null,
     signatures: null,
+    outcome: null,
     plannedAt: now,
     planWarnings: warnings,
   };
+  if (series) record.series = series;
+  const sourceDirs = sources == null ? [] : Array.isArray(sources) ? sources : [sources];
   const files = {
     "run.json": record,
     "prompt.txt": promptText + "\n",
-    "launch.cmd": launchScript({ env, runId: id, workDir, profileDir, home, standin, allowlist, mcpEmpty }),
+    "launch.cmd": launchScript({ env, runId: id, workDir, profileDir, home, standin, allowlist, mcpEmpty, build: env === "A" ? series?.build ?? null : null }),
   };
   if (env === "B") files["mcp-empty.json"] = { mcpServers: {} };
-  if (sources) {
-    assertSafePath(sources, "sources", safety);
-    if (!fs.existsSync(sources) || !fs.statSync(sources).isDirectory()) throw new Error(`sources ${sources}: not a folder`);
-    const links = linksInTree(sources);
-    if (links.length) throw new Error(`sources ${sources} contain links (${links.join(", ")}); the model's work folder gets real files only`);
+  const landing = new Map();
+  for (const src of sourceDirs) {
+    assertSafePath(src, "sources", safety);
+    if (!fs.existsSync(src) || !fs.statSync(src).isDirectory()) throw new Error(`sources ${src}: not a folder`);
+    const links = linksInTree(src);
+    if (links.length) throw new Error(`sources ${src} contain links (${links.join(", ")}); the model's work folder gets real files only`);
+    for (const f of treeFiles(src)) {
+      const key = f.toLowerCase();
+      if (landing.has(key)) throw new Error(`sources: ${landing.get(key)}/${f} and ${src}/${f} would land on the same path in work/in`);
+      landing.set(key, src);
+    }
   }
+  // a file in one source where another has a folder of that name: fs.cpSync aborts the whole process on
+  // Windows (no exception to catch), so this is refused before anything is written
+  const folders = new Map();
+  for (const [key, src] of landing) {
+    const parts = key.split("/");
+    for (let i = 1; i < parts.length; i++) folders.set(parts.slice(0, i).join("/"), src);
+  }
+  for (const [key, src] of landing) if (folders.has(key)) throw new Error(`sources: ${key} is a file in ${src} and a folder in ${folders.get(key)}: they would land on the same path in work/in`);
   if (!dryRun) {
+    try {
+      writeRun();
+    } catch (e) {
+      // a half-written run folder (a copy that failed) would be a run nobody planned: the folder did not exist
+      // before (checked above) and holds only what this call wrote, so it goes
+      try {
+        if (fs.existsSync(runDir) && !fs.lstatSync(runDir).isSymbolicLink()) fs.rmSync(runDir, { recursive: true, force: true });
+      } catch {
+        /* left for the operator; the error below names the run */
+      }
+      throw new Error(`run ${id} not planned (its folder was removed): ${e.message}`);
+    }
+  }
+  return { runId: id, runDir, workDir, brief, files: Object.keys(files), record, warnings, hazards };
+
+  function writeRun() {
     const g = guardedFs(root, { safety, what: "run folder" });
     g.mkdir(path.join(workDir, "in"));
     g.mkdir(path.join(workDir, "out"));
@@ -190,9 +239,15 @@ export function planRun({ briefId, env, root, runId = null, sources = null, brie
       if (typeof content === "string") g.writeFile(path.join(runDir, name), content);
       else g.writeJson(path.join(runDir, name), content);
     }
-    if (sources) {
-      fs.cpSync(sources, path.join(workDir, "in"), { recursive: true, dereference: false, verbatimSymlinks: true });
+    for (const src of sourceDirs) {
+      g.guard(path.join(workDir, "in"));
+      copyTree(src, path.join(workDir, "in"), { recursive: true, dereference: false, verbatimSymlinks: true, force: false, errorOnExist: true });
+      // the same copy in every run (briefs.md §1): sizes are compared after the copy
+      for (const f of treeFiles(src)) {
+        const a = fs.statSync(path.join(src, ...f.split("/"))).size;
+        const b = fs.statSync(path.join(workDir, "in", ...f.split("/"))).size;
+        if (a !== b) throw new Error(`sources: ${f} copied with ${b} bytes instead of ${a}`);
+      }
     }
   }
-  return { runId: id, runDir, workDir, brief, files: Object.keys(files), record, warnings, hazards };
 }

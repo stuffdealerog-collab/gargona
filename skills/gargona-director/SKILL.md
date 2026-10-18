@@ -87,8 +87,10 @@ works, not whole by default. After each result: `storyboard_update_shot` with `m
 - `timeline_look` at the opening, at every turn and graphic, at the peak and the last frame.
 - Defects first: text outside the frame or the safe areas, captions on faces or under the platform UI, black or
   frozen frames, words cut mid-way, clipping, Uzbek ʻ written as ' or ‘.
-- Then the anti-template self-check below. If a craft review head (Взгляд мастера) is connected, run it and
-  fix its defects first.
+- If `craft_review` is among your tools (the craft judge «Взгляд мастера»: measurements, no model call, free), run
+  it with `target: timeline` before export and again after your fixes. Fix every critical finding before you
+  export; a finding marked as a question may be intended — ask the creator instead of "fixing" it.
+- Then the anti-template self-check below.
 - Tell the creator what you made: the thought, and each main decision with where it came from (brief,
   reference, brand kit, their earlier work, or your choice). They can pin notes on any frame.
 - Notes: `notes_list(open)` → `notes_look` → fix → `notes_resolve` with a one-line reply.
