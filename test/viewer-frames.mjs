@@ -22,6 +22,9 @@ const root = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-frames-"));
+// Generated media sit beside the private home: gargona://asset (how the viewer loads project media,
+// E2.1) never serves Gargona's own data folder, and a creator's footage never lives there.
+const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-frames-media-"));
 const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
 delete env.ELECTRON_RUN_AS_NODE;
 // keep rendering when other windows cover this one (rAF and video callbacks must run)
@@ -89,8 +92,7 @@ let ffmpeg = "ffmpeg";
 try {
   const caps = await rpc("editor.capabilities");
   ffmpeg = caps.ffmpeg.ffmpeg;
-  const media = path.join(home, "media");
-  fs.mkdirSync(media, { recursive: true });
+  const media = mediaDir;
   // 60 fps with a 10 s GOP (a seek back costs a long decode) and 1080p60 with a single keyframe (far seeks are slow)
   const h60 = gen(path.join(media, "h60.mp4"), ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=16", "-c:v", "libx264", "-preset", "ultrafast", "-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-pix_fmt", "yuv420p"]);
   const slow = gen(path.join(media, "slow.mp4"), ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=30", "-c:v", "libx264", "-preset", "ultrafast", "-g", "100000", "-keyint_min", "100000", "-sc_threshold", "0", "-pix_fmt", "yuv420p"]);
@@ -230,7 +232,8 @@ try {
     const { sleep, press, project } = window.__vf;
     const p = await project();
     const track = p.tracks.find((t) => t.kind === "video");
-    const urls = p.media.map((m) => ({ id: m.id, fps: m.fps, url: window.gargona.mediaUrl(m.path) }));
+    // the URL the viewer loads: gargona://asset/<id> for media with an asset id (E2.1), else gargona://file
+    const urls = p.media.map((m) => ({ id: m.id, fps: m.fps, url: m.assetId ? "gargona://asset/" + m.assetId : window.gargona.mediaUrl(m.path) }));
     const mediaOf = (key) => urls.find((u) => u.url.endsWith(key));
     const past = [];
     const after = [];
@@ -277,7 +280,8 @@ try {
   const slowRes = await evalJs(`(async () => {
     const { sleep, project, seek, rtOf } = window.__vf;
     const p = await project();
-    const slowUrl = window.gargona.mediaUrl(p.media.find((m) => /slow/.test(m.name)).path);
+    const slowM = p.media.find((m) => /slow/.test(m.name));
+    const slowUrl = slowM.assetId ? "gargona://asset/" + slowM.assetId : window.gargona.mediaUrl(slowM.path);
     window.__viewer.swapTimeout = 30; // far below the decode time: the timeout path runs
     const bad = [];
     let hint = false;
@@ -322,7 +326,7 @@ try {
 } finally {
   app.kill();
   try {
-    fs.rmSync(path.join(home, "media"), { recursive: true, force: true });
+    fs.rmSync(mediaDir, { recursive: true, force: true });
   } catch {}
 }
 console.log(failed ? `\n${failed} check(s) failed` : "\nall viewer frame checks passed");
