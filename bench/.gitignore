@@ -1,0 +1,10 @@
+# Run data does not belong here at all: profiles and run folders live in the benchmark data folder outside the
+# repository and the home folder (GARGONA_BENCH_DATA, bench/README.md). This list is a second line of defence:
+# only the scripts, the allowlist and the profile template are tracked.
+/*
+!/.gitignore
+!/README.md
+!/bench.mjs
+!/allowlist.json
+!/lib/
+!/profiles/

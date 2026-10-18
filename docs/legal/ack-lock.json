@@ -1,0 +1,9 @@
+{
+  "schema": "gargona.ack-lock/1",
+  "note": "Every acknowledgement text ever offered for confirmation: version → SHA-256 of the canonical text (build.mjs ackText). Entries are added by node docs/legal/build.mjs --lock-ack and never changed or removed; a new text needs a new ACK_VERSION.",
+  "versions": {
+    "regions-ack/en/2026-10-18": "sha256:404012784ec0fda0815fc15558082ddad6ffb123d3440296936da671ad0c437d",
+    "regions-ack/ru/2026-10-18": "sha256:d6cb6f41b9f27dd2dd72ff3b13a311db15ab894498eba777150bb3800017b0f8",
+    "regions-ack/uz/2026-10-18": "sha256:8b75490ac7ea55522d08276eae1b1d5f38de36234a8fd35daee68aa6d4aa6327"
+  }
+}

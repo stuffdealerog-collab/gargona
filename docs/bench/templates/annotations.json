@@ -1,0 +1,9 @@
+{
+  "_comment": "Annotations of one result for the Vendi signatures (docs/bench/vendi.md). Every field is optional: leave a field OUT when it was not measured (it is then 'not measured', and a feature that is not measured for every compared video is left out of the score for all environments — annotate every video the same way). An empty list is a measurement (no transitions → 'none'); musicUnderSpeechDb: null = measured, not applicable (no music or no speech). Times are seconds of the delivered final.mp4. Used by: node bench/bench.mjs measure --run <data>/<run-id> --annotations this.json",
+  "words": [{ "start": 0.12, "end": 0.48, "text": "Salom," }, { "start": 0.52, "end": 1.1, "text": "doʻstlar." }],
+  "beats": [0.5, 1.0, 1.5],
+  "transitions": [{ "at": 4.2, "type": "dissolve" }],
+  "scaleChanges": [{ "at": 6.0, "ratio": 1.2 }],
+  "musicUnderSpeechDb": -14,
+  "sfxAccents": [2.1, 7.8]
+}

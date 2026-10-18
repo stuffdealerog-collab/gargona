@@ -1,0 +1,6 @@
+[
+  { "_comment": "Motion elements for a result without an anim map (code of Claude Code: GSAP, CSS, Remotion). One entry per tween; role = what the element is (title, caption, card, logo…). Used by: node bench/bench.mjs measure --run <data>/<run-id> --motion this.json. For Gargona results pass --anim-map with the gargona.anim-map/1 of each composition instead. A result with no motion code at all: --no-motion (measured as 'none', not left out)." },
+  { "start": 0.0, "duration": 0.6, "role": "title", "ease": "power3.out" },
+  { "start": 0.15, "duration": 0.6, "role": "title", "ease": "power3.out" },
+  { "start": 1.2, "duration": 1.4, "role": "card", "ease": "sine.inOut" }
+]

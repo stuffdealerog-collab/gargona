@@ -1,0 +1,70 @@
+{
+  "schema": "gargona.bench-allowlist/1",
+  "protocol": "docs/bench/README.md §2.2",
+  "frozen": false,
+  "note": "Fill template.skills and template.plugins with the owner before the pilot, set frozen to true, then change only between series (README §2.2). The SHA-256 of this file goes into every run log.",
+  "run": {
+    "model": "",
+    "effort": "",
+    "claudeCodeVersion": "",
+    "wallMinutes": 60,
+    "maxCreativeReplies": 3
+  },
+  "environments": {
+    "A": {
+      "name": "gargona-v2",
+      "brain": "pro",
+      "mcpServers": ["gargona"],
+      "claudeAiConnectors": false,
+      "userSkills": true,
+      "gargonaSkills": "skills",
+      "guides": "skills"
+    },
+    "B": {
+      "name": "claude-code",
+      "brain": "claude-code",
+      "mcpServers": [],
+      "claudeAiConnectors": false,
+      "userSkills": true,
+      "gargonaSkills": null,
+      "guides": null
+    },
+    "C": {
+      "name": "gargona-v1",
+      "brain": "studio",
+      "mcpServers": ["gargona"],
+      "claudeAiConnectors": false,
+      "userSkills": false,
+      "gargonaSkills": null,
+      "guides": "docs/bench/guides-v1",
+      "commit": "4930bed"
+    }
+  },
+  "template": {
+    "skills": [],
+    "plugins": [],
+    "hooksAllowed": false
+  },
+  "settings": {
+    "allowedKeys": ["$schema", "env", "enabledPlugins", "enableAllProjectMcpServers"],
+    "note": "Keys a profile's settings.json may have; anything else (model, outputStyle, statusLine, apiKeyHelper, hooks, permissions…) fails profiles verify. Extend only between series, like the rest of this file."
+  },
+  "deny": {
+    "mcpServers": [
+      "chatgpt-image-bridge", "tripo", "blender", "fl-studio*", "godot", "elevenlabs*", "higgsfield*",
+      "claude-in-chrome", "computer-use", "playwright*", "puppeteer*", "*browser*",
+      "claude-mem*", "*memory*", "obsidian*", "brightdata*", "agent-reach*", "*scrap*", "*youtube*"
+    ],
+    "skills": [
+      "gargona-*", "obsidian-notes", "task-observer", "agent-reach", "claude-mem*", "*memory*",
+      "*brightdata*", "*scrap*", "*youtube*", "*browser*", "*chrome*", "computer-use", "tripo-3d"
+    ],
+    "plugins": [
+      "claude-mem*", "*memory*", "brightdata*", "*playwright*", "*chrome*", "*computer-use*", "agent-reach*", "*obsidian*", "*observer*"
+    ]
+  },
+  "env": {
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false"
+  },
+  "downloaders": ["yt-dlp", "youtube-dl", "yt-dlp_x86", "gallery-dl", "lux", "you-get"]
+}

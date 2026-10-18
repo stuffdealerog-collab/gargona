@@ -1,7 +1,8 @@
 {
-  "runId": "B01-gargona-v2-01",
+  "runId": "r1a2b3c4d",
   "briefId": "B01",
   "env": "gargona-v2",
+  "envId": "A",
   "startedAt": "2026-11-03T10:05:00+05:00",
   "endedAt": "2026-11-03T10:41:00+05:00",
   "wallMinutes": 36,
@@ -20,27 +21,30 @@
   "config": {
     "brainMode": "pro",
     "userSkills": true,
-    "claudeConfigDir": "bench/claude/A",
-    "gargonaClaudeConfigDir": "bench/B01-gargona-v2-01/claude-standin",
-    "skills": ["<folder names in bench/claude/A/skills>"],
+    "claudeConfigDir": "C:\\runs\\claude\\A",
+    "gargonaClaudeConfigDir": "C:\\runs\\r1a2b3c4d\\claude-standin",
+    "workDir": "C:\\runs\\r1a2b3c4d\\work",
+    "skills": ["<folder names in <data>/claude/A/skills>"],
     "plugins": ["<enabled plugins>"],
     "mcpServers": ["gargona"],
     "downloaderOnPath": "yt-dlp: not found",
     "generationHeads": "off",
-    "gargonaHome": "bench/B01-gargona-v2-01/home"
+    "gargonaHome": "C:\\runs\\r1a2b3c4d\\home",
+    "contextHazards": []
   },
-  "prompt": { "text": "Сделай рилс на 30–45 секунд из этого монолога. Субтитры на узбекском.\nЭкспортируй итог в bench/B01-gargona-v2-01/out/final.mp4", "sha256": "" },
+  "prompt": { "text": "Сделай рилс на 30–45 секунд из этого монолога. Субтитры на узбекском.\nЭкспортируй итог в C:/runs/r1a2b3c4d/work/out/final.mp4", "sha256": "" },
   "replies": [{ "at": "10:22", "code": "reply-decide", "text": "Решай сам, как считаешь лучше." }],
   "usage": { "inputTokens": 0, "outputTokens": 0, "cacheRead": 0, "cacheWrite": 0, "thinkingTokens": 0, "costUsdEquivalent": 0, "turns": 0 },
   "tools": [{ "name": "media_transcribe", "calls": 1, "seconds": 0, "errors": 0 }],
   "files": { "packages": [], "engines": [], "fonts": [{ "family": "", "source": "bundled" }] },
   "deviations": [],
-  "deliverable": { "path": "out/final.mp4", "sha256": "", "blindedSha256": "" },
+  "deliverable": { "path": "work/out/final.mp4", "sha256": "", "blindedSha256": "" },
   "measures": {
     "durationS": 0, "width": 1080, "height": 1920, "fps": 30,
     "loudness": { "integratedLufs": 0, "shortTermMaxOverIntegratedLu": 0, "truePeakDbtp": 0 },
     "shots": { "count": 0, "medianS": 0, "iqrS": [0, 0] },
     "typography": { "fallbackGlyphs": 0, "interUsed": false, "apostropheErrors": 0 },
     "defectsV0": []
-  }
+  },
+  "signatures": { "spec": "gargona.vendi/1", "edit": {}, "motion": {}, "sound": {} }
 }

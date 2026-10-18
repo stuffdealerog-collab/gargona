@@ -1,0 +1,10 @@
+{
+  "_comment": "Input of node bench/bench.mjs blind (README §4). Paths are the deliverables of the run folders in the data folder (<data>/<run-id>/work/out/…; the run id ↔ brief and environment mapping is in each run.json). null = the environment delivered no file by the time limit: the brief is lost without rating. B05: three files joined in order with 1 s of black. Frame size comes from briefs.md; fps 30 unless format says otherwise. series: letters, digits, . _ - only.",
+  "series": "g4-main",
+  "envs": ["gargona-v2", "claude-code"],
+  "pairs": [
+    { "brief": "B01", "runs": { "gargona-v2": "C:/runs/r1a2b3c4d/work/out/final.mp4", "claude-code": "C:/runs/r5e6f7a8b/work/out/final.mp4" } },
+    { "brief": "B05", "runs": { "gargona-v2": ["C:/runs/r9c0d1e2f/work/out/final-1.mp4", "C:/runs/r9c0d1e2f/work/out/final-2.mp4", "C:/runs/r9c0d1e2f/work/out/final-3.mp4"], "claude-code": null } },
+    { "brief": "B23", "format": { "width": 1080, "height": 1080, "fps": 30 }, "runs": { "gargona-v2": "C:/runs/r3a4b5c6d/work/out/final.mp4", "claude-code": "C:/runs/r7e8f9a0b/work/out/final.mp4" } }
+  ]
+}
