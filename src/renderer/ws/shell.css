@@ -143,7 +143,8 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 300px;
+  /* the name takes whatever room the bar has and only then ends in «…» (full name in the tooltip, U9) */
+  max-width: 100%;
   height: 32px;
   padding: 0 6px 0 10px;
   border: 0;
@@ -596,8 +597,8 @@ html[data-chromeless] .ws-app > .toolbar.ws-bar > .ws-bar-right {
 :root[data-motion="reduce"] .ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) { transform: none; }
 :root[data-motion="reduce"] .ws-project > .g-icon { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) :is(.ws-save > i, .ws-pill > .g-icon) { animation: none; }
-  :root:not([data-motion="full"]) .ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) { transform: none; }
+  :root:not([data-motion]) :is(.ws-save > i, .ws-pill > .g-icon) { animation: none; }
+  :root:not([data-motion]) .ws-app[data-stage-mode] > :is(.ws-claude, .ws-side, .ws-tl) { transform: none; }
 }
 :root[data-contrast="high"] .ws-pill[data-tone="agent"] { box-shadow: inset 0 0 0 1px var(--agent-line); }
 :root[data-contrast="high"] .ws-app > .ws-island[data-open-drawer] { box-shadow: var(--e-2), 0 0 0 1px var(--line-3); }

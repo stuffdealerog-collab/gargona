@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Kbd, Tooltip, usePresence, useT } from "../../renderer-next";
 import { brainSend, brainStop, headLabel, useBrain } from "../brain";
 import { useStore } from "../store";
+import { setSnakeHidden, snakeHidden } from "./motion-prefs";
 import { tm, type TlKey } from "./timeline.messages";
 import { setTlUi, useTlUi } from "./timeline-state";
 import { hasStepWords, stepLabel } from "./brain-steps";
@@ -213,6 +214,8 @@ export function AgentBar({ status, onTakeOver }: { status: AgentStatus; onTakeOv
   const phase = useBrain((s) => s.phase);
   const running = useBrain((s) => s.running);
   const paused = !status.active && pausedAt > 0;
+  const presencePref = useStore((s) => s.prefs.presence);
+  const hidden = snakeHidden(presencePref);
   const stopping = status.inApp && phase === "stopping";
   /** «Взять управление» stops Claude without leaving «Продолжить» behind */
   const takeover = useRef(false);
@@ -238,6 +241,21 @@ export function AgentBar({ status, onTakeOver }: { status: AgentStatus; onTakeOv
   const view = shown.current;
 
   if (!mounted) return null;
+  // «Скрыть змею» (note 27 §2.3, WCAG 2.2.2): one click in the Claude line; then «Змея скрыта · Показать»
+  const snakeBtn = hidden ? (
+    <span className="tl-agentbar-snake" data-snake-hidden="">
+      <span className="tl-agentbar-note">{m("agent.snakeHidden")}</span>
+      <button type="button" className="tl-agentbar-btn" data-snake-show="" onClick={() => setSnakeHidden(false)}>
+        {m("agent.showSnake")}
+      </button>
+    </span>
+  ) : (
+    <Tooltip label={m("agent.hideSnakeTip")}>
+      <button type="button" className="tl-agentbar-btn" data-snake-hide="" onClick={() => setSnakeHidden(true)}>
+        {m("agent.hideSnake")}
+      </button>
+    </Tooltip>
+  );
   const label = view.label.text || (view.label.key === "lab.gen" ? m("lab.gen", { head: view.label.head || "" }) : m(view.label.key as PlainLab));
   const followBtn = (
     <Tooltip label={m("agent.followTip")}>
@@ -304,6 +322,7 @@ export function AgentBar({ status, onTakeOver }: { status: AgentStatus; onTakeOv
             </>
           )}
           {followBtn}
+          {snakeBtn}
         </>
       )}
     </div>

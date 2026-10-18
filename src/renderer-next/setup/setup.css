@@ -1,12 +1,14 @@
 /* «Подготовка студии», the update pill, the components chip and «Нужен FFmpeg». Tokens only.
-   A brand moment that continues the installer (like the intro and onboarding): the agent glow, the
-   gaze gradient on progress strands and the lilac comet are allowed here (DESIGN §3.2, §3.9). */
+   Downloads are a system process the creator started: white, no snake head, no lilac (note 27 §1.1
+   p. 7). The first run happens on the weakest machines, for minutes: nothing loops at rest (rule Х3),
+   the comet on the installing card moves only when the download moves (ВЗ.28: a static glow, no blur),
+   no radial blooms, glints or ambient glow (ВЗ.30) — the dark hall. */
 
 @property --gs-head { syntax: "<number>"; inherits: true; initial-value: 0; }
 
 /* the fill of every progress strand: the gaze gradient on the dark void; lilac only on paper */
-:root { --gs-fill: var(--gaze-gradient); --gs-sheen: color-mix(in srgb, var(--text-1) 70%, transparent); }
-:root[data-theme="light"] { --gs-fill: linear-gradient(90deg, var(--agent-deep), var(--agent-core) 70%, var(--agent)); --gs-sheen: color-mix(in srgb, var(--bg-2) 85%, transparent); }
+/* the fill of every progress strand: white on the dark hall, ink on paper (a system process, not Claude) */
+:root { --gs-fill: var(--text-1); }
 
 /* ───────────────────────── screen ───────────────────────── */
 .gs {
@@ -26,17 +28,8 @@
 .gs[data-mode="overlay"] { animation: gs-overlay-in var(--dur-slow) var(--ease-out) both; }
 @keyframes gs-overlay-in { from { opacity: 0; transform: scale(.992); } }
 
-.gs-ambient {
-  position: absolute;
-  inset: 0;
-  z-index: -3;
-  pointer-events: none;
-  background:
-    radial-gradient(34% 30% at 50% 13%, color-mix(in srgb, var(--agent-glow) 34%, transparent), transparent 72%),
-    radial-gradient(60% 44% at 50% 118%, color-mix(in srgb, var(--agent-glow) 12%, transparent), transparent 72%);
-}
-.gs[data-state="working"] .gs-ambient { animation: gs-ambient 6.4s ease-in-out infinite; }
-@keyframes gs-ambient { 50% { opacity: .72; } }
+/* the lilac ambient glow is gone (ВЗ.30): the floor is the plain dark hall */
+.gs-ambient { display: none; }
 /* film grain over the void: breaks the gradient banding and gives the dark some depth */
 .gs-grain {
   position: absolute;
@@ -78,64 +71,29 @@
 .gs-hero { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: clamp(16px, 3.4vh, 34px); }
 
 .gs-emblem { position: relative; width: 144px; height: 144px; margin: 0 0 -14px; display: grid; place-items: center; }
-.gs-bloom {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 440px;
-  height: 440px;
-  margin: -220px 0 0 -220px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: -1;
-  opacity: .5;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--agent-glow) 62%, transparent), color-mix(in srgb, var(--agent-glow) 16%, transparent) 42%, color-mix(in srgb, var(--agent-glow) 4%, transparent) 66%, transparent);
-  transition: opacity var(--dur-scene) var(--ease-out);
-}
-:root[data-theme="light"] .gs-bloom { opacity: .7; }
-.gs-emblem[data-state="working"] .gs-bloom { animation: gs-bloom 3.2s ease-in-out infinite; }
-.gs-emblem[data-state="done"] .gs-bloom { animation: gs-bloom-done 1400ms var(--ease-out) both; }
-@keyframes gs-bloom { 0%, 100% { opacity: .46; transform: scale(.94); } 50% { opacity: .92; transform: scale(1.06); } }
-@keyframes gs-bloom-done { 0% { opacity: 1; transform: scale(1.16); } 100% { opacity: .55; transform: scale(1); } }
+/* no radial bloom behind the emblem (ВЗ.30) */
+.gs-bloom { display: none; }
 
 .gs-mark { position: relative; display: block; line-height: 0; }
 .gs-mark .g-mark { display: block; }
-.gs-emblem[data-state="working"] .gs-mark { animation: gs-breathe 3.2s ease-in-out infinite; }
-@keyframes gs-breathe { 50% { transform: scale(1.045); } }
-/* the slit: narrowed and scanning while work runs, wide open once the studio is ready */
+/* the slit: narrowed while work runs (a state, not a loop: rule Х3), wide open once the studio is ready */
 .gs-emblem .g-mark-eye { transition: transform 460ms var(--ease-out); }
-.gs-emblem[data-state="working"] .g-mark-eye { animation: gs-scan 1.5s var(--ease-in-out) infinite alternate; }
-@keyframes gs-scan { from { transform: translateX(-.42px) scale(1.25, .42); } to { transform: translateX(.42px) scale(1.25, .42); } }
+.gs-emblem[data-state="working"] .g-mark-eye { transform: scale(1.25, .42); }
 .gs-emblem[data-state="done"] .g-mark-eye { animation: gs-eye-open 620ms var(--spring-pop) 160ms both; }
 @keyframes gs-eye-open { from { transform: scaleY(.15); } }
 /* one glint from the eye when everything needed is in */
-.gs-glint {
-  position: absolute;
-  left: calc(50% + 2.9px);
-  top: calc(50% - .2px);
-  width: 120px;
-  height: 120px;
-  margin: -60px 0 0 -60px;
-  border-radius: 50%;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--agent) 80%, transparent), color-mix(in srgb, var(--agent-glow) 30%, transparent) 40%, transparent 72%);
-  mix-blend-mode: plus-lighter;
-}
-:root[data-theme="light"] .gs-glint { mix-blend-mode: normal; }
-.gs-emblem[data-state="done"] .gs-glint { animation: gs-glint 1100ms var(--ease-out) 220ms both; }
-@keyframes gs-glint { 0% { opacity: 0; transform: scale(.2); } 30% { opacity: 1; } 100% { opacity: 0; transform: scale(1.5); } }
+/* no glint burst from the eye (ВЗ.30: sparks and radial glows are slop); «ready» is the open slit and the text */
+.gs-glint { display: none; }
 
 /* the crown: one tick per component */
 .gs-crown { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: gs-crown-in 900ms var(--ease-out) 420ms both; }
 @keyframes gs-crown-in { from { opacity: 0; transform: rotate(-14deg) scale(.92); } }
 .gs-tick { stroke: var(--text-4); stroke-width: 2.6; stroke-linecap: round; transform-box: fill-box; transform-origin: center; transition: stroke var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out); }
 .gs-tick[data-state="optional"] { stroke: var(--line-3); }
-.gs-tick[data-state="working"] { stroke: var(--agent); animation: gs-tick-pulse 1.6s ease-in-out infinite; }
+.gs-tick[data-state="working"] { stroke: var(--text-1); }
 .gs-tick[data-state="done"] { stroke: var(--text-1); animation: gs-tick-pop 640ms var(--spring-pop) both; }
 .gs-tick[data-state="error"] { stroke: var(--warn); }
-@keyframes gs-tick-pulse { 50% { opacity: .4; } }
-@keyframes gs-tick-pop { 0% { transform: scale(.3); stroke: var(--agent); } 55% { stroke: var(--agent); } }
+@keyframes gs-tick-pop { 0% { transform: scale(.3); } }
 
 .gs-title {
   margin: 0;
@@ -178,10 +136,7 @@
 @keyframes gs-card-in { from { opacity: 0; transform: translateY(18px) scale(.985); } }
 .gs-card:hover { box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
 .gs-card[data-group="optional"]:is([data-state="missing"], [data-state="error"]) { background: color-mix(in srgb, var(--bg-1) 55%, transparent); }
-.gs-card[data-state="installing"] {
-  background: color-mix(in srgb, var(--agent-soft) 46%, var(--bg-1));
-  box-shadow: var(--hi), 0 0 0 1px color-mix(in srgb, var(--agent-line) 22%, transparent), 0 22px 56px -28px var(--agent-glow);
-}
+.gs-card[data-state="installing"] { background: var(--bg-2); box-shadow: var(--hi), 0 0 0 1px var(--line-2); }
 .gs-card[data-state="error"]:not([data-group="optional"]) { box-shadow: var(--hi), 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .gs-card[data-just-done]::after {
   content: "";
@@ -203,7 +158,7 @@
 .gs-glyph-back { transform: rotateY(180deg); background: var(--ok-soft); color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 28%, transparent); }
 .gs-glyph[data-tone="neutral"] .gs-glyph-back { background: var(--bg-3); color: var(--text-2); box-shadow: var(--hi), 0 0 0 1px var(--line-1); }
 .gs-glyph-letters { font: 600 13px/1 var(--font-display); letter-spacing: .04em; }
-.gs-card[data-state="installing"] .gs-glyph-front { color: var(--agent); background: color-mix(in srgb, var(--agent-soft) 90%, var(--bg-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agent-line) 40%, transparent); }
+.gs-card[data-state="installing"] .gs-glyph-front { color: var(--text-1); background: var(--bg-4); box-shadow: var(--hi), 0 0 0 1px var(--line-3); }
 
 .gs-card-main { min-width: 0; grid-row: 1; }
 .gs-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -239,28 +194,21 @@
   background: var(--gs-fill);
   transition: transform 300ms var(--ease-out);
 }
-.gs-track > i::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent, var(--gs-sheen), transparent) no-repeat;
-  background-size: 22% 100%;
-  animation: gs-sheen 1.7s linear infinite;
-}
-@keyframes gs-sheen { from { background-position: -30% 0; } to { background-position: 130% 0; } }
-.gs-track[data-indeterminate] > i { right: auto; width: 32%; animation: gs-ind 1.5s var(--ease-in-out) infinite; }
-.gs-track[data-indeterminate] > i::after { display: none; }
+/* no travelling sheen on the strand (rule Х3: no running stripes); a strand without a size runs at most
+   three passes (≤ 5 s) and then rests, the stage line keeps telling what happens */
+.gs-track[data-indeterminate] > i { right: auto; width: 32%; animation: gs-ind 1.5s var(--ease-in-out) 3; }
 @keyframes gs-ind { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
 .gs-track[data-idle] { background: var(--line-1); }
 .gs-card > .gs-track { grid-column: 2 / 4; grid-row: 2; margin-top: 14px; transition: opacity 160ms var(--ease-out); }
 .gs-card > .gs-track[data-hidden] { opacity: 0; }
 
-/* the comet on the working card's border: stacked dashes, heads aligned, one lap per 3.4 s */
-.gs-comet { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; animation: gs-lap 3.4s linear infinite; }
-@keyframes gs-lap { from { --gs-head: 0; } to { --gs-head: 100; } }
-.gs-comet rect { x: .75px; y: .75px; width: calc(100% - 1.5px); height: calc(100% - 1.5px); rx: 15.25px; ry: 15.25px; fill: none; stroke: var(--agent); stroke-linecap: round; }
-.gs-comet .gs-comet-rest { stroke: var(--agent-line); stroke-width: 1; opacity: .3; }
-.gs-comet .gs-comet-glow { stroke: var(--agent-core); stroke-width: 8; opacity: .22; stroke-dasharray: 14 86; stroke-dashoffset: calc(14 - var(--gs-head)); filter: blur(3px); }
+/* the comet on the installing card's border (ВЗ.28): its head sits where the download is — --gs-head is
+   the card's progress in % of the perimeter, set by ComponentCard at most once a second — and moves only
+   when the download moves. The glow is a static soft band (no filter: blur, no drop-shadow); no laps. */
+.gs-comet { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; transition: --gs-head var(--dur-slow) var(--ease-out); }
+.gs-comet rect { x: .75px; y: .75px; width: calc(100% - 1.5px); height: calc(100% - 1.5px); rx: 15.25px; ry: 15.25px; fill: none; stroke: var(--text-1); stroke-linecap: round; }
+.gs-comet .gs-comet-rest { stroke: var(--line-3); stroke-width: 1; opacity: .6; }
+.gs-comet .gs-comet-glow { stroke: var(--text-1); stroke-width: 5; opacity: .08; stroke-dasharray: 14 86; stroke-dashoffset: calc(14 - var(--gs-head)); }
 .gs-comet .gs-comet-t { stroke-width: 1.5; }
 .gs-comet .gs-comet-t[data-t="0"] { opacity: .04; stroke-dasharray: 40 60; stroke-dashoffset: calc(40 - var(--gs-head)); }
 .gs-comet .gs-comet-t[data-t="1"] { opacity: .07; stroke-dasharray: 30 70; stroke-dashoffset: calc(30 - var(--gs-head)); }
@@ -269,9 +217,8 @@
 .gs-comet .gs-comet-t[data-t="4"] { opacity: .3; stroke-width: 1.6; stroke-dasharray: 9.5 90.5; stroke-dashoffset: calc(9.5 - var(--gs-head)); }
 .gs-comet .gs-comet-t[data-t="5"] { opacity: .5; stroke-width: 1.8; stroke-dasharray: 5.5 94.5; stroke-dashoffset: calc(5.5 - var(--gs-head)); }
 .gs-comet .gs-comet-t[data-t="6"] { opacity: .85; stroke-width: 2; stroke-dasharray: 2.6 97.4; stroke-dashoffset: calc(2.6 - var(--gs-head)); }
-.gs-comet .gs-comet-head { stroke: var(--text-1); stroke-width: 2.6; stroke-dasharray: .7 99.3; stroke-dashoffset: calc(.7 - var(--gs-head)); filter: drop-shadow(0 0 3px var(--agent-core)) drop-shadow(0 0 8px var(--agent-glow)); }
-:root[data-theme="light"] .gs-comet .gs-comet-head { stroke: var(--agent-core); filter: none; }
-:root[data-theme="light"] .gs-comet .gs-comet-glow { opacity: .14; }
+.gs-comet .gs-comet-head { stroke: var(--text-1); stroke-width: 2.6; stroke-dasharray: .7 99.3; stroke-dashoffset: calc(.7 - var(--gs-head)); }
+:root[data-theme="light"] .gs-comet .gs-comet-glow { opacity: .1; }
 
 /* trust row under the subtitle: where it comes from, where it goes, nothing else */
 .gs-trust {
@@ -326,16 +273,6 @@
   transform-origin: left center;
   transform: scaleX(var(--gs-p, 0));
   transition: transform 500ms var(--ease-out);
-}
-.gs-primary[data-progress]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: linear-gradient(90deg, transparent, var(--gs-sheen), transparent) no-repeat;
-  background-size: 30% 100%;
-  opacity: .25;
-  animation: gs-sheen 2s linear infinite;
 }
 @keyframes gs-ready { from { transform: scale(.94); } }
 
@@ -412,7 +349,7 @@
 .gs-ring circle { fill: none; stroke-width: 2; }
 .gs-ring-track { stroke: var(--line-2); }
 .gs-ring-fill { stroke: var(--text-2); stroke-linecap: round; transition: stroke-dasharray 300ms var(--ease-out); }
-.gs-ring[data-indeterminate] { animation: gs-ring-turn 1.4s linear infinite; }
+.gs-ring[data-indeterminate] { animation: gs-ring-turn 1.4s linear 3; }
 @keyframes gs-ring-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 
 /* Home: «FFmpeg не установлен — Установить» (same rhythm as «Claude Code не найден») */
@@ -435,8 +372,8 @@
   background: var(--bg-2);
   box-shadow: var(--hi), 0 0 0 1px var(--line-2);
 }
-.gs-need-card[data-state="installing"] { background: color-mix(in srgb, var(--agent-soft) 46%, var(--bg-2)); }
-.gs-need-card[data-state="installing"] .gs-glyph-front { color: var(--agent); }
+.gs-need-card[data-state="installing"] { background: var(--bg-3); }
+.gs-need-card[data-state="installing"] .gs-glyph-front { color: var(--text-1); }
 .gs-need-card .gs-glyph { grid-row: auto; flex: none; }
 .gs-need-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
 .gs-need-main .gs-track { margin-top: 10px; }
@@ -451,21 +388,19 @@
   transition-duration: 0ms !important;
 }
 :root[data-motion="reduce"] :is(.gs-comet-glow, .gs-comet-t, .gs-comet-head, .gs-glint, .gs-grain) { display: none; }
-:root[data-motion="reduce"] .gs-comet .gs-comet-rest { stroke: var(--agent); opacity: .7; }
-:root[data-motion="reduce"] .gs-track > i::after { display: none; }
+:root[data-motion="reduce"] .gs-comet .gs-comet-rest { stroke: var(--text-2); opacity: .7; }
 :root[data-motion="reduce"] .gs-track[data-indeterminate] > i { width: 100%; opacity: .5; transform: none; }
 :root[data-motion="reduce"] .gs-ring[data-indeterminate] { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .gs,
-  :root:not([data-motion="full"]) .gs *,
-  :root:not([data-motion="full"]) :is(.gs-pill, .gs-chip, .gs-notice, .gs-need-card) {
+  :root:not([data-motion]) .gs,
+  :root:not([data-motion]) .gs *,
+  :root:not([data-motion]) :is(.gs-pill, .gs-chip, .gs-notice, .gs-need-card) {
     animation-duration: 1ms !important;
     animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0ms !important;
   }
-  :root:not([data-motion="full"]) :is(.gs-comet-glow, .gs-comet-t, .gs-comet-head, .gs-glint, .gs-grain) { display: none; }
-  :root:not([data-motion="full"]) .gs-comet .gs-comet-rest { stroke: var(--agent); opacity: .7; }
-  :root:not([data-motion="full"]) .gs-track > i::after { display: none; }
-  :root:not([data-motion="full"]) .gs-track[data-indeterminate] > i { width: 100%; opacity: .5; transform: none; }
+  :root:not([data-motion]) :is(.gs-comet-glow, .gs-comet-t, .gs-comet-head, .gs-glint, .gs-grain) { display: none; }
+  :root:not([data-motion]) .gs-comet .gs-comet-rest { stroke: var(--text-2); opacity: .7; }
+  :root:not([data-motion]) .gs-track[data-indeterminate] > i { width: 100%; opacity: .5; transform: none; }
 }

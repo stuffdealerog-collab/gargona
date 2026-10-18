@@ -81,7 +81,7 @@
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .gph-badge {
+  :root:not([data-motion]) .gph-badge {
     animation: none;
   }
 }

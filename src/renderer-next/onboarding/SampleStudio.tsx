@@ -247,7 +247,7 @@ export function SampleStudio({ onPhase, handle }: SampleStudioProps) {
               </div>
               <div className="ob-ws-ask-row">
                 <button ref={chipRef} type="button" className="g-chip" data-suggested="" onClick={run}>
-                  <Icon name="sparkle" size={14} />
+                  <Icon name="nest" size={14} />
                   <span>{tm("ask.chip")}</span>
                 </button>
                 <span className="ob-ws-ask-k">

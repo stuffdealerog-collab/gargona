@@ -105,7 +105,7 @@ export const uz: Dict = {
 
   // workspace
   "layout.edit": "Montaj",
-  "layout.create": "Yaratish",
+  "layout.create": "Yigʻish",
   "layout.review": "Koʻrik",
   "layout.motion": "Motion",
   "save.saved": "Saqlandi",
@@ -136,6 +136,7 @@ export const uz: Dict = {
   "brain.ph": "Nimani oʻzgartiramiz?",
   "brain.mode.plan": "Reja",
   "brain.mode.do": "Bajarish",
+  "brain.mode.planFirst": "Avval reja",
   "brain.instructions": "Studiya koʻrsatmalari",
   "brain.skill.save": "Suhbatni koʻnikma sifatida saqlash",
   "plan.run": "Ishga tushirish",

@@ -9,11 +9,16 @@ using Gargona.Setup.Anim;
 namespace Gargona.Setup.Ui
 {
     /// <summary>
-    /// The void (#08080A) with a slowly drifting lilac glow, a deep counter-glow, a top light, a vignette,
-    /// fine grain and a sparse particle field that swirls around the ring while installing.
+    /// The dark hall: the void (#08080A), a vignette and fine grain, nothing moving (note 27, ВЗ.30 and
+    /// rule Х3). The drifting lilac glows, the intro bloom, the top light and the particle field are gone:
+    /// radial glows and star dust read as AI slop and cost the weakest machines frames during the install.
+    /// Their fields stay so the scenes that set them compile; with <see cref="DarkHall"/> nothing of it is drawn.
     /// </summary>
     sealed class Backdrop
     {
+        /// <summary>The dark hall (ВЗ.30). False brings back the old animated backdrop (comparisons only).</summary>
+        public static readonly bool DarkHall = true;
+
         public readonly Canvas Root;
         readonly double w, h;
         readonly Ellipse glowA, glowB, bloom;
@@ -47,7 +52,7 @@ namespace Gargona.Setup.Ui
 
             // deep counter-glow, lower left
             glowB = new Ellipse { Width = 760, Height = 760, Fill = Radial(Theme.AgentDeep, .30), RenderTransform = bPos };
-            Root.Children.Add(glowB);
+            if (!DarkHall) Root.Children.Add(glowB);
 
             // main lilac glow
             glowA = new Ellipse { Width = 860, Height = 660, Fill = Radial(Theme.AgentCore, .27) };
@@ -57,11 +62,11 @@ namespace Gargona.Setup.Ui
             glowA.RenderTransform = ga;
             aScale.CenterX = 430;
             aScale.CenterY = 330;
-            Root.Children.Add(glowA);
+            if (!DarkHall) Root.Children.Add(glowA);
 
             // light from above
             var top = new Ellipse { Width = 980, Height = 320, Fill = Radial(Colors.White, .05), RenderTransform = new TranslateTransform(width / 2 - 490, -200) };
-            Root.Children.Add(top);
+            if (!DarkHall) Root.Children.Add(top);
 
             // intro bloom
             bloom = new Ellipse { Width = 560, Height = 560, Fill = BloomBrush(), Opacity = 0 };
@@ -70,10 +75,10 @@ namespace Gargona.Setup.Ui
             gb.Children.Add(bloomPos);
             bloomScale.CenterX = bloomScale.CenterY = 280;
             bloom.RenderTransform = gb;
-            Root.Children.Add(bloom);
+            if (!DarkHall) Root.Children.Add(bloom);
 
             particles = new Particles(width, height, seed);
-            Root.Children.Add(particles);
+            if (!DarkHall) Root.Children.Add(particles);
 
             // vignette
             var vig = new RadialGradientBrush { Center = new Point(.5, .46), GradientOrigin = new Point(.5, .46), RadiusX = .78, RadiusY = .9 };
@@ -139,6 +144,7 @@ namespace Gargona.Setup.Ui
         /// <summary>Applies drift and the current state; cheap enough for every frame.</summary>
         public void Update(double now, double dtMs)
         {
+            if (DarkHall) return; // nothing drifts in the dark hall
             double ax = Math.Sin(now / 7300.0) * 26 + Math.Sin(now / 3100.0) * 6;
             double ay = Math.Cos(now / 9100.0) * 18;
             if (Motion.Reduced) { ax = 0; ay = 0; }

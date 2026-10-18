@@ -184,6 +184,10 @@ export interface PresenceStats {
   head: { x: number; y: number; heading: number; scale: number; alpha: number };
   /** live animation objects (debugging) */
   live: { tweens: number; ghosts: number; holds: number; rings: number; forks: number; scans: number; idleMs: number; current: string | null; waiting: boolean; pumping: boolean };
+  /** the snake moves the reduced way (appears at its target) — the chosen preset wins over the system */
+  reduced: boolean;
+  /** no caption at the head now («Студийный»; a clickable hint still shows) */
+  captionsOff: boolean;
 }
 
 /** A time source. The playground passes a virtual clock for frame-exact captures. */

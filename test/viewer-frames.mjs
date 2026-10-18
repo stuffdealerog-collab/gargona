@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv, OFFSCREEN_FLAGS } from "./lib/electron-env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -25,11 +26,10 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-frames-"));
 // Generated media sit beside the private home: gargona://asset (how the viewer loads project media,
 // E2.1) never serves Gargona's own data folder, and a creator's footage never lives there.
 const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-frames-media-"));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
-delete env.ELECTRON_RUN_AS_NODE;
+const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" });
 // keep rendering when other windows cover this one (rAF and video callbacks must run)
-const flags = ["--disable-features=CalculateNativeWinOcclusion", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"];
-const app = spawn(electron, [...flags, root], { env, stdio: "ignore" });
+const flags = OFFSCREEN_FLAGS;
+const app = spawn(electron, [...flags, root], { env: assertOffscreen(env), stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let bridge;
 for (let i = 0; i < 120 && !bridge; i++) {

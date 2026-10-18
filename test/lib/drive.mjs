@@ -18,6 +18,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv } from "./electron-env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, "..", "..");
@@ -27,20 +28,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function launch(opts = {}) {
   const home = opts.home || fs.mkdtempSync(path.join(os.tmpdir(), "gargona-drive-"));
-  const env = { ...process.env, GARGONA_HOME: home };
-  delete env.ELECTRON_RUN_AS_NODE;
+  // Test instances render offscreen by default, so runs never cover or steal the owner's screen
+  // (src/main/index.ts, GARGONA_OFFSCREEN; test/lib/electron-env.mjs). Only GARGONA_VISIBLE=1, set by a
+  // person on purpose, shows the window; opts.env cannot switch offscreen off (assertOffscreen refuses).
+  const env = electronEnv({ GARGONA_HOME: home });
   if (opts.start === null) delete env.GARGONA_START;
   else env.GARGONA_START = opts.start || "workspace";
   if (opts.lang) env.GARGONA_LANG = opts.lang;
   if (opts.rendererDir) env.GARGONA_RENDERER_DIR = path.resolve(opts.rendererDir);
-  // Test instances render offscreen by default, so runs never cover or steal the owner's screen
-  // (src/main/index.ts, GARGONA_OFFSCREEN). GARGONA_VISIBLE=1 or opts.visible shows the window.
-  if (!opts.visible && process.env.GARGONA_VISIBLE !== "1" && env.GARGONA_OFFSCREEN === undefined) env.GARGONA_OFFSCREEN = "1";
   if (opts.env) Object.assign(env, opts.env);
+  assertOffscreen(env);
   // A reused home keeps the previous run's bridge.json: without this the harness would talk to its dead port.
   // Never for the creator's own ~/.gargona, whose running app owns that file.
   if (path.resolve(home) !== path.resolve(os.homedir(), ".gargona")) fs.rmSync(path.join(home, "bridge.json"), { force: true });
-  const app = spawn(require("electron"), [root], { env, stdio: ["ignore", "pipe", "pipe"] });
+  const app = spawn(require("electron"), [root], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let log = "";
   app.stdout.on("data", (d) => (log += d));
   app.stderr.on("data", (d) => (log += d));

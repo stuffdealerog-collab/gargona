@@ -166,7 +166,8 @@ export function Composer({ onRunPlan, onSetup }: ComposerProps) {
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !draft.trim() && onRunPlan) {
+    // Ctrl+Enter only, never Ctrl+Shift+Enter (note 27 §2.4: that chord stays free; both spend credits)
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !draft.trim() && onRunPlan) {
       e.preventDefault();
       onRunPlan();
       return;

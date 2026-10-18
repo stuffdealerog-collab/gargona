@@ -642,7 +642,7 @@ export function Placeholder({ job, pps }: { job: GenJob; pps: number }) {
       <i className="tl-clip-stripe" aria-hidden="true" />
       <i className="tl-gen-hatch" aria-hidden="true" />
       <span className="tl-gen-pill g-num">
-        <Icon name={HEAD_ICON[job.head] ?? "sparkle"} size={14} />
+        <Icon name={HEAD_ICON[job.head] ?? "hourglass"} size={14} />
         {width > 96 && <span className="tl-gen-text">{text}</span>}
       </span>
       {job.progress !== null && <i className="tl-gen-progress" style={{ ["--pv" as string]: job.progress } as CSSProperties} aria-hidden="true" />}

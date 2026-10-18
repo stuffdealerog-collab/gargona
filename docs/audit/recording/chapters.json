@@ -1,0 +1,33 @@
+{
+  "video": "gargona-audit-walkthrough.mp4",
+  "fps": 30,
+  "size": "1440×900",
+  "recorder": "editor.record.* (the window's own frames, offscreen)",
+  "embed": "a local stand-in page (no request to YouTube)",
+  "chapters": [
+    {
+      "t": 0,
+      "label": "Onboarding: the creator's own channel (typed, remembered; Google sign-in comes later)"
+    },
+    {
+      "t": 14.3,
+      "label": "Import of the creator's own footage: the rights line"
+    },
+    {
+      "t": 17.9,
+      "label": "The creator pastes a YouTube link: a link marker on the Links lane with YouTube's icon (no download)"
+    },
+    {
+      "t": 21.1,
+      "label": "The marker's card: YouTube's icon links to the video page; the player is click-to-play and hidden in captures"
+    },
+    {
+      "t": 26.3,
+      "label": "Inside the marker the viewer says: link marker, watch it in the YouTube player"
+    },
+    {
+      "t": 30.3,
+      "label": "Export: the window says the marker is not rendered; «Export without markers»"
+    }
+  ]
+}

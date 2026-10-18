@@ -139,10 +139,10 @@ const ICON: Record<string, IconName> = {
   export_start: "export", export_cancel: "export", export_status: "export", brand_set: "palette",
   youtube_search: "youtube", youtube_watch: "youtube", youtube_transcript: "youtube", channel_style: "dossier", telegram_channel: "telegram",
   link_marker_add: "link", link_marker_update: "link", link_marker_remove: "link", link_marker_list: "link",
-  web_research: "globe", research_save: "research", research_list: "research", style_dna: "dossier", media_analyze_style: "dossier", ideas_save: "sparkle",
-  ideas_list: "sparkle", research_job: "research", gaze_status: "research",
+  web_research: "globe", research_save: "research", research_list: "research", style_dna: "dossier", media_analyze_style: "dossier", ideas_save: "star",
+  ideas_list: "star", research_job: "research", gaze_status: "research",
   WebSearch: "search", WebFetch: "globe", Read: "file", Write: "file", Edit: "file", Glob: "search", Grep: "search", Bash: "command", PowerShell: "command",
-  tools_ffmpeg: "wand", tools_ffprobe: "info", ToolSearch: "sparkle", editor_status: "list", editor_focus: "monitor", editor_recent_activity: "list",
+  tools_ffmpeg: "wand", tools_ffprobe: "info", ToolSearch: "search", editor_status: "list", editor_focus: "monitor", editor_recent_activity: "list",
   heads_list: "heads", gargona_guide: "learn", selection_set: "cursor", playback_seek: "play", playback_play: "play", playback_pause: "pause", TodoWrite: "list",
 };
 

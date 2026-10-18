@@ -103,7 +103,7 @@ export const en: Dict = {
 
   // workspace
   "layout.edit": "Edit",
-  "layout.create": "Create",
+  "layout.create": "Assembly",
   "layout.review": "Review",
   "layout.motion": "Motion",
   "save.saved": "Saved",
@@ -134,6 +134,7 @@ export const en: Dict = {
   "brain.ph": "What should change?",
   "brain.mode.plan": "Plan",
   "brain.mode.do": "Do",
+  "brain.mode.planFirst": "Plan first",
   "brain.instructions": "Studio instructions",
   "brain.skill.save": "Save conversation as a skill",
   "plan.run": "Run",

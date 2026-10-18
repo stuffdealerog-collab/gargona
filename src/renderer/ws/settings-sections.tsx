@@ -30,6 +30,7 @@ import { SubscriptionSettings, createRpcLicenseClient, type ActivationLinks, typ
 import { onbMessages } from "../../renderer-next/onboarding";
 import { STUDIO_INSTRUCTIONS_MAX, brainLogin, getStudioInstructions, setStudioInstructions, useBrain, useStudioInstructions } from "../brain";
 import { DEFAULT_FILLERS, getState, rpc, setLightsDown, setPrefs, setState, useStore, type HeadInfo } from "../store";
+import { setMotionPreset } from "./motion-prefs";
 import { FLAGS, setFlag, setScreen } from "../shell/nav";
 import { sm } from "./dialogs.messages";
 import { middlePath, saveTextFile } from "./export-model";
@@ -206,12 +207,37 @@ export function AppearanceSection() {
         </Row>
       </Group>
       <Group>
-        <SwitchRow
-          label={t("motion.reduce")}
-          hint={ui.motion === "system" && osMotion ? `${ts("motion.hint")} · ${ts("motion.os")}` : ts("motion.hint")}
-          checked={resolved.motion === "reduce"}
-          onChange={(on) => setUiPrefs({ motion: on ? "reduce" : osMotion ? "full" : "system" })}
-        />
+        {/* Motion presets (note 27 §1.3, §5.8): «Студийный» is Pro's default; Windows' «reduce motion»
+            gives «Выкл» until a preset is chosen here; «Как в системе» forgets the choice. */}
+        <Row
+          label={ts("motion")}
+          field="motion"
+          hint={
+            <>
+              {ts(`motion.hint.${resolved.motion}`)}
+              {ui.motion === "system" && osMotion ? ` · ${ts("motion.os")}` : ""}
+              {ui.motion !== "system" && (
+                <>
+                  {" · "}
+                  <button type="button" className="set-link" data-motion-system="" onClick={() => setUiPrefs({ motion: "system" })}>
+                    {ts("motion.system")}
+                  </button>
+                </>
+              )}
+            </>
+          }
+        >
+          <Segmented
+            label={ts("motion")}
+            value={resolved.motion}
+            onChange={(v) => setMotionPreset(v)}
+            options={[
+              { value: "studio", label: ts("motion.studio") },
+              { value: "full", label: ts("motion.full") },
+              { value: "reduce", label: ts("motion.off") },
+            ]}
+          />
+        </Row>
         <SwitchRow
           label={t("transparency.reduce")}
           hint={ui.transparency === "system" && osGlass ? `${ts("transparency.hint")} · ${ts("motion.os")}` : ts("transparency.hint")}
@@ -461,17 +487,7 @@ export function ClaudeSection() {
             />
           </Row>
         )}
-        <Row label={ts("mode")} hint={ts("mode.hint")}>
-          <Segmented
-            label={ts("mode")}
-            value={prefs.agentMode}
-            onChange={(v) => setPrefs({ agentMode: v })}
-            options={[
-              { value: "plan", label: t("brain.mode.plan"), icon: "plan" },
-              { value: "do", label: t("brain.mode.do"), icon: "doMode" },
-            ]}
-          />
-        </Row>
+        <SwitchRow label={t("brain.mode.planFirst")} hint={ts("mode.hint")} checked={prefs.agentMode === "plan"} onChange={(on) => setPrefs({ agentMode: on ? "plan" : "do" })} field="agentMode" />
         <Row
           label={ts("autonomy")}
           hint={

@@ -87,8 +87,9 @@ export default function CreateMenu() {
         onClick={() => setOpen(!open)}
         title={t("cg.menuHint")}
       >
-        <Icon name="sparkle" size={16} />
+        <Icon name="plus" size={16} />
         {t("cg.menuBtn")}
+        <Icon name="chevronDown" size={14} className="create-btn-caret" />
       </button>
       {open && (
         <div

@@ -8,7 +8,13 @@ export const LANGS: readonly Lang[] = ["ru", "uz", "en"];
 
 export type ThemePref = "dark" | "light" | "system";
 export type ContrastPref = "normal" | "high" | "focus";
-export type MotionPref = "system" | "full" | "reduce";
+/**
+ * Motion presets (note 27 §1.3, §5.8): «Студийный» (studio), «Обычный» (full), «Выкл» (reduce).
+ * "system" = the person has not chosen: prefers-reduced-motion gives «Выкл», otherwise the default of the
+ * work mode («Про» → «Студийный»; this build has only «Про»). There is no "show" preset (rule Х4).
+ */
+export type MotionPref = "system" | "studio" | "full" | "reduce";
+export const MOTION_PRESETS: readonly Exclude<MotionPref, "system">[] = ["studio", "full", "reduce"];
 export type TransparencyPref = "system" | "full" | "reduce";
 export type Density = "s" | "m" | "l";
 
@@ -17,7 +23,7 @@ export interface UiPrefs {
   lang: Lang | "auto";
   theme: ThemePref;
   contrast: ContrastPref;
-  /** Settings › Внешний вид › «Меньше движения»; "system" follows prefers-reduced-motion */
+  /** Settings › Движение: the preset; "system" = not chosen (prefers-reduced-motion, else the mode's default) */
   motion: MotionPref;
   /** «Меньше прозрачности»; "system" follows prefers-reduced-transparency */
   transparency: TransparencyPref;
@@ -43,7 +49,7 @@ function sanitize(raw: Partial<Record<keyof UiPrefs, unknown>>): UiPrefs {
     lang: isOneOf(raw.lang, ["auto", ...LANGS] as const) ? raw.lang : d.lang,
     theme: isOneOf(raw.theme, ["dark", "light", "system"] as const) ? raw.theme : d.theme,
     contrast: isOneOf(raw.contrast, ["normal", "high", "focus"] as const) ? raw.contrast : d.contrast,
-    motion: isOneOf(raw.motion, ["system", "full", "reduce"] as const) ? raw.motion : d.motion,
+    motion: isOneOf(raw.motion, ["system", "studio", "full", "reduce"] as const) ? raw.motion : d.motion,
     transparency: isOneOf(raw.transparency, ["system", "full", "reduce"] as const) ? raw.transparency : d.transparency,
     density: isOneOf(raw.density, ["s", "m", "l"] as const) ? raw.density : d.density,
   };

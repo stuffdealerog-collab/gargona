@@ -6,21 +6,33 @@
 //  B. the player opens in its own view, cued at the in point (start=, autoplay=0) with the Referer
 //     https://com.artificium.gargona; nothing plays without a click (after 2 s: 0 plays); less than half
 //     of its slot on screen, a minimised or a hidden window close it
-//  C. a window capture and a recording of the window (editor.record.*) never hold the player's pixels:
-//     the slot shows «YouTube player hidden in captures». Caveat: the instance renders offscreen
-//     (drive.mjs), where the player's view has no display surface at all (its own capture is refused),
-//     so there these pixel checks cannot fail. GARGONA_VISIBLE=1 runs them on a visible window, where
-//     the player's own view must show the stand-in's pure red and the window's frames must not
-//     (docs/screens/link-markers/README.md)
-//  D. the creator's click (a stand-in) plays it and the timeline stops; a dialog over the window
-//     closes the player (nothing plays unseen)
+//  C. Gargona's own captures — a window capture (editor_screenshot) and a recording of the window
+//     (editor.record.*) — show the slot's plate «YouTube player hidden in captures», while the player's
+//     own view shows the stand-in's red (audit check №8). The instance renders offscreen (drive.mjs) and
+//     so does its player view (src/main/index.ts). What this proves: the plate is drawn in the player's
+//     place and Gargona's capture paths take only the window's own frames. What it cannot prove: an
+//     offscreen player view is never part of the window's frames by construction, so a leak of its
+//     pixels into a capture of a visible window can only show with GARGONA_VISIBLE=1 (the owner, on
+//     purpose) or on the packaged build (docs/audit/README.md, check 4)
+//  D. the creator's click (a stand-in) plays it and the timeline stops; Gargona's captures while it
+//     plays still show the plate (№8 «with the player playing»); a dialog over the window closes the
+//     player (nothing plays unseen)
 //  E. the viewer's plate while the playhead is inside the marker; the export window asks first
 //     («Export without markers»); the rights line at the first import
 //  F. the server's switch (feature-flags.json) keeps the card and its link but opens no player
 //  G. a home an older build used (components/ytdlp) shows «What changed» once and loses the yt-dlp
+//  I. YouTube's attribution (III.F.2.a, §4.3): the official full-colour icon (red #FF0000, white
+//     triangle, 159:110, ≥ 24 px wide, never tinted by the theme) beside the lane chip and in the card —
+//     each time as a link to the video's page, never inside a button that opens something else — and on
+//     the player's plate; the pixels under the card's icon are red
+//  J. the creator pastes a YouTube link (Ctrl+V outside a text field, §3.1 p. 1): a link marker at the
+//     playhead with the link's t= as its in point and its card open; a link pasted into a text field or
+//     a non-YouTube link stays text; the palette's «YouTube link marker from the clipboard» does the same
+//     (the page's clipboard is a stand-in: the owner's clipboard is never read or written)
 //  H. every http(s)/ws request of the editor window and of the player's session (GARGONA_NET_LOG=1,
 //     session.webRequest, dev builds only): none to a YouTube host, the player's only to the stand-in
-// GARGONA_SHOTS=<dir> keeps the screenshots (default: docs/screens/link-markers).
+// Screenshots go to a temporary folder; --write puts them into docs/screens/link-markers (tracked),
+// GARGONA_SHOTS=<dir> anywhere else.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +40,7 @@ import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { launch, root, media } from "./lib/drive.mjs";
 
-const out = process.env.GARGONA_SHOTS || path.join(root, "docs", "screens", "link-markers");
+const out = process.env.GARGONA_SHOTS || (process.argv.includes("--write") ? path.join(root, "docs", "screens", "link-markers") : fs.mkdtempSync(path.join(os.tmpdir(), "gargona-links-shots-")));
 fs.mkdirSync(out, { recursive: true });
 let fails = 0;
 const ok = (c, msg) => {
@@ -48,7 +60,7 @@ const stub = http.createServer((req, res) => {
     return res.end(buf);
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  res.end(`<!doctype html><html><body style="margin:0;background:#ff0000;overflow:hidden"><video id="v" src="/clip.mp4" playsinline style="width:100%;height:100%;object-fit:cover;background:#ff0000"></video></body></html>`);
+  res.end(`<!doctype html><html><body style="margin:0;background:#ff0000;overflow:hidden"><video id="v" src="/clip.mp4" playsinline style="position:absolute;right:0;bottom:0;width:18%;height:18%;object-fit:cover;background:#ff0000"></video></body></html>`);
 });
 await new Promise((r) => stub.listen(0, "127.0.0.1", r));
 const embed = `http://127.0.0.1:${stub.address().port}/embed/`;
@@ -85,6 +97,19 @@ try {
   await g.eval(`document.querySelector('[data-link-marker="${mk.id}"]').click(); 1`);
   ok(await g.waitFor(`document.querySelector('[data-link-card="${mk.id}"]')`, 4000), "A. a click opens the marker's card");
 
+  // I. YouTube's attribution: the official icon, unchanged, and a link to the video's page
+  const icons = await g.eval(`(() => {
+    const info = (svg) => svg && { w: svg.getBoundingClientRect().width, h: svg.getBoundingClientRect().height, vb: svg.getAttribute('viewBox'), fills: [...svg.querySelectorAll('path')].map((p) => (p.getAttribute('fill') || '').toUpperCase()), computed: [...svg.querySelectorAll('path')].map((p) => getComputedStyle(p).fill) };
+    const link = document.querySelector('[data-link-card] a[data-yt-link]');
+    const laneLink = document.querySelector('.tl-links .tl-link-item > a[data-yt-link]');
+    return { lane: info(laneLink && laneLink.querySelector('[data-yt-icon]')), laneHref: laneLink && laneLink.getAttribute('href'), inButton: document.querySelectorAll('.tl-links button [data-yt-icon], button a[data-yt-link], [data-link-card] button [data-yt-icon]').length, card: info(link && link.querySelector('[data-yt-icon]')), href: link && link.getAttribute('href'), target: link && link.getAttribute('target'), label: link && link.getAttribute('aria-label'), plate: info(document.querySelector('[data-yt-slot] .lm-player-plate [data-yt-icon]')), rect: link && (() => { const r = link.querySelector('svg').getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })() };
+  })()`);
+  const official = (i) => i && i.vb === "0 0 159 110" && i.fills.join() === "#FF0000,#FFFFFF" && i.computed.join() === "rgb(255, 0, 0),rgb(255, 255, 255)" && i.w >= 24 && Math.abs(i.w / i.h - 159 / 110) < 0.02;
+  ok(official(icons.lane) && icons.laneHref === `https://www.youtube.com/watch?v=${mk.videoId}`, `I. beside the lane chip: YouTube's official icon as its own link to the video's page (${icons.laneHref}; ${JSON.stringify(icons.lane)})`);
+  ok(icons.inButton === 0, `I. YouTube's icon is never inside a button that does something else (${icons.inButton} found)`);
+  ok(official(icons.card) && icons.href === `https://www.youtube.com/watch?v=${mk.videoId}` && icons.target === "_blank" && /^Watch on YouTube: /.test(icons.label || ""), `I. the card's icon is a link to the video's page (${icons.href}, «${icons.label}»)`);
+  ok(official(icons.plate), "I. the player's plate shows the official icon too");
+
   // B. the player: its own view, cued, Referer, no autoplay
   let st = null;
   for (let i = 0; i < 40 && !(st && st.open); i++) {
@@ -109,16 +134,15 @@ try {
   const scale = Number(meta) / css || slot.dpr || 1;
   const inner = { x: (slot.x + 20) * scale, y: (slot.y + 20) * scale, width: (slot.width - 40) * scale, height: (slot.height - 40) * scale };
   const [r, gg, b] = avgRgb(shotPath, inner, ff);
-  // On a visible window the player itself shows the stand-in's red at that moment (so the capture's plate
-  // is not just an empty slot): its own pixels, captured from its view. An offscreen instance has no
-  // display surface for the view at all — the capture is refused, and the window checks below hold
-  // trivially there; GARGONA_VISIBLE=1 runs this part for real (README).
+  // I. the card's icon in the capture is YouTube red (its middle holds the white triangle: sample the left part).
+  const ir = await g.eval(`(() => { const r = document.querySelector('[data-link-card] a[data-yt-link] svg').getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`);
+  const [ir0, ig0, ib0] = avgRgb(shotPath, { x: (ir.x + ir.width * 0.08) * scale, y: (ir.y + ir.height * 0.25) * scale, width: ir.width * 0.22 * scale, height: ir.height * 0.5 * scale }, ff);
+  ok(ir0 > 200 && ig0 < 70 && ib0 < 70, `I. the capture shows the icon in YouTube red (rgb ${ir0},${ig0},${ib0})`);
+  // The player itself shows the stand-in's red at that moment (so the capture's plate is not just an empty
+  // slot): its own pixels, captured from its view (offscreen here, like the window). Limits: see C above.
   const own = await g.rpc("editor.ytplayer.capture", { out: path.join(homeA, "captures", "player.png") }).catch((e) => ({ error: String(e) }));
-  if (own.error && /display surface/i.test(own.error)) console.log("  · offscreen instance: the player's view is on no display surface (its capture is refused), so the pixel checks below cannot fail here; GARGONA_VISIBLE=1 checks them on screen");
-  else {
-    const [pr, pg, pb] = own.path ? avgRgb(own.path, { x: 20, y: 20, width: own.width - 40, height: own.height - 40 }, ff) : [0, 0, 0];
-    ok(pr > 200 && pg < 60 && pb < 60, `C. the player's own view shows the stand-in's red (rgb ${pr},${pg},${pb})`);
-  }
+  const [pr, pg, pb] = own.path ? avgRgb(own.path, { x: 20, y: 20, width: own.width - 40, height: own.height - 40 }, ff) : [0, 0, 0];
+  ok(own.path && pr > 200 && pg < 60 && pb < 60, `C. the player's own view shows the stand-in's red (rgb ${pr},${pg},${pb}${own.error ? `; ${own.error}` : ""})`);
   ok(!(r > 200 && gg < 60 && b < 60), `C. the window capture shows the plate, not the player (slot average rgb ${r},${gg},${b}; the stand-in is pure red)`);
   ok(await g.eval(`document.querySelector('[data-yt-slot] .lm-player-plate')?.textContent.includes('hidden in captures')`), "C. the slot's plate says «YouTube player hidden in captures»");
   // C. the window recorder (development only, product footage) takes the window's own frames: the plate too.
@@ -175,6 +199,27 @@ try {
   await sleep(900);
   const engineState = await g.rpc("playback.state").catch(() => null);
   ok(engineState && engineState.playing === false, `D. the timeline stops while the player plays (engine playback ${JSON.stringify(engineState)})`);
+  // №8 «with the player playing»: Gargona's captures still hold the plate, the player's own view is red
+  {
+    const slotP = await g.eval(`(() => { const r = document.querySelector('[data-yt-slot]').getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`);
+    const shotP = await g.shot("d-playing", path.join(homeA, "captures"));
+    const sp = Number(spawnSync(caps.ffmpeg.ffprobe, ["-v", "error", "-show_entries", "stream=width", "-of", "csv=p=0", shotP], { encoding: "utf8" }).stdout.trim()) / css || 1;
+    const [wr, wg, wb] = avgRgb(shotP, { x: (slotP.x + 20) * sp, y: (slotP.y + 20) * sp, width: (slotP.width - 40) * sp, height: (slotP.height - 40) * sp }, ff);
+    const ownP = await g.rpc("editor.ytplayer.capture", { out: path.join(homeA, "captures", "player-playing.png") }).catch((e) => ({ error: String(e) }));
+    const [qr, qg, qb] = ownP.path ? avgRgb(ownP.path, { x: 20, y: 20, width: ownP.width * 0.6, height: ownP.height * 0.6 }, ff) : [0, 0, 0];
+    const recP = path.join(homeA, "captures", "playing.mp4");
+    await g.rpc("editor.record.start", { out: recP, fps: 24, codec: "x264", maxSeconds: 10 });
+    await sleep(1200);
+    const stillPlaying = (await g.rpc("editor.ytplayer.state")).playing;
+    const recDone = await g.rpc("editor.record.stop");
+    const recFrameP = path.join(homeA, "captures", "playing-frame.png");
+    spawnSync(ff, ["-y", "-v", "error", "-ss", "0.6", "-i", recDone.path, "-frames:v", "1", recFrameP]);
+    const rsp = recDone.width / css;
+    const [fr, fg, fb] = fs.existsSync(recFrameP) ? avgRgb(recFrameP, { x: (slotP.x + 20) * rsp, y: (slotP.y + 20) * rsp, width: (slotP.width - 40) * rsp, height: (slotP.height - 40) * rsp }, ff) : [255, 0, 0];
+    const red = (r, gg2, b) => r > 200 && gg2 < 60 && b < 60;
+    ok(ownP.path && red(qr, qg, qb), `D. while it plays, the player's own view is the stand-in's red (rgb ${qr},${qg},${qb})`);
+    ok(!red(wr, wg, wb) && stillPlaying && fs.existsSync(recFrameP) && !red(fr, fg, fb), `D. while it plays, Gargona's window capture and its window recording hold the plate, not the player (capture rgb ${wr},${wg},${wb}; recording rgb ${fr},${fg},${fb})`);
+  }
   await g.eval(`(() => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.id = 'test-modal'; document.body.appendChild(d); return 1; })()`);
   let closed = false;
   for (let i = 0; i < 40 && !closed; i++) {
@@ -218,6 +263,69 @@ try {
   const ytNet = net.entries.filter((e) => /(^|.)(youtube.com|youtube-nocookie.com|youtu.be|googlevideo.com|ytimg.com|ggpht.com|youtubei.googleapis.com)$/i.test(e.host));
   const playerHosts = [...new Set(net.entries.filter((e) => e.session === "player").map((e) => e.host))];
   ok(net.enabled && playerHosts.length > 0 && ytNet.length === 0 && playerHosts.every((h) => h === "127.0.0.1"), `H. no request from the editor window or the player to a YouTube host (${net.entries.length} requests seen by session.webRequest; the player's only to ${playerHosts.join(", ")})`);
+
+  // J. a pasted YouTube link becomes a link marker (the creator's own path, no Claude needed)
+  const paste = (text, target = "document.body") => g.eval(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', ${JSON.stringify(text)}); const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); (${target}).dispatchEvent(ev); return ev.defaultPrevented; })()`);
+  await g.rpc("playback.seek", { time: 6 });
+  const before = (await g.rpc("research.linkMarkerList", {})).items.length;
+  ok((await paste("https://example.com/video")) === false, "J. a link that is not YouTube is not taken");
+  await g.eval(`(() => { const i = document.createElement('input'); i.id = 'vz-paste'; document.body.appendChild(i); i.focus(); return 1; })()`);
+  ok((await paste("https://youtu.be/dQw4w9WgXcQ?t=42", "document.getElementById('vz-paste')")) === false, "J. pasted into a text field, the link stays text");
+  await g.eval(`document.getElementById('vz-paste')?.remove(); 1`);
+  ok((await paste("https://youtu.be/dQw4w9WgXcQ?t=42")) === true, "J. Ctrl+V of a YouTube link on the editor is taken");
+  let list = null;
+  for (let i = 0; i < 30; i++) {
+    await sleep(150);
+    list = await g.rpc("research.linkMarkerList", {});
+    const arr = list.items;
+    if (Array.isArray(arr) && arr.length > before) break;
+  }
+  const arr = list?.items || [];
+  const pasted = Array.isArray(arr) ? arr.find((m) => m.videoId === "dQw4w9WgXcQ") : null;
+  ok(pasted && pasted.in === 42 && Math.abs(pasted.timelineStart - 6) < 0.05, `J. a link marker at the playhead, in point from t= (${pasted ? `${pasted.in} s at ${pasted.timelineStart} s` : "none"})`);
+  ok(pasted && (await g.waitFor(`document.querySelector('[data-link-card="${pasted.id}"]')`, 3000)), "J. its card opens");
+  // No toast for a paste: it would sit over the card's player slot, and the player never opens under our
+  // UI (§4.3). (Whether it opens is checked by test/audit-ui.mjs in a fresh session: F above switched
+  // YouTube off for the rest of this one.)
+  ok((await g.eval(`[...document.querySelectorAll('.g-toast')].filter((t) => /link marker/i.test(t.textContent)).length`)) === 0, "J. no toast over the card after a paste");
+  if (pasted) await g.rpc("research.linkMarkerRemove", { markerId: pasted.id });
+  await g.eval(`document.querySelector('[data-link-card] .lm-head .g-iconbtn:last-child')?.click(); 1`);
+
+  // J. the palette's «YouTube link marker from the clipboard». The page's clipboard is a stand-in
+  // (navigator.clipboard.readText on this page only): the owner's system clipboard is never touched.
+  const fromPalette = async (clip) => {
+    await g.eval(`(() => { Object.defineProperty(navigator.clipboard, 'readText', { configurable: true, value: async () => ${JSON.stringify(clip)} }); document.activeElement?.blur?.(); return 1; })()`);
+    await g.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true })); 1`);
+    if (!(await g.waitFor(`document.querySelector('.cmdk input')`, 3000))) return false;
+    await g.eval(`(() => { const i = document.querySelector('.cmdk input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'link marker'); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    if (!(await g.waitFor(`[...document.querySelectorAll('.cmdk [role="option"]')].some((o) => /YouTube link marker from the clipboard/.test(o.textContent))`, 3000))) return false;
+    await g.eval(`[...document.querySelectorAll('.cmdk [role="option"]')].find((o) => /YouTube link marker from the clipboard/.test(o.textContent)).click(); 1`);
+    return true;
+  };
+  await g.rpc("playback.seek", { time: 3 });
+  const nBefore = (await g.rpc("research.linkMarkerList", {})).items.length;
+  ok(await fromPalette("https://www.youtube.com/watch?v=M7lc1UVf-VE&t=7"), "J. the palette offers «YouTube link marker from the clipboard»");
+  let fromCmd = null;
+  for (let i = 0; i < 30 && !fromCmd; i++) {
+    await sleep(150);
+    fromCmd = (await g.rpc("research.linkMarkerList", {})).items.find((m) => m.videoId === "M7lc1UVf-VE") || null;
+  }
+  ok(fromCmd && fromCmd.in === 7 && Math.abs(fromCmd.timelineStart - 3) < 0.05 && (await g.waitFor(`document.querySelector('[data-link-card="${fromCmd?.id}"]')`, 3000)), `J. the palette command puts the clipboard's link at the playhead and opens its card (${fromCmd ? `${fromCmd.in} s at ${fromCmd.timelineStart} s` : "none"})`);
+  if (fromCmd) await g.rpc("research.linkMarkerRemove", { markerId: fromCmd.id });
+  await g.eval(`document.querySelector('[data-link-card] .lm-head .g-iconbtn:last-child')?.click(); 1`);
+  await fromPalette("not a link");
+  const told = await g.waitFor(`document.body.innerText.includes('Copy a link to a YouTube video and choose the command again')`, 3000);
+  ok(told && (await g.rpc("research.linkMarkerList", {})).items.length === nBefore, "J. with no YouTube link on the clipboard the command says what to copy and adds nothing");
+  await g.eval(`delete navigator.clipboard.readText; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
+
+  // I. the light theme does not tint YouTube's icon (no currentColor, no theme token)
+  await g.setUi({ theme: "light" });
+  await g.waitFor(`document.querySelector('[data-link-marker="${mk.id}"]')`, 6000);
+  await g.eval(`document.querySelector('[data-link-marker="${mk.id}"]').click(); 1`);
+  await g.waitFor(`document.querySelector('[data-link-card] a[data-yt-link]')`, 4000);
+  const lightFills = await g.eval(`[...document.querySelectorAll('[data-yt-icon]')].map((svg) => [...svg.querySelectorAll('path')].map((p) => getComputedStyle(p).fill).join('+'))`);
+  ok(lightFills.length >= 3 && lightFills.every((x) => x === "rgb(255, 0, 0)+rgb(255, 255, 255)"), `I. the light theme does not tint the icon (${lightFills.length} icons: ${[...new Set(lightFills)].join(" | ")})`);
+  await g.shot("05-attribution-light", out);
 } catch (e) {
   console.error(e);
   fails++;

@@ -18,7 +18,7 @@
 //   • window.__gargonaPresence: state, stats and the event log for tests and captures.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPresence, presenceMessages, type Presence, type PresenceMode, type PresenceState } from "../../renderer-next/presence";
-import { getLang, isReducedMotion, type IconName } from "../../renderer-next";
+import { getLang, isReducedMotion, onPeakSkip, type IconName } from "../../renderer-next";
 import { getState, useStore } from "../store";
 import { getBrain, useBrain } from "../brain";
 import { timeToClientX } from "./timeline-geometry";
@@ -153,6 +153,9 @@ export default function PresenceHost() {
       { project: s.project, activity: s.activity },
     );
     bindPresence(presence);
+    // a lone Shift, Ctrl or Alt finishes the snake's running choreography and changes nothing else
+    // (note 27 §2.4, rule Х4): the edits are on the timeline already, only the animation goes
+    const offSkip = onPeakSkip(() => presence.clear());
     setEngine({ presence, driver });
     const offs = [
       window.gargona.on("project", (p) => driver.preCommit(p)),
@@ -185,6 +188,7 @@ export default function PresenceHost() {
     checkModal();
     modalCheck.current = checkModal;
     return () => {
+      offSkip();
       offs.forEach((off) => off());
       mo.disconnect();
       modalCheck.current = () => {};

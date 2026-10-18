@@ -1,6 +1,7 @@
-// Human text for components: names, what each one gives, the stage line («Скачиваю 42 МБ из 95»)
+// Human text for components: names, what each one gives, the stage line («Скачиваю 42 / 95 МБ»)
 // and the reason of a failure (what happened + what to do, §7.1).
 import { fmt, type Lang } from "../i18n";
+import { BYTE_UNITS, bytesScale } from "./bytes";
 import { metaOf } from "./catalog";
 import { sm } from "./messages";
 import type { ComponentId, ComponentInfo } from "./types";
@@ -24,21 +25,11 @@ export function sizeText(lang: Lang, bytes: number): string {
   return fmt.formatBytes(lang, Math.max(0, bytes));
 }
 
-const UNITS = { ru: ["Б", "КБ", "МБ", "ГБ"], other: ["B", "KB", "MB", "GB"] };
-
-/** Done and total in the unit of the total: { done: "42", total: "95", unit: "МБ" }. */
+/** Done and total in the unit of the total: { done: "42", total: "95", unit: "МБ" } (bytes.ts). */
 export function bytesPair(lang: Lang, done: number, total: number): { done: string; total: string; unit: string } {
-  const units = lang === "ru" ? UNITS.ru : UNITS.other;
-  let i = 0;
-  let t = total;
-  while (t >= 1024 && i < units.length - 1) {
-    t /= 1024;
-    i++;
-  }
-  const k = Math.pow(1024, i);
-  const digits = t < 10 && i > 0 ? 1 : 0;
-  const n = (v: number) => fmt.formatNumber(lang, v, { maximumFractionDigits: digits, minimumFractionDigits: 0 });
-  return { done: n(Math.min(done, total) / k), total: n(total / k), unit: units[i] };
+  const s = bytesScale(done, total);
+  const n = (v: number) => fmt.formatNumber(lang, v, { maximumFractionDigits: s.digits, minimumFractionDigits: 0 });
+  return { done: n(s.done), total: n(s.total), unit: (lang === "ru" ? BYTE_UNITS.ru : BYTE_UNITS.other)[s.unit] };
 }
 
 /** 0…1 for the progress bar, or undefined when the stage has no measurable progress. */

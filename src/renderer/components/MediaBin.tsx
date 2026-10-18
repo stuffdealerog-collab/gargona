@@ -534,7 +534,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
               <Button size="s" icon="plus" kbd="Ctrl+I" onClick={() => void doImport()}>
                 {t("empty.import")}
               </Button>
-              <Button size="s" variant="ghost" icon="sparkle" onClick={() => setSideUi({ tab: "create" })}>
+              <Button size="s" variant="ghost" icon="plus" onClick={() => setSideUi({ tab: "create" })}>
                 {t("empty.create")}
               </Button>
             </div>

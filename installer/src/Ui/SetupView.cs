@@ -1125,7 +1125,7 @@ namespace Gargona.Setup.Ui
             CancelCountdown();
             ApplyVariantLayout();
             ApplyTexts();
-            ring.ArcColor = Theme.Agent;
+            ring.ArcColor = Theme.Text1; // a system process: white (ВЗ.28)
             if (prev != Phase.Welcome)
             {
                 Rise(endCol, false);
@@ -1240,7 +1240,7 @@ namespace Gargona.Setup.Ui
             shownPct = -1;
             stageIdx = -1;
             result = null;
-            ring.ArcColor = Theme.Agent;
+            ring.ArcColor = Theme.Text1; // a system process: white (ВЗ.28)
             ring.Progress = follower.X;
 
             // the welcome column leaves (staggered), chrome quiets down
@@ -1479,7 +1479,7 @@ namespace Gargona.Setup.Ui
             Phase = Phase.Welcome;
             ring.Progress = 0;
             follower.X = 0;
-            ring.ArcColor = Theme.Agent;
+            ring.ArcColor = Theme.Text1; // a system process: white (ВЗ.28)
             StartInstall();
         }
 

@@ -9,22 +9,24 @@ namespace Gargona.Setup.Ui
 {
     /// <summary>
     /// The Ouroboros ring around the mark (DESIGN §2.3): idle, a comet orbits the track; while installing, the
-    /// body grows clockwise from 12 o'clock with real progress and its glowing head travels along it; at 100 %
-    /// the head reaches its tail, the ring closes with a soft flash and a check badge pops. Centred on (0,0).
+    /// body grows clockwise from 12 o'clock with real progress and its head travels along it; at 100 % the head
+    /// reaches its tail, a thin ring widens once and a check badge pops. Centred on (0,0).
+    /// Installing is a system process (note 27, ВЗ.28 / ВЗ.30): white, never lilac (lilac belongs to Claude),
+    /// and without glows — no radial halo behind the head, no blurred stroke under the arc, no glow fill on close.
     /// </summary>
     sealed class RingView
     {
         public readonly Canvas Root = new Canvas { IsHitTestVisible = false };
         public readonly double R;
-        readonly Path track, arc, arcGlow;
+        readonly Path track, arc;
         readonly Path[] comet = new Path[5];
         readonly Canvas headGroup;
         readonly RotateTransform headRot = new RotateTransform();
         readonly TranslateTransform headPos = new TranslateTransform();
         readonly Path almond;
-        readonly Ellipse halo, core, flash, flashFill;
-        readonly SolidColorBrush arcBrush = new SolidColorBrush(Theme.Agent);
-        readonly SolidColorBrush cometBrush = new SolidColorBrush(Theme.Agent);
+        readonly Ellipse core, flash;
+        readonly SolidColorBrush arcBrush = new SolidColorBrush(Theme.Text1);
+        readonly SolidColorBrush cometBrush = new SolidColorBrush(Theme.Text1);
         readonly Bezel bezel;
         readonly Canvas badge;
         readonly ScaleTransform badgeScale = new ScaleTransform(0, 0);
@@ -55,13 +57,8 @@ namespace Gargona.Setup.Ui
             bezel = new Bezel(r + 13);
             Root.Children.Add(bezel);
 
-            flashFill = new Ellipse { Fill = Glow(Theme.Agent, .45), Opacity = 0, Width = r * 3, Height = r * 3, RenderTransform = new TranslateTransform(-r * 1.5, -r * 1.5) };
-            Root.Children.Add(flashFill);
-
             track = new Path { Stroke = Theme.B(Theme.A(Theme.Text1, .075)), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             Root.Children.Add(track);
-            arcGlow = new Path { Stroke = Theme.B(Theme.A(Theme.AgentCore, .16)), StrokeThickness = 10, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
-            Root.Children.Add(arcGlow);
             arc = new Path { Stroke = arcBrush, StrokeThickness = 3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             Root.Children.Add(arc);
             for (int i = 0; i < comet.Length; i++)
@@ -75,21 +72,19 @@ namespace Gargona.Setup.Ui
             tg.Children.Add(headRot);
             tg.Children.Add(headPos);
             headGroup.RenderTransform = tg;
-            halo = new Ellipse { Width = 34, Height = 34, Fill = Glow(Theme.AgentCore, .62), RenderTransform = new TranslateTransform(-17, -17) };
-            headGroup.Children.Add(halo);
             // Ouroboros.tsx head (back at −2.7, snout at +2.5), scaled to the 3 px body
             almond = new Path
             {
                 Data = Geo.Path(Geo.OuroborosHead),
-                Fill = Theme.B(Theme.Spark),
+                Fill = Theme.B(Theme.Text1),
                 RenderTransform = new ScaleTransform(1.55, 1.55),
             };
             headGroup.Children.Add(almond);
-            core = new Ellipse { Width = 3.2, Height = 3.2, Fill = Theme.B(Colors.White), RenderTransform = new TranslateTransform(1.2, -1.6) };
+            core = new Ellipse { Width = 3.2, Height = 3.2, Fill = Theme.B(Theme.Text1), RenderTransform = new TranslateTransform(1.2, -1.6) };
             headGroup.Children.Add(core);
             Root.Children.Add(headGroup);
 
-            flash = new Ellipse { Stroke = Theme.B(Theme.Agent), StrokeThickness = 2, Opacity = 0 };
+            flash = new Ellipse { Stroke = Theme.B(Theme.Text1), StrokeThickness = 2, Opacity = 0 };
             Root.Children.Add(flash);
 
             // badge at 4:30 on the ring (a "verified" mark on the ouroboros)
@@ -117,17 +112,6 @@ namespace Gargona.Setup.Ui
             };
             badge.Children.Add(badgeBang);
             Root.Children.Add(badge);
-        }
-
-        public static RadialGradientBrush Glow(Color c, double a)
-        {
-            var g = new RadialGradientBrush();
-            g.GradientStops.Add(new GradientStop(Theme.A(c, a), 0));
-            g.GradientStops.Add(new GradientStop(Theme.A(c, a * .38), .32));
-            g.GradientStops.Add(new GradientStop(Theme.A(c, a * .1), .62));
-            g.GradientStops.Add(new GradientStop(Theme.A(c, 0), 1));
-            g.Freeze();
-            return g;
         }
 
         static Point P(double r, double deg)
@@ -182,15 +166,13 @@ namespace Gargona.Setup.Ui
                 {
                     var a = Arc(R, -90, 360 * p);
                     arc.Data = a;
-                    arcGlow.Data = a;
                     lastArcP = p;
                 }
                 arc.Opacity = m * .92;
-                arcGlow.Opacity = m;
             }
             else
             {
-                arc.Data = arcGlow.Data = null;
+                arc.Data = null;
                 lastArcP = -1;
             }
 
@@ -212,8 +194,7 @@ namespace Gargona.Setup.Ui
                 headPos.Y = hp.Y;
                 headRot.Angle = headDeg + 90; // tangent of a clockwise circle
                 almond.Opacity = m;
-                core.Opacity = 1 - m * 0.6;
-                halo.Opacity = .55 + .45 * m;
+                core.Opacity = 1 - m; // the idle comet's head; the almond takes over while installing
             }
 
             bezel.Lit = m * p * BezelLit;
@@ -222,13 +203,12 @@ namespace Gargona.Setup.Ui
             bezel.Refresh();
         }
 
-        /// <summary>Flash ring when the ouroboros closes: k = 0…1 over the flash.</summary>
+        /// <summary>A thin ring widens once when the ouroboros closes (no glow fill): k = 0…1.</summary>
         public void Flash(double k)
         {
             if (k <= 0 || k >= 1)
             {
                 flash.Opacity = 0;
-                flashFill.Opacity = 0;
                 return;
             }
             double e = Ease.Out(k);
@@ -236,8 +216,7 @@ namespace Gargona.Setup.Ui
             flash.Width = flash.Height = r * 2;
             flash.RenderTransform = new TranslateTransform(-r, -r);
             flash.StrokeThickness = 2.4 * (1 - e) + 0.4;
-            flash.Opacity = 0.7 * (1 - Ease.Std(k));
-            flashFill.Opacity = 0.9 * (1 - Ease.Std(Math.Min(1, k * 1.4)));
+            flash.Opacity = 0.5 * (1 - Ease.Std(k));
         }
 
         /// <summary>The badge at 4:30: k = pop progress, draw = check stroke progress; error shows «!».</summary>
@@ -270,7 +249,7 @@ namespace Gargona.Setup.Ui
                 for (int i = 0; i < 12; i++)
                 {
                     Dim[i] = Theme.B(Theme.A(Theme.Text1, 0.07 + 0.33 * i / 11.0));
-                    On[i] = Theme.B(Theme.A(Theme.Agent, 0.25 + 0.6 * i / 11.0));
+                    On[i] = Theme.B(Theme.A(Theme.Text1, 0.25 + 0.6 * i / 11.0));
                 }
             }
 

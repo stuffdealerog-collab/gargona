@@ -63,7 +63,7 @@ export const sm = defineMessages(
     "progressOf": "{name}: {stage}",
 
     // stages
-    "stage.download": "Скачиваю {done} {unit} из {total}",
+    "stage.download": "Скачиваю {done} / {total} {unit}",
     "stage.downloadNoSize": "Скачиваю…",
     "stage.verify": "Проверяю",
     "stage.extract": "Распаковываю",
@@ -71,7 +71,7 @@ export const sm = defineMessages(
     "stage.setupGeneric": "Настраиваю",
     "stage.claude": "Работает установщик Anthropic",
     "stage.model": "Загружаю модель",
-    "stage.modelBytes": "Загружаю модель · {done} {unit} из {total}",
+    "stage.modelBytes": "Модель · {done} / {total} {unit}",
     "stage.start": "Начинаю…",
 
     // errors: what happened and what to do (§7.1)
@@ -207,7 +207,7 @@ export const sm = defineMessages(
     "stage.setupGeneric": "Sozlanmoqda",
     "stage.claude": "Anthropic oʻrnatuvchisi ishlayapti",
     "stage.model": "Model yuklanmoqda",
-    "stage.modelBytes": "Model yuklanmoqda: {done} / {total} {unit}",
+    "stage.modelBytes": "Model · {done} / {total} {unit}",
     "stage.start": "Boshlanmoqda…",
 
     "err.network": "Yuklab olish serveriga ulanib boʻlmadi. Internetni tekshiring va qayta urining.",
@@ -327,7 +327,7 @@ export const sm = defineMessages(
     "version": "version {v}",
     "progressOf": "{name}: {stage}",
 
-    "stage.download": "Downloading {done} of {total} {unit}",
+    "stage.download": "Downloading {done} / {total} {unit}",
     "stage.downloadNoSize": "Downloading…",
     "stage.verify": "Verifying",
     "stage.extract": "Unpacking",
@@ -335,7 +335,7 @@ export const sm = defineMessages(
     "stage.setupGeneric": "Setting up",
     "stage.claude": "Anthropic's installer is running",
     "stage.model": "Loading the model",
-    "stage.modelBytes": "Loading the model · {done} of {total} {unit}",
+    "stage.modelBytes": "Model · {done} / {total} {unit}",
     "stage.start": "Starting…",
 
     "err.network": "Can't reach the download server. Check your internet and retry.",

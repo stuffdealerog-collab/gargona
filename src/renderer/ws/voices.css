@@ -583,9 +583,9 @@
 :root[data-motion="reduce"] .vo-shot-agentbar,
 :root[data-motion="reduce"] .vo-status-hatch { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .vo-shot-hatch,
-  :root:not([data-motion="full"]) .vo-shot-agentbar,
-  :root:not([data-motion="full"]) .vo-status-hatch { animation: none; }
+  :root:not([data-motion]) .vo-shot-hatch,
+  :root:not([data-motion]) .vo-shot-agentbar,
+  :root:not([data-motion]) .vo-status-hatch { animation: none; }
 }
 :root[data-contrast="high"] .vo-shot-empty { outline-color: var(--line-3); }
 :root[data-contrast="high"] .vo-tr .w.filler { text-decoration-color: var(--text-2); }

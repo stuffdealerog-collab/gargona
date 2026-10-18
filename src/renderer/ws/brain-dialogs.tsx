@@ -7,6 +7,7 @@ import { STUDIO_INSTRUCTIONS_MAX, brainArchives, brainCheck, brainLogin, brainRe
 import { setPrefs, setState, useStore } from "../store";
 import { bm } from "./brain.messages";
 import { hhmm } from "./brain-parts";
+import { isServiceClient } from "./client-names";
 import { ClaudeInstallInline } from "./settings-components";
 
 // ─────────────────────────────────────────────────────────── studio instructions
@@ -182,7 +183,7 @@ export function ConnectionDialog({ open, onClose }: { open: boolean; onClose: ()
   const bridge = useStore((s) => s.bridge);
   const [busy, setBusy] = useState(false);
   const [needsRestart, setNeedsRestart] = useState(false);
-  const external = clients.filter((c) => c.name !== "Gargona Brain");
+  const external = clients.filter((c) => !isServiceClient(c.name));
   const doInstall = async () => {
     setBusy(true);
     try {

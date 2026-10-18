@@ -106,7 +106,7 @@ export const ru = {
 
   // workspace
   "layout.edit": "Монтаж",
-  "layout.create": "Создание",
+  "layout.create": "Сборка",
   "layout.review": "Ревью",
   "layout.motion": "Моушн",
   "save.saved": "Сохранено",
@@ -137,6 +137,7 @@ export const ru = {
   "brain.ph": "Что поменять?",
   "brain.mode.plan": "План",
   "brain.mode.do": "Делать",
+  "brain.mode.planFirst": "Сначала план",
   "brain.instructions": "Инструкции студии",
   "brain.skill.save": "Сохранить беседу как навык",
   "plan.run": "Запустить",

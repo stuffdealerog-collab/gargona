@@ -699,7 +699,7 @@ export default function Timeline() {
       {
         id: "ask",
         label: m("clip.ask"),
-        icon: "sparkle",
+        icon: "nest",
         agent: true,
         kbd: "Ctrl+Enter",
         onSelect: () => {

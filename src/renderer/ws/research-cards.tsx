@@ -11,6 +11,7 @@ import { rpc, useStore } from "../store";
 import { dnaToDossier, handleOf, loadDna, type StyleDna } from "./research-dna";
 import { askClaudeNow } from "./voices-shared";
 import { vm, type VoicesT } from "./voices.messages";
+import { YouTubeIcon } from "./youtube-brand";
 
 export const ROLES = ["style", "pacing", "music", "brand", "character", "product", "layout", "script", "reference", "style-dna", "research", "idea"] as const;
 export type Role = (typeof ROLES)[number];
@@ -70,7 +71,7 @@ function glyphFor(r: Reference): IconName {
   const lk = linkKind(r.url);
   if (r.role === "style-dna") return r.platform === "telegram" || lk === "telegram" ? "telegram" : "youtube";
   if (r.role === "research" || r.research) return "research";
-  if (r.role === "idea" || r.idea) return "sparkle";
+  if (r.role === "idea" || r.idea) return "star";
   if (lk === "telegram") return "telegram";
   if (lk === "youtube-video" || lk === "youtube-channel") return "youtube";
   switch (r.kind) {
@@ -125,12 +126,17 @@ function RoleMenu({ r }: { r: Reference }) {
   );
 }
 
+/** A reference's glyph; YouTube data carries YouTube's official icon (attribution, III.F.2.a). */
+function Glyph({ name }: { name: IconName }) {
+  return name === "youtube" ? <YouTubeIcon width={28} /> : <Icon name={name} size={16} />;
+}
+
 function CardHead({ r, glyph, title, hint, meta, children }: { r: Reference; glyph: IconName; title: ReactNode; hint?: string; meta?: ReactNode; children?: ReactNode }) {
   const t = vm.useT();
   return (
     <div className="vo-ref-head">
       <span className="vo-ref-glyph" aria-hidden="true">
-        <Icon name={glyph} size={16} />
+        <Glyph name={glyph} />
       </span>
       <div className="vo-ref-titles">
         <span className="vo-ref-name" title={hint ?? (typeof title === "string" ? title : undefined)}>
@@ -285,7 +291,7 @@ export function DossierCard({ r, path, version, fallbackTitle }: { r?: Reference
       ) : (
         <div className="vo-ref-head">
           <span className="vo-ref-glyph" aria-hidden="true">
-            <Icon name={glyph} size={16} />
+            <Glyph name={glyph} />
           </span>
           <div className="vo-ref-titles">
             <span className="vo-ref-name" title={channel ? `${channel} ${handle}` : handle || undefined}>
@@ -613,7 +619,7 @@ function IdeaCard({ r }: { r: Reference }) {
   const chips = [s("angle"), s("format")].filter(Boolean) as string[];
   return (
     <article className="vo-ref vo-ref-card" data-role="idea" data-ref-id={r.id}>
-      <CardHead r={r} glyph="sparkle" title={title} meta={byLine(t, r) || undefined} />
+      <CardHead r={r} glyph="star" title={title} meta={byLine(t, r) || undefined} />
       {chips.length > 0 && (
         <div className="vo-idea-chips">
           {chips.map((c) => (

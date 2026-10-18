@@ -96,7 +96,7 @@ export function TimelineToolbar({ project, pps, empty, onFit, onZoom, agent }: T
       },
     },
     { type: "separator" },
-    { id: "ask", label: m("beat.ask"), icon: "sparkle", agent: true, onSelect: () => void askClaude(m("beat.prompt")) },
+    { id: "ask", label: m("beat.ask"), icon: "nest", agent: true, onSelect: () => void askClaude(m("beat.prompt")) },
   ];
 
   const heightItems: MenuEntry[] = (["s", "m", "l"] as const).map((d) => ({

@@ -11,6 +11,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { loadCraft, root } from "./fixtures/craft/build.mjs";
+import { assertOffscreen, electronEnv } from "./lib/electron-env.mjs";
 
 const require = createRequire(import.meta.url);
 const electron = require("electron");
@@ -26,9 +27,8 @@ const near = (a, b, tol = 1e-3) => typeof a === "number" && typeof b === "number
 
 function run(file, args) {
   const out = path.join(tmp, `${path.basename(file, ".html")}-${Math.random().toString(36).slice(2, 8)}.json`);
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const r = spawnSync(electron, [path.join(root, "scripts", "craft", "anim-map.mjs"), path.isAbsolute(file) ? file : path.join(comps, file), "--duration", "4", ...args, "--out", out], { env, encoding: "utf8", timeout: 120000 });
+  const env = electronEnv();
+  const r = spawnSync(electron, [path.join(root, "scripts", "craft", "anim-map.mjs"), path.isAbsolute(file) ? file : path.join(comps, file), "--duration", "4", ...args, "--out", out], { env: assertOffscreen(env), encoding: "utf8", timeout: 120000 });
   if (r.status !== 0 || !fs.existsSync(out)) throw new Error(`anim-map ${file} failed (${r.status}):\n${r.stderr}`);
   if (/composition error/.test(r.stderr || "")) console.log(`  ${file}: ${r.stderr.trim()}`);
   return JSON.parse(fs.readFileSync(out, "utf8"));

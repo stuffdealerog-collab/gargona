@@ -5,7 +5,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { fmt, useI18n } from "../i18n";
 import { Icon } from "../icons";
-import { Button, Chip, IconButton, MenuButton, Segmented, SendButton, Shortcut, cx, type MenuEntry } from "../ui";
+import { Button, Chip, IconButton, MenuButton, SendButton, Shortcut, cx, type MenuEntry } from "../ui";
 import { mediaUrl, pickMedia } from "./api";
 import { findReferences, formatSpec, FORMATS, stripReferences } from "./formats";
 import { hm } from "./messages";
@@ -219,16 +219,10 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
               <Icon name="chevronDown" size={14} />
             </button>
           </MenuButton>
-          <Segmented<AgentMode>
-            label={tm("prompt.mode")}
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "plan", label: t("brain.mode.plan"), title: tm("prompt.mode.planHint") },
-              { value: "do", label: t("brain.mode.do"), title: tm("prompt.mode.doHint") },
-            ]}
-            className="gh-modeseg"
-          />
+          {/* «Сначала план» (note 27 §2.2, U4): a chip in the prompt, on by default for a new project */}
+          <Chip kind="filter" pressed={mode === "plan"} icon="plan" className="gh-modeseg" data-plan-first="" title={mode === "plan" ? tm("prompt.mode.planHint") : tm("prompt.mode.doHint")} onClick={() => setMode(mode === "plan" ? "do" : "plan")}>
+            {t("brain.mode.planFirst")}
+          </Chip>
           {hasRefs ? (
             <Button variant="primary" size="m" className="gh-study-btn" iconEnd="arrowUp" disabled={!canSubmit} loading={busy} onMouseDown={(e) => e.preventDefault()} onClick={submit}>
               {tm("prompt.study")}
@@ -257,7 +251,7 @@ export function HeroPrompt({ projects, defaultFormat, busy, onSubmit, onOpenProj
             <span className="gh-drop-text">
               <b>{hasRefs ? tm("prompt.studyRow") : t("home.create", { q: ellipsize(stripReferences(q) || q, 64) })}</b>
               <small>
-                {hasRefs ? tm("prompt.studyRow.sub") : `${format} · ${t(formatSpec(format).platforms)} · ${mode === "plan" ? t("brain.mode.plan") : t("brain.mode.do")}`}
+                {hasRefs ? tm("prompt.studyRow.sub") : `${format} · ${t(formatSpec(format).platforms)}${mode === "plan" ? ` · ${t("brain.mode.planFirst")}` : ""}`}
               </small>
             </span>
             <span className="gh-drop-kbd">

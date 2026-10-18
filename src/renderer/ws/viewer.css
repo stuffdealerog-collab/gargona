@@ -659,11 +659,11 @@ body:has(.modal-backdrop, .strip-backdrop, .g-scrim, [aria-modal="true"]) .previ
 
 /* ───────────────────────── reduced motion (§3.9 rule 6) ───────────────────────── */
 :root[data-motion="reduce"] .preview.v-island :is(.note-box.v-note, .note-form, .v-note-card, .v-drop, .note-capture, .v-ink-fill) { animation: none; }
-:root[data-motion="reduce"] .preview.v-island .preview-box[data-seen] .v-seen { animation: v-seen-reduced 600ms linear both; }
-@keyframes v-seen-reduced { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+:root[data-motion="reduce"] .preview.v-island .preview-box[data-seen] .v-seen { animation: v-seen-reduced 120ms linear 480ms both; }
+@keyframes v-seen-reduced { from { opacity: 1; } to { opacity: 0; } }
 :root[data-motion="reduce"] .preview.v-island .v-loading > i { animation: none; left: 33%; }
 :root[data-motion="reduce"] .preview.v-island .v-play:active,
 :root[data-motion="reduce"] .preview.v-island .v-note-tag:active { transform: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .preview.v-island .v-loading > i { animation: none; left: 33%; }
+  :root:not([data-motion]) .preview.v-island .v-loading > i { animation: none; left: 33%; }
 }

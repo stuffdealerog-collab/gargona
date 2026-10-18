@@ -67,7 +67,7 @@ export function replaceMenu(p: Project, clipId: string, lang: Parameters<typeof 
   items.push({
     id: "ask",
     label: tm.t("replace.ask"),
-    icon: "sparkle",
+    icon: "nest",
     agent: true,
     onSelect: () => {
       select([clipId]);

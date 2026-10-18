@@ -91,6 +91,8 @@ export interface Prefs {
   claudeSignature: boolean;
   /** Claude's presence on the canvas (DESIGN §6, Settings › Claude). "auto" = snake, highlights under reduced motion. */
   presence: "auto" | "snake" | "cursor" | "highlights" | "off";
+  /** What «Скрыть змею» replaced (ws/motion-prefs.ts): «Показать» brings it back. */
+  presenceBeforeHide?: "auto" | "snake" | "cursor" | "highlights" | "off";
   presenceTempo: "calm" | "normal" | "fast";
   /** Brain mode (DESIGN §5.6): plan first, or do. */
   agentMode: "plan" | "do";
@@ -125,10 +127,11 @@ export const DEFAULT_PREFS: Prefs = {
   frameGlow: true,
   timelineSnap: true,
   timelineRipple: false,
-  timelineFollow: true,
+  // «Студийный», Pro's motion preset (note 27 §1.3): «Следить» off, the snake at «Быстро».
+  timelineFollow: false,
   claudeSignature: true,
   presence: "auto",
-  presenceTempo: "normal",
+  presenceTempo: "fast",
   agentMode: "do",
 };
 

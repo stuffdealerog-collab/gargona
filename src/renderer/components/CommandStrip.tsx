@@ -7,7 +7,10 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { createPortal } from "react-dom";
 import { deleteSelection, fitTimeline, focusComposer, importMedia, saveProject, saveProjectAs, splitAtPlayhead } from "../App";
 import { brainSend, brainStop, getBrain } from "../brain";
-import { Icon, Kbd, Shortcut, fmt, getLang, getResolvedTheme, getUiPrefs, setUiPrefs, useT, withThemeReveal, type IconName } from "../../renderer-next";
+import { Icon, Kbd, MOTION_PRESETS, Shortcut, fmt, getLang, getResolvedTheme, getUiPrefs, setUiPrefs, useT, withThemeReveal, type IconName } from "../../renderer-next";
+import { setMotionPreset, snakeHidden, setSnakeHidden } from "../ws/motion-prefs";
+import { addLinkMarkerFromUrl, isYouTubeVideoUrl } from "../ws/link-markers";
+import { lm } from "../ws/link-markers.messages";
 import type { Track, TrackKind } from "../../shared/types";
 import { draftToBrain, getState, lastFrameTime, projectDuration, rpc, seek, select, setPlaying, setPrefs, setState, toast } from "../store";
 import { goHome } from "../shell/nav";
@@ -196,6 +199,18 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
       { hint: L("cmd.transcribe.hint") },
     ),
     c("import", "cmd.import", "download", () => importMedia(), { keys: "Ctrl+I" }),
+    // note 22 §3.1: someone's YouTube video goes on the Links lane as a link marker (never downloaded)
+    c(
+      "linkmarker",
+      "cmd.linkMarker",
+      "link",
+      async () => {
+        const text = (await navigator.clipboard?.readText?.().catch(() => "")) || "";
+        if (isYouTubeVideoUrl(text)) await addLinkMarkerFromUrl(text);
+        else toast(lm.t("paste.none"), "info");
+      },
+      { keys: "Ctrl+V", hint: L("cmd.linkMarker.hint") },
+    ),
     c("transcript", "cmd.transcript", "text", () => openTab("transcript"), { keys: "Ctrl+Shift+T" }),
     c("brain", "cmd.brain", "coil", () => focusComposer(), { keys: "Ctrl+Shift+J" }),
     c("board", "cmd.board", "board", () => openTab("board"), { hint: L("cmd.board.hint") }),
@@ -219,6 +234,9 @@ function commands(t: ReturnType<typeof useT>): Cmd[] {
     ...(["s", "m", "l"] as const).filter((d) => d !== curDensity).map((d) => c(`density-${d}`, "cmd.density", "rowHeight", density(d), {}, { d: t(`density.${d}`) })),
     c("theme", dark ? "cmd.theme.light" : "cmd.theme.dark", dark ? "sun" : "moon", () => withThemeReveal(() => setUiPrefs({ theme: dark ? "light" : "dark" }))),
     c("timecode", pro ? "cmd.time.human" : "cmd.time.pro", "clock", () => setTimeMode(pro ? "human" : "pro")),
+    // note 27 §2.4: settings straight from the palette — «Движение: …», «Скрыть змею»
+    ...MOTION_PRESETS.filter((p) => p !== getResolvedTheme().motion).map((p) => c(`motion-${p}`, `cmd.motion.${p}`, "speed", () => setMotionPreset(p))),
+    snakeHidden() ? c("snake", "cmd.snake.show", "eye", () => setSnakeHidden(false)) : c("snake", "cmd.snake.hide", "eyeOff", () => setSnakeHidden(true), { hint: L("cmd.snake.hint") }),
     c("save", "cmd.save", "check", saveProject, { keys: "Ctrl+S" }),
     c("saveas", "cmd.saveAs", "file", () => saveProjectAs(), { keys: "Ctrl+Shift+S" }),
     c("keys", "cmd.keysSheet", "keyboard", () => setState({ showShortcuts: true }), { keys: "?" }),

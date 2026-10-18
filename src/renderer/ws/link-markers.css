@@ -5,17 +5,24 @@
 /* ── the Links lane: notes, not clips — hatched, outlined, never filled like media ── */
 .tl-track[data-kind="links"], .tl-trackhead[data-kind="links"] { --tc: var(--text-3); }
 .tl .tl-links-lane { background-image: none; background-color: var(--lane-alt, var(--lane)); }
-/* The list item sits on the lane at the marker's place; the button fills it. */
+/* The list item sits on the lane at the marker's place: YouTube's icon as its own link to the video's
+   page, then the chip (the button that opens the card), side by side — the icon never inside the button. */
 .tl-link-item {
   position: absolute;
   top: 4px;
   bottom: 4px;
   z-index: 2;
-  min-width: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 64px;
 }
+.tl-link-yt { flex: none; display: grid; place-items: center; height: 100%; padding: 0 2px; border-radius: var(--r-xs); }
+.tl-link-yt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .tl-link {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1;
+  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -78,7 +85,9 @@
   color: var(--text-1);
 }
 .lm-head { display: flex; align-items: flex-start; gap: 10px; }
-.lm-yt { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--bg-3); color: var(--text-1); }
+/* YouTube's icon as the link to the video's page: unchanged, no plate or tint behind it, clear space around. */
+.lm-yt { flex: none; display: grid; place-items: center; padding: 6px 4px; border-radius: 6px; }
+.lm-yt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .lm-titles { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
 .lm-kicker { color: var(--text-3); font-size: 12px; }
 .lm-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }

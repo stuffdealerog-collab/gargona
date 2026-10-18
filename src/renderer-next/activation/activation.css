@@ -7,11 +7,8 @@
   background: var(--bg-0); color: var(--text-1); font: var(--t-body);
 }
 .act-drag { position: fixed; top: 0; left: 0; right: 0; height: var(--toolbar-h); -webkit-app-region: drag; z-index: 2; }
-.act-glow {
-  position: absolute; left: 50%; top: 0; z-index: -1; width: min(1280px, 100%); height: 560px; transform: translate(-50%, -46%);
-  background: radial-gradient(closest-side, var(--agent-glow), transparent 72%); opacity: .55; pointer-events: none;
-}
-:root[data-theme="light"] .act-glow { opacity: .7; }
+/* no lilac glow over the activation screen (ВЗ.30): the dark hall */
+.act-glow { display: none; }
 /* Top-aligned on a fixed design height (≈ 780 px, centred in the window): the header sits at the same
    y for loading, panels, summary and the member card, so nothing jumps when the state changes. */
 .act-col {
@@ -32,7 +29,7 @@
 .act-lens {
   position: relative; display: grid; place-items: center; width: 92px; height: 92px; margin-bottom: 22px; border-radius: 50%; color: var(--text-1);
   background: radial-gradient(circle at 50% 30%, var(--bg-2), var(--bg-0) 72%);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-1) 9%, transparent), 0 0 0 1px var(--line-2), 0 28px 64px -18px var(--agent-glow);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-1) 9%, transparent), 0 0 0 1px var(--line-2);
 }
 .act-lens::before {
   content: ""; position: absolute; inset: -1px; border-radius: 50%; padding: 1px; pointer-events: none;
@@ -195,10 +192,8 @@ span.g-skel.act-code-cell { animation: g-skel 1.2s ease-in-out infinite alternat
 
 /* ───────────────────────── success, summary ───────────────────────── */
 .act-welcome { position: relative; justify-items: center; gap: 22px; padding-top: 6px; }
-.act-welcome > .g-mcard::before {
-  content: ""; position: absolute; inset: -40px -70px; z-index: -1; pointer-events: none; border-radius: 50%;
-  background: radial-gradient(closest-side, var(--agent-glow), transparent 75%); opacity: .7;
-}
+/* no radial glow behind the member card (ВЗ.30) */
+.act-welcome > .g-mcard::before { content: none; }
 .act-ok { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0 0; font: var(--t-h3); letter-spacing: var(--tr-h3); color: var(--text-1); }
 .act-ok > .g-icon { color: var(--ok); }
 .act-welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

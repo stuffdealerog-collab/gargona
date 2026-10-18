@@ -10,6 +10,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv } from "./lib/electron-env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -38,9 +39,8 @@ fs.writeFileSync(path.join(msixDir, "claude_desktop_config.json"), goodCfg);
 fs.mkdirSync(path.join(prof, ".gargona"), { recursive: true });
 fs.writeFileSync(path.join(prof, ".gargona", "claude-desktop.json"), JSON.stringify({ wanted: true }));
 
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", USERPROFILE: prof, HOME: prof, APPDATA: path.join(prof, "AppData", "Roaming"), LOCALAPPDATA: path.join(prof, "AppData", "Local") };
-delete env.ELECTRON_RUN_AS_NODE;
-const app = spawn(electron, [root], { env, stdio: ["ignore", "ignore", "pipe"] });
+const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", USERPROFILE: prof, HOME: prof, APPDATA: path.join(prof, "AppData", "Roaming"), LOCALAPPDATA: path.join(prof, "AppData", "Local") });
+const app = spawn(electron, [root], { env: assertOffscreen(env), stdio: ["ignore", "ignore", "pipe"] });
 let stderr = "";
 app.stderr.on("data", (d) => (stderr += d));
 const kill = () => spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { windowsHide: true });

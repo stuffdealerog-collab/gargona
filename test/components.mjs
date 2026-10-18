@@ -26,6 +26,7 @@ import zlib from "node:zlib";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv } from "./lib/electron-env.mjs";
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -724,10 +725,9 @@ app.whenReady().then(async () => {
 `);
     const t0 = Date.now();
     const out = await new Promise((resolve) => {
-      const env = { ...process.env };
-      delete env.ELECTRON_RUN_AS_NODE;
+      const env = electronEnv();
       delete env.GARGONA_COMPONENTS_NET;
-      const child = spawn(electron, [script, `--user-data-dir=${path.join(scratch, "electron-ud")}`], { env, windowsHide: true });
+      const child = spawn(electron, [script, `--user-data-dir=${path.join(scratch, "electron-ud")}`], { env: assertOffscreen(env), windowsHide: true });
       let s = "";
       child.stdout.on("data", (d) => (s += d));
       child.stderr.on("data", (d) => (s += d));

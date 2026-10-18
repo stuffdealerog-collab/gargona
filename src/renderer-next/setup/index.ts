@@ -2,7 +2,7 @@
 // model, Claude Code), updates and the installer hand-off.
 //   import { Setup, SetupStatus, FfmpegNotice, FfmpegNeeded, useComponents } from "../renderer-next/setup";
 export { Setup, componentsFolder, type SetupProps } from "./Setup";
-export { ComponentCard, Comet, Glyph, type ComponentCardProps } from "./ComponentCard";
+export { ComponentCard, Comet, Glyph, useSteppedProgress, type ComponentCardProps } from "./ComponentCard";
 export { Emblem, type EmblemState, type TickState } from "./Emblem";
 export { SetupStatus, FfmpegNotice, MiniRing, type SetupStatusProps } from "./SetupStatus";
 export { FfmpegNeeded } from "./FfmpegNeeded";

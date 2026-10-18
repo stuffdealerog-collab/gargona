@@ -4,7 +4,7 @@
 // banners for a missing / silent Claude Code and the rate limit, and the composer.
 // Styles: ws/brain.css. Strings: ws/brain.messages.ts. Tool labels: ws/brain-steps.ts.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, Icon, IconButton, MenuButton, Pill, Segmented, fmt, toast, useLang, type MenuEntry } from "../../renderer-next";
+import { Button, Chip, Icon, IconButton, MenuButton, Pill, fmt, toast, useLang, useT, type MenuEntry } from "../../renderer-next";
 import type { ActivityEntry } from "../../shared/types";
 import { brainCheck, brainReset, brainRunPlan, brainSend, brainStatusKind, brainUndoReset, toolLabel, useBrain, type BrainMessage } from "../brain";
 import { draftToBrain, setPrefs, setState, useStore } from "../store";
@@ -150,6 +150,7 @@ export default function BrainPanel() {
   const activity = useStore((s) => s.activity);
   const project = useStore((s) => s.project);
   const agentMode = useStore((s) => s.prefs.agentMode);
+  const ut = useT();
   const [undoUntil, setUndoUntil] = useState(0);
   const [dialog, setDialog] = useState<"instructions" | "history" | "connect" | null>(null);
   const [unseen, setUnseen] = useState(false);
@@ -398,16 +399,10 @@ export default function BrainPanel() {
             {fmt.formatPercent(lang, Math.round(usage * 100))}
           </Pill>
         )}
-        <Segmented<"plan" | "do">
-          label={bm.t("mode.label")}
-          value={agentMode === "plan" ? "plan" : "do"}
-          onChange={(v) => setPrefs({ agentMode: v })}
-          className="gb-mode"
-          options={[
-            { value: "plan", label: bm.t("mode.plan"), title: bm.t("mode.planHint") },
-            { value: "do", label: bm.t("mode.do"), title: bm.t("mode.doHint") },
-          ]}
-        />
+        {/* «Сначала план» (note 27 §2.2, U4): a chip, not a «mode» — that word is for Pro, Fast and Auto */}
+        <Chip kind="filter" pressed={agentMode === "plan"} icon="plan" className="gb-mode" data-plan-first="" title={agentMode === "plan" ? bm.t("mode.planHint") : bm.t("mode.doHint")} onClick={() => setPrefs({ agentMode: agentMode === "plan" ? "do" : "plan" })}>
+          {ut("brain.mode.planFirst")}
+        </Chip>
         <MenuButton items={menuItems} label={bm.t("menu.label")} align="end">
           <IconButton icon="more" label={bm.t("menu.label")} />
         </MenuButton>

@@ -13,6 +13,8 @@ import type { Project, Reference } from "../../shared/types";
 import { Button, Dialog, Icon, IconButton, Segmented, TextField, cx, toast as gToast, useLang } from "../../renderer-next";
 import { draftToBrain, getState, rpc, setPlaying, toast, useStore } from "../store";
 import { lm } from "./link-markers.messages";
+import { YouTubeIcon, YouTubeLink } from "./youtube-brand";
+import { isYouTubeVideoUrl } from "./youtube-url";
 import "./link-markers.css";
 
 export type LinkLayout = "full" | "pip" | "crop916";
@@ -51,13 +53,18 @@ export function linkMarkersOf(p: Project | null | undefined): LinkMarkerView[] {
 
 const titleOf = (m: LinkMarkerView) => m.meta?.title || m.caption || `YouTube ${m.videoId}`;
 
+export { isYouTubeVideoUrl };
+
 /**
- * YouTube's mark wherever a marker shows (the lane, the card, the plate). §4.3 / III.F.2.a want the
- * official icon unchanged: this is the one place to put the brand-resources asset when it is in the
- * repo (assets/brand/, not downloadable in this sprint); until then the monochrome glyph.
+ * A link marker from a link the creator pasted or copied (§3.1 p. 1): at the playhead, its card open.
+ * The engine reads the in point from the link's t= and never downloads anything. No toast: the card is
+ * the answer, and a toast over the card would keep the player from opening (nothing of ours over it).
  */
-function YouTubeMark({ size }: { size: number }) {
-  return <Icon name="youtube" size={size} />;
+export async function addLinkMarkerFromUrl(url: string): Promise<boolean> {
+  const m = await rpc<{ id: string }>("research.linkMarkerAdd", { url: url.trim(), timelineStart: getState().playhead, origin: "user_pasted" });
+  if (!m?.id) return false;
+  openLinkMarker(m.id);
+  return true;
 }
 
 /** 75 → "1:15", 3723.4 → "1:02:03" (whole seconds; the player's own start parameter is whole too). */
@@ -96,6 +103,8 @@ function useOpenId() {
 
 /** Height of the Links lane (px); 0 when the project has no link markers (no lane at all). */
 export const LINKS_LANE_H = 30;
+/** Narrowest marker on the lane (px): YouTube's link (24 px icon + clear space) and a clickable chip. */
+const LINK_ITEM_MIN_W = 64;
 
 export function LinksLane({ project, pps }: { project: Project; pps: number }) {
   const t = lm.useT();
@@ -111,8 +120,11 @@ export function LinksLane({ project, pps }: { project: Project; pps: number }) {
       </div>
       <div className="tl-lane tl-links-lane" role="list" aria-label={t("lane")}>
         {markers.map((m) => (
-          // The list item is the positioned wrapper; the button inside keeps its role for screen readers.
-          <div key={m.id} role="listitem" className="tl-link-item" style={{ left: m.timelineStart * pps, width: Math.max(28, (m.out - m.in) * pps) }}>
+          // The list item is the positioned wrapper. YouTube's icon is its own link to the video's page,
+          // beside the chip and never inside the button that opens Gargona's card (branding: the icon
+          // only ever opens YouTube); the button keeps its role for screen readers.
+          <div key={m.id} role="listitem" className="tl-link-item" style={{ left: m.timelineStart * pps, width: Math.max(LINK_ITEM_MIN_W, (m.out - m.in) * pps) }}>
+            <YouTubeLink className="tl-link-yt" videoId={m.videoId} isShort={m.isShort} width={24} label={t("card.ytLink", { title: titleOf(m) })} />
             <button
               type="button"
               className="tl-link"
@@ -121,7 +133,6 @@ export function LinksLane({ project, pps }: { project: Project; pps: number }) {
               aria-label={t("chip.label", { title: titleOf(m), in: mmss(m.in), out: mmss(m.out) })}
               onClick={() => openLinkMarker(open === m.id ? null : m.id)}
             >
-              <YouTubeMark size={12} />
               <span className="tl-link-title">{titleOf(m)}</span>
               <span className="tl-link-tc g-num">
                 {mmss(m.in)}–{mmss(m.out)}
@@ -325,9 +336,8 @@ export function LinkMarkerCard() {
   return (
     <aside className="lm-card" role="region" aria-label={t("card.region")} data-link-card={marker.id} lang={lang}>
       <header className="lm-head">
-        <span className="lm-yt" aria-hidden="true">
-          <YouTubeMark size={18} />
-        </span>
+        {/* YouTube's attribution (III.F.2.a): the official icon, a link to the video's page. */}
+        <YouTubeLink className="lm-yt" videoId={marker.videoId} isShort={marker.isShort} width={32} label={t("card.ytLink", { title })} />
         <div className="lm-titles">
           <span className="lm-kicker g-num">{t("card.kicker", { in: mmss(marker.in), out: mmss(marker.out) })}</span>
           <b className="lm-title" title={title}>
@@ -345,7 +355,7 @@ export function LinkMarkerCard() {
       <div className={cx("lm-player", marker.isShort && "lm-player-tall")} ref={slot} data-yt-slot="" data-open={player.open || undefined} aria-label={t("player.region")}>
         {/* Under the player (a separate surface): what any window capture sees in its place. */}
         <div className="lm-player-plate">
-          <YouTubeMark size={20} />
+          <YouTubeIcon width={32} />
           <span>{off ? t("player.off") : failed ? t("player.failed") : t("player.hidden")}</span>
           {!off && !player.open && (
             <Button size="s" variant="secondary" onClick={() => void showPlayer()}>
@@ -410,7 +420,7 @@ export function LinkMarkerCard() {
         <Button size="s" icon="send" onClick={letter}>
           {t("act.ask")}
         </Button>
-        <Button size="s" icon="sparkle" onClick={() => draftToBrain(t("replace.prompt", { link: marker.url, in: mmss(marker.in), out: mmss(marker.out) }))}>
+        <Button size="s" icon="nest" onClick={() => draftToBrain(t("replace.prompt", { link: marker.url, in: mmss(marker.in), out: mmss(marker.out) }))}>
           {t("act.replace")}
         </Button>
         <Button size="s" variant="ghost" icon="external" onClick={() => window.open(marker.url, "_blank")}>
@@ -450,6 +460,22 @@ export function LinkMarkersHost() {
   const activity = useStore((s) => s.activity);
   const [more, setMore] = useState(false);
   const seenAt = useRef(Date.now());
+
+  // A YouTube link pasted outside a text field (Ctrl+V on the timeline or the viewer) becomes a link
+  // marker. Copied clips keep Ctrl+V for themselves (the timeline handles that key first).
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const el = e.target;
+      if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      const text = e.clipboardData?.getData("text/plain") || "";
+      if (!isYouTubeVideoUrl(text)) return;
+      e.preventDefault();
+      void addLinkMarkerFromUrl(text);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, []);
 
   // The first import on this computer gets one line (§3.13), as a toast in the usual place (it never
   // covers the viewer); «Подробнее» opens the whole notice.

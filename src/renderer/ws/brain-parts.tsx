@@ -10,6 +10,7 @@ import { humanActivity } from "../components/ActivityPopover";
 import { affectedRange, hideInk, showInk } from "../components/InkLayer";
 import { getState, select, seek, setPrefs, useStore } from "../store";
 import { bm, sm } from "./brain.messages";
+import { isServiceClient } from "./client-names";
 import { parseReply, type VerifyKind } from "./brain-reply";
 import { presencePoint } from "./presence-state";
 import { UNDOABLE_METHODS, areaOf, clock, gazeFrames, humanError, iconOf, isService, mutates, rawError, repeatKey, seconds, stepLabel, stepTarget, tr, type Area } from "./brain-steps";
@@ -36,7 +37,7 @@ const copyText = (text: string, ok: string) =>
     () => toast({ text: bm.t("step.copyFail"), tone: "error" }),
   );
 
-const AREA_ICON: Record<Area, IconName> = { edit: "scissors", look: "gaze", listen: "headEars", motion: "headMotion", media: "filePlus", board: "storyboard", heads: "heads", project: "folder", research: "research", files: "file", service: "sparkle" };
+const AREA_ICON: Record<Area, IconName> = { edit: "scissors", look: "gaze", listen: "headEars", motion: "headMotion", media: "filePlus", board: "storyboard", heads: "heads", project: "folder", research: "research", files: "file", service: "list" };
 
 // ─────────────────────────────────────────────────────────── step rows
 
@@ -261,7 +262,7 @@ export function StepCard({ tools, live, header }: { tools: ToolItem[]; live: boo
     return (
       <div className="gb-steps gb-steps-quiet" data-area="service">
         <button type="button" className="gb-steps-quietbtn" onClick={() => setShowService(true)} aria-expanded={false}>
-          {running ? <span className="gb-arc" aria-hidden="true" /> : <Icon name="sparkle" size={14} />}
+          {running ? <span className="gb-arc" aria-hidden="true" /> : <Icon name="list" size={14} />}
           <span>{bm.t("area.service")}</span>
           <span className="gb-dot">·</span>
           <span>{bm.t("steps.count", { n: tools.length })}</span>
@@ -517,7 +518,7 @@ export function QuestionChips({ prompt, options, onAnswer, onOwn }: { prompt?: s
       {prompt && <p className="gb-q-prompt">{prompt}</p>}
       <div className="gb-q" role="group" aria-label={prompt || bm.t("q.label")}>
       {options.map((o) => (
-        <Chip key={o.text} suggested={o.suggested} icon={o.suggested ? "sparkle" : undefined} onClick={() => onAnswer(o.text)}>
+        <Chip key={o.text} suggested={o.suggested} icon={o.suggested ? "nest" : undefined} onClick={() => onAnswer(o.text)}>
           {o.text}
         </Chip>
       ))}
@@ -934,7 +935,9 @@ export function DesktopTurn({ entries }: { entries: ActivityEntry[] }) {
       <header className="gb-meta">
         <Icon name="coil" size={16} className="gb-meta-coil" />
         <span className="gb-meta-name">Claude</span>
-        <span className="gb-meta-via">{bm.t("steps.via", { client })}</span>
+        {/* every real client is named («через Cursor»), so its actions are never signed as plain Claude;
+            Gargona's own service names («UI drive», tests) never show (U1) */}
+        {!isServiceClient(client) && <span className="gb-meta-via">{bm.t("steps.via", { client })}</span>}
         <time className="gb-meta-time" dateTime={new Date(at).toISOString()}>
           {hhmm(at, lang)}
         </time>

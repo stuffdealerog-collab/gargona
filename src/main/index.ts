@@ -87,6 +87,22 @@ if (app.isPackaged) app.setAppUserModelId(appId());
 // scale GARGONA_CAPTURE_SCALE (e.g. 2: a 1920×1080 layout in 3840×2160 frames, for sharp close-ups).
 const OFFSCREEN = !app.isPackaged && process.env.GARGONA_OFFSCREEN === "1";
 const CAPTURE_SCALE = Math.max(1, Math.min(4, Number(process.env.GARGONA_CAPTURE_SCALE) || 1));
+/**
+ * An offscreen instance never puts anything on the owner's desktop: no native dialog, no browser, no
+ * Explorer window, no error box. What it would have opened is kept here instead (tests read it with
+ * editor.window.state) and the call answers as if the creator had cancelled.
+ */
+const offscreenBlocked: { at: number; what: string; detail: string }[] = [];
+function blockedOffscreen(what: string, detail = ""): boolean {
+  if (!OFFSCREEN) return false;
+  offscreenBlocked.push({ at: Date.now(), what, detail: String(detail).slice(0, 300) });
+  if (offscreenBlocked.length > 50) offscreenBlocked.shift();
+  return true;
+}
+/** shell.openExternal, except in an offscreen instance (blockedOffscreen). */
+function openExternal(url: string) {
+  if (!blockedOffscreen("openExternal", url)) void shell.openExternal(url);
+}
 
 protocol.registerSchemesAsPrivileged([{ scheme: "gargona", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true } }]);
 
@@ -268,7 +284,9 @@ function ytOpen(q: any): { ok: boolean; error?: string } {
   const end = Number(q?.end) > start ? Number(q.end) : null;
   // One player on screen: a new one replaces the old.
   ytClose("replaced");
-  const view = new WebContentsView({ webPreferences: { partition: "yt-player", sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true } });
+  // An offscreen test instance renders the player offscreen too: then it has frames of its own, and a
+  // test can prove that a capture of the window never holds them (§4.4, audit check №8).
+  const view = new WebContentsView({ webPreferences: { partition: "yt-player", sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true, ...(OFFSCREEN ? { offscreen: true } : {}) } });
   const p: YtPlayer = { view, videoId, start, end, url: "", playing: false, plays: 0 };
   ytPlayer = p;
   const wc = view.webContents;
@@ -281,13 +299,13 @@ function ytOpen(q: any): { ok: boolean; error?: string } {
   }
   wc.setWindowOpenHandler(({ url }) => {
     // «Watch on YouTube» and the logo open the creator's browser.
-    if (/^https:/i.test(url)) shell.openExternal(url);
+    if (/^https:/i.test(url)) openExternal(url);
     return { action: "deny" };
   });
   wc.on("will-navigate", (e, url) => {
     if (url.startsWith(ytEmbedBase())) return;
     e.preventDefault();
-    if (/^https:/i.test(url)) shell.openExternal(url);
+    if (/^https:/i.test(url)) openExternal(url);
   });
   wc.on("media-started-playing", () => {
     if (ytPlayer !== p) return;
@@ -311,8 +329,24 @@ function ytOpen(q: any): { ok: boolean; error?: string } {
   return { ok: true };
 }
 
+/**
+ * An offscreen window is never shown, so Chromium never gives its page focus: element.focus() fires no
+ * focus/blur and document.hasFocus() is false, unlike the window a creator works in. DevTools focus
+ * emulation (what headless test runners use) makes the page behave as focused. Development only.
+ */
+function emulateFocus(w: BrowserWindow) {
+  if (!OFFSCREEN || w.isDestroyed()) return;
+  const dbg = w.webContents.debugger;
+  try {
+    if (!dbg.isAttached()) dbg.attach("1.3");
+    dbg.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  } catch {}
+  w.webContents.focus();
+}
+
 function showWindow() {
-  if (!win || win.isDestroyed() || OFFSCREEN) return;
+  if (!win || win.isDestroyed()) return;
+  if (OFFSCREEN) return emulateFocus(win);
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.show();
   win.focus();
@@ -374,7 +408,15 @@ async function createWindow() {
   win.webContents.on("did-start-navigation", (e: any, _url: string, isInPlace?: boolean, isMainFrame?: boolean) => {
     if ((e?.isMainFrame ?? isMainFrame) && !(e?.isSameDocument ?? isInPlace)) ytClose("navigation");
   });
-  if (FROM_INSTALLER) {
+  // Offscreen (tests, product footage): the page behaves as focused after every load, reloads included;
+  // otherwise inputs that commit on blur could not be tested there (emulateFocus).
+  if (OFFSCREEN) {
+    const w = win;
+    w.webContents.on("did-finish-load", () => emulateFocus(w));
+  }
+  // Never for an offscreen instance (tests start the dev build with --from-installer): show() would put
+  // its frameless window on the owner's desktop and taskbar.
+  if (FROM_INSTALLER && !OFFSCREEN) {
     const w = win;
     const reveal = () => {
       if (!w.isDestroyed() && !w.isVisible()) w.show();
@@ -391,7 +433,7 @@ async function createWindow() {
   win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   // Motion iframes are sandboxed without allow-popups, so only the editor UI itself can open links.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url);
+    if (/^https?:/i.test(url)) openExternal(url);
     return { action: "deny" };
   });
   // GARGONA_START=workspace|home|onboarding|activation opens that screen first (tests open the editor directly).
@@ -599,6 +641,23 @@ async function start() {
       else showWindow();
       return { ok: true, offscreen: OFFSCREEN };
     };
+    // Development only: whether the window is on the desktop at all (an offscreen test instance must
+    // never be: visible stays false, even with --from-installer), and what it kept off the desktop.
+    ctl.extra["editor.window.state"] = async () => {
+      if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+      return { offscreen: OFFSCREEN, visible: win.isVisible(), minimized: win.isMinimized(), focusedOnDesktop: win.isFocused(), fromInstaller: FROM_INSTALLER, blocked: offscreenBlocked.slice() };
+    };
+    // Development only, offscreen: emulate media features for the page (e.g. prefers-reduced-motion:
+    // no-preference on a machine whose Windows asks for reduced motion), as headless runners do.
+    ctl.extra["editor.emulateMedia"] = async (q: any) => {
+      if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+      if (!OFFSCREEN) throw new Error("editor.emulateMedia is for offscreen test instances");
+      const features = (Array.isArray(q?.features) ? q.features : []).filter((f: any) => f && typeof f.name === "string" && typeof f.value === "string").map((f: any) => ({ name: f.name, value: f.value }));
+      const dbg = win.webContents.debugger;
+      if (!dbg.isAttached()) dbg.attach("1.3");
+      await dbg.sendCommand("Emulation.setEmulatedMedia", { features });
+      return { ok: true, features };
+    };
     ctl.extra["editor.zoom"] = async (q: any) => {
       if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
       const factor = Math.max(0.5, Math.min(3, Number(q?.factor) || 1));
@@ -653,7 +712,9 @@ async function start() {
     bridge: { port: ctl.port, file: bridgeFilePath(), home: gargonaHome() },
     install: installStatus(appRoot),
   }));
+  // Offscreen (tests): no native dialog on the owner's screen; each answers «cancelled» (blockedOffscreen).
   ipcMain.handle("dialog.openMedia", async () => {
+    if (blockedOffscreen("dialog.openMedia")) return [];
     const r = await dialog.showOpenDialog(win!, {
       properties: ["openFile", "multiSelections"],
       filters: [
@@ -664,18 +725,22 @@ async function start() {
     return r.canceled ? [] : r.filePaths;
   });
   ipcMain.handle("dialog.openProject", async () => {
+    if (blockedOffscreen("dialog.openProject")) return null;
     const r = await dialog.showOpenDialog(win!, { properties: ["openFile"], filters: [{ name: "Gargona project", extensions: ["gargona", "json"] }] });
     return r.canceled ? null : r.filePaths[0];
   });
   ipcMain.handle("dialog.saveProject", async () => {
+    if (blockedOffscreen("dialog.saveProject")) return null;
     const r = await dialog.showSaveDialog(win!, { defaultPath: `${eng.project.name}.gargona`, filters: [{ name: "Gargona project", extensions: ["gargona"] }] });
     return r.canceled ? null : r.filePath;
   });
   ipcMain.handle("dialog.saveExport", async (_e, defaultName: string) => {
+    if (blockedOffscreen("dialog.saveExport", defaultName)) return null;
     const r = await dialog.showSaveDialog(win!, { defaultPath: path.join(app.getPath("videos"), defaultName || "export.mp4"), filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
     return r.canceled ? null : r.filePath;
   });
   ipcMain.handle("dialog.openFolder", async (_e, defaultPath?: string) => {
+    if (blockedOffscreen("dialog.openFolder", defaultPath)) return null;
     const r = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"], defaultPath: typeof defaultPath === "string" && defaultPath ? defaultPath : undefined });
     return r.canceled ? null : r.filePaths[0];
   });
@@ -702,7 +767,9 @@ async function start() {
     } catch {}
     return { name, platform: process.platform, version: app.getVersion() };
   });
-  ipcMain.handle("shell.showItem", (_e, p: string) => shell.showItemInFolder(p));
+  ipcMain.handle("shell.showItem", (_e, p: string) => {
+    if (!blockedOffscreen("shell.showItem", p)) shell.showItemInFolder(p);
+  });
   // «Открыть» after an export: open a finished file in its default app. Only media files and folders,
   // never programs or scripts. Returns "" on success, else the reason (shell.openPath's contract).
   ipcMain.handle("shell.openPath", async (_e, p: string) => {
@@ -714,6 +781,7 @@ async function start() {
       return "file not found";
     }
     if (!st.isDirectory() && !OPENABLE.test(p)) return "only media files and folders can be opened from Gargona";
+    if (blockedOffscreen("shell.openPath", p)) return "";
     return shell.openPath(p);
   });
   // The YouTube player (see ytOpen): the renderer reports where its slot is and whether it is seen.
@@ -757,9 +825,17 @@ async function start() {
   initUpdater({ send, flush: () => projects?.flush() });
   registerUpdaterIpc(ipcMain);
 
-  ipcMain.handle("install.claudeDesktop", () => installClaudeDesktop(appRoot));
+  // An offscreen test instance never writes the owner's real Claude configs (only a stand-in profile,
+  // GARGONA_CLAUDE_CONFIG_DIR) and never restarts the owner's Claude Desktop.
+  ipcMain.handle("install.claudeDesktop", () => {
+    if (!process.env.GARGONA_CLAUDE_CONFIG_DIR && blockedOffscreen("install.claudeDesktop")) return { ok: false, desktopConfig: "", written: [], errors: ["offscreen test instance: the real Claude configs are not touched"], message: "Not connected: offscreen test instance.", claudeRunning: false };
+    return installClaudeDesktop(appRoot);
+  });
   ipcMain.handle("install.status", () => installStatus(appRoot));
-  ipcMain.handle("install.restartClaude", () => restartClaudeDesktop(appRoot));
+  ipcMain.handle("install.restartClaude", () => {
+    if (blockedOffscreen("install.restartClaude")) return { ok: false, message: "Not restarted: offscreen test instance." };
+    return restartClaudeDesktop(appRoot);
+  });
 
   // The in-app Brain (Claude Code CLI on the user's subscription). Optional: when it cannot start, the
   // editor still opens and the Brain panel reports why.
@@ -868,7 +944,7 @@ if (CLI_MODE) {
     .then(start)
     .catch((e: any) => {
       console.error(`[gargona] start failed: ${e?.stack || e}`);
-      dialog.showErrorBox("Gargona could not start", String(e?.message || e));
+      if (!blockedOffscreen("dialog.showErrorBox", String(e?.message || e))) dialog.showErrorBox("Gargona could not start", String(e?.message || e));
       if (!win || win.isDestroyed()) {
         shutdown();
         app.quit();

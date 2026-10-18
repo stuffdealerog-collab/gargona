@@ -13,6 +13,7 @@ import { PresenceDrivingBadge } from "./presence-ui";
 import { Count, Icon, IconButton, Kbd, isReducedMotion, type IconName } from "../../renderer-next";
 import { getState, setPrefs, setState, useStore, type Layout, type VoicesTab } from "../store";
 import { TL_MIN, flip, setLayoutSize, toggleClaude, toggleSide, toggleStage, type IslandMode, type Solved } from "./shell-layout";
+import { isServiceClient } from "./client-names";
 import { useCrown } from "./shell-status";
 import { setSideUi } from "./side-state";
 import { m } from "./shell.messages";
@@ -161,7 +162,7 @@ export function ClaudeIsland({ mode, drawer }: { mode: IslandMode; drawer: boole
   const clients = useStore((s) => s.clients);
   const showActivity = useStore((s) => s.showActivity);
   const tabs = useClaudeTabs();
-  const external = clients.filter((c) => c.name !== "Gargona Brain" && c.name !== "UI drive");
+  const external = clients.filter((c) => !isServiceClient(c.name));
   const rail = mode !== "open" && !drawer;
   const pick = (t: VoicesTab) => {
     if (rail) openTab(t);

@@ -14,15 +14,8 @@
   overflow: hidden;
   isolation: isolate;
 }
-.ob-ambient {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(44% 36% at 50% 17%, color-mix(in srgb, var(--agent-glow) 34%, transparent), transparent 72%),
-    radial-gradient(80% 60% at 50% 120%, color-mix(in srgb, var(--agent-glow) 10%, transparent), transparent 70%);
-}
+/* the lilac ambient glow is gone (ВЗ.30, note 27): onboarding sits in the plain dark hall */
+.ob-ambient { display: none; }
 :root[data-contrast="high"] .ob-ambient { display: none; }
 
 /* ── title bar row: study status · progress · skip ── */
@@ -103,14 +96,8 @@
   transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out);
 }
 .ob-nest[data-hidden] { display: none; }
-.ob-nest-glow {
-  position: absolute;
-  inset: -56px;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--agent-glow) 62%, transparent), color-mix(in srgb, var(--agent-glow) 14%, transparent) 52%, transparent 78%);
-}
-:root[data-theme="light"] .ob-nest-glow { opacity: .8; }
+/* no radial glow behind the nest (ВЗ.30) */
+.ob-nest-glow { display: none; }
 .ob-nest .g-mark { position: relative; }
 .ob-nest .g-mark-eye { transition: transform 260ms var(--ease-out); }
 .ob-nest[data-eye="closed"] .g-mark-eye { transform: scaleY(.12); }
@@ -260,7 +247,7 @@
 .ob-col[data-dock] { width: 100%; padding: 0; align-items: stretch; text-align: left; }
 .ob-col[data-dock] .ob-content {
   align-items: stretch; padding: 24px 24px 20px; border-radius: var(--r-xl);
-  background: var(--bg-1); box-shadow: var(--e-2), 0 0 0 1px color-mix(in srgb, var(--agent) 16%, transparent), 0 30px 80px -40px var(--agent-glow);
+  background: var(--bg-1); box-shadow: var(--e-2), 0 0 0 1px var(--line-2);
 }
 .ob-col[data-dock] .ob-title { padding: 0 0 4px; }
 .ob-col[data-dock] .ob-sub { margin-top: 4px; font: var(--t-body); line-height: 20px; }

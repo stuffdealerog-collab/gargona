@@ -3,7 +3,7 @@
 //   <script src="./boot-flags.js"></script>
 // The CSP allows scripts from 'self', just not inline ones. Before the first paint it sets on <html>:
 //   data-theme       the saved theme (so a light-theme user never sees a dark boot frame)
-//   data-motion      "reduce" when the user turned on «Меньше движения» (the OS setting works without it)
+//   data-motion      the motion preset the user chose: studio | full | reduce (the OS setting works without it)
 //   lang             the saved UI language (the intro's tagline follows it)
 //   data-intro       "short" on later launches (the 500 ms mark instead of the 2.6 s first-run intro)
 // It reads the same localStorage keys as src/renderer-next/prefs.ts ("gargona.ui") plus
@@ -30,7 +30,8 @@
   };
   var theme = ui.theme === "light" || ui.theme === "dark" ? ui.theme : ui.theme === "system" ? (mm("(prefers-color-scheme: dark)") ? "dark" : "light") : "dark";
   html.setAttribute("data-theme", theme);
-  if (ui.motion === "reduce" || ui.motion === "full") html.setAttribute("data-motion", ui.motion);
+  // a preset the person chose (note 27 §1.3); «as the system says» leaves it to prefers-reduced-motion
+  if (ui.motion === "reduce" || ui.motion === "full" || ui.motion === "studio") html.setAttribute("data-motion", ui.motion);
   if (ui.lang === "ru" || ui.lang === "en") html.setAttribute("lang", ui.lang);
   else if (ui.lang === "uz") html.setAttribute("lang", "uz-Latn");
   var kind = null;

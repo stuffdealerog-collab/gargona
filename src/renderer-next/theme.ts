@@ -4,13 +4,15 @@
 // Portals, modals and the palette inherit everything from <html>.
 import { useEffect, useSyncExternalStore } from "react";
 import { getUiPrefs, subscribeUiPrefs, type ContrastPref, type Density, type UiPrefs } from "./prefs";
+import { startMotionGovernor } from "./motion";
 
 export type ThemeName = "dark" | "light";
 
 export interface ResolvedTheme {
   theme: ThemeName;
   contrast: ContrastPref;
-  motion: "full" | "reduce";
+  /** the preset on <html data-motion>: studio («Студийный»), full («Обычный»), reduce («Выкл») */
+  motion: "studio" | "full" | "reduce";
   transparency: "full" | "reduce";
   density: Density;
 }
@@ -40,11 +42,21 @@ function mediaEnv(): MediaEnv {
   };
 }
 
-export function resolveTheme(p: UiPrefs, env: MediaEnv = mediaEnv()): ResolvedTheme {
+/**
+ * The preset a person who has not chosen gets (note 27 §1.3): «Про» → «Студийный», «Быстрый» and
+ * «Авто» → «Обычный». This build has only the Pro editor; E10.1 passes the project's mode here.
+ */
+export type WorkMode = "pro" | "fast" | "auto";
+export function defaultMotionFor(mode: WorkMode = "pro"): "studio" | "full" {
+  return mode === "pro" ? "studio" : "full";
+}
+
+export function resolveTheme(p: UiPrefs, env: MediaEnv = mediaEnv(), mode: WorkMode = "pro"): ResolvedTheme {
   return {
     theme: p.theme === "system" ? (env.dark ? "dark" : "light") : p.theme,
     contrast: p.contrast,
-    motion: p.motion === "system" ? (env.reduceMotion ? "reduce" : "full") : p.motion,
+    // the OS «reduce motion» gives «Выкл» until the person picks a preset themselves
+    motion: p.motion === "system" ? (env.reduceMotion ? "reduce" : defaultMotionFor(mode)) : p.motion,
     transparency: p.transparency === "system" ? (env.reduceTransparency ? "reduce" : "full") : p.transparency,
     density: p.density,
   };
@@ -71,7 +83,7 @@ export function isReducedMotion(): boolean {
   if (typeof document !== "undefined") {
     const m = document.documentElement.dataset.motion;
     if (m === "reduce") return true;
-    if (m === "full") return false;
+    if (m === "full" || m === "studio") return false;
   }
   return mq(Q_MOTION)?.matches ?? false;
 }
@@ -86,6 +98,8 @@ let refs = 0;
  */
 export function startThemeSync(onChange?: (r: ResolvedTheme) => void): () => void {
   refs++;
+  // the presets' ceilings for animations that do not use the --dur-* tokens (motion.ts)
+  if (typeof document !== "undefined") startMotionGovernor();
   const notify = onChange ? () => onChange(current) : null;
   if (notify) listeners.add(notify);
   if (!stop) {

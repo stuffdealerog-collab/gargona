@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { fmt, useLang, useT } from "../i18n";
 import { Icon } from "../icons";
 import { Button, Dialog } from "../ui";
-import { Comet, Glyph } from "./ComponentCard";
+import { Comet, Glyph, useSteppedProgress } from "./ComponentCard";
 import { isUsable, metaOf } from "./catalog";
 import { sm } from "./messages";
 import { closeFfmpegRequest, installComponent, useComponents, useFfmpegRequest } from "./store";
@@ -25,6 +25,7 @@ export function FfmpegNeeded({ onExport }: { onExport?: () => void }) {
   const ready = isUsable(c);
   const failed = c.state === "error" && c.errorCode !== "cancelled";
   const p = progressOf(c);
+  const head = useSteppedProgress(installing ? p : undefined);
   const size = sizeText(lang, c.sizeHint || metaOf("ffmpeg").size);
 
   const install = () => void installComponent("ffmpeg");
@@ -72,7 +73,7 @@ export function FfmpegNeeded({ onExport }: { onExport?: () => void }) {
       <>
         <p className="gs-need-text">{reason === "export" ? tm("need.export", { size }) : tm("need.import", { size })}</p>
         <div className="gs-need-card" data-state={c.state} aria-busy={installing || undefined}>
-          {installing && <Comet />}
+          {installing && <Comet progress={p === undefined ? 0 : head} />}
           <Glyph meta={metaOf("ffmpeg")} flipped={false} tone="neutral" />
           <div className="gs-need-main">
             <span className="gs-card-name">FFmpeg</span>

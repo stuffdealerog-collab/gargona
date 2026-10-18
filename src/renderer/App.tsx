@@ -26,6 +26,7 @@ import { ClaudeIsland, SideIsland, Splitters, StageBar, openTab } from "./ws/she
 import { fmtClock, timeMode } from "./ws/time";
 import { m } from "./ws/shell.messages";
 import { LinkMarkersHost } from "./ws/link-markers";
+import { keyOf } from "./keys";
 import "./ws/shell.css";
 
 function isEditable(el: EventTarget | null): boolean {
@@ -53,12 +54,8 @@ function ownsKey(el: EventTarget | null, k: string): boolean {
   return false;
 }
 
-/** Shortcuts by key position on non-Latin layouts: Ctrl+K and S work on the Russian keyboard too. */
-function keyOf(e: KeyboardEvent): string {
-  const k = e.key.toLowerCase();
-  if (k.length === 1 && /[^\x20-\x7e]/.test(k) && /^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
-  return k;
-}
+/** Shortcuts by key position on non-Latin layouts (keys.ts; ВЗ.3a). */
+export { keyOf };
 
 /**
  * Popovers, menus and dialogs that close themselves on Esc and on a press outside: while one is open it
@@ -111,9 +108,6 @@ function closeStrayMenus(except?: EventTarget | null): boolean {
 /** Window just got focus: the keystroke that raised it must not edit the timeline. */
 let focusedAt = 0;
 if (typeof window !== "undefined") window.addEventListener("focus", () => (focusedAt = performance.now()));
-
-/** Esc while Claude works: first press arms, the second within 1.5 s stops the turn. */
-let escArmedAt = 0;
 
 /** Clips under the playhead on unlocked tracks. */
 function clipsUnderPlayhead(): string[] {
@@ -457,7 +451,9 @@ export default function App() {
         return;
       }
       if (k === "escape") {
-        // Esc closes the innermost thing first; stopping Claude is the explicit last resort.
+        // Esc closes the innermost thing first (note 27 §2.4): menus and popups → modes (note, Stage) →
+        // the selection → a drawer. It stops Claude only from Claude's own field or line, never elsewhere:
+        // «Esc Esc» to drop a selection must not stop a plan.
         if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
         if (s.showExport || s.showSettings || s.showActivity || s.showShortcuts || strip) {
           setState({ showExport: false, showSettings: false, showActivity: false, showShortcuts: false });
@@ -481,27 +477,17 @@ export default function App() {
           return;
         }
         const inComposer = !!target?.closest(".composer");
+        const inClaudeLine = !!target?.closest(".tl-agentbar");
         if (isEditable(target) && !inComposer) return; // a field: Esc belongs to it
-        const running = getBrain().running;
-        // An open drawer is innermost: it closes before Claude is ever stopped. Esc in the composer
-        // while Claude works stays the explicit stop.
-        if (s.drawer && !(inComposer && running)) {
-          escArmedAt = 0;
-          setState({ drawer: null });
+        if ((inComposer || inClaudeLine) && getBrain().running) {
+          brainStop();
           return;
         }
-        if (running) {
-          const now = performance.now();
-          if (inComposer || now - escArmedAt < 1500) {
-            escArmedAt = 0;
-            brainStop();
-          } else {
-            escArmedAt = now;
-            toast(m.t("escAgain"), "claude");
-          }
+        if (s.selection.length) {
+          select([]);
           return;
         }
-        if (s.selection.length) select([]);
+        if (s.drawer) setState({ drawer: null });
         return;
       }
       if (s.showExport || s.showSettings || s.showShortcuts || strip) return;
@@ -541,7 +527,8 @@ export default function App() {
       } else if ((ctrl && k === "y") || (ctrl && k === "z" && e.shiftKey)) {
         e.preventDefault();
         void rpc("history.redo");
-      } else if (ctrl && k === "enter") {
+      } else if (ctrl && !e.shiftKey && !e.altKey && k === "enter") {
+        // Ctrl+Shift+Enter stays free (§2.4): one chord must never mean both «fix» and «run the plan».
         e.preventDefault();
         focusComposer();
       } else if ((plain && !e.shiftKey && e.code === "KeyF" && !e.repeat) || (ctrl && (e.code === "Period" || k === "."))) {

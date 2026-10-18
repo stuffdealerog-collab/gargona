@@ -6,6 +6,7 @@
 // clipped) until the snake gets there, and the queue fast-forwards when it falls 1.5 s behind.
 import { getLang, subscribeLang, fmt } from "../i18n";
 import type { Lang } from "../prefs";
+import { isReducedMotion } from "../theme";
 import { blinkMark, markPointsInClient } from "../brand/useCoil";
 import type { IconName } from "../icons";
 import { realClock } from "./clock";
@@ -446,11 +447,17 @@ class Controller {
     return (pm.translate as (l: Lang, k: string, p?: Record<string, string | number>) => string)(this.lang(), key, params);
   }
 
+  /** The preset the person chose wins over the system (note 27 §1.3, §5.1): theme.ts isReducedMotion. */
   private reduced(): boolean {
-    const m = document.documentElement.dataset.motion;
-    if (m === "reduce") return true;
-    if (m === "full") return false;
-    return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return isReducedMotion();
+  }
+
+  /**
+   * «Студийный» has no caption at the snake's head (note 27 §1.3, 0.1 №7). A label that is a control
+   * (the offscreen hint «→ 1:23» that scrolls to Claude's action) still shows: it is not a caption.
+   */
+  private captionsOff(): boolean {
+    return document.documentElement.dataset.motion === "studio";
   }
 
   private animating(): boolean {
@@ -3017,7 +3024,7 @@ class Controller {
   private updateLabel(dt: number, now: number): void {
     const L = this.label;
     const el = this.dom.label;
-    const visible = !!L.text && now < L.until && this.phase !== "nest" && this.animating();
+    const visible = !!L.text && now < L.until && this.phase !== "nest" && this.animating() && (!!L.click || !this.captionsOff());
     const target = visible ? 1 : 0;
     L.alpha += (target - L.alpha) * approach(dt, visible ? 70 : 90);
     if (!visible && L.alpha < 0.01) {
@@ -3180,6 +3187,8 @@ class Controller {
       running: !!this.raf,
       head: { x: s.hx, y: s.hy, heading: s.heading, scale: s.scale, alpha: s.alpha },
       live: { tweens: this.tweens.size, ghosts: this.ghosts.size + this.holdGhosts.size, holds: this.holds.size, rings: this.rings.length, forks: this.forks.size, scans: this.scans.length, idleMs: this.clock.now() - this.lastActivity, current: this.current ? this.current.item.ev.verb : null, waiting: this.waiting, pumping: this.pumping },
+      reduced: this.reduced(),
+      captionsOff: this.captionsOff(),
     };
   }
 }

@@ -129,7 +129,7 @@ export default function Inspector({ collapsed = false, onToggle }: { collapsed?:
           <p className="sd-iempty-text">{t(motion ? "insp.emptyMotionSub" : "insp.emptySub")}</p>
           {motion && (
             <div className="sd-iempty-actions">
-              <Button size="s" icon="sparkle" onClick={openCreate}>
+              <Button size="s" icon="plus" onClick={openCreate}>
                 {t("insp.openCreate")}
               </Button>
               <Button size="s" variant="ghost" icon="nest" className="sd-agent-btn" onClick={() => draftToBrain(t("insp.motionPrompt"))}>

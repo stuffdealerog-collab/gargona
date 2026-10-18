@@ -13,7 +13,7 @@ import { fmt, LANG_LABEL, LANGS, setLang, useLang, useT, type Lang } from "../i1
 import { setUiPrefs, useUiPrefs, type ThemePref } from "../prefs";
 import { isReducedMotion, withThemeReveal } from "../theme";
 import { Button, Pill, Segmented, Shortcut, TextField } from "../ui";
-import { Comet, errorText as setupErrorText, progressOf, setupMessages, sizeText, stageText } from "../setup";
+import { Comet, errorText as setupErrorText, progressOf, setupMessages, sizeText, stageText, useSteppedProgress } from "../setup";
 import { parseChannel } from "./channel";
 import { onbMessages } from "./messages";
 import { SampleStudio, type SamplePhase, type SampleStudioHandle } from "./SampleStudio";
@@ -41,7 +41,7 @@ const INTEREST_ICON: Record<Interest, IconName> = {
   youtube: "youtube",
   podcasts: "mic",
   telegram: "telegram",
-  ads: "sparkle",
+  ads: "film",
   edu: "learn",
 };
 
@@ -432,10 +432,13 @@ function ClaudeBody({
   const desk = status?.desktop;
   const codeState = checking ? "checking" : code?.state ?? "checking";
   const installing = codeState === "missing" && install?.info?.state === "installing";
+  // the comet stands where the install is and moves only with it (ВЗ.28)
+  const installP = installing && install?.info ? progressOf(install.info) : undefined;
+  const head = useSteppedProgress(installP);
   return (
     <div className="ob-stack">
       <div className="ob-conn" data-installing={installing || undefined}>
-        {installing && <Comet />}
+        {installing && <Comet progress={installP === undefined ? 0 : head} />}
         <div className="ob-conn-row" data-state={installing ? "installing" : codeState}>
           <span className="ob-conn-ico" data-tone="agent">
             <Icon name="coil" size={18} />

@@ -1,12 +1,14 @@
 // One component on «Подготовка студии»: glyph, name, what it gives, size and state. The card that
-// installs gets a lilac comet travelling its border and a 2 px progress strand; a finished card
-// flips its glyph tile to a check; a failed one says why and offers «Повторить».
+// installs gets a comet on its border whose head stands where the download is (ВЗ.28: it moves only
+// with the download, at most once a second) and a 2 px progress strand; a finished card flips its glyph
+// tile to a check; a failed one says why and offers «Повторить».
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { fmt, useLang } from "../i18n";
 import { Icon } from "../icons";
 import { Button, IconButton, Pill } from "../ui";
 import type { ComponentMeta } from "./catalog";
 import { sm } from "./messages";
+import { nextStep, stepOf } from "./stepped";
 import { componentBenefit, componentName, componentSource, errorText, progressOf, sizeText, stageText } from "./text";
 import type { ComponentInfo } from "./types";
 
@@ -23,10 +25,32 @@ export interface ComponentCardProps {
 /** Tail layers, longest first: dash length (% of the perimeter) and opacity give a smooth falloff. */
 const TAIL = [0, 1, 2, 3, 4, 5, 6] as const;
 
-/** The comet: stacked dashes on the card's border, heads aligned, one lap every 3.4 s. */
-export function Comet() {
+/**
+ * The share of the download the comet shows: whole per-mille steps, updated at most once a second
+ * (rule Х3: progress changes only on events, never by a timer, and not more often than once a second).
+ */
+export function useSteppedProgress(p: number | undefined, everyMs = 1000): number {
+  const [shown, setShown] = useState(() => (p === undefined ? 0 : stepOf(p)));
+  const last = useRef(0);
+  useEffect(() => {
+    const step = nextStep(shown, p, last.current, Date.now(), everyMs);
+    if (!step) return undefined;
+    const t = window.setTimeout(() => {
+      last.current = Date.now();
+      setShown(step.value);
+    }, step.wait);
+    return () => window.clearTimeout(t);
+  }, [p, shown, everyMs]);
+  return shown;
+}
+
+/**
+ * The comet: stacked dashes on the card's border, heads aligned at `progress` (0…1) of the perimeter.
+ * It stands still until the download moves; a download without a size keeps it at the start.
+ */
+export function Comet({ progress = 0 }: { progress?: number }) {
   return (
-    <svg className="gs-comet" aria-hidden="true" focusable="false">
+    <svg className="gs-comet" aria-hidden="true" focusable="false" data-head={Math.round(progress * 1000)} style={{ ["--gs-head" as string]: progress * 100 } as CSSProperties}>
       <rect className="gs-comet-rest" pathLength={100} />
       <rect className="gs-comet-glow" pathLength={100} />
       {TAIL.map((_, i) => (
@@ -89,6 +113,7 @@ export function ComponentCard({ info, meta, queued, index, onInstall, onCancel }
   const p = progressOf(info);
   const stage = installing ? stageText(tm, lang, info) : "";
   const justDone = useJustDone(info.state);
+  const head = useSteppedProgress(installing ? p : undefined);
   const failed = info.state === "error" && info.errorCode !== "cancelled";
   // a cancelled install comes back as «missing» with errorCode "cancelled"
   const cancelled = !installing && !usable && info.errorCode === "cancelled";
@@ -150,7 +175,7 @@ export function ComponentCard({ info, meta, queued, index, onInstall, onCancel }
       style={{ ["--i" as string]: index } as CSSProperties}
       aria-busy={installing || undefined}
     >
-      {installing && <Comet />}
+      {installing && <Comet progress={p === undefined ? 0 : head} />}
       <Glyph meta={meta} flipped={usable} tone={info.state === "ready" ? "ok" : "neutral"} />
       <div className="gs-card-main">
         <div className="gs-card-title">

@@ -293,7 +293,7 @@ export default function CreateGallery({ variant = "island", onDone }: { variant?
         {(cat === "all" || cat === "generate") && (
           <section className="sd-cg-sec" aria-label={t("cg.gen")}>
             <h3 className="sd-cg-h">
-              <Icon name="sparkle" size={14} />
+              <Icon name="plus" size={14} />
               {t("cg.gen")}
             </h3>
             <div className="sd-cg-grid">

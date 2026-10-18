@@ -305,8 +305,8 @@ body:has(> .cmdk-scrim) > .g-tooltip {
 :root[data-motion="reduce"] .xp-detail-grid { animation: none; }
 :root[data-motion="reduce"] .xp-card:active:not(:disabled) { transform: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .cmdk { animation: g-fade-in 120ms linear; }
-  :root:not([data-motion="full"]) .xp-poster-badge { animation: g-fade-in 120ms linear; }
+  :root:not([data-motion]) .cmdk { animation: g-fade-in 120ms linear; }
+  :root:not([data-motion]) .xp-poster-badge { animation: g-fade-in 120ms linear; }
 }
 
 /* Settings › Claude › «Расход Claude»: usage by model, day, project */

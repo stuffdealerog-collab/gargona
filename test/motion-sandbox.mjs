@@ -12,6 +12,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv } from "./lib/electron-env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -20,9 +21,8 @@ const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-sandbox-"));
 // GARGONA_LEGACY_MOTION_PATHS: these tests write compositions that name files by absolute path on purpose
 // (the file policy of gargona://motion); the asset layer refuses such paths otherwise.
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", GARGONA_LEGACY_MOTION_PATHS: "1" };
-delete env.ELECTRON_RUN_AS_NODE;
-const app = spawn(electron, [root], { env, stdio: "ignore" });
+const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", GARGONA_LEGACY_MOTION_PATHS: "1" });
+const app = spawn(electron, [root], { env: assertOffscreen(env), stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
 const gaps = [];

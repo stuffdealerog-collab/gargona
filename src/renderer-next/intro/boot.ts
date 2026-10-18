@@ -312,8 +312,8 @@ html[data-intro-from="installer"] #g-boot .gb-line{animation-delay:${HO.line}ms}
 html[data-motion="reduce"] #g-boot,html[data-motion="reduce"] #g-boot *{animation-duration:1ms!important;animation-delay:0s!important}
 html[data-motion="reduce"] #g-boot .gb-strand,html[data-motion="reduce"] #g-boot .gb-spark,html[data-motion="reduce"] #g-boot .gb-tongue{display:none}
 @media (prefers-reduced-motion:reduce){
-html:not([data-motion="full"]) #g-boot,html:not([data-motion="full"]) #g-boot *{animation-duration:1ms!important;animation-delay:0s!important}
-html:not([data-motion="full"]) #g-boot .gb-strand,html:not([data-motion="full"]) #g-boot .gb-spark,html:not([data-motion="full"]) #g-boot .gb-tongue{display:none}}
+html:not([data-motion]) #g-boot,html:not([data-motion]) #g-boot *{animation-duration:1ms!important;animation-delay:0s!important}
+html:not([data-motion]) #g-boot .gb-strand,html:not([data-motion]) #g-boot .gb-spark,html:not([data-motion]) #g-boot .gb-tongue{display:none}}
 #g-boot[data-leaving]{pointer-events:none}
 `.trim();
 }

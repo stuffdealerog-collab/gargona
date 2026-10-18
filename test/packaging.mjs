@@ -15,6 +15,11 @@
 //                                                 server, MCP bridge in node mode), a refused install while it
 //                                                 runs, a re-run that finds the install, uninstall. QA only.
 //
+// A packaged Gargona and the Setup cannot be kept off the screen (GARGONA_OFFSCREEN is a development
+// switch): the parts of --built, --install, --setup and --update that start them run only with
+// GARGONA_VISIBLE=1, set by a person on purpose; otherwise they are skipped with a notice. The dev app
+// always starts offscreen (test/lib/electron-env.mjs).
+//
 // Never touches the real Claude configs: every run sets GARGONA_CLAUDE_CONFIG_DIR to a temp profile and
 // checks the real files' gargona entries before and after. Only processes this test started are stopped.
 import assert from "node:assert/strict";
@@ -26,6 +31,7 @@ import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv, mayShowPackagedWindow, PACKAGED_WINDOW_SKIP } from "./lib/electron-env.mjs";
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -194,9 +200,8 @@ function fakeProfile(name, { classic, msix, claudeCode, skills = [] } = {}) {
 
 /** Run `<exe> [prefix…] <flag>` with a stand-in profile and private home; parse its JSON line. */
 function cli(cmd, prefix, flagArg, profileDir, home) {
-  const env = { ...process.env, GARGONA_CLAUDE_CONFIG_DIR: profileDir, GARGONA_HOME: home };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const r = spawnSync(cmd, [...prefix, flagArg], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
+  const env = electronEnv({ GARGONA_CLAUDE_CONFIG_DIR: profileDir, GARGONA_HOME: home });
+  const r = spawnSync(cmd, [...prefix, flagArg], { env: assertOffscreen(env), encoding: "utf8", timeout: 60_000, windowsHide: true });
   const line = (r.stdout || "").split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
   let json = null;
   try {
@@ -247,9 +252,8 @@ async function cliChecks(label, cmd, prefix, appRoot, entryFor) {
   // An entry removed while Claude Desktop runs (it may write it back from memory): exit 3, the uninstaller says «restart Claude».
   {
     const p3 = fakeProfile(`${label}-running`, { classic: { mcpServers: { gargona: ours } } });
-    const env = { ...process.env, GARGONA_CLAUDE_CONFIG_DIR: p3.dir, GARGONA_HOME: home, GARGONA_TEST_CLAUDE_RUNNING: "1" };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const r3 = spawnSync(cmd, [...prefix, "--unregister-claude"], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
+    const env = electronEnv({ GARGONA_CLAUDE_CONFIG_DIR: p3.dir, GARGONA_HOME: home, GARGONA_TEST_CLAUDE_RUNNING: "1" });
+    const r3 = spawnSync(cmd, [...prefix, "--unregister-claude"], { env: assertOffscreen(env), encoding: "utf8", timeout: 60_000, windowsHide: true });
     const j3 = JSON.parse((r3.stdout || "").split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{")) || "null");
     ok(r3.status === 3 && j3?.claudeRunning === true && !p3.classic().mcpServers.gargona, "removed while Claude Desktop runs → exit 3 + claudeRunning (the uninstaller asks to restart Claude)");
   }
@@ -337,9 +341,8 @@ section("Preload: window.gargona.app / updates / components (dev build, --from-i
 {
   const home = path.join(tmp, "preload-home");
   fs.mkdirSync(home, { recursive: true });
-  const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: "workspace", GARGONA_LANG: "en", GARGONA_CLAUDE_CONFIG_DIR: path.join(tmp, "preload-claude") };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const app = spawn(electron, [root, "--from-installer"], { env, stdio: "ignore" });
+  const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: "workspace", GARGONA_LANG: "en", GARGONA_CLAUDE_CONFIG_DIR: path.join(tmp, "preload-claude") });
+  const app = spawn(electron, [root, "--from-installer"], { env: assertOffscreen(env), stdio: "ignore" });
   started.add(app.pid);
   let bridge = null;
   for (let i = 0; i < 180 && !bridge; i++) {
@@ -365,6 +368,18 @@ section("Preload: window.gargona.app / updates / components (dev build, --from-i
   }
   const j = JSON.parse(info);
   ok(j.app && j.app.fromInstaller === true && j.app.packaged === false && /^\d+\.\d+\.\d+/.test(j.app.version), `window.gargona.app = ${JSON.stringify(j.app)}`);
+  // --from-installer shows the window once its first frame is painted (or after 5 s): never an offscreen
+  // test instance's — that would put an empty frameless window on the owner's desktop. Checked after
+  // the 5 s fallback has passed.
+  const rpcDev = async (method, params = {}) => {
+    const r = await fetch(`http://127.0.0.1:${bridge.port}/rpc`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ method, params, client: "Packaging test", clientId: "packaging-test" }) });
+    const jj = await r.json();
+    if (jj.error) throw new Error(jj.error);
+    return jj.result;
+  };
+  await sleep(5600);
+  const ws = await rpcDev("editor.window.state");
+  ok(ws.offscreen === true && ws.fromInstaller === true && ws.visible === false && ws.minimized === false, `the offscreen --from-installer window never shows on the desktop, 5.6 s after start (${JSON.stringify({ offscreen: ws.offscreen, visible: ws.visible, minimized: ws.minimized })})`);
   ok(/(^|[?&])intro=full(&|$)/.test(j.search.slice(1)), `the renderer is loaded with ?intro=full (boot-flags.js plays the full intro): ${j.search}`);
   const upd = JSON.parse(await evalJs("window.gargona.updates.status().then((s) => JSON.stringify(s))"));
   ok(upd.state === "disabled" && /development/.test(upd.error || ""), `updates.status() in a dev build: ${JSON.stringify(upd)}`);
@@ -503,8 +518,14 @@ async function mcpSession(exe, serverJs, home, label) {
   return c;
 }
 
+/** A packaged Gargona (and its Setup) cannot be kept off the screen: those runs need GARGONA_VISIBLE=1. */
+function packagedOk(what) {
+  if (mayShowPackagedWindow()) return true;
+  console.log(`\n  · ${what}: ${PACKAGED_WINDOW_SKIP}`);
+  return false;
+}
 const runBuilt = argv.includes("--built") || argv.includes("--install");
-if (runBuilt) {
+if (runBuilt) built: {
   const unpacked = pickUnpacked();
   if (!unpacked) throw new Error("no release/(qa/)win-unpacked: run `npm run dist:qa` (or `npm run dist:dir -- --qa`) first");
   const exe = exeIn(unpacked);
@@ -574,6 +595,7 @@ if (runBuilt) {
 
   await cliChecks(`built-${flavor}`, exe, [], asarRoot, (client) => inst.bridgeEntry(asarRoot, client, { packaged: true, execPath: exe }));
 
+  if (!packagedOk("packaged app start")) break built;
   section("Packaged app: start, control server, MCP bridge in node mode");
   const home = path.join(tmp, "built-home");
   fs.mkdirSync(home, { recursive: true });
@@ -698,7 +720,7 @@ function uninstallEntry(id) {
   }
 }
 
-if (argv.includes("--install")) {
+if (argv.includes("--install") && packagedOk("--install")) {
   const unpacked = pickUnpacked();
   const outDir = path.dirname(unpacked);
   const info = JSON.parse(fs.readFileSync(path.join(outDir, "build-info.json"), "utf8"));
@@ -713,8 +735,7 @@ if (argv.includes("--install")) {
   const home = path.join(tmp, "inst-home");
   const prof = fakeProfile("inst-claude", { classic: { mcpServers: {} } });
   fs.mkdirSync(home, { recursive: true });
-  const env = { ...process.env, GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en" };
-  delete env.ELECTRON_RUN_AS_NODE;
+  const env = electronEnv({ GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en" });
   const startMenuLink = path.join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", `${info.product}.lnk`);
   const desktopLink = path.join(realHome, "Desktop", `${info.product}.lnk`);
   const uninstallKey = () => spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "/s", "/f", info.product, "/d"], { encoding: "utf8" }).stdout || "";
@@ -806,7 +827,7 @@ if (argv.includes("--install")) {
 }
 
 // ---------------------------------------------------------------- the customer path: QA Setup → Core → app
-if (argv.includes("--setup")) {
+if (argv.includes("--setup") && packagedOk("--setup")) {
   const unpacked = pickUnpacked();
   const outDir = path.dirname(unpacked);
   const info = JSON.parse(fs.readFileSync(path.join(outDir, "build-info.json"), "utf8"));
@@ -829,8 +850,7 @@ if (argv.includes("--setup")) {
   // Its own %TEMP%: the Setup extracts the Core into TEMP\gargona-setup-<random> and logs there.
   const setupTemp = path.join(tmp, "setup-temp");
   fs.mkdirSync(setupTemp, { recursive: true });
-  const env = { ...process.env, GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en", TEMP: setupTemp, TMP: setupTemp };
-  delete env.ELECTRON_RUN_AS_NODE;
+  const env = electronEnv({ GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en", TEMP: setupTemp, TMP: setupTemp });
   const startMenuLink = path.join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", `${info.product}.lnk`);
   const desktopLink = path.join(realHome, "Desktop", `${info.product}.lnk`);
   const tempSetups = () => fs.readdirSync(setupTemp).filter((n) => /^gargona-setup-[0-9a-f]+$/i.test(n));
@@ -936,7 +956,7 @@ if (argv.includes("--setup")) {
 // Needs two QA builds whose update URL is http://127.0.0.1:47999/:
 //   node scripts/release.mjs --qa --update-url http://127.0.0.1:47999/
 //   node scripts/release.mjs --qa --version 0.2.1 --update-url http://127.0.0.1:47999/ --out release/qa-update --no-setup
-if (argv.includes("--update")) {
+if (argv.includes("--update") && packagedOk("--update")) {
   const PORT = 47999;
   const oldDir = path.join(root, "release", "qa");
   const newDir = path.join(root, "release", "qa-update");
@@ -993,8 +1013,7 @@ if (argv.includes("--update")) {
   const prof = fakeProfile("upd-claude", { classic: { mcpServers: {} } });
   const qaHome = path.join(realHome, ".gargona-qa");
   const qaHomeExisted = fs.existsSync(qaHome);
-  const env = { ...process.env, GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en" };
-  delete env.ELECTRON_RUN_AS_NODE;
+  const env = electronEnv({ GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: prof.dir, GARGONA_START: "workspace", GARGONA_LANG: "en" });
   const core = path.join(oldDir, coreNameOf(oldInfo));
   let r = spawnSync(core, ["/S", `/D=${instDir}`], { env, timeout: 300_000 });
   const appExe = path.join(instDir, oldInfo.exe);

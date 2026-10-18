@@ -6,7 +6,7 @@
 // finishes while the dialog is closed (minimised), with «Показать в папке».
 import { useSyncExternalStore } from "react";
 import { cappedVideoKbps, type ExportJob, type MediaAnalysis, type MediaItem, type Project } from "../../shared/types";
-import { dismissToast, fmt, getLang, t as coreT, toast as uiToast } from "../../renderer-next";
+import { dismissToast, fmt, getLang, getResolvedTheme, t as coreT, toast as uiToast } from "../../renderer-next";
 import { getState, projectDuration, setState } from "../store";
 import { xm } from "./dialogs.messages";
 
@@ -196,13 +196,19 @@ export function rememberFolder(projectId: string | undefined, dir: string) {
 }
 
 const CHECK_KEY = "gargona.export.check";
-/** «Проверить кадры» is on by default (§5.11); the dialog still turns it off for Черновик, alpha and without Claude. */
+/**
+ * «Проверить кадры» until the creator chooses: off under «Студийный» (Pro's motion preset, note 27 §1.3:
+ * the export starts at once), on under «Обычный» and «Выкл» (§5.11). The dialog still turns it off for
+ * Черновик, alpha and without Claude.
+ */
 export function checkPref(): boolean {
   try {
-    return localStorage.getItem(CHECK_KEY) !== "0";
+    const v = localStorage.getItem(CHECK_KEY);
+    if (v === "1" || v === "0") return v === "1";
   } catch {
-    return true;
+    /* private storage: the preset decides */
   }
+  return getResolvedTheme().motion !== "studio";
 }
 export function setCheckPref(on: boolean) {
   try {

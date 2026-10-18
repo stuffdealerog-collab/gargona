@@ -9,6 +9,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { assertOffscreen, electronEnv } from "./lib/electron-env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -17,9 +18,8 @@ const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-chatui-"));
 // A fixed server list, so the Heads tab does not depend on this machine's Claude setup.
 fs.writeFileSync(path.join(home, "heads.json"), JSON.stringify({ at: Date.now(), code: [{ name: "blender", status: "connected" }, { name: "claude.ai ElevenLabs", status: "needs-auth" }, { name: "claude.ai Gmail", status: "connected" }, { name: "claude.ai Vercel", status: "connected" }] }));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
-delete env.ELECTRON_RUN_AS_NODE;
-const app = spawn(electron, [root], { env, stdio: "ignore" });
+const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" });
+const app = spawn(electron, [root], { env: assertOffscreen(env), stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let bridge;
 for (let i = 0; i < 120 && !bridge; i++) {
