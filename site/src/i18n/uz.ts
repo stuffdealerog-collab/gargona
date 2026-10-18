@@ -5,6 +5,7 @@
  * Publisher: ARTIFICIUM (always in capitals, in every language).
  */
 import { uzMarketing } from "./marketing/uz.ts";
+import { uzHub } from "./hub/uz.ts";
 import { uzWaitlist } from "./waitlist/uz.ts";
 import type { CoreDict } from "./types.ts";
 
@@ -13,6 +14,8 @@ export const uz: CoreDict = {
   ...uzMarketing,
   // waitlist: src/i18n/waitlist/uz.ts
   ...uzWaitlist,
+  // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/uz.ts
+  ...uzHub,
   // meta
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — Claude montaj qiladigan studiya",
@@ -357,8 +360,24 @@ export const uz: CoreDict = {
   "err.key_invalid": "Kalit mos kelmadi — belgilarni tekshiring yoki Telegram orqali kiring.",
   "err.key_used": "Bu kalit allaqachon faollashtirilgan.",
   "err.admin_only": "Bu boʻlim faqat administratorlar uchun.",
-  "err.grant_cap": "Berish chegarasi oshdi: bir davrda {limit} tadan koʻp kod berilmaydi. Kuting yoki kamroq bering.",
+  "err.grant_cap": "Bepul berish chegarasi oshdi ({limit}).",
   "err.batch_not_pending": "Bu partiyani endi tasdiqlab boʻlmaydi: u tasdiqlangan, rad etilgan yoki muddati oʻtgan.",
   "err.survey_ticket_invalid": "Soʻrovnoma havolasi eskirgan. Kutish roʻyxatiga qaytadan yoziling.",
   "err.prices_out_of_order": "Narxlar oʻsish tartibida boʻlsin: «juda arzon» ≤ «foydali» ≤ «qimmat» ≤ «juda qimmat».",
+  "err.region_unavailable": "Mamlakatingiz uchun kanalni ulash hozircha mavjud emas.",
+  "err.youtube_failed": "Google javob bermadi. Keyinroq urinib koʻring.",
+  "err.youtube_not_connected": "YouTube kanali ulanmagan.",
+  "err.youtube_off": "YouTube funksiyalari hozir oʻchirilgan.",
+  "err.bootstrap_invalid": "Dastlabki sozlash havolasi yaroqsiz: muddati oʻtgan, boshqa brauzerda ochilgan yoki bu akkaunt uchun emas.",
+  "err.quarantine": "Qayta dastlabki sozlashdan keyin admin karantinda: berish, chegaralar va passkey almashtirish 72 soatga yopiq.",
+  "err.admin_locked": "5 ta muvaffaqiyatsiz tasdiqlashdan keyin admin amallari 15 daqiqaga yopildi. {retryAfter} soniya kuting.",
+  "err.webauthn_failed": "Passkey amalni tasdiqlamadi.",
+  "err.op_expired": "Tasdiqlash muddati oʻtdi: unga 2 daqiqa beriladi. Qaytadan boshlang.",
+  "err.op_invalid": "Amal allaqachon bajarilgan, bekor qilingan yoki oʻzgargan. Qaytadan boshlang.",
+  "err.passkey_required": "Egasining passkey kaliti kerak. Serverda npm run owner:bootstrap buyrugʻini bajaring va kalitni roʻyxatdan oʻtkazing.",
+  "err.reason_required": "Yumshoq chegaradan yuqorisi uchun sabab kerak — u jurnalga tushadi.",
+  "err.recipient_mismatch": "Bu kod boshqa akkauntga berilgan. U berilgan Telegram yoki pochta bilan kiring.",
+  "err.identity_required": "Bu kod faqat kirgandan keyin faollashadi: Telegram yoki pochta orqali kiring.",
+  "err.key_expired": "Bu kodni faollashtirish muddati tugagan.",
+  "err.key_paused": "Bu kodni faollashtirish vaqtincha toʻxtatilgan. Kod toʻgʻri: keyinroq urinib koʻring yoki qoʻllab-quvvatlash xizmatiga yozing.",
 };

@@ -1,24 +1,20 @@
 /**
- * /admin — minimal owner console inside the member shell: summary, users (search), payments,
- * licence keys (create: plain keys are shown once; revoke with confirmation), CLI batches waiting for
- * approval, the waitlist with the price survey, provider notifications, and the app's server switches
- * (YouTube functions, minimum version, Telegram data for Claude; note 22 §4.9). Visible only to
- * ADMIN_TELEGRAM_IDS from the admin network; the API enforces both (403 admin_only, 404 outside).
- * Issuing is capped (К0-0): ≤ 50 keys × ≤ 90 days a time, 50 a day, 200 in 30 days.
+ * /admin — the owner console inside the member shell (Obsidian «24 Кабинет, оплата и ключи» §4): summary,
+ * issuing (batches with caps that reserve the full value, signed with the owner's passkey — К0a), codes,
+ * caps, the owner's passkeys, the hash-chained journal, users, payments, the waitlist with the price survey,
+ * provider notifications and the app's server switches (note 22 §4.9). Visible only to ADMIN_TELEGRAM_IDS
+ * from the admin network; the API enforces both (403 admin_only, 404 outside) and every issuing operation
+ * needs the passkey.
  */
 import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-import { PAID_PLAN_IDS, type PaidPlanId } from "../config/plans.ts";
-import { CopyButton, ErrorNote, Notice, Slit } from "../components/Feedback.tsx";
-import { ConfirmSheet } from "../components/member/ConfirmSheet.tsx";
+import { ErrorNote, Notice, Slit } from "../components/Feedback.tsx";
 import { IconRefresh } from "../components/member/icons.tsx";
 import { useI18n } from "../i18n/index.tsx";
 import { api } from "../lib/api.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
-  AdminBatchRow,
-  AdminCreateKeysResponse,
-  AdminIssueLimits,
   AdminKeyRow,
+  AdminOpCreated,
   AdminPaymentRow,
   AdminStats,
   AdminUserRow,
@@ -27,18 +23,24 @@ import type {
   AppFlags,
   EntitlementView,
 } from "../shared/api-types.ts";
+import { ConfirmSheet } from "../components/member/ConfirmSheet.tsx";
 import { countryName } from "../shared/countries.ts";
 import { Card } from "./app/parts.tsx";
 import { entKind } from "./app/model.ts";
+import { CodesTable, Grants } from "./admin/Grants.tsx";
+import { Journal } from "./admin/Journal.tsx";
+import { Limits } from "./admin/Limits.tsx";
+import { bootstrapToken, OwnerKeys } from "./admin/Owner.tsx";
+import { PasskeySheet } from "./admin/PasskeySheet.tsx";
 import "../components/member/segmented.css";
 import "./app/member.css";
 
-type Tab = "users" | "payments" | "keys" | "batches" | "waitlist" | "webhooks" | "app";
+type Tab = "grants" | "codes" | "limits" | "owner" | "journal" | "users" | "payments" | "waitlist" | "webhooks" | "app";
 
 export default function Admin() {
   const { t } = useI18n();
   const { me } = useSession();
-  const [tab, setTab] = useState<Tab>("keys");
+  const [tab, setTab] = useState<Tab>(() => (bootstrapToken() ? "owner" : "grants"));
   const [stats, setStats] = useState<AdminStats | null>(null);
   const isAdmin = Boolean(me?.user.isAdmin);
 
@@ -54,8 +56,11 @@ export default function Admin() {
     );
 
   const tabs: Array<[Tab, string]> = [
-    ["keys", t("admin.keys")],
-    ["batches", t("console.batches")],
+    ["grants", t("grant.tab")],
+    ["codes", t("admin.keys")],
+    ["limits", t("limits.tab")],
+    ["owner", t("owner.tab")],
+    ["journal", t("journal.tab")],
     ["users", t("admin.users")],
     ["payments", t("admin.payments")],
     ["waitlist", t("console.waitlist")],
@@ -92,10 +97,13 @@ export default function Admin() {
         ))}
       </div>
       <div id="admin-panel" role="tabpanel" aria-labelledby={`admin-tab-${tab}`}>
+        {tab === "grants" && <Grants />}
+        {tab === "codes" && <Codes />}
+        {tab === "limits" && <Limits />}
+        {tab === "owner" && <OwnerKeys />}
+        {tab === "journal" && <Journal />}
         {tab === "users" && <Users />}
         {tab === "payments" && <Payments />}
-        {tab === "keys" && <Keys />}
-        {tab === "batches" && <Batches />}
         {tab === "waitlist" && <WaitlistAdmin />}
         {tab === "webhooks" && <Webhooks />}
         {tab === "app" && <AppFlagsAdmin />}
@@ -269,196 +277,16 @@ function Payments() {
   );
 }
 
-function Keys() {
+/** All codes, masked (the codes of one batch are under «Выдача»). Unused ones can be revoked; access a code gave ends only with a passkey. */
+function Codes() {
   const { t, fmt } = useI18n();
   const { rows, error, reload } = useList<AdminKeyRow>("/api/admin/keys?limit=200");
-  const [count, setCount] = useState(5);
-  const [days, setDays] = useState(30);
-  const [plan, setPlan] = useState<PaidPlanId>("pro_month");
-  const [note, setNote] = useState("");
-  const [created, setCreated] = useState<string[] | null>(null);
-  const [formError, setFormError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const [revoking, setRevoking] = useState<AdminKeyRow | null>(null);
-  const [limits, setLimits] = useState<AdminIssueLimits | null>(null);
-  const loadLimits = useCallback(() => api<AdminIssueLimits>("/api/admin/keys/limits").then(setLimits, () => undefined), []);
-  useEffect(() => {
-    void loadLimits();
-  }, [loadLimits]);
-  const maxCount = limits?.maxCount ?? 50;
-  const maxDays = limits?.maxDays ?? 90;
-
-  const create = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setFormError(null);
-    try {
-      const r = await api<AdminCreateKeysResponse>("/api/admin/keys", { json: { count, days, plan, note: note || undefined } });
-      setCreated(r.keys);
-      void reload();
-    } catch (err) {
-      setFormError(err);
-    } finally {
-      setBusy(false);
-      void loadLimits();
-    }
-  };
-
-  return (
-    <div className="m-stack">
-      <Card title={t("admin.keys.create")}>
-        <form className="a-keyform" onSubmit={create}>
-          <div className="field">
-            <label className="field__label" htmlFor="k-count">
-              {t("admin.keys.count")}
-            </label>
-            <input id="k-count" className="input" type="number" min={1} max={maxCount} value={count} onChange={(e) => setCount(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label className="field__label" htmlFor="k-days">
-              {t("admin.keys.days")}
-            </label>
-            <input id="k-days" className="input" type="number" min={1} max={maxDays} value={days} onChange={(e) => setDays(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label className="field__label" htmlFor="k-plan">
-              {t("admin.keys.plan")}
-            </label>
-            <select id="k-plan" className="input" value={plan} onChange={(e) => setPlan(e.target.value as PaidPlanId)}>
-              {PAID_PLAN_IDS.map((p) => (
-                <option key={p} value={p}>
-                  {t(`plan.${p}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field a-keyform__note">
-            <label className="field__label" htmlFor="k-note">
-              {t("admin.keys.note")}
-            </label>
-            <input id="k-note" className="input" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
-          </div>
-          <button
-            type="submit"
-            className="btn btn--primary btn--xl a-keyform__go"
-            disabled={busy || count < 1 || days < 1 || count > maxCount || days > maxDays}
-            aria-busy={busy}
-          >
-            {t("admin.keys.create")}
-          </button>
-        </form>
-        {limits && (
-          <p className="m-meta">
-            {t("console.keys.limits", {
-              day: limits.issuedDay,
-              capDay: limits.capDay,
-              month: limits.issued30Days,
-              capMonth: limits.cap30Days,
-              max: limits.maxCount,
-              days: limits.maxDays,
-            })}
-          </p>
-        )}
-        <ErrorNote error={formError} />
-        {created && (
-          <div className="m-stack-s">
-            <Notice tone="warn">{t("admin.keys.created")}</Notice>
-            <pre className="a-keys">{created.join("\n")}</pre>
-            <div>
-              <CopyButton text={created.join("\n")} className="btn btn--secondary" />
-            </div>
-          </div>
-        )}
-      </Card>
-      <Card title={t("console.keys.list")}>
-        {!rows && !error && <Slit label={t("common.loading")} />}
-        {rows && rows.length === 0 && <p className="m-muted">{t("console.empty")}</p>}
-        {rows && rows.length > 0 && (
-          <div className="m-table-wrap">
-            <table className="m-table">
-              <thead>
-                <tr>
-                  <th scope="col">{t("admin.col.key")}</th>
-                  <th scope="col">{t("admin.col.plan")}</th>
-                  <th scope="col" className="num">
-                    {t("admin.keys.days")}
-                  </th>
-                  <th scope="col">{t("admin.col.note")}</th>
-                  <th scope="col">{t("admin.col.created")}</th>
-                  <th scope="col">{t("admin.col.status")}</th>
-                  <th scope="col">
-                    <span className="sr-only">{t("admin.keys.revoke")}</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((k) => (
-                  <tr key={k.id}>
-                    <td className="m-mono">{k.masked}</td>
-                    <td>{t(`plan.${k.plan}`)}</td>
-                    <td className="num">{k.days}</td>
-                    <td>{k.note ?? "—"}</td>
-                    <td className="num">{fmt.dateShort(k.createdAt)}</td>
-                    <td>
-                      {k.revokedAt ? (
-                        <span className="pill pill--danger">{t("console.status.revoked")}</span>
-                      ) : k.redeemedAt ? (
-                        <span className="pill pill--ok">
-                          {t("console.status.used")} · № {k.redeemedBy} · {fmt.dateShort(k.redeemedAt)}
-                        </span>
-                      ) : k.batchStatus && k.batchStatus !== "active" ? (
-                        <BatchStatus status={k.batchStatus} />
-                      ) : (
-                        <span className="pill">{t("console.status.free")}</span>
-                      )}
-                    </td>
-                    <td>
-                      {!k.revokedAt && !k.redeemedAt && (
-                        <button type="button" className="btn btn--danger btn--s" onClick={() => setRevoking(k)}>
-                          {t("admin.keys.revoke")}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <ErrorNote error={error} />
-      </Card>
-      <ConfirmSheet
-        open={revoking != null}
-        title={t("console.keys.revokeTitle", { key: revoking?.masked ?? "" })}
-        body={t("console.keys.revokeBody")}
-        confirmLabel={t("admin.keys.revoke")}
-        danger
-        onClose={() => setRevoking(null)}
-        onConfirm={async () => {
-          if (!revoking) return;
-          await api(`/api/admin/keys/${revoking.id}/revoke`, { method: "POST" });
-          await reload();
-        }}
-      />
-    </div>
-  );
-}
-
-function BatchStatus({ status }: { status: AdminBatchRow["status"] }) {
-  const { t } = useI18n();
-  const tone = status === "active" ? "pill--ok" : status === "pending_approval" ? "pill--warn" : status === "revoked" ? "pill--danger" : "";
-  return <span className={`pill ${tone}`}>{t(`console.batch.status.${status}`)}</span>;
-}
-
-/** CLI batches (npm run grants:create): nothing works until approved here; approval applies the caps. */
-function Batches() {
-  const { t, fmt, tDynamic } = useI18n();
-  const { rows, error, reload } = useList<AdminBatchRow>("/api/admin/batches");
-  const [acting, setActing] = useState<{ batch: AdminBatchRow; action: "approve" | "revoke" } | null>(null);
-  const purpose = (p: string) => tDynamic(`console.purpose.${p}`, "console.purpose.other");
+  const [acting, setActing] = useState<{ code: AdminKeyRow; action: "revoke" | "rebind" } | null>(null);
+  const [op, setOp] = useState<AdminOpCreated | null>(null);
+  const [opError, setOpError] = useState<unknown>(null);
   return (
     <Card
-      title={t("console.batches")}
+      title={t("console.keys.list")}
       aside={
         <button type="button" className="btn btn--ghost btn--m" onClick={() => void reload()}>
           <IconRefresh size={14} />
@@ -466,94 +294,38 @@ function Batches() {
         </button>
       }
     >
-      <p className="m-meta">{t("console.batches.lead")}</p>
       {!rows && !error && <Slit label={t("common.loading")} />}
       {rows && rows.length === 0 && <p className="m-muted">{t("console.empty")}</p>}
       {rows && rows.length > 0 && (
-        <div className="m-table-wrap">
-          <table className="m-table">
-            <thead>
-              <tr>
-                <th scope="col">№</th>
-                <th scope="col">{t("console.batches.series")}</th>
-                <th scope="col">{t("console.batches.purpose")}</th>
-                <th scope="col">{t("admin.col.plan")}</th>
-                <th scope="col" className="num">
-                  {t("console.batches.codes")}
-                </th>
-                <th scope="col" className="num">
-                  {t("admin.keys.days")}
-                </th>
-                <th scope="col">{t("console.batches.deadline")}</th>
-                <th scope="col">{t("admin.col.status")}</th>
-                <th scope="col">
-                  <span className="sr-only">{t("console.batches.approve")}</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((b) => (
-                <tr key={b.id}>
-                  <td className="num">{b.id}</td>
-                  <td>
-                    {b.series}
-                    {b.note ? <span className="m-meta"> · {b.note}</span> : null}
-                  </td>
-                  <td>{purpose(b.purpose)}</td>
-                  <td>{t(`plan.${b.plan}`)}</td>
-                  <td className="num">
-                    {b.redeemed}/{b.count}
-                  </td>
-                  <td className="num">{b.days}</td>
-                  <td className="num">{fmt.dateShort(b.redeemBy)}</td>
-                  <td className="a-nowrap">
-                    <BatchStatus status={b.status} />
-                  </td>
-                  <td>
-                    <div className="a-row-actions">
-                      {b.status === "pending_approval" && (
-                        <button type="button" className="btn btn--primary btn--s" onClick={() => setActing({ batch: b, action: "approve" })}>
-                          {t("console.batches.approve")}
-                        </button>
-                      )}
-                      {(b.status === "pending_approval" || b.status === "active") && (
-                        <button type="button" className="btn btn--danger btn--s" onClick={() => setActing({ batch: b, action: "revoke" })}>
-                          {b.status === "pending_approval" ? t("console.batches.reject") : t("console.batches.stop")}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <CodesTable
+          codes={rows}
+          fmtDate={fmt.dateShort}
+          onRevoke={(code) => setActing({ code, action: "revoke" })}
+          onRebind={(code) => setActing({ code, action: "rebind" })}
+          onEnd={(code) => void api<AdminOpCreated>(`/api/admin/codes/${code.id}/revoke`, { json: { mode: "end_access", reason: null } }).then(setOp, setOpError)}
+        />
       )}
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? opError} />
       <ConfirmSheet
         open={acting != null}
-        title={
-          acting?.action === "approve"
-            ? t("console.batches.approveTitle", { series: acting.batch.series })
-            : t("console.batches.rejectTitle", { series: acting?.batch.series ?? "" })
-        }
-        body={
-          acting?.action === "approve"
-            ? t("console.batches.approveBody", {
-                count: acting.batch.count,
-                days: acting.batch.days,
-                plan: t(`plan.${acting.batch.plan}`),
-                date: fmt.dateShort(acting.batch.redeemBy),
-              })
-            : t("console.batches.rejectBody")
-        }
-        confirmLabel={acting?.action === "approve" ? t("console.batches.approve") : acting?.batch.status === "active" ? t("console.batches.stop") : t("console.batches.reject")}
+        title={acting ? t(acting.action === "revoke" ? "console.keys.revokeTitle" : "grant.rebindTitle", { key: acting.code.masked }) : ""}
+        body={acting ? t(acting.action === "revoke" ? "console.keys.revokeBody" : "grant.rebindBody") : ""}
+        confirmLabel={acting?.action === "rebind" ? t("grant.rebind") : t("admin.keys.revoke")}
         danger={acting?.action === "revoke"}
         onClose={() => setActing(null)}
         onConfirm={async () => {
           if (!acting) return;
-          await api(`/api/admin/batches/${acting.batch.id}/${acting.action}`, { method: "POST" });
+          if (acting.action === "revoke") await api(`/api/admin/codes/${acting.code.id}/revoke`, { json: { mode: "unredeemed" } });
+          else await api(`/api/admin/codes/${acting.code.id}/rebind`, { method: "POST" });
           await reload();
+        }}
+      />
+      <PasskeySheet
+        created={op}
+        onClose={() => setOp(null)}
+        onDone={() => {
+          setOp(null);
+          void reload();
         }}
       />
     </Card>

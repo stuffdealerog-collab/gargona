@@ -11,6 +11,8 @@ import { silentLogger } from "../server/lib/log.ts";
 import type { Mailer, MailMessage } from "../server/lib/mailer.ts";
 import { createEphemeralLicenceKeys } from "../server/lib/secrets.ts";
 import type { TelegramClient } from "../server/telegram/client.ts";
+import { createBootstrap } from "../server/domain/owner.ts";
+import { SoftAuthenticator } from "./soft-authenticator.ts";
 
 export const T0 = Date.UTC(2026, 9, 11, 12, 0, 0); // 11 Oct 2026 12:00 UTC
 export const DAY = 86_400_000;
@@ -109,7 +111,7 @@ export async function createHarness(env: Record<string, string> = {}, opts: { te
 
   const deps = await createDeps({
     config,
-    db: openDb(":memory:"),
+    db: openDb(":memory:", { now: () => clock.now }),
     log: silentLogger,
     now: () => clock.now,
     fetch: fakeFetch,
@@ -210,4 +212,59 @@ export async function linkDevice(h: Harness, name = "DESKTOP-7Q", fingerprint?: 
   const poll = await h.json(`/api/device/poll?deviceCode=${encodeURIComponent(link.deviceCode)}`, { as: "app" });
   if (poll.body?.status !== "approved") throw new Error(`poll not approved ${poll.status} ${JSON.stringify(poll.body)}`);
   return poll.body.refreshToken as string;
+}
+
+export const ADMIN_TG = "900000001";
+
+export interface OwnerHarness extends Harness {
+  /** The owner's passkey (a software authenticator). */
+  auth: SoftAuthenticator;
+  /** Confirm an operation the API created ({op, options}) with the owner's passkey. */
+  confirm: (created: { op: { id: number }; options: { challenge: string; rpId: string } }, opts?: { as?: string; auth?: SoftAuthenticator }) => Promise<{ status: number; body: any; res: Response }>;
+  /** Create an operation (POST) and confirm it in one go. */
+  signed: (path: string, init?: RequestInit & { json?: unknown; as?: string }) => Promise<{ status: number; body: any; res: Response }>;
+}
+
+/**
+ * A harness with the owner signed in as "admin" (ADMIN_TELEGRAM_IDS) and one passkey registered through the
+ * bootstrap link, like `npm run owner:bootstrap` → /admin#bootstrap=… does in production.
+ */
+export async function ownerHarness(env: Record<string, string> = {}, opts: { telegram?: boolean; alg?: "ES256" | "EdDSA" | "RS256" } = {}): Promise<OwnerHarness> {
+  const h = await createHarness({ ADMIN_TELEGRAM_IDS: ADMIN_TG, ...env }, opts);
+  await h.login({ telegramId: ADMIN_TG, as: "admin", name: "Owner", username: "owner_admin" });
+  const auth = new SoftAuthenticator({ alg: opts.alg ?? "ES256" });
+  const origin = h.deps.config.publicOrigin;
+  const { token } = createBootstrap(h.deps);
+  const options = await h.json("/api/admin/owner/bootstrap/options", { method: "POST", as: "admin", json: { token } });
+  if (options.status !== 200) throw new Error(`bootstrap options failed: ${options.status} ${JSON.stringify(options.body)}`);
+  const reg = await h.json("/api/admin/owner/bootstrap/register", { method: "POST", as: "admin", json: { token, credential: auth.create(options.body, origin), label: "phone" } });
+  if (reg.status !== 200) throw new Error(`bootstrap register failed: ${reg.status} ${JSON.stringify(reg.body)}`);
+  const confirm: OwnerHarness["confirm"] = (created, o = {}) =>
+    h.json(`/api/admin/ops/${created.op.id}/confirm`, { method: "POST", as: o.as ?? "admin", json: { credential: (o.auth ?? auth).get(created.options, origin) } });
+  const signed: OwnerHarness["signed"] = async (path, init = {}) => {
+    const created = await h.json(path, { method: "POST", as: "admin", ...init });
+    if (created.status !== 200 || !created.body?.op) return created;
+    return confirm(created.body, { as: init.as });
+  };
+  return { ...h, auth, confirm, signed };
+}
+
+/** Variables a spawned script must never inherit: real bots, mail and Google clients (tests mock everything). */
+const NO_REAL_SERVICES = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_USERNAME", "TELEGRAM_WEBHOOK_SECRET", "ALERT_EMAIL", "SMTP_URL", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"];
+
+/**
+ * The environment for a CLI script a test spawns, built from scratch: only what Node needs to start, the real
+ * services blanked, site/.env not loaded (SITE_NO_ENV_FILE, scripts/cli.ts), then `extra`. A developer's shell
+ * or a local site/.env with a real bot token, SMTP or the alarm mailbox can never make `npm test` message the
+ * real owner (owner:bootstrap and grants:create notify him).
+ */
+export function cliEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  // on Windows these lookups are case-insensitive (Path, SystemRoot, …); copy each name once
+  for (const k of ["PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG"]) {
+    const v = process.env[k];
+    if (v !== undefined) env[k] = v;
+  }
+  for (const k of NO_REAL_SERVICES) env[k] = "";
+  return { ...env, SITE_NO_ENV_FILE: "1", LOG_LEVEL: "error", ...extra };
 }

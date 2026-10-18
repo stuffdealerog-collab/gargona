@@ -20,6 +20,7 @@ import type { PaymentProvider } from "./payments/types.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { deviceRoutes } from "./routes/device.ts";
+import { hubRoutes } from "./routes/hub.ts";
 import { meRoutes } from "./routes/me.ts";
 import { paymentRoutes } from "./routes/payments.ts";
 import { publicConfig, publicRoutes } from "./routes/public.ts";
@@ -106,6 +107,7 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
   paymentRoutes(app, deps, selfRequest);
   deviceRoutes(app, deps);
   waitlistRoutes(app, deps);
+  hubRoutes(app, deps);
   adminRoutes(app, deps);
 
   app.all("/api/*", () => {

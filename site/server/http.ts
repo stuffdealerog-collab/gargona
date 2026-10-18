@@ -6,13 +6,15 @@ import { isLocale, parseAcceptLanguage, pickLocale, type Locale } from "../src/i
 import type { Deps } from "./deps.ts";
 import { isAdmin } from "./domain/users.ts";
 import { HttpError } from "./lib/errors.ts";
-import { RULES, type LimitRule } from "./lib/ratelimit.ts";
+import type { LimitRule } from "./lib/ratelimit.ts";
 
 export type AppEnv = {
   Variables: {
     ip: string;
     userId: number | null;
     sessionId: number | null;
+    /** An admin write already told the owner (with the journal anchor); otherwise a short anchor follows. */
+    ownerNotified?: boolean;
   };
 };
 
@@ -76,31 +78,8 @@ export function rateLimit(deps: Deps, rule: LimitRule, key: string): void {
   if (!r.ok) throw new HttpError(429, "rate_limited", { retryAfter: r.retryAfter }, { "Retry-After": String(r.retryAfter) });
 }
 
-/**
- * Run a key redemption with failure-only limits: refused up front when the IP, the user or the whole
- * site has too many recent failures; a failed attempt (unknown, revoked or used key) is counted after
- * the fact. Successful redemptions never count, so many people redeeming giveaway keys from one
- * carrier IP are not locked out, while guessing keys stays blocked.
- */
-export function withRedeemLimits<T>(deps: Deps, ip: string, userId: number | null, fn: () => T): T {
-  const buckets: Array<[LimitRule, string]> = [
-    [RULES.redeemFailGlobal, "redeem-fail:global"],
-    [RULES.redeemFailIp, `redeem-fail-ip:${ip}`],
-    ...(userId ? ([[RULES.redeemFailUser, `redeem-fail-user:${userId}`]] as Array<[LimitRule, string]>) : []),
-  ];
-  for (const [rule, key] of buckets) {
-    const r = deps.limiter.check(rule, key);
-    if (!r.ok) throw new HttpError(429, "rate_limited", { retryAfter: r.retryAfter }, { "Retry-After": String(r.retryAfter) });
-  }
-  try {
-    return fn();
-  } catch (err) {
-    if (err instanceof HttpError && (err.code === "key_invalid" || err.code === "key_used")) {
-      for (const [rule, key] of buckets) deps.limiter.hit(rule, key);
-    }
-    throw err;
-  }
-}
+/** Failure limits on activation live in the database since К0a (domain/redeem-limits.ts). */
+export { withRedeemLimits } from "./domain/redeem-limits.ts";
 
 /** Locale of this request: ?lang → X-Locale header → cookie → Accept-Language → ru. */
 export function requestLocale(c: Context): Locale {

@@ -81,8 +81,9 @@ test("pricing config: yearly is cheaper than 12 monthly payments in every curren
 test("YouTube variant C (22 §4.8): no text promises downloading or watching someone else's videos, in any language", () => {
   // what the site used to say, and the phrases the plan bans in every text of the site and the founder ads
   const BANNED: RegExp[] = [
-    /скача\w*\s+(?:\S+\s+){0,2}(?:ролик|видео|фрагмент|с\s+YouTube)/i,
-    /(?:ролик|видео|фрагмент|YouTube)\S*\s+(?:\S+\s+){0,2}скача/i,
+    // \S, not \w: \w is ASCII-only and never matched the Cyrillic ending of «скачать»; «скач» also covers «скачивать»
+    /скач\S*\s+(?:\S+\s+){0,2}(?:ролик|видео|фрагмент|с\s+YouTube)/i,
+    /(?:ролик|видео|фрагмент|YouTube)\S*\s+(?:\S+\s+){0,2}скач/i,
     /фрагменты из любых роликов/i,
     /ссылк\S* на (?:канал|ролик)\S* в YouTube/i,
     /посмотрит последние ролики|смотрю ролики|прочитает посты|читаю посты/i,
@@ -97,10 +98,46 @@ test("YouTube variant C (22 §4.8): no text promises downloading or watching som
     ...Object.entries(DICTS[l]).map(([k, v]) => [k, typeof v === "string" ? v : Object.values(v).join(" | ")] as const),
     ...LEGAL_DOCS.map((doc) => [`legal.${doc}`, JSON.stringify(LEGAL[l][doc])] as const),
   ];
+  // saying that Gargona does NOT download (the Hub page, the privacy draft — 22 §4.12–4.13 require it) promises
+  // nothing: only a negation that governs the download verb itself is taken out before the check. A negation
+  // elsewhere in the sentence («…можно, не выходя из приложения», «…, no account needed») exempts nothing.
+  const NEGATED_VERB: Record<(typeof LOCALES)[number], RegExp> = {
+    ru: /(?:^|[\s«(])(?:не|ни)\s+(?:скач|загруж)\S*/gi,
+    en: /(?:\bnot|\bnever|n't)\s+(?:be\s+)?download\w*/gi,
+    uz: /yuklab\s+ol(?:in)?ma\S*/gi,
+  };
+  // the one allowlisted place: the Hub's list «Чего Gargona не делает» (hub.data.not.N), where every line is a
+  // negation as a whole («does not ship, embed or recommend YouTube downloaders»); each must be one
+  const NOT_LIST = /^hub\.data\.not\.\d+$/;
+  const NEGATION: Record<(typeof LOCALES)[number], RegExp> = {
+    ru: /(?:^|[\s«(])(?:Не|не|ни)\s/,
+    en: /\b(?:not|never)\b/i,
+    uz: /\S+ma(?:ydi|ymiz)\b/i,
+  };
+  const sentences = (v: string) => v.split(/(?<=[.!?;:])\s+|\\n|","/);
   for (const l of LOCALES) {
     for (const [k, v] of texts(l)) {
-      for (const re of BANNED) assert.ok(!re.test(v), `${l}.${k} matches ${re}: ${v.slice(0, 160)}`);
+      if (NOT_LIST.test(k)) {
+        assert.ok(NEGATION[l].test(v), `${l}.${k}: a line of the «does not» list is a negation`);
+        continue;
+      }
+      for (const s of sentences(v)) {
+        const rest = s.replace(NEGATED_VERB[l], " ");
+        for (const re of BANNED) assert.ok(!re.test(rest), `${l}.${k} matches ${re}: ${s.slice(0, 160)}`);
+      }
     }
+    // …and the Hub does say it, in every language, with the negation on the verb
+    assert.ok(new RegExp(NEGATED_VERB[l].source, "i").test(String(DICTS[l]["hub.data.not.1"])), `${l}: hub.data.not.1 negates the download itself`);
+  }
+  // the guard itself: a negation that does not govern the verb exempts nothing
+  const promises: Array<[(typeof LOCALES)[number], string]> = [
+    ["ru", "Скачать ролик с YouTube можно, не выходя из приложения"],
+    ["en", "Download any YouTube video, no account needed"],
+    ["en", "Never wait: download videos from YouTube in one click"],
+    ["uz", "Ilovadan chiqmasdan YouTube rolikni yuklab oling"],
+  ];
+  for (const [l, s] of promises) assert.ok(BANNED.some((re) => re.test(s.replace(NEGATED_VERB[l], " "))), `the guard catches: ${s}`);
+  for (const l of LOCALES) {
     // the channel study is about the person's own channel after a Google sign-in, by their own files
     assert.match(String(DICTS[l]["home.dossier.lead"]), /Google/, `${l}: dossier lead names the Google sign-in`);
   }

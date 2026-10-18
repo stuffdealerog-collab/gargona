@@ -38,7 +38,11 @@ export function buildMe(deps: Deps, userId: number, ip?: string): MeResponse {
   const user = getUser(deps, userId);
   if (!user) throw new HttpError(401, "unauthorized");
   const keys = deps.db
-    .prepare("SELECT code_last4, days, redeemed_at FROM license_keys WHERE redeemed_by = ? ORDER BY redeemed_at DESC")
+    // every activation of this account, multi-use codes included (grant_redemptions, К0a)
+    .prepare(
+      `SELECT k.code_last4, r.days, r.at AS redeemed_at FROM grant_redemptions r JOIN license_keys k ON k.id = r.code_id
+       WHERE r.user_id = ? ORDER BY r.at DESC, r.id DESC`,
+    )
     .all(userId) as Array<{ code_last4: string; days: number; redeemed_at: number }>;
   return {
     user: {

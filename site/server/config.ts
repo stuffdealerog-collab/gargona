@@ -50,6 +50,22 @@ const schema = z.object({
   /** Public key (PEM, "\n" for newlines, or a file path) that encrypts backups (scripts/backup.ts). */
   BACKUP_PUBLIC_KEY: opt,
 
+  /**
+   * Passkeys of the owner (24 §4.10): exact relying-party id and origin. Default: the host and origin of
+   * PUBLIC_URL (the admin is reached through the tunnel under the same name). Set only when the admin moves
+   * to its own address (admin.<domain>, К0b).
+   */
+  WEBAUTHN_RP_ID: opt,
+  WEBAUTHN_ORIGIN: opt.pipe(z.string().url().nullable()),
+
+  // Google sign-in for the Hub (E15.1): the creator connects their own YouTube channel (read-only).
+  GOOGLE_OAUTH_CLIENT_ID: opt,
+  GOOGLE_OAUTH_CLIENT_SECRET: opt,
+  GOOGLE_OAUTH_AUTH_URL: z.string().url().default("https://accounts.google.com/o/oauth2/v2/auth"),
+  GOOGLE_OAUTH_TOKEN_URL: z.string().url().default("https://oauth2.googleapis.com/token"),
+  GOOGLE_OAUTH_REVOKE_URL: z.string().url().default("https://oauth2.googleapis.com/revoke"),
+  YOUTUBE_API_BASE: z.string().url().default("https://www.googleapis.com/youtube/v3"),
+
   ADMIN_TELEGRAM_IDS: z
     .string()
     .optional()
@@ -118,6 +134,8 @@ export interface Config extends Env {
   emailLoginEnabled: boolean;
   telegramBotEnabled: boolean;
   telegramOidcEnabled: boolean;
+  /** Google sign-in for the Hub (E15.1) is configured. */
+  googleOauthEnabled: boolean;
   sessionCookie: string;
   secureCookies: boolean;
   releaseFile: string;
@@ -132,6 +150,7 @@ export function configSecrets(c: Env): string[] {
     c.TELEGRAM_BOT_TOKEN,
     c.TELEGRAM_WEBHOOK_SECRET,
     c.TELEGRAM_OIDC_CLIENT_SECRET,
+    c.GOOGLE_OAUTH_CLIENT_SECRET,
     c.TRIBUTE_API_KEY,
     c.LAVA_API_KEY,
     c.LAVA_WEBHOOK_KEY,
@@ -222,6 +241,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     emailLoginEnabled,
     telegramBotEnabled: Boolean(e.TELEGRAM_BOT_TOKEN && e.TELEGRAM_BOT_USERNAME),
     telegramOidcEnabled: Boolean(e.TELEGRAM_OIDC_CLIENT_ID && e.TELEGRAM_OIDC_CLIENT_SECRET),
+    googleOauthEnabled: Boolean(e.GOOGLE_OAUTH_CLIENT_ID && e.GOOGLE_OAUTH_CLIENT_SECRET),
     sessionCookie: secureCookies ? "__Host-grg_sid" : "grg_sid",
     secureCookies,
     releaseFile: e.RELEASE_FILE ? path.resolve(rootDir, e.RELEASE_FILE) : path.join(dataDir, "release.json"),

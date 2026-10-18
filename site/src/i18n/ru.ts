@@ -6,6 +6,7 @@
  * Isomorphic module.
  */
 import { ruMarketing } from "./marketing/ru.ts";
+import { ruHub } from "./hub/ru.ts";
 import { ruWaitlist } from "./waitlist/ru.ts";
 
 /**
@@ -17,6 +18,8 @@ export const ru = {
   ...ruMarketing,
   // waitlist and price survey (/waitlist): src/i18n/waitlist/*.ts
   ...ruWaitlist,
+  // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/ru.ts
+  ...ruHub,
   // ── meta (HTML head; the server also uses these for link previews) ──────────
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — студия, где монтирует Claude",
@@ -359,8 +362,24 @@ export const ru = {
   "err.key_invalid": "Ключ не подошёл — проверьте символы или войдите через Telegram.",
   "err.key_used": "Этот ключ уже активирован.",
   "err.admin_only": "Раздел только для администраторов.",
-  "err.grant_cap": "Превышен потолок выдачи: не больше {limit} кодов за период. Подождите или выдайте меньше.",
+  "err.grant_cap": "Превышен потолок бесплатной выдачи ({limit}).",
   "err.batch_not_pending": "Эту партию уже нельзя подтвердить: она подтверждена, отклонена или истекла.",
   "err.survey_ticket_invalid": "Ссылка на опрос устарела. Запишитесь в лист ожидания ещё раз.",
   "err.prices_out_of_order": "Цены должны идти по возрастанию: «слишком дёшево» ≤ «выгодно» ≤ «дорого» ≤ «слишком дорого».",
+  "err.region_unavailable": "Подключение канала для вашей страны пока недоступно.",
+  "err.youtube_failed": "Google не ответил. Попробуйте позже.",
+  "err.youtube_not_connected": "Канал YouTube не подключён.",
+  "err.youtube_off": "Функции YouTube сейчас выключены.",
+  "err.bootstrap_invalid": "Ссылка первой настройки недействительна: истекла, открыта в другом браузере или не для этого аккаунта.",
+  "err.quarantine": "Админка в карантине после повторной первой настройки: выдача, потолки и смена passkey закрыты на 72 часа.",
+  "err.admin_locked": "Операции админки закрыты на 15 минут после 5 неудачных подтверждений. Подождите {retryAfter} с.",
+  "err.webauthn_failed": "Passkey не подтвердил операцию.",
+  "err.op_expired": "Подтверждение просрочено: на него даётся 2 минуты. Начните заново.",
+  "err.op_invalid": "Операция уже выполнена, отменена или изменилась. Начните заново.",
+  "err.passkey_required": "Нужен passkey владельца. Выполните на сервере npm run owner:bootstrap и зарегистрируйте ключ.",
+  "err.reason_required": "Выше мягкого потолка нужна причина — она попадёт в журнал.",
+  "err.recipient_mismatch": "Этот код выдан другому аккаунту. Войдите тем Telegram или почтой, для которых его выдали.",
+  "err.identity_required": "Этот код активируется только после входа: войдите через Telegram или почту.",
+  "err.key_expired": "Срок активации этого кода истёк.",
+  "err.key_paused": "Активация этого кода временно приостановлена. Код верный: попробуйте позже или напишите в поддержку.",
 } as const;

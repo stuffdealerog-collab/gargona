@@ -20,6 +20,7 @@ const EXACT: Record<string, RouteSeo> = {
   "/pricing": { title: "meta.pricing.title", description: "meta.pricing.description", index: true },
   "/download": { title: "meta.download.title", description: "meta.download.description", index: true },
   "/waitlist": { title: "meta.waitlist.title", description: "meta.waitlist.description", index: true },
+  "/hub": { title: "meta.hub.title", description: "meta.hub.description", index: true },
   "/login": { title: "meta.login.title", description: "meta.home.description", index: false },
   "/login/email": { title: "meta.login.title", description: "meta.home.description", index: false },
   "/activate": { title: "meta.activate.title", description: "meta.home.description", index: false },

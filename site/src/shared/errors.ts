@@ -53,16 +53,33 @@ export const ERROR_CODES = [
   "slow_down",
   "no_entitlement",
   "trial_device_used",
-  // keys
+  // keys (К0a: the refusals below come to old builds as key_invalid with `reason`)
   "key_invalid",
   "key_used",
+  "key_expired",
+  "key_paused",
+  "identity_required",
+  "recipient_mismatch",
   // admin
   "admin_only",
   "grant_cap",
   "batch_not_pending",
+  "reason_required",
+  "passkey_required",
+  "op_invalid",
+  "op_expired",
+  "webauthn_failed",
+  "admin_locked",
+  "quarantine",
+  "bootstrap_invalid",
   // waitlist and price survey
   "survey_ticket_invalid",
   "prices_out_of_order",
+  // Hub: the creator's own YouTube channel (E15.1)
+  "youtube_off",
+  "youtube_not_connected",
+  "youtube_failed",
+  "region_unavailable",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -80,4 +97,8 @@ export interface ApiErrorBody {
   fields?: Record<string, string>;
   /** Extra numbers for messages, e.g. the device limit. */
   limit?: number;
+  /** A more precise refusal behind a generic code (key_invalid → key_expired, identity_required, …). */
+  reason?: ErrorCode;
+  /** The cap that refused (grant_cap, reason_required). */
+  cap?: string;
 }

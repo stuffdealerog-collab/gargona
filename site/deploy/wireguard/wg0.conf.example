@@ -17,6 +17,8 @@ PublicKey = <owner laptop public key>
 AllowedIPs = 10.66.66.2/32
 
 # [Peer]
-# # owner — phone (passkey device later, К0b)
+# # owner — phone: only to open the admin FROM the phone (the /grant shortcut, К0b). A passkey on the
+# # phone that confirms operations for the laptop needs no tunnel: the laptop browser talks to it over
+# # Bluetooth (hybrid transport). Keep ADMIN_ALLOWED_NETS = the whole tunnel subnet (10.66.66.0/24).
 # PublicKey = <owner phone public key>
 # AllowedIPs = 10.66.66.3/32

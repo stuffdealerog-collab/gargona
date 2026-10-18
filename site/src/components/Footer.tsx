@@ -22,6 +22,7 @@ export function Footer() {
           <Link to="/legal/offer">{t("footer.offer")}</Link>
           <Link to="/legal/privacy">{t("footer.privacy")}</Link>
           <Link to="/legal/refunds">{t("footer.refunds")}</Link>
+          <Link to="/hub">{t("footer.hub")}</Link>
         </nav>
         <div className="site-footer__links">
           <Link to="/waitlist">{t("footer.waitlist")}</Link>

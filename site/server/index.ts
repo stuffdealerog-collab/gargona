@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, createDeps } from "./app.ts";
 import { ConfigError, loadConfig } from "./config.ts";
+import { startJobs } from "./jobs.ts";
 import { createStaticSite } from "./static.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,6 +30,8 @@ const deps = await createDeps({ config });
 // dist/ = the SPA (vite build); dist-ssr/ = the prerender of the public pages (npm run build:ssr)
 const staticSite = createStaticSite(path.join(root, "dist"), { prerenderFile: path.join(root, "dist-ssr", "entry-prerender.js") });
 const app = createApp(deps, staticSite);
+// the owner's daily anchor and summary, the hourly activation digest, delayed cap raises (server/jobs.ts)
+const stopJobs = startJobs(deps);
 
 const server = serve({ fetch: app.fetch, port: config.PORT, hostname: config.HOST }, (info) => {
   deps.log.info(`Gargona site listening on http://${info.address}:${info.port}`, {
@@ -47,6 +50,7 @@ const server = serve({ fetch: app.fetch, port: config.PORT, hostname: config.HOS
 
 const shutdown = (signal: string) => {
   deps.log.info(`${signal}: shutting down`);
+  stopJobs();
   server.close(() => {
     deps.db.close();
     process.exit(0);

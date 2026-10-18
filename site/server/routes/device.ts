@@ -10,6 +10,7 @@ import type {
   DeviceLookupResponse,
   DevicePollResponse,
   DeviceStartResponse,
+  KeyPreviewResponse,
   KeyRedeemResponse,
   LicenceResponse,
 } from "../../src/shared/api-types.ts";
@@ -31,7 +32,9 @@ import {
   startDeviceLink,
 } from "../domain/devices.ts";
 import { entitlementView } from "../domain/entitlements.ts";
-import { findKey, isKeyOnlyUser, redeemKey } from "../domain/keys.ts";
+import { getBatch } from "../domain/grants.ts";
+import { findKey, isKeyOnlyUser } from "../domain/keys.ts";
+import { afterRedeem, checkCodeAnonymous, previewCode, redeemKey, refuse } from "../domain/redeem.ts";
 import { findPersonalKeyOwner } from "../domain/personal-keys.ts";
 import { issueLicence } from "../domain/licence.ts";
 import { cleanName, createUser } from "../domain/users.ts";
@@ -81,9 +84,11 @@ function userCodeParam(raw: unknown): string {
 }
 
 /**
- * Activate a computer with a code typed into the app: the member's personal licence key (links this
- * computer to their account) or an access key (creates a key-only account; the same key activates
- * further computers of that account within the device limit).
+ * Activate a computer with a code typed into the app (no website): the member's personal licence key (links
+ * this computer to their account), or an access code. Since К0a (Obsidian «24» §4.6) an access code creates
+ * an account without sign-in only when its batch is «анонимно»; that account then holds ONE device slot (a
+ * second computer is refused with device_limit 1; the owner can rebind it). Any other code answers
+ * key_invalid + reason identity_required, and the app opens the Telegram confirmation instead.
  */
 function redeemOnDevice(deps: Deps, body: z.infer<typeof redeemSchema>): Extract<DevicePollResponse, { status: "approved" }> {
   const device = {
@@ -104,23 +109,57 @@ function redeemOnDevice(deps: Deps, body: z.infer<typeof redeemSchema>): Extract
   }
 
   const key = findKey(deps, body.code);
-  if (!key || key.revoked_at) throw new HttpError(400, "key_invalid");
+  const keyBatch = key?.batch_id != null ? getBatch(deps, key.batch_id) : null;
+  // the anonymous account of this computer for this code: the same computer may come back, another one may
+  // not (single-use code). A multi-use code gives every computer its own anonymous account.
+  const returning = key && keyBatch ? anonymousAccountFor(deps, key, keyBatch.max_redemptions, device.fingerprintHash) : null;
+  if (returning) {
+    const result = deps.db.transaction(() => {
+      if (key!.revoked_at) throw new HttpError(400, "key_invalid");
+      if (returning.claimSlot) deps.db.prepare("UPDATE grant_redemptions SET device_fph = ? WHERE id = ?").run(device.fingerprintHash, returning.redemptionId);
+      return createDevice(deps, returning.userId, device);
+    })();
+    return { status: "approved", refreshToken: result.refreshToken, deviceId: result.deviceId, entitlement: entitlementView(deps, returning.userId) };
+  }
+  if (key?.redeemed_by && (!keyBatch || key.redemptions >= keyBatch.max_redemptions)) {
+    // a code that went to a signed-in account, or is used up, cannot open another account here
+    throw new HttpError(409, "key_used");
+  }
+  const { batch } = checkCodeAnonymous(deps, body.code);
+  const needsIdentity = Boolean(batch.identity_required || key?.recipient_tg_id || key?.recipient_email);
+  if (needsIdentity) throw refuse("identity_required", batch.id);
   const result = deps.db.transaction(() => {
-    let userId: number;
-    if (!key.redeemed_at) {
-      userId = createUser(deps, { displayName: `GRG-…${key.code_last4}`, locale: null }).id;
-      redeemKey(deps, userId, body.code);
-    } else if (key.redeemed_by && isKeyOnlyUser(deps, key.redeemed_by)) {
-      userId = key.redeemed_by;
-    } else {
-      throw new HttpError(409, "key_used");
-    }
-    if (activeDeviceCount(deps, userId, device.fingerprintHash) >= deps.config.DEVICE_LIMIT) {
-      throw new HttpError(409, "device_limit", { limit: deps.config.DEVICE_LIMIT });
-    }
-    return { userId, ...createDevice(deps, userId, device) };
+    const userId = createUser(deps, { displayName: `GRG-…${key!.code_last4}`, locale: null }).id;
+    const out = redeemKey(deps, userId, body.code, { deviceFph: device.fingerprintHash });
+    return { userId, out, ...createDevice(deps, userId, device) };
   })();
+  afterRedeem(deps, result.out, result.userId);
   return { status: "approved", refreshToken: result.refreshToken, deviceId: result.deviceId, entitlement: entitlementView(deps, result.userId) };
+}
+
+/**
+ * An anonymous (key-only) account this code already activated, that this computer may use: the same computer
+ * coming back, or — after the owner's «rebind» (device_fph cleared) or for accounts made before К0a — a
+ * computer taking the one free slot. A single-use code whose account holds another computer → device_limit 1.
+ */
+function anonymousAccountFor(
+  deps: Deps,
+  key: { id: number; redeemed_by: number | null },
+  maxRedemptions: number,
+  fph: string | null,
+): { userId: number; redemptionId: number | null; claimSlot: boolean } | null {
+  const reds = deps.db.prepare("SELECT id, user_id, device_fph FROM grant_redemptions WHERE code_id = ?").all(key.id) as Array<{ id: number; user_id: number; device_fph: string | null }>;
+  const keyOnly = (uid: number) => isKeyOnlyUser(deps, uid);
+  const same = reds.find((r) => r.device_fph && r.device_fph === fph && keyOnly(r.user_id));
+  if (same) return { userId: same.user_id, redemptionId: same.id, claimSlot: false };
+  if (maxRedemptions > 1) return null;
+  const userId = key.redeemed_by;
+  if (!userId || !keyOnly(userId)) return null;
+  const red = reds.find((r) => r.user_id === userId) ?? null;
+  const active = deps.db.prepare("SELECT device_fingerprint_hash AS fph FROM devices WHERE user_id = ? AND revoked_at IS NULL").all(userId) as Array<{ fph: string | null }>;
+  const fits = red?.device_fph ? red.device_fph === fph : active.length === 0 || active.some((d) => d.fph === fph);
+  if (!fits) throw new HttpError(409, "device_limit", { limit: 1 });
+  return { userId, redemptionId: red?.id ?? null, claimSlot: Boolean(red && !red.device_fph) };
 }
 
 export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
@@ -182,8 +221,17 @@ export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
     }
     const body = await jsonBody(c, z.object({ code: z.string().min(1).max(64) }));
     const userId = sessionUser ?? authenticateDevice(deps, token as string, c.req.header("x-app-version") ?? null).user_id;
-    const { key } = withRedeemLimits(deps, c.get("ip"), userId, () => redeemKey(deps, userId, body.code));
-    return c.json({ ok: true, days: key.days, entitlement: entitlementView(deps, userId) } satisfies KeyRedeemResponse);
+    const out = withRedeemLimits(deps, c.get("ip"), userId, () => redeemKey(deps, userId, body.code));
+    afterRedeem(deps, out, userId);
+    return c.json({ ok: true, days: out.days, credits: out.credits, entitlement: entitlementView(deps, userId) } satisfies KeyRedeemResponse);
+  });
+
+  // What a code would give (and whether this account can use it), without activating it: the same
+  // failure limits as activation, or the preview would let anyone test codes for free (24 §4.6).
+  app.post("/api/keys/redeem/preview", async (c) => {
+    const body = await jsonBody(c, z.object({ code: z.string().min(1).max(64) }));
+    const userId = c.get("userId");
+    return c.json(withRedeemLimits(deps, c.get("ip"), userId, () => previewCode(deps, body.code, userId)) satisfies KeyPreviewResponse);
   });
 
   // ── app: licence JWT (and a rotated refresh token) ───────────────────────────

@@ -88,6 +88,7 @@ async function handleText(deps: Deps, msg: TgMessage, from: TgUser) {
   if ((cmd === "/start" && arg === "buy") || cmd === "/buy") return sendStarsInvoice(deps, msg.chat.id, from, "pro_month");
   if (cmd === "/status") return sendStatus(deps, msg.chat.id, from);
   if (cmd === "/start") {
+    rememberContact(deps, from);
     const buttons = [
       ...urlButton(deps, t.openSite, siteUrl(deps, "/", locale)),
       ...(deps.providers.get("stars") ? [{ text: t.buyStars, callback_data: "buy:pro_month" }] : []),
@@ -95,6 +96,21 @@ async function handleText(deps: Deps, msg: TgMessage, from: TgUser) {
     return send(deps, msg.chat.id, escapeHtml(t.welcome), buttons.length ? { reply_markup: { inline_keyboard: [buttons] } } : {});
   }
   return send(deps, msg.chat.id, escapeHtml(t.help));
+}
+
+/**
+ * Who wrote /start to the bot: the owner picks a code's recipient by numeric Telegram id from this list, and
+ * the bot can send a code only to people who wrote first (Obsidian «24 Кабинет» §4.3, §4.5). Only the id, the
+ * @username as a label and the language for the message are kept.
+ */
+function rememberContact(deps: Deps, from: TgUser): void {
+  const now = deps.now();
+  deps.db
+    .prepare(
+      `INSERT INTO bot_contacts (tg_id, username, language_code, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(tg_id) DO UPDATE SET username = excluded.username, language_code = excluded.language_code, last_seen_at = excluded.last_seen_at`,
+    )
+    .run(String(from.id), from.username ?? null, from.language_code ?? null, now, now);
 }
 
 async function askLink(deps: Deps, chatId: number, rawCode: string, locale: Locale) {

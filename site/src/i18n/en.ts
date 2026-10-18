@@ -1,5 +1,6 @@
 /** English dictionary. Publisher: ARTIFICIUM. Same keys as ru.ts (enforced by `Dict`). */
 import { enMarketing } from "./marketing/en.ts";
+import { enHub } from "./hub/en.ts";
 import { enWaitlist } from "./waitlist/en.ts";
 import type { CoreDict } from "./types.ts";
 
@@ -8,6 +9,8 @@ export const en: CoreDict = {
   ...enMarketing,
   // waitlist: src/i18n/waitlist/en.ts
   ...enWaitlist,
+  // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/en.ts
+  ...enHub,
   // meta
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — the studio where Claude edits",
@@ -350,8 +353,24 @@ export const en: CoreDict = {
   "err.key_invalid": "That key didn't work. Check the characters or sign in with Telegram.",
   "err.key_used": "This key has already been activated.",
   "err.admin_only": "Admins only.",
-  "err.grant_cap": "Issuing cap reached: no more than {limit} codes per period. Wait or issue fewer.",
+  "err.grant_cap": "Free issuing cap reached ({limit}).",
   "err.batch_not_pending": "This batch can no longer be approved: it was approved, rejected or has expired.",
   "err.survey_ticket_invalid": "The survey link has expired. Join the waitlist again.",
   "err.prices_out_of_order": "Prices must go up: «too cheap» ≤ «a bargain» ≤ «expensive» ≤ «too expensive».",
+  "err.region_unavailable": "Connecting a channel is not available for your country yet.",
+  "err.youtube_failed": "Google did not respond. Try again later.",
+  "err.youtube_not_connected": "No YouTube channel is connected.",
+  "err.youtube_off": "YouTube features are switched off right now.",
+  "err.bootstrap_invalid": "The first-setup link is not valid: it expired, was opened in another browser, or is not for this account.",
+  "err.quarantine": "The admin is in quarantine after a repeated first setup: issuing, caps and passkey changes are closed for 72 hours.",
+  "err.admin_locked": "Admin operations are closed for 15 minutes after 5 failed confirmations. Wait {retryAfter} s.",
+  "err.webauthn_failed": "The passkey did not confirm the operation.",
+  "err.op_expired": "The confirmation expired: it is valid for 2 minutes. Start again.",
+  "err.op_invalid": "The operation was already done, cancelled or has changed. Start again.",
+  "err.passkey_required": "The owner's passkey is required. Run npm run owner:bootstrap on the server and register a key.",
+  "err.reason_required": "Above a soft cap a reason is needed; it goes into the journal.",
+  "err.recipient_mismatch": "This code was issued to another account. Sign in with the Telegram or e-mail it was issued for.",
+  "err.identity_required": "This code works only after you sign in: sign in with Telegram or e-mail.",
+  "err.key_expired": "This code's activation period has ended.",
+  "err.key_paused": "Activation of this code is on hold for now. The code is fine: try again later or contact support.",
 };

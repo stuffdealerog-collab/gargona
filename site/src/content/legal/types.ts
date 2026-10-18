@@ -25,4 +25,4 @@ export interface LegalDoc {
 export type LegalSet = Record<LegalDocId, LegalDoc>;
 
 /** Date of this draft (shown as «Редакция от …»). */
-export const LEGAL_VERSION_DATE = "2026-10-11";
+export const LEGAL_VERSION_DATE = "2026-10-18";

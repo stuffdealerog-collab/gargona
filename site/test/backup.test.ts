@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "../server/db/index.ts";
 import { backupDatabase, verifySqliteFile } from "../server/lib/backup.ts";
 import { generateBackupKeyPair, isSealedBackup, loadBackupPrivateKey, loadBackupPublicKey, openBackup, sealBackup } from "../server/lib/backup-crypto.ts";
+import { cliEnv } from "./helpers.ts";
 
 test("sealed box: round trip, wrong key and tampering are refused, header is authenticated", () => {
   const pair = generateBackupKeyPair("correct horse");
@@ -74,7 +75,7 @@ test("npm run backup: prints this run's FILE=; in production without BACKUP_PUBL
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "grg-backup-cli-"));
   openDb(path.join(dataDir, "gargona-site.sqlite")).close();
-  const prod = { ...process.env, NODE_ENV: "production", PUBLIC_URL: "https://gargona.example", DATA_DIR: dataDir, APP_SECRET: "backup-cli-secret", LOG_LEVEL: "error" };
+  const prod = cliEnv({ NODE_ENV: "production", PUBLIC_URL: "https://gargona.example", DATA_DIR: dataDir, APP_SECRET: "backup-cli-secret" });
   const run = (env: Record<string, string | undefined>) =>
     spawnSync(process.execPath, [path.join(root, "scripts", "backup.ts")], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
   const fileOf = (stdout: string) => /^FILE=(.+)$/m.exec(stdout)?.[1].trim() ?? "";

@@ -15,15 +15,13 @@
  * encrypted, on two USB sticks in different places — never in Telegram or next to these copies
  * (24 §4.12). Losing the Ed25519 key forces every desktop app to fetch a new public key.
  */
-import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "../server/config.ts";
 import { backupDatabase } from "../server/lib/backup.ts";
 import { loadBackupPublicKey } from "../server/lib/backup-crypto.ts";
-import { args, ROOT } from "./cli.ts";
+import { args, loadDotEnv, ROOT } from "./cli.ts";
 
-const envFile = path.join(ROOT, ".env");
-if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+loadDotEnv();
 const config = loadConfig(process.env, ROOT);
 const opts = args();
 const outDir = path.resolve(typeof opts.out === "string" ? opts.out : path.join(config.dataDir, "backups"));

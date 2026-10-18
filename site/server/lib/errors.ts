@@ -1,6 +1,6 @@
 import type { ApiErrorBody, ErrorCode } from "../../src/shared/errors.ts";
 
-export type HttpStatus = 400 | 401 | 402 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 428 | 429 | 500 | 502 | 503;
+export type HttpStatus = 400 | 401 | 402 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 423 | 428 | 429 | 500 | 502 | 503;
 
 /** Throw anywhere in a handler; app.onError turns it into `{ error: code, ...extra }`. */
 export class HttpError extends Error {

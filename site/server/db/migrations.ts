@@ -5,11 +5,27 @@
  * Model follows docs/research/site-payments.md §C3 plus three helper tables
  * (checkouts, oauth_states, magic_links, bot_logins) the flows need.
  */
+import type Database from "better-sqlite3";
+import { AUDIT_GENESIS, audit, auditRowHash, auditSegment, type AuditRow } from "../domain/audit.ts";
+
+export interface MigrationContext {
+  /** The migration clock (db/index.ts MigrateOptions.now). */
+  now: number;
+}
+
+export type MigrationStep = string | ((db: Database.Database, ctx: MigrationContext) => void);
+
 export interface Migration {
   version: number;
   name: string;
-  sql: string;
+  /** Plain SQL; or `steps` for SQL mixed with data code, run in order in one transaction. */
+  sql?: string;
+  steps?: MigrationStep[];
+  /** Rebuilds a referenced table: run with foreign keys off, then every reference is checked. */
+  rebuild?: boolean;
 }
+
+const DAY = 86_400_000;
 
 export const MIGRATIONS: Migration[] = [
   {
@@ -345,6 +361,374 @@ CREATE TABLE app_flags (
   updated_at  INTEGER NOT NULL
 );
 INSERT INTO app_flags (id, youtube, reason, min_version, telegram_ai, updated_at) VALUES (1, 1, NULL, '0.2.0', 0, 0);
+`,
+  },
+  {
+    version: 6,
+    name: "k0a_grants_passkeys_journal",
+    // К0a and the passkey / journal part the owner needs for the first tester batch (Obsidian «24 Кабинет,
+    // оплата и ключи» §4.2–4.11, §5.2; «23 Пользователи из России» §3.10; decision 13 №99):
+    // - grant_batches rebuilt: credits-only batches (no plan, no days), activations per code, reserves of the
+    //   full value, sign-in requirement, region (std | ru_by), cost estimate, the passkey operation that
+    //   approved it; CLI batches get their codes only when the owner approves them (codes_minted).
+    // - license_keys stays the code table (24 §5.2 calls it grant_codes), rebuilt so a credits code needs no
+    //   plan or days: recipient by numeric Telegram id or confirmed e-mail, a label, redemptions, two kinds of
+    //   revocation, the version of the hash secret.
+    // - grant_redemptions: who activated which code (multi-activation codes, personal caps, end of access);
+    //   credit_grants: the «bonus» bucket the gateway ledger takes over (E8.3).
+    // - grant_limits / limit_changes: caps in the database; raising a hard cap waits 48 h.
+    // - staff (one owner), webauthn_credentials, webauthn_challenges, owner_bootstrap, admin_ops (one passkey
+    //   assertion per operation, bound to its canonical record), admin_state (failures, quarantine).
+    // - audit_log becomes a hash chain with IP tags and monthly segments; triggers refuse UPDATE and DELETE of
+    //   open segments; audit_anchors records what was sent off the server.
+    // - redeem_failures: failure limits in the database (IPv6 per /64); bot_contacts: who wrote /start to the
+    //   bot (to pick a recipient by id); owner_notices: messages to the owner (activations batched hourly).
+    // - users.region_profile: std | ru_by | closed (23 §3.1); a profile never switches features off.
+    rebuild: true,
+    steps: [
+      /* sql */ `
+CREATE TABLE grant_batches_k0a (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind                 TEXT    NOT NULL CHECK (kind IN ('licence','credits','beta','founders','ru_tester')),
+  plan                 TEXT,
+  access_days          INTEGER NOT NULL DEFAULT 0 CHECK (access_days >= 0),
+  credits              INTEGER NOT NULL DEFAULT 0 CHECK (credits >= 0),
+  credits_ttl_days     INTEGER,
+  code_count           INTEGER NOT NULL CHECK (code_count > 0),
+  max_redemptions      INTEGER NOT NULL DEFAULT 1 CHECK (max_redemptions >= 1),
+  reserved_activations INTEGER NOT NULL DEFAULT 0,
+  reserved_credits     INTEGER NOT NULL DEFAULT 0,
+  reserved_days        INTEGER NOT NULL DEFAULT 0,
+  redeem_by            INTEGER NOT NULL,
+  identity_required    INTEGER NOT NULL DEFAULT 1 CHECK (identity_required IN (0, 1)),
+  region               TEXT    NOT NULL DEFAULT 'std' CHECK (region IN ('std','ru_by')),
+  series               TEXT    NOT NULL,
+  purpose              TEXT    NOT NULL CHECK (purpose IN ('tester','friend','partner','blogger','compensation','giveaway','other')),
+  note                 TEXT,
+  cost_estimate_cents  INTEGER NOT NULL DEFAULT 0,
+  override_reason      TEXT,
+  status               TEXT    NOT NULL CHECK (status IN ('pending_approval','active','paused','revoked','expired')),
+  created_by           TEXT    NOT NULL,
+  created_at           INTEGER NOT NULL,
+  approved_by          INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  approved_at          INTEGER,
+  approved_op_id       INTEGER,
+  codes_minted         INTEGER NOT NULL DEFAULT 0 CHECK (codes_minted IN (0, 1)),
+  paused_at            INTEGER,
+  pause_reason         TEXT,
+  revoked_at           INTEGER,
+  CHECK (kind = 'credits' OR (plan IS NOT NULL AND access_days > 0)),
+  CHECK (kind <> 'credits' OR credits > 0)
+);
+INSERT INTO grant_batches_k0a (id, kind, plan, access_days, code_count, max_redemptions, reserved_activations, reserved_days,
+  redeem_by, identity_required, series, purpose, note, status, created_by, created_at, approved_by, approved_at, codes_minted, revoked_at)
+SELECT id, kind, plan, access_days, code_count, 1, code_count, code_count * access_days,
+  redeem_by, 1, series, purpose, note, status, created_by, created_at, approved_by, approved_at, 1, revoked_at
+FROM grant_batches;
+DROP TABLE grant_batches;
+ALTER TABLE grant_batches_k0a RENAME TO grant_batches;
+CREATE INDEX grant_batches_approved ON grant_batches(approved_at);
+
+CREATE TABLE license_keys_k0a (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash       TEXT    NOT NULL UNIQUE,
+  code_last4      TEXT    NOT NULL,
+  plan            TEXT,
+  days            INTEGER NOT NULL DEFAULT 0 CHECK (days >= 0),
+  note            TEXT,
+  created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at      INTEGER NOT NULL,
+  redeemed_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  redeemed_at     INTEGER,
+  revoked_at      INTEGER,
+  batch_id        INTEGER REFERENCES grant_batches(id),
+  recipient_tg_id TEXT,
+  recipient_email TEXT,
+  recipient_label TEXT,
+  redemptions     INTEGER NOT NULL DEFAULT 0,
+  revoke_mode     TEXT    CHECK (revoke_mode IN ('unredeemed','end_access')),
+  revoke_reason   TEXT,
+  hash_v          INTEGER NOT NULL DEFAULT 1
+);
+INSERT INTO license_keys_k0a (id, code_hash, code_last4, plan, days, note, created_by, created_at, redeemed_by, redeemed_at, revoked_at, batch_id, redemptions)
+SELECT id, code_hash, code_last4, plan, days, note, created_by, created_at, redeemed_by, redeemed_at, revoked_at, batch_id,
+  CASE WHEN redeemed_at IS NOT NULL THEN 1 ELSE 0 END
+FROM license_keys;
+DROP TABLE license_keys;
+ALTER TABLE license_keys_k0a RENAME TO license_keys;
+CREATE INDEX license_keys_batch ON license_keys(batch_id);
+CREATE INDEX license_keys_created ON license_keys(created_at);
+
+CREATE TABLE grant_redemptions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_id         INTEGER NOT NULL REFERENCES license_keys(id),
+  batch_id        INTEGER REFERENCES grant_batches(id),
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at              INTEGER NOT NULL,
+  days            INTEGER NOT NULL DEFAULT 0,
+  credits         INTEGER NOT NULL DEFAULT 0,
+  subscription_id INTEGER,
+  credit_grant_id INTEGER,
+  device_fph      TEXT,
+  ended_at        INTEGER,
+  ended_reason    TEXT,
+  UNIQUE (code_id, user_id)
+);
+CREATE INDEX grant_redemptions_user ON grant_redemptions(user_id, at);
+CREATE INDEX grant_redemptions_batch ON grant_redemptions(batch_id, at);
+INSERT INTO grant_redemptions (code_id, batch_id, user_id, at, days, subscription_id)
+SELECT k.id, k.batch_id, k.redeemed_by, k.redeemed_at, k.days,
+  (SELECT s.id FROM subscriptions s WHERE s.provider = 'key' AND s.provider_sub_id = 'key:' || k.id)
+FROM license_keys k WHERE k.redeemed_at IS NOT NULL AND k.redeemed_by IS NOT NULL;
+
+CREATE TABLE credit_grants (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credits       INTEGER NOT NULL CHECK (credits > 0),
+  bucket        TEXT    NOT NULL DEFAULT 'bonus' CHECK (bucket IN ('bonus')),
+  source        TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  revoked_at    INTEGER,
+  revoke_reason TEXT,
+  synced_at     INTEGER
+);
+CREATE INDEX credit_grants_user ON credit_grants(user_id, created_at);
+
+CREATE TABLE grant_limits (
+  name       TEXT    PRIMARY KEY,
+  value      INTEGER NOT NULL CHECK (value >= 0),
+  hard       INTEGER NOT NULL CHECK (hard IN (0, 1)),
+  updated_by TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO grant_limits (name, value, hard, updated_by, updated_at) VALUES
+  ('codes_day', 50, 1, 'migration', 0),
+  ('codes_month', 200, 1, 'migration', 0),
+  ('activations_month', 300, 1, 'migration', 0),
+  ('credits_month', 6000, 1, 'migration', 0),
+  ('days_month', 3600, 1, 'migration', 0),
+  ('ru_tester_active', 20, 1, 'migration', 0),
+  ('person_days_year', 180, 0, 'migration', 0),
+  ('person_credits_month', 2000, 0, 'migration', 0),
+  ('code_days', 90, 0, 'migration', 0);
+
+CREATE TABLE limit_changes (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT    NOT NULL REFERENCES grant_limits(name),
+  old_value    INTEGER NOT NULL,
+  new_value    INTEGER NOT NULL,
+  op_id        INTEGER NOT NULL,
+  cancel_hash  TEXT    NOT NULL UNIQUE,
+  created_at   INTEGER NOT NULL,
+  effective_at INTEGER NOT NULL,
+  cancelled_at INTEGER,
+  applied_at   INTEGER
+);
+
+CREATE TABLE staff (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id),
+  role       TEXT    NOT NULL CHECK (role IN ('owner','support')),
+  granted_by TEXT    NOT NULL,
+  granted_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE UNIQUE INDEX staff_one_owner ON staff(role) WHERE role = 'owner' AND revoked_at IS NULL;
+
+CREATE TABLE webauthn_credentials (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credential_id TEXT    NOT NULL UNIQUE,
+  public_key    BLOB    NOT NULL,
+  alg           INTEGER NOT NULL,
+  counter       INTEGER NOT NULL DEFAULT 0,
+  backed_up     INTEGER NOT NULL DEFAULT 0,
+  transports    TEXT,
+  label         TEXT,
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER,
+  revoked_at    INTEGER
+);
+
+CREATE TABLE webauthn_challenges (
+  challenge  TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  purpose    TEXT    NOT NULL CHECK (purpose IN ('register')),
+  ref        TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+);
+
+CREATE TABLE owner_bootstrap (
+  token_hash TEXT    PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  session_id INTEGER,
+  user_id    INTEGER,
+  registered INTEGER NOT NULL DEFAULT 0,
+  revoked_at INTEGER
+);
+
+CREATE TABLE admin_ops (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id),
+  session_id    INTEGER,
+  kind          TEXT    NOT NULL,
+  payload       TEXT    NOT NULL,
+  op_hash       TEXT    NOT NULL,
+  challenge     TEXT    NOT NULL UNIQUE,
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  confirmed_at  INTEGER,
+  credential_id INTEGER,
+  executed_at   INTEGER,
+  result_ref    TEXT,
+  failed_reason TEXT
+);
+
+CREATE TABLE admin_state (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  fail_count       INTEGER NOT NULL DEFAULT 0,
+  locked_until     INTEGER,
+  quarantine_until INTEGER,
+  updated_at       INTEGER NOT NULL
+);
+INSERT INTO admin_state (id, fail_count, updated_at) VALUES (1, 0, 0);
+
+ALTER TABLE audit_log ADD COLUMN actor TEXT;
+ALTER TABLE audit_log ADD COLUMN ip_tag TEXT;
+ALTER TABLE audit_log ADD COLUMN segment TEXT;
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT;
+ALTER TABLE audit_log ADD COLUMN hash TEXT;
+
+CREATE TABLE audit_retention (
+  id       INTEGER PRIMARY KEY CHECK (id = 1),
+  min_open TEXT    NOT NULL
+);
+INSERT INTO audit_retention (id, min_open) VALUES (1, '0000-00');
+
+CREATE TABLE audit_anchors (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  segment      TEXT    NOT NULL,
+  last_id      INTEGER NOT NULL,
+  last_hash    TEXT    NOT NULL,
+  reason       TEXT    NOT NULL CHECK (reason IN ('action','daily','segment_close')),
+  created_at   INTEGER NOT NULL,
+  sent_tg_at   INTEGER,
+  sent_mail_at INTEGER
+);
+
+CREATE TABLE redeem_failures (
+  bucket       TEXT    NOT NULL,
+  window_start INTEGER NOT NULL,
+  count        INTEGER NOT NULL,
+  PRIMARY KEY (bucket, window_start)
+);
+
+CREATE TABLE bot_contacts (
+  tg_id         TEXT    PRIMARY KEY,
+  username      TEXT,
+  language_code TEXT,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at  INTEGER NOT NULL
+);
+
+CREATE TABLE owner_notices (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT    NOT NULL,
+  text       TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  sent_at    INTEGER
+);
+CREATE INDEX owner_notices_kind ON owner_notices(kind, created_at);
+
+ALTER TABLE users ADD COLUMN region_profile TEXT NOT NULL DEFAULT 'std' CHECK (region_profile IN ('std','ru_by','closed'));
+`,
+      // the journal before К0a joins the chain: segments, actors and hashes for every existing row
+      (db) => {
+        const rows = db.prepare("SELECT * FROM audit_log ORDER BY id").all() as AuditRow[];
+        const update = db.prepare("UPDATE audit_log SET actor = ?, segment = ?, prev_hash = ?, hash = ? WHERE id = ?");
+        let prev = AUDIT_GENESIS;
+        for (const r of rows) {
+          const actor = r.actor_user_id != null ? `user:${r.actor_user_id}` : "system";
+          const segment = auditSegment(r.at);
+          const hash = auditRowHash(prev, { ...r, actor, segment, ip_tag: null });
+          update.run(actor, segment, prev, hash, r.id);
+          prev = hash;
+        }
+      },
+      /* sql */ `
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log
+WHEN OLD.segment >= (SELECT min_open FROM audit_retention WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+`,
+      // 24 §4.7: keys issued before К0a (admin keys, the old CLI with up to 3 660 days) stop being bearer
+      // documents. The number of usable keys is journaled first; the batch-less ones go into one «legacy»
+      // batch that needs a signed-in account, dies 30 days after the migration and gives at most 90 days.
+      // The owner can revoke the whole batch in the admin if he does not know who has the keys.
+      (db, { now }) => {
+        const one = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
+        const keysUnused = one(
+          `SELECT COUNT(*) AS n FROM license_keys k LEFT JOIN grant_batches b ON b.id = k.batch_id
+           WHERE k.redeemed_at IS NULL AND k.revoked_at IS NULL AND (k.batch_id IS NULL OR (b.status = 'active' AND b.redeem_by >= ?))`,
+          now,
+        );
+        const legacyTotal = one("SELECT COUNT(*) AS n FROM license_keys WHERE batch_id IS NULL");
+        const legacyUnused = one("SELECT COUNT(*) AS n FROM license_keys WHERE batch_id IS NULL AND redeemed_at IS NULL AND revoked_at IS NULL");
+        let batch: number | null = null;
+        const redeemBy = now + 30 * DAY;
+        if (legacyTotal > 0) {
+          batch = Number(
+            db
+              .prepare(
+                `INSERT INTO grant_batches (kind, plan, access_days, code_count, redeem_by, identity_required, series, purpose, note,
+                   status, created_by, created_at, approved_at, codes_minted)
+                 VALUES ('licence', 'pro_month', 90, ?, ?, 1, 'legacy', 'other', 'Keys issued before К0a (migration 6)', 'active', 'migration', ?, ?, 1)`,
+              )
+              .run(legacyTotal, redeemBy, now, now).lastInsertRowid,
+          );
+          db.prepare("UPDATE license_keys SET batch_id = ? WHERE batch_id IS NULL").run(batch);
+          db.prepare("UPDATE license_keys SET days = MIN(days, 90) WHERE batch_id = ? AND redeemed_at IS NULL").run(batch);
+        }
+        audit({ db, now: () => now }, "keys.legacy_migrated", {
+          actor: "migration",
+          target: batch,
+          meta: { keysUnused, legacyTotal, legacyUnused, redeemBy: batch ? new Date(redeemBy).toISOString() : null, maxDays: 90 },
+        });
+      },
+    ],
+  },
+  {
+    version: 7,
+    name: "hub_youtube",
+    // E15.1, Obsidian «22 Импорт с YouTube» §4.6, §4.12 and «16 Понимание трендов» §3.1: a creator connects
+    // their own channel through Google sign-in on the Hub page. Kept while connected: the channel id and
+    // title and the refresh token (AES-256-GCM, key derived from the server secret). Video data from the
+    // API is fetched when the page asks and never stored. Disconnecting deletes the row at once (III.D.2.c
+    // allows 7 days); a token Google reports revoked deletes it the same way.
+    sql: /* sql */ `
+CREATE TABLE youtube_connections (
+  user_id           INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  channel_id        TEXT    NOT NULL,
+  channel_title     TEXT    NOT NULL,
+  refresh_token_enc TEXT    NOT NULL,
+  scope             TEXT    NOT NULL,
+  connected_at      INTEGER NOT NULL,
+  last_used_at      INTEGER
+);
+`,
+  },
+  {
+    version: 8,
+    name: "k0a_override_caps",
+    // Review of К0a: a batch's written reason lifts only the soft caps it was given for (24 §4.4), not
+    // every personal cap at activation. The caps check stores them when the batch is issued or approved;
+    // a batch without the column filled (none in production yet) lifts nothing.
+    sql: /* sql */ `
+ALTER TABLE grant_batches ADD COLUMN override_caps TEXT;
 `,
   },
 ];

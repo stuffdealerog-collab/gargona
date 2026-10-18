@@ -31,6 +31,7 @@ const member: DictPart[] = ["member"];
 
 export const Pricing = page(() => import("./pages/Pricing.tsx"));
 export const Download = page(() => import("./pages/Download.tsx"));
+export const Hub = page(() => import("./pages/Hub.tsx"));
 const Login = page(() => import("./pages/Login.tsx"), member);
 const LoginEmail = page(() => import("./pages/LoginEmail.tsx"));
 const Activate = page(() => import("./pages/Activate.tsx"), member);
@@ -49,7 +50,7 @@ const Help = page(() => import("./pages/app/Help.tsx"), member);
 const Admin = page(() => import("./pages/Admin.tsx"), member);
 
 /** Pages the production server prerenders per locale (public, the same for every visitor). */
-export const PRERENDERED_PATHS = ["/", "/pricing", "/download"] as const;
+export const PRERENDERED_PATHS = ["/", "/pricing", "/download", "/hub"] as const;
 
 export const routes: RouteObject[] = [
   {
@@ -59,6 +60,7 @@ export const routes: RouteObject[] = [
       { path: "/", element: <Home /> },
       { path: "/pricing", element: <Pricing /> },
       { path: "/download", element: <Download /> },
+      { path: "/hub", element: <Hub /> },
       { path: "/login", element: <Login /> },
       { path: "/login/email", element: <LoginEmail /> },
       { path: "/activate", element: <Activate /> },
@@ -91,6 +93,7 @@ export const routes: RouteObject[] = [
 const PAGES_BY_PATH: Array<[RegExp, PageComponent[]]> = [
   [/^\/pricing\/?$/, [Pricing]],
   [/^\/download\/?$/, [Download]],
+  [/^\/hub\/?$/, [Hub]],
   [/^\/login\/email\/?$/, [LoginEmail]],
   [/^\/login\/?$/, [Login]],
   [/^\/activate\/?$/, [Activate]],

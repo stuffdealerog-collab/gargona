@@ -1,0 +1,68 @@
+/* Owner console: issuing, caps, passkeys, journal (К0a). Tokens from src/tokens.css; no motion beyond the
+   dialog's own entrance (DESIGN.md: one visible animation at a time, nothing moves at rest). */
+
+/* the passkey dialog shows the whole operation record */
+.a-sheet { width: min(640px, calc(100vw - 32px)); }
+.a-record {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  max-height: min(52vh, 460px);
+  overflow-y: auto;
+  border-radius: var(--r-m);
+  box-shadow: 0 0 0 1px var(--line-1);
+}
+.a-record > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 38%) minmax(0, 1fr);
+  gap: var(--sp-3);
+  padding: 8px 12px;
+  border-top: 1px solid var(--line-1);
+}
+.a-record > div:first-child { border-top: 0; }
+.a-record dt { color: var(--text-3); font: 500 13px/20px var(--font-ui); }
+.a-record dd { margin: 0; color: var(--text-1); font: 500 14px/20px var(--font-ui); overflow-wrap: anywhere; font-feature-settings: var(--num); }
+.a-hash { margin: 0; }
+
+/* issuing form */
+.a-fieldset { display: grid; gap: var(--sp-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.a-grantform { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-4); align-items: end; }
+.a-span-2 { grid-column: span 2; }
+@media (max-width: 900px) { .a-grantform { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .a-grantform { grid-template-columns: 1fr; } .a-span-2 { grid-column: auto; } }
+.a-textarea { min-height: 96px; resize: vertical; font: 500 14px/22px var(--font-mono); }
+.a-contacts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* batches */
+.a-linkbtn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2, var(--line-1));
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.a-linkbtn:focus-visible { box-shadow: var(--focus-ring); outline: none; border-radius: 4px; }
+.a-batchcodes { padding-top: var(--sp-4); border-top: 1px solid var(--line-1); }
+.a-subtitle { font: 600 15px/22px var(--font-ui); }
+
+/* passkeys, caps, journal */
+.a-passkeys { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.a-passkeys li { display: flex; gap: var(--sp-3); justify-content: space-between; align-items: center; padding: 10px 0; border-top: 1px solid var(--line-1); }
+.a-passkeys li:first-child { border-top: 0; }
+.a-limitform { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; gap: var(--sp-4); align-items: end; }
+@media (max-width: 640px) { .a-limitform { grid-template-columns: 1fr; } }
+.a-pending { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.a-pending li { display: flex; flex-wrap: wrap; gap: var(--sp-3); justify-content: space-between; align-items: center; }
+.a-cmd {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-m);
+  background: var(--bg-2);
+  overflow-x: auto;
+  font: 500 13px/20px var(--font-mono);
+}

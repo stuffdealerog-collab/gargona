@@ -226,6 +226,23 @@ export const legalEn: LegalSet = {
         ],
       },
       {
+        id: "youtube",
+        title: "YouTube data",
+        body: [
+          "Gargona uses YouTube API Services. What data, why, and how to revoke access is described in detail on the Hub page (/hub).",
+          {
+            list: [
+              "If you connected your own channel with Google sign-in (read-only), we receive the channel title and id, its subscriber, video and view counts, and a list of your videos with their statistics. While the channel is connected we keep only the channel id and title and the Google access key (encrypted); statistics and the video list are requested for display and not stored.",
+              "Public data of other people's videos and channels that the app receives through our API gateway when you ask for it (title, channel, duration, publishing date, views, licence, language, whether embedding is allowed, chapters from the description; search results; a public channel's data and the list of its latest videos; top comments — text, likes, reply count and date, without the authors' names) is kept on your computer for no longer than 30 days.",
+              "When you ask for it, this data (comments included) is passed to the AI: in Studio mode to the one you connected (usually your own Anthropic account); in the cloud AI to our Anthropic account (USA); for users in Russia and Belarus the cloud AI answers through another provider.",
+              "We do not download, cache or store YouTube audio or video; we do not combine data of different channels and do not show your channel's data to other people.",
+            ],
+          },
+          "You can disconnect the channel on the Hub page: the connection data is deleted at once. You can also revoke access in your Google account (https://security.google.com/settings/security/permissions) — then we delete the data at the next check, within 30 days at the latest. How Google processes data is described in the Google Privacy Policy: https://policies.google.com/privacy.",
+          "By using YouTube features in Gargona you agree to the YouTube Terms of Service: https://www.youtube.com/t/terms.",
+        ],
+      },
+      {
         id: "storage",
         title: "Where and how long data is stored",
         body: [

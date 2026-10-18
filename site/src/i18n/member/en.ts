@@ -1,7 +1,10 @@
 /** Member area, English. Same keys as member/ru.ts (enforced by `MemberDict`). */
 import type { MemberDict } from "./ru.ts";
+import { enConsole } from "../console/en.ts";
 
 export const memberEn: MemberDict = {
+  // owner console: issuing, caps, passkeys, journal (К0a) — src/i18n/console/*.ts
+  ...enConsole,
   // shell
   "member.nav.label": "Account sections",
   "member.nav.billing": "Payments",

@@ -229,6 +229,23 @@ export const legalUz: LegalSet = {
         ],
       },
       {
+        id: "youtube",
+        title: "YouTube maʼlumotlari",
+        body: [
+          "Gargona YouTube API xizmatlaridan foydalanadi. Qanday maʼlumotlar, nima uchun va ruxsatni qanday bekor qilish mumkinligi batafsil Hub sahifasida (/hub) yozilgan.",
+          {
+            list: [
+              "Agar kanalingizni Google orqali kirib (faqat oʻqish) ulagan boʻlsangiz, kanal nomi va id raqamini, obunachilar, roliklar va koʻrishlar sonini hamda statistikasi bilan roliklaringiz roʻyxatini olamiz. Kanal ulangan ekan, faqat kanal id raqami va nomini hamda Google kirish kalitini (shifrlangan) saqlaymiz; statistika va roliklar roʻyxatini koʻrsatishda soʻraymiz va saqlamaymiz.",
+              "Siz soʻraganingizda ilova API shlyuzimiz orqali oladigan begona roliklar va kanallarning ochiq maʼlumotlari (nomi, kanali, davomiyligi, joylangan sanasi, koʻrishlar soni, litsenziyasi, tili, joylashtirishga ruxsat bor-yoʻqligi, tavsifdagi boblar; qidiruv natijalari; kanalning ochiq maʼlumotlari va soʻnggi roliklari roʻyxati; yuqori izohlar — matni, layklar, javoblar soni va sanasi, mualliflarning ismlarisiz) kompyuteringizda koʻpi bilan 30 kun saqlanadi.",
+              "Siz oʻzingiz soʻraganingizda bu maʼlumotlar (izohlar ham) miyaga uzatiladi: Studio rejimida — siz ulagan miyaga (odatda oʻz Anthropic akkauntingiz); bulutli miyada — bizning Anthropic akkauntimizga (AQSH); Rossiya va Belarusdagi foydalanuvchilarga bulutli miya boshqa yetkazib beruvchi orqali javob beradi.",
+              "YouTube audio va videolarini yuklab olmaymiz, keshlamaymiz va saqlamaymiz; turli kanallar maʼlumotlarini birlashtirmaymiz va kanalingiz maʼlumotlarini boshqa odamlarga koʻrsatmaymiz.",
+            ],
+          },
+          "Kanalni Hub sahifasida uzish mumkin: ulanish maʼlumotlari darhol oʻchiriladi. Ruxsatni Google akkauntida ham bekor qilish mumkin (https://security.google.com/settings/security/permissions) — unda maʼlumotlarni keyingi tekshiruvda, koʻpi bilan 30 kun ichida oʻchiramiz. Google maʼlumotlarni qanday qayta ishlashi Google maxfiylik siyosatida yozilgan: https://policies.google.com/privacy.",
+          "Gargonaʼdagi YouTube funksiyalaridan foydalanib, siz YouTube foydalanish shartlariga rozilik bildirasiz: https://www.youtube.com/t/terms.",
+        ],
+      },
+      {
         id: "storage",
         title: "Maʼlumotlar qayerda va qancha saqlanadi",
         body: [

@@ -6,8 +6,11 @@
  * Isomorphic module.
  */
 import type { PluralMsg } from "../types.ts";
+import { ruConsole } from "../console/ru.ts";
 
 export const memberRu = {
+  // owner console: issuing, caps, passkeys, journal (К0a) — src/i18n/console/*.ts
+  ...ruConsole,
   // ── shell ───────────────────────────────────────────────────────────────────
   "member.nav.label": "Разделы кабинета",
   "member.nav.billing": "Платежи",

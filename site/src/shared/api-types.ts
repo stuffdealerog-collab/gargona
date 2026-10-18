@@ -21,6 +21,10 @@
  *
  * Errors: `{error: ErrorCode}`; 401 invalid_token | device_revoked → show activation again;
  * 403 no_entitlement → «renew»; 403 trial_device_used → this computer already had a free trial.
+ * Key redemption (К0a): new refusals keep the code old builds know, `{error: "key_invalid", reason}`, with
+ * reason key_expired | key_paused (the batch is on hold: the code is fine, try later) | identity_required (open the Telegram confirmation: POST /api/device/start) |
+ * recipient_mismatch | grant_cap; an anonymous code on a second computer → 409 device_limit {limit: 1}.
+ * POST /api/keys/redeem/preview {code} (same failure limits) → KeyPreviewResponse.
  */
 
 /** Paths of the desktop-app endpoints. */
@@ -42,7 +46,8 @@ export interface DeviceInfo {
   appVersion: string;
   fingerprint: string;
 }
-import type { Currency, Feature, PlanId, Tier } from "../config/plans.ts";
+import type { Currency, Feature, PaidPlanId, PlanId, Tier } from "../config/plans.ts";
+import type { ErrorCode } from "./errors.ts";
 import type { Locale } from "../i18n/locales.ts";
 
 export type ProviderId = "mock" | "tribute" | "lava" | "stars" | "cryptopay";
@@ -244,6 +249,11 @@ export interface LicenceClaims {
    * The app recomputes it on the live machine and rejects a mismatch. null for legacy devices.
    */
   fph: string | null;
+  /**
+   * Region profile of the account (Obsidian «23» §3.1): "ru_by" for testers from Russia and Belarus. It never
+   * switches features off; the app and the gateway use it only to route our own cloud accounts (R0.5, R1.4).
+   */
+  region: "std" | "ru_by";
   iat: number;
   exp: number;
   jti: string;
@@ -279,6 +289,8 @@ export interface AppFlags {
 export interface KeyRedeemResponse {
   ok: true;
   days: number;
+  /** Bonus credits the code added (the gateway ledger takes them over, E8.3). */
+  credits: number;
   entitlement: EntitlementView;
 }
 
@@ -349,6 +361,178 @@ export interface AdminPaymentRow extends PaymentView {
   userName: string | null;
 }
 
+// ── issuing: batches, codes, caps, passkey operations (К0a, Obsidian «24 Кабинет» §4) ──
+
+export type BatchStatus = "pending_approval" | "active" | "paused" | "revoked" | "expired";
+/** Kinds the owner can issue now (24 §4.2). Founders gifts come with К1; `ru_tester` with R1.2. */
+export type GrantKind = "licence" | "credits" | "beta";
+/** `ru_by`: testers from Russia and Belarus — all features, no bonus credits until R1.4 (23 §3.10, 13 №99). */
+export type GrantRegion = "std" | "ru_by";
+export type GrantPurpose = "tester" | "friend" | "partner" | "blogger" | "compensation" | "giveaway" | "other";
+export type RevokeMode = "unredeemed" | "end_access";
+
+/** One line of the recipients list: a numeric Telegram id or a confirmed e-mail, a label, a note. */
+export interface GrantRecipient {
+  tgId?: string | null;
+  email?: string | null;
+  /** @username or a pseudonymous tag (RU-07): a label only, never a check. */
+  label?: string | null;
+  note?: string | null;
+}
+
+/** What the owner fills in (24 §4.3). The API requires series, purpose and redeemWithinDays. */
+export interface GrantParams {
+  kind: GrantKind;
+  /** Licence and beta: the plan the code gives; null for credits. */
+  plan: PaidPlanId | null;
+  /** Days of access per activation (licence, beta); 0 for credits. */
+  accessDays: number;
+  /** Bonus credits per activation (credits, beta). */
+  credits: number;
+  creditsTtlDays: number | null;
+  count: number;
+  /** Activations per code: 1, or up to 100 for credits ≤ 100 / licence ≤ 14 days. */
+  maxRedemptions: number;
+  redeemWithinDays: number;
+  /** false = «анонимно»: no sign-in, one device slot. */
+  identityRequired: boolean;
+  region: GrantRegion;
+  series: string;
+  purpose: GrantPurpose;
+  note: string | null;
+  recipients: GrantRecipient[];
+  /** Needed above a soft cap; written into the journal. */
+  overrideReason: string | null;
+  /** Send each code to its recipient through the bot (only those who wrote /start). */
+  deliverTelegram: boolean;
+}
+
+export type LimitName =
+  | "codes_day"
+  | "codes_month"
+  | "activations_month"
+  | "credits_month"
+  | "days_month"
+  | "ru_tester_active"
+  | "person_days_year"
+  | "person_credits_month"
+  | "code_days";
+
+export interface CapLine {
+  name: LimitName;
+  limit: number;
+  hard: boolean;
+  /** Already used / reserved in the window. */
+  used: number;
+  /** What this batch adds. */
+  adding: number;
+  ok: boolean;
+}
+
+/** POST /api/admin/grants/preview: nothing is written. */
+export interface GrantPreview {
+  params: GrantParams;
+  /** Absolute activation deadline the operation will carry. */
+  redeemBy: string;
+  reserve: { activations: number; credits: number; days: number };
+  /** Our cost if every activation is used in full (24 §6.2, estimate), in US cents. */
+  costCents: number;
+  caps: CapLine[];
+  /** Soft caps passed only with a reason. */
+  needsReason: LimitName[];
+  ok: boolean;
+}
+
+/** The record a passkey signs. Shown in full before the passkey prompt (24 §4.0, §4.10). */
+export interface AdminOpView {
+  id: number;
+  kind: AdminOpKind;
+  payload: Record<string, unknown>;
+  opHash: string;
+  expiresAt: string;
+}
+
+export type AdminOpKind = "grant.create" | "grant.approve" | "grant.revoke" | "code.revoke" | "limits.change" | "passkey.add" | "passkey.remove";
+
+/** JSON options for navigator.credentials.get() (binary fields base64url). */
+export interface PasskeyRequestOptions {
+  challenge: string;
+  rpId: string;
+  timeout: number;
+  userVerification: "required";
+  allowCredentials: Array<{ type: "public-key"; id: string; transports?: string[] }>;
+}
+
+/** JSON options for navigator.credentials.create(). */
+export interface PasskeyCreationOptions {
+  challenge: string;
+  rp: { id: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  pubKeyCredParams: Array<{ type: "public-key"; alg: number }>;
+  timeout: number;
+  attestation: "none";
+  authenticatorSelection: { residentKey: "preferred"; userVerification: "required" };
+  excludeCredentials: Array<{ type: "public-key"; id: string; transports?: string[] }>;
+}
+
+/** An operation waiting for its passkey (2 minutes). */
+export interface AdminOpCreated {
+  op: AdminOpView;
+  options: PasskeyRequestOptions;
+}
+
+/** A plain code, shown once after the operation. */
+export interface IssuedCode {
+  code: string;
+  label: string | null;
+  tgId: string | null;
+  email: string | null;
+  /** Sent through the bot (deliverTelegram): true, false (the person never wrote /start), null (not asked). */
+  delivered: boolean | null;
+}
+
+export interface AdminOpResult {
+  op: AdminOpView;
+  /** grant.create / grant.approve of a CLI batch: the codes, once. */
+  codes?: IssuedCode[];
+  batch?: AdminBatchRow;
+  /** passkey.add: options for navigator.credentials.create(), valid 2 minutes. */
+  creation?: PasskeyCreationOptions;
+  /** limits.change: when it takes effect (a raise of a hard cap: in 48 hours). */
+  effectiveAt?: string;
+}
+
+export interface AdminBatchRow {
+  id: number;
+  kind: GrantKind | "founders" | "ru_tester";
+  series: string;
+  purpose: GrantPurpose;
+  plan: PlanId | null;
+  days: number;
+  credits: number;
+  creditsTtlDays: number | null;
+  count: number;
+  maxRedemptions: number;
+  /** Activations so far (all codes). */
+  redeemed: number;
+  status: BatchStatus;
+  identityRequired: boolean;
+  region: GrantRegion;
+  createdBy: string;
+  createdAt: string;
+  /** Activation deadline: codes not redeemed by then stop working. */
+  redeemBy: string;
+  approvedAt: string | null;
+  note: string | null;
+  reserve: { activations: number; credits: number; days: number };
+  costCents: number;
+  overrideReason: string | null;
+  pauseReason: string | null;
+  /** CLI batches get their codes when approved. */
+  codesMinted: boolean;
+}
+
+/** A code as the admin sees it: never the code itself. */
 export interface AdminKeyRow {
   id: number;
   masked: string;
@@ -359,40 +543,59 @@ export interface AdminKeyRow {
   redeemedAt: string | null;
   redeemedBy: number | null;
   revokedAt: string | null;
-  /** Batch of a CLI-made code; null for keys the admin issued directly. */
+  revokeMode: RevokeMode | null;
   batchId: number | null;
-  /** Status of that batch: its codes work only while it is "active". */
   batchStatus: BatchStatus | null;
+  recipientLabel: string | null;
+  /** The code is bound to a person (Telegram id or e-mail). */
+  hasRecipient: boolean;
+  redemptions: number;
 }
 
-export type BatchStatus = "pending_approval" | "active" | "paused" | "revoked" | "expired";
+export interface AdminBatchDetail {
+  batch: AdminBatchRow;
+  codes: AdminKeyRow[];
+}
 
-/** A batch of codes made outside the admin (npm run grants:create); inactive until approved. */
-export interface AdminBatchRow {
+export interface AdminLimitsView {
+  caps: CapLine[];
+  pending: Array<{ id: number; name: LimitName; from: number; to: number; effectiveAt: string; createdAt: string }>;
+  costMonthCents: number;
+}
+
+export interface AdminPasskeyView {
   id: number;
-  series: string;
-  purpose: string;
-  plan: PlanId;
-  days: number;
-  count: number;
-  redeemed: number;
-  status: BatchStatus;
-  createdBy: string;
+  label: string | null;
   createdAt: string;
-  /** Activation deadline: codes not redeemed by then stop working. */
-  redeemBy: string;
-  approvedAt: string | null;
-  note: string | null;
+  lastUsedAt: string | null;
+  backedUp: boolean;
+  transports: string[];
 }
 
-/** Limits of the admin's direct issue and the site-wide caps (К0-0). */
-export interface AdminIssueLimits {
-  maxCount: number;
-  maxDays: number;
-  capDay: number;
-  cap30Days: number;
-  issuedDay: number;
-  issued30Days: number;
+export interface AdminOwnerView {
+  /** The signed-in admin is the bootstrapped owner. */
+  isOwner: boolean;
+  ownerExists: boolean;
+  passkeys: AdminPasskeyView[];
+  quarantineUntil: string | null;
+  lockedUntil: string | null;
+  rp: { id: string; origin: string };
+}
+
+export interface AdminBotContact {
+  tgId: string;
+  username: string | null;
+  lastSeenAt: string;
+}
+
+export interface AdminAuditRow {
+  id: number;
+  at: string;
+  actor: string;
+  action: string;
+  target: string | null;
+  meta: string | null;
+  hash: string;
 }
 
 export interface AdminWebhookRow {
@@ -404,9 +607,42 @@ export interface AdminWebhookRow {
   error: string | null;
 }
 
-export interface AdminCreateKeysResponse {
-  /** Plain keys, shown once. Only hashes are stored. */
-  keys: string[];
+/** POST /api/keys/redeem/preview: what a code would give, without activating it (same failure limits). */
+export interface KeyPreviewResponse {
+  kind: GrantKind | "founders" | "ru_tester";
+  plan: PlanId | null;
+  days: number;
+  credits: number;
+  redeemBy: string;
+  identityRequired: boolean;
+  /** For a signed-in account: whether this code can be activated on it now (reason when not). */
+  usable: boolean | null;
+  reason: ErrorCode | null;
+}
+
+// ── Hub: the creator's own YouTube channel (E15.1; Obsidian «22» §4.6, §4.12) ──
+
+export interface HubYoutubeVideo {
+  id: string;
+  title: string;
+  publishedAt: string;
+  /** ISO 8601 duration from the API, e.g. PT4M13S. */
+  duration: string | null;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+}
+
+export interface HubYoutubeView {
+  /** Google sign-in is configured on this server. */
+  available: boolean;
+  /** The server switch (app_flags.youtube) is on. */
+  enabled: boolean;
+  /** Why connecting is not offered to this account (region gate, 22 §8 №15). */
+  blockedReason: "region_unavailable" | null;
+  connected: boolean;
+  channel: { id: string; title: string; subscribers: number | null; videos: number | null; views: number | null; connectedAt: string } | null;
+  videos: HubYoutubeVideo[];
 }
 
 // ── waitlist and price survey (E8.7, R0.2) ────────────────────────────────────

@@ -53,6 +53,7 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     period_end: Math.floor(ent.period_end / 1000),
     valid_until: Math.floor(ent.valid_until / 1000),
     fph: machineBinding(device),
+    region: regionOf(deps, device.user_id),
   };
   const token = await new SignJWT({ ...claims })
     .setProtectedHeader({ alg: "EdDSA", kid: deps.licenceKeys.kid, typ: "JWT" })
@@ -76,6 +77,12 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     expiresAt: new Date(exp * 1000).toISOString(),
     deviceId: device.id,
   };
+}
+
+/** Region profile for routing our own cloud accounts (Obsidian «23» §3.1); never a feature switch. */
+function regionOf(deps: Pick<BaseDeps, "db">, userId: number): "std" | "ru_by" {
+  const row = deps.db.prepare("SELECT region_profile FROM users WHERE id = ?").get(userId) as { region_profile: string } | undefined;
+  return row?.region_profile === "ru_by" ? "ru_by" : "std";
 }
 
 /** The `fph` claim: binds a licence to the computer that was linked (see the header comment). */

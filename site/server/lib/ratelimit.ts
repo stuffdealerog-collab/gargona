@@ -1,5 +1,5 @@
 /**
- * In-memory fixed-window rate limiter. The site runs as one Node process, so memory is enough;
+ * In-memory fixed-window rate limiter (failed key activations are limited in the database instead). The site runs as one Node process, so memory is enough;
  * limits reset on restart, which is acceptable for abuse protection (not billing).
  *
  * Mobile carriers in Russia and Uzbekistan put many people behind one IP (CGNAT), so limits on
@@ -21,11 +21,7 @@ export const RULES = {
   botLoginPoll: { limit: 300, windowMs: 10 * 60_000 },
   botLoginPollIp: { limit: 6_000, windowMs: 10 * 60_000 },
   deviceConfirm: { limit: 20, windowMs: 10 * 60_000 },
-  // key redemption (desktop app and website): only FAILED attempts count, per IP, per user and
-  // globally, so brute force stays blocked while a channel giveaway behind one IP is not.
-  redeemFailIp: { limit: 20, windowMs: 60 * 60_000 },
-  redeemFailUser: { limit: 10, windowMs: 60 * 60_000 },
-  redeemFailGlobal: { limit: 500, windowMs: 60 * 60_000 },
+  // key redemption failures are counted in the database (domain/redeem-limits.ts, К0a)
   personalKey: { limit: 30, windowMs: 10 * 60_000 },
   licence: { limit: 120, windowMs: 60 * 60_000 },
   emailStartIp: { limit: 10, windowMs: 60 * 60_000 },

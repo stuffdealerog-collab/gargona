@@ -3,8 +3,11 @@
  * Same keys as member/ru.ts (enforced by `MemberDict`).
  */
 import type { MemberDict } from "./ru.ts";
+import { uzConsole } from "../console/uz.ts";
 
 export const memberUz: MemberDict = {
+  // owner console: issuing, caps, passkeys, journal (К0a) — src/i18n/console/*.ts
+  ...uzConsole,
   // shell
   "member.nav.label": "Kabinet boʻlimlari",
   "member.nav.billing": "Toʻlovlar",

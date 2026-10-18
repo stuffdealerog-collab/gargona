@@ -22,10 +22,8 @@ const opts = args();
 
 if (opts.reset) {
   const { loadConfig } = await import("../server/config.ts");
-  const { ROOT } = await import("./cli.ts");
-  const path = await import("node:path");
-  const envFile = path.join(ROOT, ".env");
-  if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+  const { ROOT, loadDotEnv } = await import("./cli.ts");
+  loadDotEnv();
   const config = loadConfig(process.env, ROOT);
   if (config.isProd) {
     console.error("Refusing --reset in production.");

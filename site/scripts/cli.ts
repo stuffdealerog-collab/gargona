@@ -9,9 +9,19 @@ import { createLogger } from "../server/lib/log.ts";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export async function cliDeps(): Promise<Deps> {
+/**
+ * Load site/.env — except for scripts that tests spawn (NODE_ENV=test, or SITE_NO_ENV_FILE=1 for the ones
+ * that run them as production): a developer's .env with a real bot token, SMTP or the alarm mailbox must never
+ * reach them, or `npm test` would message the real owner. Tests build the child environment from scratch.
+ */
+export function loadDotEnv(): void {
   const envFile = path.join(ROOT, ".env");
+  if (process.env.NODE_ENV === "test" || process.env.SITE_NO_ENV_FILE === "1") return;
   if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+}
+
+export async function cliDeps(): Promise<Deps> {
+  loadDotEnv();
   try {
     const config = loadConfig(process.env, ROOT);
     // the same secret filter as the server (К0-0): CLI output ends up in `docker compose logs` too

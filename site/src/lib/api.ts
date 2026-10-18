@@ -75,7 +75,9 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
 /** Human message for any error, in the current language. */
 export function errorText(t: Translator, err: unknown): string {
   if (err instanceof ApiError) {
-    return t.tDynamic(`err.${err.code}`, "err.internal", {
+    // a precise refusal behind a generic code (key_invalid → key_expired, identity_required, …)
+    const code = err.details.reason && t.has(`err.${err.details.reason}`) ? err.details.reason : err.code;
+    return t.tDynamic(`err.${code}`, "err.internal", {
       limit: err.details.limit ?? "",
       retryAfter: err.details.retryAfter ?? "",
     });

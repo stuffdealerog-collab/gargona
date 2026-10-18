@@ -14,12 +14,11 @@ import Database from "better-sqlite3";
 import { createDeps } from "../server/app.ts";
 import { ConfigError, configSecrets, loadConfig } from "../server/config.ts";
 import { openDb } from "../server/db/index.ts";
-import { createPendingBatch, ISSUE_CAP_30_DAYS, ISSUE_CAP_DAY } from "../server/domain/keys.ts";
 import { createLogger, redact } from "../server/lib/log.ts";
 import { parseNetList } from "../server/lib/net.ts";
 import { createEphemeralLicenceKeys } from "../server/lib/secrets.ts";
 import { adminNetworkAllowed, isAdminPath } from "../server/security.ts";
-import { createHarness, DAY, T0, type Harness } from "./helpers.ts";
+import { cliEnv, createHarness, DAY, T0, type Harness } from "./helpers.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TG = "900000001";
@@ -81,137 +80,26 @@ test("without a configured network the admin is closed for everyone in productio
   );
 });
 
-// ── capped issue ──────────────────────────────────────────────────────────────
+// ── the old direct issue is gone (К0a) ──────────────────────────────────────────
 
-test("POST /api/admin/keys: ≤ 50 keys × ≤ 90 days per call, 50 a day and 200 in 30 days", async () => {
+test("К0a removed the old direct issue: POST /api/admin/keys answers 404; issuing goes through batches and a passkey", async () => {
   const h = await adminHarness();
-  const issue = (count: number, days = 30) => h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count, days } });
-  const tooMany = await issue(51);
-  assert.equal(tooMany.status, 400);
-  assert.equal(tooMany.body.error, "validation");
-  const tooLong = await issue(1, 91);
-  assert.equal(tooLong.status, 400);
-  assert.equal((await issue(1, 3660)).status, 400, "the old 10-year keys are gone");
-
-  const first = await issue(ISSUE_CAP_DAY);
-  assert.equal(first.status, 200);
-  assert.equal(first.body.keys.length, 50);
-  assert.equal(first.res.headers.get("deprecation"), "true");
-  const over = await issue(1);
-  assert.equal(over.status, 400);
-  assert.deepEqual(over.body, { error: "grant_cap", limit: ISSUE_CAP_DAY });
-
-  for (let day = 1; day < 4; day++) {
-    h.clock.advance(DAY + 60_000);
-    assert.equal((await issue(50)).status, 200, `day ${day}`);
-  }
-  h.clock.advance(DAY + 60_000);
-  const month = await issue(1);
-  assert.deepEqual(month.body, { error: "grant_cap", limit: ISSUE_CAP_30_DAYS });
-  const limits = await h.json("/api/admin/keys/limits", { as: "admin" });
-  assert.deepEqual(
-    { max: limits.body.maxCount, days: limits.body.maxDays, month: limits.body.issued30Days },
-    { max: 50, days: 90, month: 200 },
-  );
-  h.clock.advance(27 * DAY);
-  assert.equal((await issue(10)).status, 200, "the 30-day window moves on");
+  const old = await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 1, days: 30 } });
+  assert.equal(old.status, 404);
+  assert.equal((await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 51, days: 91 } })).status, 404);
+  // without the owner's passkey nothing is issued (the caps, batches and passkey flow: test/k0a.test.ts)
+  const grant = await h.json("/api/admin/grants", { method: "POST", as: "admin", json: { kind: "licence", accessDays: 30, count: 1, series: "x", purpose: "friend", redeemWithinDays: 30 } });
+  assert.equal(grant.status, 403);
+  assert.equal(grant.body.error, "passkey_required");
 });
 
-// ── pending batches ───────────────────────────────────────────────────────────
-
-test("CLI batches stay invalid until the owner approves them; rejection and deadlines work; caps apply on approval", async () => {
-  const h = await adminHarness();
-  await h.login({ telegramId: "100000001", as: "user" });
-  const { batch, keys } = createPendingBatch(h.deps, { count: 3, days: 30, series: "Тестеры, волна 1", purpose: "tester", createdBy: "cli" });
-  assert.equal(batch.status, "pending_approval");
-  const redeem = (code: string) => h.json("/api/keys/redeem", { method: "POST", as: "user", json: { code } });
-  assert.equal((await redeem(keys[0])).body.error, "key_invalid", "pending codes do not work on the site");
-  const app = await h.json("/api/device/redeem", {
-    method: "POST",
-    as: "app",
-    json: { code: keys[1], deviceName: "PC", platform: "windows", appVersion: "1.0.0", fingerprint: "fingerprint-pending-1" },
-  });
-  assert.equal(app.body.error, "key_invalid", "nor in the desktop app");
-  assert.equal((h.deps.db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n, 2, "no key-only account was left behind");
-
-  const stats = await h.json("/api/admin/stats", { as: "admin" });
-  assert.equal(stats.body.batchesPending, 1);
-  assert.equal(stats.body.keysUnused, 0, "pending codes are not counted as usable");
-  const list = await h.json("/api/admin/batches", { as: "admin" });
-  assert.equal(list.body[0].status, "pending_approval");
-  assert.equal(list.body[0].series, "Тестеры, волна 1");
-  assert.equal(list.body[0].createdBy, "cli");
-
-  const forbidden = await h.json(`/api/admin/batches/${batch.id}/approve`, { method: "POST", as: "user" });
-  assert.equal(forbidden.status, 403);
-  const ok = await h.json(`/api/admin/batches/${batch.id}/approve`, { method: "POST", as: "admin" });
-  assert.equal(ok.status, 200);
-  assert.equal(ok.body.status, "active");
-  assert.equal((await redeem(keys[0])).status, 200);
-  assert.equal((await h.json(`/api/admin/batches/${batch.id}/approve`, { method: "POST", as: "admin" })).body.error, "batch_not_pending");
-  // stopping an active batch kills its unredeemed codes, keeps what was redeemed
-  assert.equal((await h.json(`/api/admin/batches/${batch.id}/revoke`, { method: "POST", as: "admin" })).body.status, "revoked");
-  assert.equal((await redeem(keys[2])).body.error, "key_invalid");
-  assert.equal((await h.json("/api/me", { as: "user" })).body.entitlement.state, "active");
-
-  // a rejected pending batch never works
-  const rejected = createPendingBatch(h.deps, { count: 1, days: 30, series: "Друзья", purpose: "friend", createdBy: "cli" });
-  await h.json(`/api/admin/batches/${rejected.batch.id}/revoke`, { method: "POST", as: "admin" });
-  assert.equal((await redeem(rejected.keys[0])).body.error, "key_invalid");
-
-  // approval after the activation deadline is refused and the batch expires
-  const late = createPendingBatch(h.deps, { count: 1, days: 30, series: "Поздно", purpose: "other", redeemWithinDays: 1, createdBy: "cli" });
-  h.clock.advance(2 * DAY);
-  assert.equal((await h.json(`/api/admin/batches/${late.batch.id}/approve`, { method: "POST", as: "admin" })).body.error, "batch_not_pending");
-  assert.equal((h.deps.db.prepare("SELECT status FROM grant_batches WHERE id = ?").get(late.batch.id) as { status: string }).status, "expired");
-
-  // the daily cap counts approvals too
-  assert.equal((await h.json("/api/admin/keys", { method: "POST", as: "admin", json: { count: 50, days: 30 } })).status, 200);
-  const capped = createPendingBatch(h.deps, { count: 1, days: 30, series: "Сверх потолка", purpose: "giveaway", createdBy: "cli" });
-  const refused = await h.json(`/api/admin/batches/${capped.batch.id}/approve`, { method: "POST", as: "admin" });
-  assert.deepEqual(refused.body, { error: "grant_cap", limit: ISSUE_CAP_DAY });
-
-  // batch limits
-  assert.throws(() => createPendingBatch(h.deps, { count: 51, days: 30, series: "x", purpose: "tester", createdBy: "cli" }), /validation/);
-  assert.throws(() => createPendingBatch(h.deps, { count: 1, days: 91, series: "x", purpose: "tester", createdBy: "cli" }), /validation/);
-  assert.throws(() => createPendingBatch(h.deps, { count: 1, days: 30, series: " ", purpose: "tester", createdBy: "cli" }), /validation/);
-  assert.throws(() => createPendingBatch(h.deps, { count: 1, days: 30, series: "x", purpose: "hacker", createdBy: "cli" }), /validation/);
-});
-
-test("batches: approve/revoke answer for any batch, however old; an approved batch past its deadline reads «expired»", async () => {
-  const h = await adminHarness();
-  await h.login({ telegramId: "100000001", as: "user" });
-  const old = createPendingBatch(h.deps, { count: 1, days: 30, series: "Старая", purpose: "tester", createdBy: "cli" });
-  for (let i = 0; i < 100; i++) createPendingBatch(h.deps, { count: 1, days: 30, series: `Волна ${i}`, purpose: "tester", createdBy: "cli" });
-  assert.ok(!(await h.json("/api/admin/batches", { as: "admin" })).body.some((b: { id: number }) => b.id === old.batch.id), "outside the list window");
-  const approved = await h.json(`/api/admin/batches/${old.batch.id}/approve`, { method: "POST", as: "admin" });
-  assert.equal(approved.status, 200, JSON.stringify(approved.body));
-  assert.deepEqual([approved.body.id, approved.body.status, approved.body.redeemed], [old.batch.id, "active", 0]);
-  const stopped = await h.json(`/api/admin/batches/${old.batch.id}/revoke`, { method: "POST", as: "admin" });
-  assert.deepEqual([stopped.status, stopped.body.status], [200, "revoked"]);
-
-  // codes of an approved batch die at its activation deadline; the admin must not say «active» then
-  const live = createPendingBatch(h.deps, { count: 2, days: 30, series: "Живая", purpose: "friend", redeemWithinDays: 2, createdBy: "cli" });
-  const full = createPendingBatch(h.deps, { count: 1, days: 30, series: "Вся погашена", purpose: "friend", redeemWithinDays: 2, createdBy: "cli" });
-  await h.json(`/api/admin/batches/${live.batch.id}/approve`, { method: "POST", as: "admin" });
-  await h.json(`/api/admin/batches/${full.batch.id}/approve`, { method: "POST", as: "admin" });
-  assert.equal((await h.json("/api/keys/redeem", { method: "POST", as: "user", json: { code: full.keys[0] } })).status, 200);
-  const unusedBefore = (await h.json("/api/admin/stats", { as: "admin" })).body.keysUnused as number;
-  h.clock.advance(3 * DAY);
-  assert.equal((await h.json("/api/keys/redeem", { method: "POST", as: "user", json: { code: live.keys[0] } })).body.error, "key_invalid");
-  const batches = (await h.json("/api/admin/batches", { as: "admin" })).body as Array<{ id: number; status: string }>;
-  assert.equal(batches.find((b) => b.id === live.batch.id)?.status, "expired", "codes left, deadline passed");
-  assert.equal(batches.find((b) => b.id === full.batch.id)?.status, "active", "every code was used: nothing expired");
-  assert.equal((await h.json("/api/admin/stats", { as: "admin" })).body.keysUnused, unusedBefore - 2, "dead codes are not counted as usable");
-});
-
-test("no script mints working keys: keys:create is retired, grants:create makes a pending batch only", () => {
+test("no script mints working keys: keys:create is retired, grants:create makes a pending batch without codes", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
   assert.equal(pkg.scripts["keys:create"], undefined, "keys:create is not in package.json");
   assert.match(pkg.scripts["grants:create"], /grants-create\.ts/);
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "grg-cli-"));
-  const env = { ...process.env, NODE_ENV: "test", DATA_DIR: dataDir, APP_SECRET: "cli-test-secret", LOG_LEVEL: "error" };
+  const env = cliEnv({ NODE_ENV: "test", DATA_DIR: dataDir, APP_SECRET: "cli-test-secret" });
   const run = (script: string, ...argv: string[]) =>
     spawnSync(process.execPath, [path.join(ROOT, "scripts", script), ...argv], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
 
@@ -220,20 +108,23 @@ test("no script mints working keys: keys:create is retired, grants:create makes 
   assert.match(old.stderr, /retired/);
   assert.equal(fs.existsSync(path.join(dataDir, "gargona-site.sqlite")), false, "it does not even open the database");
 
-  const refused = run("grants-create.ts", "--count", "51", "--days", "30", "--series", "x", "--purpose", "tester");
+  const refused = run("grants-create.ts", "--count", "51", "--days", "30", "--series", "x", "--purpose", "tester", "--redeem-within", "30");
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Refused: validation/);
+  const noDeadline = run("grants-create.ts", "--count", "2", "--series", "x", "--purpose", "tester");
+  assert.notEqual(noDeadline.status, 0, "a batch without an activation deadline is refused");
+  assert.match(noDeadline.stderr, /Usage/);
 
-  const made = run("grants-create.ts", "--count", "2", "--days", "30", "--series", "Тестеры, волна 1", "--purpose", "tester");
+  const made = run("grants-create.ts", "--kind", "beta", "--count", "2", "--series", "Тестеры, волна 1", "--purpose", "tester", "--redeem-within", "30");
   assert.equal(made.status, 0, made.stderr);
-  const codes = made.stdout.trim().split(/\r?\n/);
-  assert.equal(codes.length, 2);
-  for (const c of codes) assert.match(c, /^GRG-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
-  assert.match(made.stderr, /PENDING APPROVAL/);
+  assert.doesNotMatch(made.stdout, /GRG-/, "no code is printed: codes appear only when the owner approves with a passkey");
+  assert.match(made.stdout, /PENDING APPROVAL/);
   const db = new Database(path.join(dataDir, "gargona-site.sqlite"), { readonly: true });
   try {
-    assert.deepEqual(db.prepare("SELECT status, code_count, created_by FROM grant_batches").all(), [{ status: "pending_approval", code_count: 2, created_by: "cli" }]);
-    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM license_keys WHERE batch_id IS NOT NULL").get() as { n: number }).n, 2);
+    assert.deepEqual(db.prepare("SELECT status, kind, code_count, created_by, codes_minted, access_days, credits FROM grant_batches WHERE series = 'Тестеры, волна 1'").all(), [
+      { status: "pending_approval", kind: "beta", code_count: 2, created_by: "cli", codes_minted: 0, access_days: 90, credits: 200 },
+    ]);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM license_keys").get() as { n: number }).n, 0, "no code exists yet");
   } finally {
     db.close();
   }
@@ -242,7 +133,7 @@ test("no script mints working keys: keys:create is retired, grants:create makes 
 
 test("the seed grants nothing in production, --force or not: no fake mock payment, no trial, no keys", () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "grg-seed-"));
-  const prod = { ...process.env, NODE_ENV: "production", PUBLIC_URL: "https://gargona.example", DATA_DIR: dataDir, APP_SECRET: "seed-test-secret", LOG_LEVEL: "error" };
+  const prod = cliEnv({ NODE_ENV: "production", PUBLIC_URL: "https://gargona.example", DATA_DIR: dataDir, APP_SECRET: "seed-test-secret" });
   const seed = (env: Record<string, string | undefined>, ...argv: string[]) =>
     spawnSync(process.execPath, [path.join(ROOT, "scripts", "seed.ts"), ...argv], { cwd: ROOT, env, encoding: "utf8", timeout: 60_000 });
   for (const flags of [["--subscription"], ["--trial"], ["--keys", "5"], ["--subscription", "--keys", "3"]]) {
