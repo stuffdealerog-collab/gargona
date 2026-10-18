@@ -297,7 +297,7 @@ function ConnectionGroup() {
   const auth = brainAuth ?? code?.authError ?? null;
   const codeState: "found" | "signin" | "missing" | "unknown" = !code && !brainCli ? "unknown" : !cli ? "missing" : auth ? "signin" : "found";
   const registered = !!inst?.locations?.some((l) => l.kind !== "claude-code" && l.registered);
-  const desktop: "connected" | "available" | "missing" | "unknown" = !inst ? "unknown" : !inst.desktopInstalled ? "missing" : registered ? "connected" : "available";
+  const desktop: "connected" | "available" | "missing" | "unknown" = !inst ? "unknown" : inst.desktopInstalled ? "connected" : inst.desktopPresent || registered ? "available" : "missing";
 
   const install = async () => {
     setBusy("install");

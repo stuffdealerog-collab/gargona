@@ -86,8 +86,9 @@ async function checkClaude(): Promise<ClaudeStatus> {
       : st.authError
         ? { state: "signin", version: st.cliVersion, path: st.cliPath }
         : { state: "found", version: st.cliVersion, path: st.cliPath };
-  const registered = !!inst?.locations?.some((l) => l.kind !== "claude-code" && l.registered);
-  const desktop: ClaudeStatus["desktop"] = { state: inst?.desktopInstalled ? (registered ? "connected" : "available") : "missing" };
+  // connected: Gargona is registered where Claude Desktop reads it; available: Claude Desktop is on this
+  // machine but Gargona is not (yet) in its config — e.g. the QA flavour next to the product.
+  const desktop: ClaudeStatus["desktop"] = { state: inst?.desktopInstalled ? "connected" : inst?.desktopPresent ? "available" : "missing" };
   return { code, desktop };
 }
 

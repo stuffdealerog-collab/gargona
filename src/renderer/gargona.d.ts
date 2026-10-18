@@ -106,7 +106,7 @@ declare global {
     openPath(p: string): Promise<string>;
     installClaudeDesktop(): Promise<{ ok: boolean; desktopConfig: string; written: string[]; errors: string[]; backup?: string; claudeCode?: string; message: string; claudeRunning: boolean }>;
     restartClaudeDesktop(): Promise<{ ok: boolean; message: string }>;
-    installStatus(): Promise<{ desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean }[] }>;
+    installStatus(): Promise<{ desktopConfig: string; desktopInstalled: boolean; desktopPresent?: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean }[] }>;
     /** Settings › Components (channel "components" pushes one GargonaComponentInfo at a time). */
     components: {
       list(): Promise<GargonaComponentInfo[]>;

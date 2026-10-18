@@ -219,7 +219,7 @@ export interface State {
   activity: ActivityEntry[];
   jobs: ExportJob[];
   clients: ClientSession[];
-  install: { desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations?: { path: string; kind: string; registered: boolean }[] } | null;
+  install: { desktopConfig: string; desktopInstalled: boolean; desktopPresent?: boolean; claudeCodeInstalled: boolean; locations?: { path: string; kind: string; registered: boolean }[] } | null;
   bridge: { port: number; file: string } | null;
   toasts: Toast[];
   showExport: boolean;

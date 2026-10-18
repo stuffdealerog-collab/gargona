@@ -183,7 +183,7 @@ export function installMockApi(): void {
     showItem: async () => undefined,
     installClaudeDesktop: async () => ({ ok: true, desktopConfig: "", written: [], errors: [], message: "mock", claudeRunning: false }),
     restartClaudeDesktop: async () => ({ ok: true, message: "mock" }),
-    installStatus: async () => ({ desktopConfig: "", desktopInstalled: true, claudeCodeInstalled: claudeState() !== "missing", locations: [] }),
+    installStatus: async () => ({ desktopConfig: "", desktopInstalled: true, desktopPresent: true, claudeCodeInstalled: claudeState() !== "missing", locations: [] }),
     brain: {
       send: async () => ({ ok: true, turnId: "t1" }),
       stop: async () => ({ ok: true }),
@@ -221,7 +221,7 @@ export interface GargonaAPILike {
   showItem(p: string): Promise<void>;
   installClaudeDesktop(): Promise<{ ok: boolean; desktopConfig: string; written: string[]; errors: string[]; backup?: string; claudeCode?: string; message: string; claudeRunning: boolean }>;
   restartClaudeDesktop(): Promise<{ ok: boolean; message: string }>;
-  installStatus(): Promise<{ desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean }[] }>;
+  installStatus(): Promise<{ desktopConfig: string; desktopInstalled: boolean; desktopPresent?: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean }[] }>;
   brain: {
     send(prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }): Promise<{ ok: boolean; message?: string; turnId?: string }>;
     stop(): Promise<{ ok: boolean }>;

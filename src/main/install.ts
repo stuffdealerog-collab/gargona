@@ -93,6 +93,28 @@ export function claudeDesktopConfigLocations(): ConfigLocation[] {
   return out;
 }
 
+/**
+ * Whether Claude Desktop is on this machine at all, registered with Gargona or not: a config file, its
+ * config folder (it appears once Claude Desktop has run) or an install folder (classic or Store/MSIX).
+ */
+export function claudeDesktopPresent(): boolean {
+  const locs = claudeDesktopConfigLocations();
+  if (locs.some((l) => l.exists || l.kind === "msix")) return true;
+  const dirs = locs.map((l) => path.dirname(l.path));
+  if (process.platform === "win32") {
+    const home = claudeHome();
+    dirs.push(path.join(home, "AppData", "Local", "AnthropicClaude"));
+    try {
+      if (fs.readdirSync(path.join(home, "AppData", "Local", "Packages")).some((n) => /^(AnthropicPBC\.)?Claude_[a-z0-9]+$/i.test(n))) return true;
+    } catch {
+      /* no packages dir */
+    }
+  } else if (process.platform === "darwin" && !fakeClaudeHome()) {
+    dirs.push("/Applications/Claude.app");
+  }
+  return dirs.some((d) => fs.existsSync(d));
+}
+
 /** Back-compat: the location most likely to be read by the running Claude Desktop. */
 export function claudeDesktopConfigPath(): string {
   const locs = claudeDesktopConfigLocations();
@@ -229,7 +251,9 @@ export function claudeCodeEntry(): any {
   return readJsonConfig(claudeCodeConfigFile()).mcpServers?.gargona;
 }
 
-export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
+// desktopInstalled means "Gargona is registered in every Claude Desktop config that matters";
+// desktopPresent means "Claude Desktop is on this machine", so the UI can offer to connect it.
+export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; desktopPresent: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
   const want = serverEntry(appRoot);
   const locations = claudeDesktopConfigLocations().map((l) => {
     let registered = false;
@@ -239,9 +263,11 @@ export function installStatus(appRoot: string): { desktopConfig: string; desktop
     return { path: l.path, kind: l.kind, registered, ...(broken ? { broken: true } : {}) };
   });
   const primary = locations.find((l) => l.kind === "msix") || locations[0];
+  const desktopInstalled = locations.some((l) => l.registered) && (!locations.some((l) => l.kind === "msix") || locations.filter((l) => l.kind === "msix").every((l) => l.registered));
   return {
     desktopConfig: primary?.path || "",
-    desktopInstalled: locations.some((l) => l.registered) && (!locations.some((l) => l.kind === "msix") || locations.filter((l) => l.kind === "msix").every((l) => l.registered)),
+    desktopInstalled,
+    desktopPresent: desktopInstalled || claudeDesktopPresent(),
     claudeCodeInstalled: sameEntry(claudeCodeEntry(), want) && claudeCodeEntry()?.env?.GARGONA_CLIENT_NAME === "Claude Code",
     locations,
   };
