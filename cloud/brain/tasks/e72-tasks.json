@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "note": "E7.2 draft: 24 Fast-mode tasks on the repository's test media. Replace or extend with real beta briefs before the run (plan: 20-30 real tasks, the same for every config). followUps are rework rounds; each is its own task budget. hard marks tasks expected in the hardest 10%.",
+  "tasks": [
+    {
+      "id": "reel-talking-head",
+      "title": "Reels from a talking head",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Сделай из этого видео рилс на 30 секунд для Instagram: вертикально 9:16, вырежи паузы и слова-паразиты, сильный хук в первые 2 секунды, субтитры по словам.",
+      "followUps": ["Сделай темп быстрее и субтитры крупнее."]
+    },
+    {
+      "id": "captions-uz",
+      "title": "Uzbek captions",
+      "media": ["test/media/uz_s7_final.wav", "test/media/bars_noaudio.mp4"],
+      "lang": "uz",
+      "prompt": "Bu ovozga oʻzbekcha subtitrlar qoʻsh va video ostiga joyla. Shorts formatida, 9:16."
+    },
+    {
+      "id": "silence-cut-podcast",
+      "title": "Jump-cut a monologue",
+      "media": ["test/media/speech.mp4"],
+      "lang": "ru",
+      "prompt": "Убери все паузы и оговорки, оставь живой ритм. Потом проверь склейки на паре кадров."
+    },
+    {
+      "id": "beat-montage",
+      "title": "Beat-synced montage",
+      "media": ["test/media/bars_noaudio.mp4", "test/media/music.mp3"],
+      "lang": "ru",
+      "prompt": "Собери динамичный монтаж под эту музыку: резы в долю, в конце — заставка с текстом «Скоро».",
+      "followUps": ["Резы каждые 2 доли, не каждую."]
+    },
+    {
+      "id": "kinetic-title",
+      "title": "Custom kinetic title",
+      "lang": "ru",
+      "hard": true,
+      "prompt": "Сделай кинетическую типографику на 6 секунд: фраза «Монтаж за минуты, а не часы», слова вылетают по одному с упругой анимацией, тёмный фон, акцентный цвет #FF5A1F. Проверь кадры."
+    },
+    {
+      "id": "lower-third",
+      "title": "Lower third over footage",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Добавь плашку с именем «Азиз Каримов, основатель» на 5-й секунде, держи 4 секунды, в фирменных цветах: синий #1F4BFF и белый."
+    },
+    {
+      "id": "promo-from-scratch",
+      "title": "Promo with no footage",
+      "lang": "ru",
+      "hard": true,
+      "prompt": "Сделай промо на 15 секунд для кофейни «Бодрость» в Ташкенте без исходников: раскадровка, моушн-графика, текст на экране, финальная карточка с адресом «ул. Амира Темура, 15». Формат 9:16.",
+      "followUps": ["Сделай теплее по цветам и добавь счётчик «−20% до конца недели»."]
+    },
+    {
+      "id": "notes-fix",
+      "title": "Apply review notes",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Сначала положи видео на таймлайн и добавь заголовок «Как начать» на первые 3 секунды. Потом оставь себе заметку на 2-й секунде «заголовок слишком мелкий» и исправь её, ответив в заметке."
+    },
+    {
+      "id": "youtube-chapters",
+      "title": "Chapters and markers",
+      "media": ["test/media/speech.mp4"],
+      "lang": "en",
+      "prompt": "Transcribe this and add timeline markers for each topic change, named as YouTube chapters. Then list the chapters with timecodes."
+    },
+    {
+      "id": "shorts-three-cuts",
+      "title": "Three Shorts from one video",
+      "media": ["test/media/speech.mp4"],
+      "lang": "ru",
+      "hard": true,
+      "prompt": "Найди в видео три самых сильных момента по 15–20 секунд и сделай из каждого отдельный Shorts на таймлайне друг за другом, с субтитрами и коротким заголовком-хуком."
+    },
+    {
+      "id": "music-bed-duck",
+      "title": "Music under speech",
+      "media": ["test/media/talk.mp4", "test/media/music.mp3"],
+      "lang": "ru",
+      "prompt": "Подложи музыку под речь так, чтобы она тихо уходила под голос, с плавным появлением и затуханием в конце."
+    },
+    {
+      "id": "end-card",
+      "title": "End card",
+      "media": ["test/media/talk.mp4"],
+      "lang": "uz",
+      "prompt": "Video oxiriga 4 soniyalik yakuniy kartochka qoʻsh: «Obuna boʻling» yozuvi va kanal nomi «Oshpaz Akmal»."
+    },
+    {
+      "id": "brand-kit-apply",
+      "title": "Apply a brand kit",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Запомни бренд: название «Nur Fitness», цвета #00C389 и #0B0B0B, шрифт Montserrat, тон дружелюбный. Сделай в этом стиле заголовок в начале и субтитры."
+    },
+    {
+      "id": "counter-infographic",
+      "title": "Animated counter",
+      "lang": "ru",
+      "prompt": "Сделай анимированную инфографику на 5 секунд: счётчик от 0 до 12 000 «учеников» и подпись «за 2026 год», прозрачный фон, чтобы положить поверх видео."
+    },
+    {
+      "id": "trim-to-length",
+      "title": "Trim to 45 seconds",
+      "media": ["test/media/speech.mp4"],
+      "lang": "en",
+      "prompt": "Cut this down to about 45 seconds by removing the least important sentences. Keep it coherent and tell me what you removed."
+    },
+    {
+      "id": "logo-reveal",
+      "title": "Logo reveal",
+      "lang": "ru",
+      "prompt": "Сделай короткий логотип-ревил на 3 секунды для слова «ARTIFICIUM»: буквы собираются из линий, белое на чёрном."
+    },
+    {
+      "id": "ad-variants",
+      "title": "Three hook variants",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Сделай три варианта первых 3 секунд для рекламы (разные хуки текстом на экране), разложи их на таймлайне по очереди и объясни, чем они отличаются."
+    },
+    {
+      "id": "fix-transcript-words",
+      "title": "Fix misheard words before captions",
+      "media": ["test/media/speech.mp4"],
+      "lang": "ru",
+      "prompt": "Распознай речь, найди слова, которые распознаны с ошибкой по смыслу, исправь их в транскрипте и только потом сделай субтитры."
+    },
+    {
+      "id": "photo-slideshow",
+      "title": "Slideshow with Ken Burns",
+      "media": ["test/media/bars_noaudio.mp4", "test/media/music.mp3"],
+      "lang": "ru",
+      "prompt": "Сделай слайдшоу на 20 секунд под музыку из кадров этого видео: 5 стоп-кадров с плавным движением камеры и титром «Наше лето»."
+    },
+    {
+      "id": "callouts-tutorial",
+      "title": "Callouts for a tutorial",
+      "media": ["test/media/bars_noaudio.mp4"],
+      "lang": "en",
+      "prompt": "Add three callout arrows with short labels pointing at different color bars, each for 2 seconds, one after another."
+    },
+    {
+      "id": "quote-card",
+      "title": "Quote card",
+      "lang": "uz",
+      "prompt": "Iqtibos kartochkasini yasa: «Har bir katta ish kichik qadamdan boshlanadi» — 5 soniya, 9:16, yumshoq animatsiya bilan."
+    },
+    {
+      "id": "storyboard-only",
+      "title": "Storyboard for a 30s ad",
+      "lang": "ru",
+      "prompt": "Распиши раскадровку рекламы на 30 секунд для онлайн-школы английского: 6–8 кадров, текст на экране, звук. Пока ничего не генерируй, только раскадровка на доске."
+    },
+    {
+      "id": "reframe-vertical",
+      "title": "Horizontal to vertical",
+      "media": ["test/media/talk.mp4"],
+      "lang": "ru",
+      "prompt": "Переделай проект в вертикальный 1080×1920, чтобы говорящий был в центре кадра, и добавь сверху и снизу место под текст."
+    },
+    {
+      "id": "export-ready",
+      "title": "Final pass and export",
+      "media": ["test/media/talk.mp4", "test/media/music.mp3"],
+      "lang": "ru",
+      "prompt": "Собери короткий ролик на 20 секунд с музыкой и заголовком, проверь кадры и громкость, затем экспортируй для YouTube Shorts в папку проекта."
+    }
+  ]
+}

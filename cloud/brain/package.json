@@ -1,0 +1,23 @@
+{
+  "name": "gargona-cloud-brain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gargona Cloud brain v0 (E7.1): our own agent harness on the Claude Messages API, run on the gateway with our key. Plus the E7.2 cost measurement script.",
+  "author": "ARTIFICIUM",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "measure": "node scripts/measure.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.131.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
+  }
+}
