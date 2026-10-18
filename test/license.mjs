@@ -238,11 +238,19 @@ assert.notEqual((await stolen.status()).kind, "active");
 assert.throws(() => verifyLicenceToken(licence("d1"), { kid: "k1", pem, issuer: ISS, audience: "gargona-desktop" }, now, "win:another-pc"), /another computer/);
 ok("copied licence on another computer is refused (fph)");
 
+// 9b. the gateway's bearer (the Cloud head, the cloud brain): the verified licence JWT, main process only
+assert.equal(await lic.gatewayToken(), goodToken, "the gateway token is the verified licence JWT");
+assert.equal(await stolen.gatewayToken(), null, "another computer gets no gateway token");
+assert.ok(!JSON.stringify(lic.statusSync()).includes(goodToken) && !JSON.stringify(await licenseRpc(lic, "license.status", {})).includes(goodToken), "the status the renderer sees never carries the token");
+await assert.rejects(licenseRpc(lic, "license.gatewayToken", {}), "no RPC hands the token to the renderer");
+ok("gatewayToken(): the verified JWT for the gateway, null on another computer, never in a renderer answer");
+
 // 10. revoked from the website → back to activation
 for (const k of [...site.refresh.keys()]) site.refresh.delete(k);
 await lic.refresh(true);
 assert.equal(lic.statusSync().kind, "none");
-ok("device revoked on the site → kind none (activation screen)");
+assert.equal(await lic.gatewayToken(), null, "revoked: no gateway token");
+ok("device revoked on the site → kind none (activation screen), no gateway token");
 
 // 11. keys: bad, used, good; device limit while linking
 await rejects(lic.redeemKey("GRG-NOPE-0000-0000"), "bad_key", "unknown key → bad_key");

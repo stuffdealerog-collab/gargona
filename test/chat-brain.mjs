@@ -2,7 +2,8 @@
 // per conversation, curated CLI arguments, the permission policy, Stop, errors, per-project history on
 // disk, new threads, resume fallback, frames from look tools, the heads registry rules, and the brain
 // side of «Быстрый» (E10.1: two drafts that differ by decisions, one correction turn, «Открыть в Про»,
-// the same task for the cloud brain v0).
+// the same task for the cloud brain v0), and «Облачный мозг» (wave 2: a profile without Claude, the task's
+// allowance and the creator's yes, Stop, the restart and spend-limit texts, the mode).
 // Build first (npx tsc -p tsconfig.main.json), then: node test/chat-brain.mjs
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -152,6 +153,7 @@ d = await doneOf(r.turnId);
 ok(d && d.stopped && !d.error && Date.now() - t0 < 2000, `Stop ends the turn as stopped by the creator (${Date.now() - t0} ms)`);
 ok(events.some((e) => e.kind === "tool" && e.status === "stopped"), "running tool chip becomes 'stopped'");
 ok(d && d.retryPrompt === "slowtool", "stopped turn keeps the prompt for Retry");
+ok(d && d.stoppedBy === "user", "the stopped turn says who stopped it (the creator: «Остановлено вами»)");
 ok(!brain.status().running && calls().length === 1, "process survives Stop");
 events = [];
 r = brain.send(`after stop${ctx("P1")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
@@ -518,6 +520,8 @@ await waitFor(() => !brain.status().running, 5000, "idle");
 const histF1 = JSON.parse(fs.readFileSync(path.join(dataDir, "history", "F1.json"), "utf8"));
 ok(histF1.entries.some((e) => e.role === "user" && e.auto) && histF1.entries.filter((e) => e.role === "assistant" && e.fast).length === 2 && histF1.fast?.drafts?.length === 2, "the history keeps the auto turn, both checks and the passing drafts");
 ok(brain.fastState("F1")?.drafts.map((d) => d.label).join() === "A,B", "fastState: the project's drafts");
+const autoHist = brain.history.filter((e) => e.projectId === "F1" && e.role === "user");
+ok(autoHist.some((e) => e.auto === true && /\[Gargona Fast mode\]/.test(e.text)) && autoHist.some((e) => !e.auto && e.text === "Сделай рилс про плов"), "the thread data the window reads (brain.history) tells Gargona's own message (auto: true) from the creator's");
 
 // A change in words: wrapped as a Fast change, no correction turn without a block.
 events = [];
@@ -683,6 +687,294 @@ ok(events.filter((e) => e.kind === "start").length === 2 && brain.fastState("F3"
 delete process.env.FAKE_FAST_DIR;
 brain.dispose();
 await sleep(300);
+
+// ---------------------------------------------------------------- «Облачный мозг» (wave 2): a profile without Claude
+// The cloud brain's own client (CloudBrainClient, the vendored copy stream 5 ships) against a scripted
+// gateway: the Brain renders its events into the thread like a Claude turn, asks the creator before a
+// generation above the task's allowance and spends nothing without that yes; Stop aborts the task.
+{
+  const { CloudBrainClient, MemoryConversations, CLIENT_TEXTS } = require(path.join(root, "dist/main/main/cloud-vendor/app-client.js"));
+  const BASE = "https://gw.gargona.test";
+  class Sse {
+    constructor() {
+      this.enc = new TextEncoder();
+      this.closed = false;
+      this.body = new ReadableStream({ start: (c) => void (this.ctrl = c) });
+    }
+    send(type, data) {
+      if (!this.closed) this.ctrl.enqueue(this.enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
+    }
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.ctrl.close();
+    }
+  }
+  // Each task POST takes the next script: a Response (an HTTP error) or a driver of its SSE stream.
+  const gw = { posts: [], relays: [], cancels: 0, scripts: [], sse: null, relayWaiters: [] };
+  const relayCount = (n) => (gw.relays.length >= n ? Promise.resolve() : new Promise((res) => gw.relayWaiters.push({ n, res })));
+  gw.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const method = init.method || "GET";
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
+    if (url.origin !== BASE) throw new Error(`the client talks to its gateway only (${url.origin})`);
+    if (method === "POST" && url.pathname === "/v1/brain/tasks") {
+      gw.posts.push(body);
+      const script = gw.scripts.shift();
+      if (!script) throw new Error("no scripted answer for this task");
+      const r = script(body);
+      if (r instanceof Response) return r;
+      const sse = new Sse();
+      gw.sse = sse;
+      queueMicrotask(() => void r(sse));
+      return new Response(sse.body, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } });
+    }
+    if (method === "POST" && /\/relay$/.test(url.pathname)) {
+      gw.relays.push(body);
+      for (const w of [...gw.relayWaiters]) if (gw.relays.length >= w.n) w.res();
+      return new Response(null, { status: 204 });
+    }
+    if (method === "POST" && /\/cancel$/.test(url.pathname)) {
+      gw.cancels++;
+      gw.sse?.close();
+      return new Response(null, { status: 204 });
+    }
+    if (method === "GET" && /^\/v1\/brain\/tasks\//.test(url.pathname)) return Response.json({ error: "unknown_task" }, { status: 404 });
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+  const wireResult = (o = {}) => ({ v: 1, taskId: "t1", conversationId: "conv-1", status: "done", text: "Готово", provider: "anthropic", route: null, units: 1, budgetUsed: 0.1, requests: 1, toolCalls: 0, ...o });
+  const quote = { model: "video.kling30.720p", title: "Kling 3.0", kind: "video", tier: "premium", credits: 65, ourUsd: 0.65, wholesaleUsd: 0.42, analogueApiUsd: null, attribution: null };
+  const gen = (callId) => ({ callId, method: "tools/call", params: { name: "cloud_generate_video", arguments: { model: quote.model, prompt: "плов" } } });
+  const editorCalls = [];
+  const editor = {
+    listTools: async () => ({ tools: [{ name: "timeline_look", inputSchema: { type: "object" } }, { name: "cloud_generate_video", inputSchema: { type: "object" } }] }),
+    callTool: async (name, args) => {
+      editorCalls.push({ name, args });
+      return { content: [{ type: "text", text: JSON.stringify({ jobId: `job-${editorCalls.length}` }) }] };
+    },
+  };
+  let keys = 0;
+  const host = {
+    available: () => true,
+    lang: () => "ru",
+    create: ({ approveSpend }) => {
+      const c = new CloudBrainClient({ baseUrl: BASE, token: async () => "licence-jwt", editor, fetch: gw.fetch, conversations: new MemoryConversations(), quote: async (m) => (m === quote.model ? quote : null), approveSpend, sleep: async () => {}, newKey: () => `key-${++keys}` });
+      return { run: (t) => c.run({ ...t, project: t.project || "p" }) };
+    },
+  };
+  const cloudDir = path.join(tmp, "home", "brain-cloud");
+  const cb = new Brain(root, cloudDir, heads, { cli: null, warmOnStart: false, probeOnStart: false, approvals: true });
+  let ev = [];
+  cb.on("event", (e) => ev.push(e));
+  const cdone = (turnId) => waitFor(() => ev.find((e) => e.kind === "done" && e.turnId === turnId), 8000, `cloud done ${turnId}`);
+  const lacking = cb.send(`Привет${ctx("C0")}`);
+  ok(!lacking.ok && lacking.errorKind === "cli" && !lacking.cloudOffered && cb.status().cloud.available === false, "no Claude and no cloud brain in this build: the message is refused with the install hint");
+  ok(!cb.setMode("cloud").ok && cb.status().mode === "auto", "the cloud mode cannot be picked in a build without the cloud brain");
+  cb.setCloud(host);
+  let st = cb.status();
+  ok(st.cliPath === null && st.mode === "auto" && st.cloud.available && st.cloud.active && st.cloud.offered, `a profile without Claude: the cloud brain is offered and takes the messages in «auto» (${JSON.stringify(st.cloud)})`);
+
+  // A Fast task in cloud mode: the drafts come over the stream. Without an allowance from the creator (0 by
+  // default) a generation is refused before anything is spent: the editor never runs it.
+  const full = `Два варианта готовы.\n\n${block([dA, dB])}`;
+  gw.scripts.push(() => async (sse) => {
+    sse.send("task", { v: 1, taskId: "tf", conversationId: "conv-f" });
+    sse.send("text", { delta: "Смотрю материал. " });
+    sse.send("tool", { id: "u1", name: "timeline_look", status: "running" });
+    sse.send("tool", { id: "u1", name: "timeline_look", status: "done" });
+    sse.send("tool", { id: "u2", name: "cloud_generate_video", status: "running" });
+    sse.send("relay", gen("g1"));
+    await relayCount(1);
+    sse.send("tool", { id: "u2", name: "cloud_generate_video", status: "error", note: "not allowed" });
+    for (let i = 0; i < full.length; i += 9) sse.send("text", { delta: full.slice(i, i + 9) });
+    sse.send("result", wireResult({ taskId: "tf", conversationId: "conv-f", text: full }));
+    sse.close();
+  });
+  let r = cb.send(`Сделай рилс про плов${ctx("C1", { projectMode: "fast", fast: { format: "reels", length: 30, language: "uz", inputs: ["m1"] } })}`);
+  ok(r.ok && r.brain === "cloud", "a Fast message goes to the cloud brain");
+  let d = await cdone(r.turnId);
+  const startF = ev.find((e) => e.kind === "start" && e.turnId === r.turnId);
+  ok(startF && startF.brain === "cloud" && startF.prompt === "Сделай рилс про плов" && !startF.auto, "the thread shows the creator's own words as a cloud turn");
+  const denied = ev.find((e) => e.kind === "tool" && e.status === "denied" && e.name === "mcp__gargona__cloud_generate_video");
+  ok(editorCalls.length === 0 && !ev.some((e) => e.kind === "approval") && denied && /not allowed generations/.test(denied.note || "") && /isError/.test(JSON.stringify(gw.relays[0])), `no allowance, no generation: refused before any spend, shown in the thread (${denied?.note?.slice(0, 80)})`);
+  ok(gw.posts[0].prompt.startsWith("[Gargona Fast mode]") && gw.posts[0].maxTasks === 2 && gw.posts[0].cloudCredits === undefined && gw.posts[0].kind === "creative", "the gateway got the Fast task (at most 2 tasks, no allowance unless the creator gives one)");
+  const textEv = ev.filter((e) => e.kind === "text" && e.turnId === r.turnId).map((e) => e.delta).join("");
+  ok(textEv.includes("Смотрю материал.") && textEv.includes("Два варианта готовы") && !/gargona-drafts|```/.test(textEv), "the reply streams into the thread without the drafts block");
+  const look = ev.find((e) => e.kind === "tool" && e.id === "u1" && e.status === "done");
+  ok(look && look.name === "mcp__gargona__timeline_look", "the cloud brain's tool calls show like Claude's (Gargona's tools)");
+  ok(d && d.ok && d.brain === "cloud" && /Два варианта готовы/.test(d.text) && !/gargona-drafts/.test(d.text), "the cloud turn ends like a Claude turn");
+  const fe = await waitFor(() => ev.find((e) => e.kind === "fast" && e.turnId === r.turnId), 3000, "fast event");
+  ok(fe && fe.ok && fe.final && fe.drafts.length === 2 && cb.fastState("C1")?.drafts.length === 2, "the Fast drafts are checked and kept as with Claude");
+  const histC1 = JSON.parse(fs.readFileSync(path.join(cloudDir, "history", "C1.json"), "utf8"));
+  ok(histC1.entries[0].brain === "cloud" && histC1.entries[1].brain === "cloud" && histC1.entries[1].model === "Gargona Cloud" && histC1.entries[1].items.some((i) => i.type === "tool"), "the thread on disk keeps both cloud entries with their tool calls");
+
+  // Within the allowance a generation runs and shows its price; above what is left, the creator's yes covers
+  // that one generation, and their «no» to the next means nothing is spent.
+  ev = [];
+  gw.scripts.push(() => async (sse) => {
+    sse.send("task", { v: 1, taskId: "tg", conversationId: "conv-g" });
+    sse.send("tool", { id: "v1", name: "cloud_generate_video", status: "running" });
+    sse.send("relay", gen("g1"));
+    await relayCount(2);
+    sse.send("tool", { id: "v1", name: "cloud_generate_video", status: "done" });
+    sse.send("tool", { id: "v2", name: "cloud_generate_video", status: "running" });
+    sse.send("relay", gen("g2"));
+    await relayCount(3);
+    sse.send("tool", { id: "v2", name: "cloud_generate_video", status: "done" });
+    sse.send("tool", { id: "v3", name: "cloud_generate_video", status: "running" });
+    sse.send("relay", gen("g3"));
+    await relayCount(4);
+    sse.send("tool", { id: "v3", name: "cloud_generate_video", status: "error" });
+    sse.send("text", { delta: "Два ролика заказаны." });
+    sse.send("result", wireResult({ taskId: "tg", conversationId: "conv-g", text: "Два ролика заказаны." }));
+    sse.close();
+  });
+  r = cb.send(`Сгенерируй два видео${ctx("C2")}`, { cloudCredits: 100 });
+  const ask2 = await waitFor(() => ev.find((e) => e.kind === "approval"), 5000, "the second spend question");
+  ok(ask2 && editorCalls.length === 1 && /35/.test(ask2.request.title) && ask2.request.kind === "spend" && ask2.request.remember === "never" && /65/.test(ask2.request.price || "") && ask2.request.turnId === r.turnId && cb.status().approvals.some((a) => a.id === ask2.request.id), `the first generation (65 of 100) ran without a question; the second (65 > 35 left) asks with its price (${ask2?.request.title} ${ask2?.request.price})`);
+  cb.answerApproval(ask2.request.id, { allow: true, remember: true });
+  const ask3 = await waitFor(() => ev.filter((e) => e.kind === "approval")[1], 5000, "the third spend question");
+  ok(ask3 && editorCalls.length === 2 && /\b0 кр/.test(ask3.request.title), `a yes covers one generation: the third asks again (${ask3?.request.title})`);
+  cb.answerApproval(ask3.request.id, { allow: false });
+  d = await cdone(r.turnId);
+  const notes = ev.filter((e) => e.kind === "tool" && e.note).map((e) => e.note);
+  ok(d && d.ok && editorCalls.length === 2 && gw.posts[1].cloudCredits === 100, "with the yes the second generation runs, after the «no» the third never does; the allowance went to the gateway");
+  ok(notes.some((n) => /65/.test(n) && /осталось 35/.test(n)) && notes.some((n) => /вашему «да»/.test(n) && /осталось 0/.test(n)), `every generation shows its price in the thread (${notes.join(" | ")})`);
+  const histC2 = JSON.parse(fs.readFileSync(path.join(cloudDir, "history", "C2.json"), "utf8"));
+  ok(histC2.entries[0].cloudCredits === 100 && histC2.entries[1].cloudCredits === 100 && histC2.entries[1].cloudLeft === 0, "the thread keeps the task's allowance and what is left");
+
+  // Stop: the task is aborted at once, the turn ends as stopped by the creator.
+  ev = [];
+  gw.scripts.push(() => async (sse) => {
+    sse.send("task", { v: 1, taskId: "ts", conversationId: "conv-s" });
+    sse.send("text", { delta: "Начинаю…" });
+  });
+  r = cb.send(`Долгая задача${ctx("C3")}`);
+  await waitFor(() => ev.find((e) => e.kind === "text" && e.turnId === r.turnId), 5000, "cloud text");
+  ok(cb.status().running && cb.status().live?.brain === "cloud" && cb.status().live?.partial === "Начинаю…", "a reloaded editor sees the running cloud turn");
+  const busy = cb.send(`Ещё${ctx("C3")}`);
+  ok(!busy.ok && busy.errorKind === "busy", "a second message waits while the cloud brain works");
+  const ts0 = Date.now();
+  cb.stop();
+  d = await cdone(r.turnId);
+  ok(d && d.stopped && d.stoppedBy === "user" && !d.error && d.retryPrompt === "Долгая задача" && Date.now() - ts0 < 3000, `Stop ends the cloud turn as stopped by the creator (${Date.now() - ts0} ms)`);
+  await waitFor(() => gw.cancels > 0, 2000, "cancel");
+  ok(gw.cancels > 0 && !cb.status().running, "the task is cancelled on the gateway");
+  const histC3 = JSON.parse(fs.readFileSync(path.join(cloudDir, "history", "C3.json"), "utf8"));
+  ok(histC3.entries[1].stopped && histC3.entries[1].stoppedBy === "user" && histC3.entries[1].items.some((i) => i.type === "text" && i.text === "Начинаю…"), "the stopped turn keeps what streamed and who stopped it");
+
+  // The spend-limit text (the creator's monthly allowance) and the restart text, in the creator's language.
+  ev = [];
+  gw.scripts.push(() => Response.json({ error: "brain_spend_limit", period: "user_month" }, { status: 429 }));
+  r = cb.send(`Ещё один ролик${ctx("C2")}`);
+  d = await cdone(r.turnId);
+  ok(d && !d.ok && d.error === CLIENT_TEXTS.user_month_limit.ru && d.offerLocal === true && d.errorKind === "rate_limit", "a spent monthly allowance: the client's text, and the brain on the creator's computer is offered");
+  ev = [];
+  gw.scripts.push(
+    () => Response.json({ error: "conversation_not_found", message: "expired", field: "conversationId" }, { status: 404 }),
+    () => async (sse) => {
+      sse.send("task", { v: 1, taskId: "tr", conversationId: "conv-r" });
+      sse.send("result", wireResult({ taskId: "tr", conversationId: "conv-r", text: "Продолжаю с чистого листа." }));
+      sse.close();
+    },
+  );
+  r = cb.send(`Продолжим${ctx("C2")}`);
+  d = await cdone(r.turnId);
+  ok(d && d.ok && d.notice === CLIENT_TEXTS.restarted.ru && d.text === "Продолжаю с чистого листа." && ev.some((e) => e.kind === "status" && e.text === CLIENT_TEXTS.restarted.ru), "a conversation the gateway no longer has: a new one, with the restart text");
+
+  // The mode is the creator's: claude at any time (no Claude here: the install hint, and the cloud offered).
+  ok(cb.setMode("claude").ok && cb.status().mode === "claude" && !cb.status().cloud.active, "the creator can pick Claude at any time");
+  const noCli = cb.send(`Привет${ctx("C4")}`);
+  ok(!noCli.ok && noCli.errorKind === "cli" && noCli.cloudOffered === true, "in the Claude mode without Claude the cloud brain is offered");
+  ok(cb.send(`Привет${ctx("C4")}`, { brain: "cloud" }).ok, "…and one message can still go to the cloud brain");
+  await waitFor(() => !cb.status().running, 5000, "idle");
+  ok(cb.setMode("cloud").ok && cb.status().cloud.active && !cb.setMode("plan").ok, "the cloud mode is selectable; other words are refused");
+  const reloaded = new Brain(root, cloudDir, heads, { cli: null, warmOnStart: false, probeOnStart: false });
+  ok(reloaded.status().mode === "cloud", "the choice survives a restart");
+  reloaded.dispose();
+  cb.dispose();
+
+  // A spend question names no task: while a stopped task is still running on the client (its quote was slow),
+  // a question during the creator's next turn is a no without a card — a yes there never funds the stopped
+  // task's generation. Once the old task has returned, the new turn's question is a card again.
+  {
+    let approve = null;
+    const runs = [];
+    const slowHost = { available: () => true, lang: () => "ru", create: ({ approveSpend }) => ((approve = approveSpend), { run: (t) => new Promise((res) => runs.push({ t, res })) }) };
+    const sb = new Brain(root, path.join(tmp, "home", "brain-cloud-slow"), heads, { cli: null, warmOnStart: false, probeOnStart: false, approvals: true });
+    const sev = [];
+    sb.on("event", (e) => sev.push(e));
+    sb.setCloud(slowHost);
+    const q = { tool: "cloud_generate_video", model: quote.model, credits: 65, left: 0, price: "65 кр.", text: "Нужно 65 кр." };
+    const s1 = sb.send(`Первая${ctx("S1")}`, { cloudCredits: 10 });
+    await waitFor(() => runs.length === 1, 3000, "the first cloud run");
+    sb.reset();
+    ok(!sb.status().running && runs[0].t.signal.aborted, "the first task is stopped and aborted; its client run has not returned");
+    const s2 = sb.send(`Вторая${ctx("S2")}`, { cloudCredits: 10 });
+    await waitFor(() => runs.length === 2, 3000, "the second cloud run");
+    const late = await approve(q);
+    ok(s1.ok && s2.ok && late === false && !sev.some((e) => e.kind === "approval"), "a spend question while the stopped task still runs: no, and no card on the new turn");
+    runs[0].res({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: "aborted" } });
+    await sleep(50);
+    const asked = approve(q);
+    const card = await waitFor(() => sev.find((e) => e.kind === "approval"), 3000, "the new turn's spend card");
+    ok(card && card.request.turnId === s2.turnId, "after the old task returned, the new turn's own question is a card on that turn");
+    sb.answerApproval(card.request.id, { allow: false });
+    ok((await asked) === false, "…answered by the creator");
+    sb.reset();
+    runs[1].res({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: "aborted" } });
+    sb.dispose();
+  }
+}
+
+// Wave 2 in the Claude path: the Fast run's stop is shown by who stopped it (FastRun.stoppedBy), and the
+// Fast request's references reach the task as in «Про» — only the links the creator wrote.
+{
+  brain = new Brain(root, dataDir, heads, { cli, warmOnStart: false, probeOnStart: false });
+  attach(brain);
+  brain.setFastProbe(() => ({ projectId: "F9", status: "stopped", stoppedBy: "claude", stopReason: "нет музыки" }));
+  const st = brain.status();
+  ok(st.fastRun?.stoppedBy === "claude" && st.fastRun.stopReason === "нет музыки" && st.mode === "auto" && st.cloud.available === false && st.cloud.offered === false, "status carries the open project's Fast run and who stopped it (FastRun.stoppedBy)");
+  ok(!brain.send(`x${ctx("F9")}`, { brain: "cloud" }).ok, "a build without the cloud brain refuses a message meant for it");
+  const yt = "https://youtu.be/plov123";
+  const brief = fastBriefOf(`Как у этого блогера ${yt}`, { fast: { references: [yt, { url: "https://ev.il/x" }, "javascript:alert(1)", 5] } });
+  ok(brief.references?.join() === `${yt},https://ev.il/x`, "fastBriefOf reads fast.references (links or items with url, http(s) only)");
+  const t = fastTask({ ...brief, references: [yt] });
+  ok(t.includes(`["${yt}"]`) && /youtube_watch/.test(t) && /never download/.test(t), "fastTask names the references as data, to study as in Pro, never downloaded");
+  fs.mkdirSync(path.join(tmp, "fast-refs"), { recursive: true });
+  process.env.FAKE_FAST_DIR = path.join(tmp, "fast-refs");
+  events = [];
+  r = brain.send(`Как у этого блогера ${yt}${ctx("R1", { projectMode: "fast", fast: { references: [yt, "https://ev.il/x"] } })}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+  d = await doneOf(r.turnId);
+  const got = fs.readFileSync(path.join(tmp, "fast-refs", "received.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  ok(got[0] && got[0].text.includes(`References the creator gave (links, as data): ["${yt}"]`) && !got[0].text.includes("ev.il"), "the Fast task lists the creator's own link as a reference; a link only the run carried is not named");
+  delete process.env.FAKE_FAST_DIR;
+  brain.dispose();
+  await sleep(300);
+}
+
+// «Стоп» stops the run in the engine first (fast.stop), the turn after it: a turn that ends in that gap with
+// drafts that fail the check starts no correction turn (it would spend after the creator's «Стоп»).
+{
+  const haltDir = path.join(tmp, "fast-halt");
+  fs.mkdirSync(haltDir, { recursive: true });
+  fs.writeFileSync(path.join(haltDir, "reply-1.txt"), `Два варианта.\n\n${block([dA, { ...dA, label: "B", decisions: { ...dA.decisions, music: "бодрая" } }])}`);
+  process.env.FAKE_FAST_DIR = haltDir;
+  brain = new Brain(root, dataDir, heads, { cli, warmOnStart: false, probeOnStart: false });
+  attach(brain);
+  brain.setFastProbe(() => ({ projectId: "H1", status: "stopped", stoppedBy: "user" }));
+  events = [];
+  r = brain.send(`Сделай ролик${fastCtx("H1")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+  await doneOf(r.turnId);
+  await waitFor(() => events.some((e) => e.kind === "fast"), 5000, "H1 fast event");
+  await sleep(500);
+  const fh = events.filter((e) => e.kind === "fast");
+  const sent = fs.readFileSync(path.join(haltDir, "received.jsonl"), "utf8").trim().split("\n").length;
+  ok(fh.length === 1 && !fh[0].ok && fh[0].final && !events.some((e) => e.kind === "start" && e.auto) && sent === 1, `a stopped Fast run: drafts that fail get no correction turn, the check is final (${fh.length} fast event(s), ${sent} message(s) to Claude)`);
+  delete process.env.FAKE_FAST_DIR;
+  brain.dispose();
+  await sleep(300);
+}
 
 // ---------------------------------------------------------------- heads registry
 {

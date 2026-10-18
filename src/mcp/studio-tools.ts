@@ -81,7 +81,12 @@ export function registerStudioTools(T: Tool, rpc: Rpc, server: McpServer) {
     return { content: [img(r.path), { type: "text", text: `note at ${Number(r.time).toFixed(2)}s: ${r.note.text}${r.note.region ? " (red box = region the creator marked)" : ""}` }] };
   });
   T("notes_resolve", "Mark a review note as done (or reopen it) with a short reply the creator will see.", { noteId: z.string(), reply: z.string().optional(), reopen: z.boolean().optional() }, async (a) => text(await rpc("notes.resolve", a)));
-  T("notes_add", "Pin your own note on the timeline (e.g. a question for the creator, or a TODO).", { time: z.number(), text: z.string(), region: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional() }, async (a) => text(await rpc("notes.add", a)));
+  // A craft_review note keeps its craft link (the «Брак» panel finds it, a re-check closes it when fixed); a made-up link is refused.
+  const craftLink = z
+    .object({ code: z.string(), severity: z.string(), reportId: z.string(), findingId: z.string(), key: z.string(), range: z.tuple([z.number(), z.number()]).nullable(), layers: z.array(z.string()).nullable() })
+    .optional()
+    .describe("Only for a note from craft_review: its craft object exactly as given");
+  T("notes_add", "Pin your own note on the timeline (e.g. a question for the creator, or a TODO), or a craft_review note with its craft link.", { time: z.number(), text: z.string(), region: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional(), craft: craftLink }, async (a) => text(await rpc("notes.add", a)));
 
   // ---------- motion head ----------
   T("motion_templates", "List built-in motion design templates (kinetic titles, lower thirds, animated captions, logo reveal, counters, charts, 3D orbit, transitions, end card, quote card, callouts) with their params. Use templates only when the creator asks for a template or the project is in Fast mode; otherwise design the graphic for this brief with motion_create.", {}, async () => text(await rpc("motion.templates")));
@@ -160,7 +165,9 @@ export function registerStudioTools(T: Tool, rpc: Rpc, server: McpServer) {
   // ---------- craft judge «Взгляд мастера» (E1.2; src/craft/signals/tool.ts, engine command craft.review) ----------
   T(CRAFT_REVIEW_TOOL.name, `${CRAFT_REVIEW_TOOL.description} Notes in the result are ready for notes_add (timeline seconds).`, craftReviewShape(z) as Record<string, z.ZodTypeAny>, async (a) => {
     const r = await rpc("craft.review", a);
-    const notes = Array.isArray(r?.notes) && r.notes.length ? `\n\nNotes to pin (notes_add):\n${JSON.stringify(r.notes.slice(0, 12), null, 1)}` : "";
+    // the drafts carry the craft link that ties a pinned note to its finding (an older editor: the plain notes)
+    const list = Array.isArray(r?.drafts) && r.drafts.length ? r.drafts.map((d: any) => ({ time: d.time, ...(d.region ? { region: d.region } : {}), text: d.text, craft: d.craft })) : Array.isArray(r?.notes) ? r.notes : [];
+    const notes = list.length ? `\n\nNotes to pin (notes_add, craft as given):\n${JSON.stringify(list.slice(0, 12))}` : "";
     return text(`${r?.text || "No report."}${notes}`);
   });
 

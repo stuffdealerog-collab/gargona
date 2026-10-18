@@ -29,7 +29,9 @@
 // that requires a licence and has no pinned set trusts no token at all (notice keys_missing).
 //
 // Claims: `region` ("std" | "ru_by", note 23 §3.2) is the commercial profile; it never switches features
-// off and only routes our own cloud accounts (and asks for the R0.6 acknowledgement).
+// off and only routes our own cloud accounts (and asks for the R0.6 acknowledgement). It is the site's
+// payment-country claim for region.ts (R1.1); a licence without it is refreshed once (regionClaimed).
+// regionAnswer() reads GET /api/region (signed with the same key, aud gargona-app): a place, never an IP.
 //
 // Activation refusals (К0a, 24 §4.6): the site answers `key_invalid` with a `reason` (key_expired,
 // key_paused, identity_required, recipient_mismatch, grant_cap, cohort_region — a wave-2 code from Russia or
@@ -354,6 +356,48 @@ export function verifyLicenceToken(token: string, keys: PublicKeyInfo | PublicKe
   if (c.aud !== (key.audience || AUDIENCE)) throw new Error("wrong audience");
   if (!c.exp || c.exp * 1000 <= now) throw new Error("expired");
   if (c.fph && fingerprint && c.fph !== sha256Hex(`fph:${c.device_id}:${sha256Hex(`fp:${fingerprint}`)}`)) throw new Error("licence belongs to another computer");
+  return c;
+}
+
+/** The site's /api/region answer as the app keeps it (note 23 §3.2): a place, never an address. */
+export interface RegionAnswer {
+  /** Two letters (ISO 3166-1), null when the site could not tell. */
+  country: string | null;
+  /** ISO 3166-2 area (Russia and Ukraine), e.g. UA-43. */
+  region?: string;
+  profile: "std" | "ru_by" | "closed";
+  source: "ip" | "none";
+  /** When the signed answer stops counting (ms); null for an unsigned one (a build without keys). */
+  exp: number | null;
+  verified: boolean;
+}
+
+/** The fields of a region answer the app keeps; null when the shape is wrong. Everything else is dropped. */
+export function regionFields(o: any): Omit<RegionAnswer, "exp" | "verified"> | null {
+  if (!o || typeof o !== "object") return null;
+  const country = typeof o.country === "string" && /^[A-Z]{2}$/.test(o.country) ? o.country : null;
+  const region = typeof o.region === "string" && /^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(o.region) ? o.region : undefined;
+  const profile = o.profile === "std" || o.profile === "ru_by" || o.profile === "closed" ? o.profile : null;
+  if (!profile) return null;
+  return { country, ...(region ? { region } : {}), profile, source: o.source === "ip" && (country || region) ? "ip" : "none" };
+}
+
+/** Verify a /api/region token (typ region+jwt, aud gargona-app) with the licence key it names; returns its claims. */
+export function verifyRegionToken(token: string, keys: PublicKeyInfo[], now: number): any {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("malformed token");
+  const header = b64urlJson(parts[0]);
+  if (header.alg !== "EdDSA") throw new Error(`unexpected alg ${header.alg}`);
+  if (header.typ !== "region+jwt") throw new Error("not a region answer");
+  const kid = typeof header.kid === "string" && header.kid ? header.kid : null;
+  const key = keyFor(keys, kid);
+  if (!key) throw new UnknownKeyError(kid);
+  const ok = crypto.verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), crypto.createPublicKey(key.pem), Buffer.from(parts[2], "base64url"));
+  if (!ok) throw new Error("bad signature");
+  const c = b64urlJson(parts[1]);
+  if (key.issuer && c.iss !== key.issuer) throw new Error("wrong issuer");
+  if (c.aud !== "gargona-app") throw new Error("wrong audience");
+  if (!c.exp || c.exp * 1000 <= now) throw new Error("expired");
   return c;
 }
 
@@ -787,6 +831,28 @@ export class License {
     return this.refreshing;
   }
 
+  /**
+   * The licence JWT for Gargona's gateway (the Cloud head, the cloud brain: `Authorization: Bearer`),
+   * refreshed when due; null when there is none this build trusts (signed out, ended, another computer, a
+   * key it cannot read, expired). A secret like the refresh token: never logged, never sent to the renderer
+   * (license.* RPCs do not expose it) — only main-process gateway clients call this.
+   */
+  async gatewayToken(): Promise<string | null> {
+    await this.fingerprint().catch(() => {});
+    await this.refreshIfDue().catch(() => {});
+    const t = this.saved.token;
+    if (!t) return null;
+    if (!this.keysNow().length) await this.verifyKeys().catch(() => {});
+    const keys = this.keysNow();
+    if (!keys.length) return null;
+    try {
+      verifyLicenceToken(t, keys, this.now(), this.fp);
+    } catch {
+      return null;
+    }
+    return t;
+  }
+
   async status(): Promise<LicenseStatus> {
     // The machine binding (fph) is checked against the live machine id before any status is given.
     await this.fingerprint().catch(() => {});
@@ -863,14 +929,76 @@ export class License {
 
   /** The account id of the verified licence (`sub`), for the R0.6 journal; null without a licence. */
   private account(): string | null {
+    const c = this.verifiedClaims();
+    return c ? String(c.sub || "") || null : null;
+  }
+
+  /** The claims of the cached licence when it verifies on this computer now (no network); null otherwise. */
+  private verifiedClaims(): Claims | null {
     const s = this.saved;
     if (!s.token) return null;
     try {
       const keys = this.keysNow();
       if (!keys.length) return null;
       const c = verifyLicenceToken(s.token, keys, this.now(), this.fp);
-      return c.fph && !this.fp ? null : String(c.sub || "") || null;
+      return c.fph && !this.fp ? null : c;
     } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Does the verified licence carry the `region` claim (note 23 §3.2)? null without a licence. A licence
+   * issued before the claim existed says false: region.ts asks the site for a new one once (refresh).
+   */
+  regionClaimed(): boolean | null {
+    const c = this.verifiedClaims();
+    return c ? c.region === "std" || c.region === "ru_by" : null;
+  }
+
+  /**
+   * GET /api/region (note 23 §3.2, R1.1): where this request comes from as the site sees it — the country of
+   * the IP (and the area for Russia and Ukraine), never the IP. The answer is signed with the licence key
+   * (typ region+jwt, aud gargona-app, exp ≤ 7 days); with keys (a pinned build, or the site's key in an
+   * unpinned one) only the signed fields count and an answer that does not verify is dropped. A build
+   * without any key takes the plain fields for this run (verified false). Only the whitelisted fields are
+   * kept (regionFields): anything else the site sends — an address included — is never stored or logged.
+   * null offline or on any other answer.
+   */
+  async regionAnswer(): Promise<RegionAnswer | null> {
+    let r: { status: number; json: any };
+    try {
+      r = await this.http("GET", "/api/region");
+    } catch {
+      return null;
+    }
+    if (r.status !== 200 || !r.json || typeof r.json !== "object") return null;
+    const token = typeof r.json.token === "string" ? r.json.token : null;
+    let keys: PublicKeyInfo[] = [];
+    try {
+      keys = await this.verifyKeys();
+    } catch {
+      keys = [];
+    }
+    if (!keys.length) {
+      // No key at all: a development build (a pinned or licence-requiring build always has its set).
+      if (this.pinned.length || licenseRequired()) return null;
+      const plain = regionFields(r.json);
+      return plain ? { ...plain, exp: null, verified: false } : null;
+    }
+    if (!token) return null;
+    try {
+      let c: any;
+      try {
+        c = verifyRegionToken(token, keys, this.now());
+      } catch (e) {
+        if (!(e instanceof UnknownKeyError) || this.pinned.length) throw e;
+        c = verifyRegionToken(token, await this.verifyKeys(true), this.now());
+      }
+      const signed = regionFields(c);
+      return signed ? { ...signed, exp: c.exp * 1000, verified: true } : null;
+    } catch (e) {
+      console.warn("[license] region answer not trusted:", (e as Error).message);
       return null;
     }
   }
@@ -889,17 +1017,18 @@ export class License {
 
   /**
    * Does the creator have to confirm «Сторонние сервисы и ваш регион» now? Yes when the licence says
-   * ru_by or the creator said they are in Russia or Belarus (`country`), and this text (its id and date,
-   * any language) was not confirmed on this installation yet (23 §2.5 (а): once, and again for a new text).
-   * `ack` null while it is needed: the build cannot show the text (legal.json missing or edited) — the UI
-   * says so instead of letting the creator through.
+   * ru_by, the creator said they are in Russia or Belarus (`country`) or the site's /api/region answer
+   * places this computer there (`place`, its country — region.ts passes it), and this text (its id and
+   * date, any language) was not confirmed on this installation yet (23 §2.4 «Первый запуск», §2.5 (а):
+   * once, and again for a new text). `ack` null while it is needed: the build cannot show the text
+   * (legal.json missing or edited) — the UI says so instead of letting the creator through.
    */
-  ackStatus(o: { locale?: string; country?: string | null } = {}): { needed: boolean; region: LicenceRegion | null; ack: AckText | null; accepted: { version: string; at: string } | null } {
+  ackStatus(o: { locale?: string; country?: string | null; place?: string | null } = {}): { needed: boolean; region: LicenceRegion | null; ack: AckText | null; accepted: { version: string; at: string } | null } {
     const ack = this.ackText(o.locale || this.lang());
     const region = this.region();
-    const declared = typeof o.country === "string" && /^(RU|BY)$/i.test(o.country.trim());
+    const ruBy = (v: unknown) => typeof v === "string" && /^(RU|BY)$/i.test(v.trim());
     const hit = ack ? [...this.ackEntries()].reverse().find((e) => e.kind === ack.id && sameAckText(e.version, ack.version)) : undefined;
-    return { needed: (region === "ru_by" || declared) && !hit, region, ack, accepted: hit ? { version: hit.version, at: hit.at } : null };
+    return { needed: (region === "ru_by" || ruBy(o.country) || ruBy(o.place)) && !hit, region, ack, accepted: hit ? { version: hit.version, at: hit.at } : null };
   }
 
   /**

@@ -15,6 +15,7 @@ import { bridgeFilePath } from "../shared/paths";
 import { registerFastTools, registerStudioTools } from "./studio-tools";
 import { registerResearchTools } from "./research-tools";
 import { registerCloudTools } from "./cloud-tools";
+import { registerConnectorsTools } from "./connectors-tools";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
 const clientId = crypto.randomBytes(6).toString("hex");
@@ -144,7 +145,8 @@ async function ensureApp(): Promise<Bridge> {
  * the «Быстрый» run (engine fast.*, E10.1) and the «Облако» head (cloud.*, E6.2). They are registered
  * on the first hello that lists the command (MCP clients get notifications/tools/list_changed), so
  * Claude never sees tools this editor cannot run. GARGONA_FAST_TOOLS / GARGONA_CLOUD_TOOLS: "1" registers
- * at start, "0" never.
+ * at start, "0" never. The editor registers cloud.* (main/index.ts registerCloudHead → cloud.ts) only in a
+ * build with a gateway, so a build without one never lists cloud_*. `done` means «registered already».
  */
 const gatedGroups: { command: string; env: string; register: () => void; done: boolean }[] = [];
 function enableGroups(commands?: unknown) {
@@ -496,6 +498,8 @@ const studioT: typeof T = (name, description, shape, handler) =>
   );
 registerStudioTools(studioT, studioRpc, server);
 registerResearchTools(T, rpc, server);
+// МП0б: whether a service is needed for a step (connectors-tools.ts; the editor's heads.advise journals it).
+registerConnectorsTools(T, rpc);
 gatedGroups.push(
   { command: "fast.start", env: "GARGONA_FAST_TOOLS", register: () => registerFastTools(studioT, studioRpc), done: false },
   { command: "cloud.generate", env: "GARGONA_CLOUD_TOOLS", register: () => registerCloudTools(T, rpc), done: false },

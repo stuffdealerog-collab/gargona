@@ -32,16 +32,20 @@ delete baseEnv.GARGONA_TEST_VISIBLE;
 delete baseEnv.GARGONA_VISIBLE;
 delete baseEnv.GARGONA_FAST_TOOLS;
 delete baseEnv.GARGONA_CLOUD_TOOLS;
+// No gateway in this run (a build without one): the editor registers no cloud.* methods.
+delete baseEnv.GARGONA_GATEWAY_URL;
+delete baseEnv.GARGONA_LOCAL_GEN;
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist/main/mcp/server.js")], env: baseEnv, stderr: "pipe" });
-/** Stop the editor this test started (its pid is in the private bridge file). */
-const stopEditor = () => {
+/** Stop the editor this test started in a private home (its pid is in the private bridge file). */
+const stopIn = (dir) => {
   try {
-    const b = JSON.parse(fs.readFileSync(path.join(home, "bridge.json"), "utf8"));
+    const b = JSON.parse(fs.readFileSync(path.join(dir, "bridge.json"), "utf8"));
     if (b.pid) process.kill(b.pid);
   } catch {
     /* not started */
   }
 };
+const stopEditor = () => stopIn(home);
 process.on("exit", stopEditor);
 const client = new Client({ name: "gargona-test", version: "0.0.1" });
 transport.stderr?.on("data", (d) => process.stderr.write(`[bridge] ${d}`));
@@ -50,7 +54,7 @@ await client.connect(transport);
 const tools = await client.listTools();
 const names = tools.tools.map((t) => t.name);
 assert(names.length >= 35, `bridge exposes ${names.length} tools`);
-for (const n of ["editor_status", "media_import", "timeline_add_clip", "timeline_look", "media_frames", "timeline_auto_cut_silence", "export_start", "history_undo", "motion_create", "storyboard_set", "notes_list", "media_beats", "heads_list", "gargona_guide", "timeline_remove_ranges", "media_transcript_edit", "project_duplicate", "craft_review"]) assert(names.includes(n), `tool ${n} present`);
+for (const n of ["editor_status", "media_import", "timeline_add_clip", "timeline_look", "media_frames", "timeline_auto_cut_silence", "export_start", "history_undo", "motion_create", "storyboard_set", "notes_list", "media_beats", "heads_list", "gargona_guide", "timeline_remove_ranges", "media_transcript_edit", "project_duplicate", "craft_review", "connectors_advise"]) assert(names.includes(n), `tool ${n} present`);
 assert(!names.some((n) => /^(fast|cloud)_/.test(n)), "before the editor answers, no fast_* or cloud_* tools are listed (they follow the editor's commands)");
 const crTool = tools.tools.find((t) => t.name === "craft_review");
 assert(["target", "mediaId", "path", "origin", "mode"].every((k) => crTool.inputSchema.properties[k]) && /Взгляд мастера/.test(crTool.description), "craft_review: the judge's schema and description (stream 4's CRAFT_REVIEW_TOOL)");
@@ -96,6 +100,7 @@ const hasFast = commands.includes("fast.start");
 const hasCloud = commands.includes("cloud.generate");
 assert(names2.includes("fast_draft_new") === hasFast && names2.includes("fast_start") === hasFast, `fast_* tools listed exactly when the editor offers fast.start (${hasFast})`);
 assert(names2.includes("cloud_generate_video") === hasCloud, `cloud_* tools listed exactly when the editor offers cloud.generate (${hasCloud})`);
+assert(!hasCloud && !names2.some((n) => /^cloud_/.test(n)), "an editor without a gateway offers no cloud.generate, and no cloud_* tool is listed");
 
 await call("project_new", { name: "MCP e2e", width: 1280, height: 720, fps: 30 });
 const imp = await call("media_import", { paths: [path.join(here, "media/talk.mp4")] });
@@ -113,6 +118,11 @@ const crFile = await call("craft_review", { target: "file", path: path.join(here
 assert(/Взгляд мастера/.test(crFile.txt), "craft_review on a file the project uses");
 const crOut = await client.callTool({ name: "craft_review", arguments: { target: "file", path: path.join(root, "package.json") } });
 assert(crOut.isError && /outside the project/.test(crOut.content[0].text), "craft_review refuses a file outside the project");
+// МП0б: connectors_advise goes through the editor (heads.advise): a blockout never needs a service, and the
+// journal keeps the verdict without Claude's words.
+const adv = await call("connectors_advise", { capability: "3d.blockout", stage: "previz", connector: "tripo", asked: true, why: "secret-why-words" });
+const advLog = fs.readFileSync(path.join(home, "connectors-advice.jsonl"), "utf8");
+assert(/^not_needed/.test(adv.txt) && /"verdict":"not_needed"/.test(advLog) && /"brain":"other"/.test(advLog) && !/secret-why-words/.test(advLog), `connectors_advise: previz needs no service, journaled without Claude's words (${adv.txt.slice(0, 80)})`);
 const frames = await call("media_frames", { mediaId: media.id, count: 2 });
 assert(frames.r.content.filter((c) => c.type === "image").length === 2, "media_frames returned 2 images");
 const look = await call("timeline_look", { time: 3 });
@@ -154,6 +164,48 @@ await client.close();
   const v = list.find((t) => t.name === "cloud_generate_video").inputSchema.properties;
   assert(["control", "control_masks", "keyframes", "first_frame", "last_frame", "refs", "camera_text", "chain", "guide_video"].every((k) => v[k]), "cloud_generate_video takes the scene parameters of note 25");
   await c2.close();
+}
+// An editor with a gateway (GARGONA_GATEWAY_URL; nothing is called while tools are listed, and signed out the
+// cloud methods answer cloud_unavailable) offers cloud.generate: its bridge lists cloud_* after the hello.
+{
+  const home3 = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-mcp-cloud-"));
+  process.on("exit", () => stopIn(home3));
+  const t3 = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist/main/mcp/server.js")], env: { ...baseEnv, GARGONA_HOME: home3, GARGONA_GATEWAY_URL: "http://127.0.0.1:9" }, stderr: "pipe" });
+  const c3 = new Client({ name: "gargona-test-3", version: "0.0.1" });
+  await c3.connect(t3);
+  const first = (await c3.listTools()).tools.map((t) => t.name);
+  await c3.callTool({ name: "editor_status", arguments: {} });
+  const later = (await c3.listTools()).tools.map((t) => t.name);
+  assert(!first.some((n) => /^cloud_/.test(n)) && ["cloud_models", "cloud_generate_image", "cloud_job", "cloud_cancel"].every((n) => later.includes(n)), "an editor with a gateway offers cloud.generate: the cloud_* tools are listed after its hello (none before)");
+  const bal = await c3.callTool({ name: "cloud_balance", arguments: {} });
+  assert(/cloud_unavailable|not signed in/i.test(bal.content.map((x) => x.text || "").join(" ")), "signed out, cloud_balance answers cloud_unavailable (no gateway call without a licence)");
+  await c3.close();
+  stopIn(home3);
+}
+// GARGONA_LOCAL_GEN=1 next to a gateway URL: once asked for, the local gateway is the only one. Here it cannot
+// start (GARGONA_NODE names no Node), so cloud.* answer cloud_unavailable saying why (cloud-local preferLocal),
+// and Gargona's paid gateway (the URL below) is never fetched instead.
+{
+  const home4 = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-mcp-localgen-"));
+  process.on("exit", () => stopIn(home4));
+  let paidHits = 0;
+  const paid = http.createServer((req, res) => {
+    paidHits++;
+    res.writeHead(500);
+    res.end();
+  });
+  await new Promise((r) => paid.listen(0, "127.0.0.1", r));
+  const env4 = { ...baseEnv, GARGONA_HOME: home4, GARGONA_GATEWAY_URL: `http://127.0.0.1:${paid.address().port}`, GARGONA_LOCAL_GEN: "1", GARGONA_NODE: path.join(home4, "no-node", process.platform === "win32" ? "node.exe" : "node") };
+  const t4 = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist/main/mcp/server.js")], env: env4, stderr: "pipe" });
+  const c4 = new Client({ name: "gargona-test-4", version: "0.0.1" });
+  await c4.connect(t4);
+  await c4.callTool({ name: "editor_status", arguments: {} });
+  const answers = [];
+  for (const name of ["cloud_balance"]) answers.push((await c4.callTool({ name, arguments: {} })).content.map((x) => x.text || "").join(" "));
+  assert(answers.every((t) => /cloud_unavailable/.test(t) && /GARGONA_LOCAL_GEN=1/.test(t) && /local gateway/.test(t)) && paidHits === 0, `GARGONA_LOCAL_GEN=1, the local gateway not running: cloud.* answer cloud_unavailable and the paid gateway is never fetched (${paidHits} call(s); «${answers[0].slice(0, 160)}»)`);
+  await c4.close();
+  stopIn(home4);
+  paid.close();
 }
 console.log("\nALL MCP E2E TESTS PASSED");
 process.exit(0);

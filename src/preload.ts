@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "components", "update", "ytplayer"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "region", "components", "update", "ytplayer"];
 // Per-launch key for gargona://file (see main/index.ts); only the editor's main frame gets it.
 const mediaKey = (process.argv.find((a) => a.startsWith("--gargona-media-key=")) || "").slice("--gargona-media-key=".length);
 // App identity from the main process (packaged build, version, opened by Gargona-Setup).
@@ -51,7 +51,10 @@ contextBridge.exposeInMainWorld("gargona", {
   installClaudeDesktop: () => ipcRenderer.invoke("install.claudeDesktop"),
   restartClaudeDesktop: () => ipcRenderer.invoke("install.restartClaude"),
   brain: {
-    send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
+    // brain: "cloud" | "claude" for this message; cloudCredits: the creator's allowance for this cloud task (default 0).
+    send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean; brain?: "cloud" | "claude"; cloudCredits?: number }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
+    // «Облачный мозг»: the creator's choice of brain (auto: Claude Code when installed, else the cloud brain).
+    setMode: (mode: "auto" | "claude" | "cloud") => ipcRenderer.invoke("brain.setMode", { mode }),
     warm: (opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }) => ipcRenderer.invoke("brain.warm", opts || {}),
     // Approval cards: the creator's answer to a question Claude's call waits on.
     answerApproval: (id: string, answer: { allow: boolean; remember?: boolean }) => ipcRenderer.invoke("brain.answerApproval", { id, ...(answer || {}) }),

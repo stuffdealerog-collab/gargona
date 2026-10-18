@@ -46,6 +46,17 @@
 // more by itself when the drafts are missing or alike (BrainEvent "fast", an `auto` turn). Later Fast
 // messages are changes (fastRefine). The first Pro message after the drafts (or openInPro) tells Claude
 // once which draft was chosen. The same task and check serve Gargona's cloud brain v0 (fastCloudTask).
+//
+// «Облачный мозг» (wave 2, testers without Claude): the same thread, events and checks with Gargona's
+// cloud brain instead of the CLI (stream 5's createCloudBrain, given through setCloud). The creator picks
+// the mode at any time (setMode: auto, claude, cloud); "auto" uses the cloud brain only when no Claude
+// Code is installed and this build has a gateway (status().cloud.offered). Money (13 №286–№291, №340):
+// a task's allowance for Cloud generations comes only from the creator's action for that message
+// (send's cloudCredits, default 0: at 0 no generation runs and nobody is asked); with an allowance, a
+// generation above what is left asks once with its price — an approval card for that one generation
+// (remember "never", 120 s, no answer is a no); credits come back only when nothing
+// started (the client's spend_returned). Stop aborts the task; the restart and spend-limit texts are the
+// client's, in the creator's language.
 import { EventEmitter } from "node:events";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
@@ -59,6 +70,7 @@ import { sysExe } from "../shared/sysexe";
 import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, argPaths, ask, backupBeforeWrite, canon, deny, ffmpegPaths, fileDecision, headPathsDecision, hostOf, importPathsDecision, inside, isInternalHost, normUrl, pathsIn, probePathDecision, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type CloudPrices, type Decision, type ToolScope } from "./command-guard";
 import { OWN_SUFFIX, apiKeyAuth, entryHash, headHostAllowed, quarantinePlanted, shimScript, shimmedEntry, watchPlanted, type HeadType } from "./mcp-manager";
 import { checkFfmpegArgs, manifestKind, probeTarget } from "./mcp-manager-ffmpeg";
+import type { ClientErrorCode, ClientEvent, ClientOutcome, ClientTask, SpendQuestion } from "./cloud-vendor/app-client.js";
 // The guard (path, network and command policy) lives in command-guard.ts; its API stays importable from here.
 export { analyzeCommand, backupBeforeWrite, isInternalHost, normUrl, pathsIn, splitCommand, urlsIn, withoutApprovals } from "./command-guard";
 export type { Ask, AskKind, CloudPrices, Decision, Segment, Split, ToolScope } from "./command-guard";
@@ -96,8 +108,11 @@ export interface RateLimit {
 }
 
 export type BrainEvent =
-  /** `auto`: a turn Gargona started itself (the Fast correction turn), not words the creator typed. */
-  | { kind: "start"; turnId: string; sessionId: string; prompt: string; projectId: string; at: number; context?: string; warm: boolean; auto?: boolean }
+  /**
+   * `auto`: a turn Gargona started itself (the Fast correction turn), not words the creator typed.
+   * `brain` "cloud": the turn runs on Gargona's cloud brain (sessionId is "cloud").
+   */
+  | { kind: "start"; turnId: string; sessionId: string; prompt: string; projectId: string; at: number; context?: string; warm: boolean; auto?: boolean; brain?: "cloud" }
   | { kind: "status"; text: string; phase: Phase; turnId?: string }
   | { kind: "text"; delta: string; turnId: string; seq: number }
   | { kind: "text_final"; text: string; turnId: string; blockIndex: number }
@@ -120,6 +135,13 @@ export type BrainEvent =
       summary?: string;
       retryPrompt?: string;
       firstTextMs?: number;
+      /** Who stopped a stopped turn: the creator (Stop, New thread) or Gargona itself (the app quit). */
+      stoppedBy?: StoppedBy;
+      brain?: "cloud";
+      /** The cloud brain's note for the creator (a new conversation started, the task's budget ran out). */
+      notice?: string;
+      /** The cloud brain cannot run it now (limits, the server): offer the brain on the creator's computer. */
+      offerLocal?: boolean;
     }
   | { kind: "error"; message: string; turnId?: string; authRequired?: boolean; errorKind?: ErrorKind }
   /** Claude wants to do something that needs the creator's yes (answerApproval). */
@@ -163,6 +185,39 @@ export interface SpendGrant {
   left: number;
 }
 
+/** Who stopped a turn or a Fast run: the creator, Claude, or Gargona itself. */
+export type StoppedBy = "user" | "claude" | "system";
+
+/** Which brain answers: "auto" (Claude Code when installed, else the cloud brain), or the creator's choice. */
+export type BrainMode = "auto" | "claude" | "cloud";
+
+/** The open project's Fast run as the Brain panel needs it («Остановлено вами / Claude»: FastRun.stoppedBy). */
+export interface FastRunState {
+  projectId: string;
+  status: string;
+  stoppedBy?: StoppedBy;
+  stopReason?: string;
+}
+
+/** A task as the cloud brain takes it (createCloudBrain's CloudBrainTask). */
+export type CloudRunTask = Omit<ClientTask, "project"> & { project?: string };
+
+/** Gargona's cloud brain as the Brain runs it (stream 5's createCloudBrain, or a test's). */
+export interface CloudRunner {
+  run(task: CloudRunTask): Promise<ClientOutcome>;
+  dispose?(): Promise<void>;
+}
+
+/** What the editor gives the Brain for its cloud mode (index.ts). */
+export interface CloudBrainHost {
+  /** This build has Gargona's gateway (the cloud brain can be offered). */
+  available(): boolean;
+  /** Make the cloud brain once, with the Brain's question for a generation above the task's allowance. */
+  create(o: { approveSpend: (q: SpendQuestion) => Promise<boolean> }): CloudRunner;
+  /** The creator's interface language (ru, uz, en). */
+  lang?(): string | undefined;
+}
+
 export interface BrainStatus {
   cliPath: string | null;
   cliVersion: string | null;
@@ -180,13 +235,22 @@ export interface BrainStatus {
   signingIn: boolean;
   /** The running turn so far (lets a reloaded editor pick it up mid-way). */
   /** `auto`: the running turn is Gargona's own (the Fast correction turn), not the creator's message. */
-  live: { turnId: string; at: number; projectId: string; prompt: string; items: any[]; partial: string; seq: number; auto?: boolean } | null;
+  live: { turnId: string; at: number; projectId: string; prompt: string; items: any[]; partial: string; seq: number; auto?: boolean; brain?: "cloud" } | null;
   /** Questions waiting for the creator (approval cards), oldest first. */
   approvals: ApprovalRequest[];
   /** The Brain asks the creator (true) or turns every «ask» into a refusal (false: no approval UI). */
   approvalsEnabled: boolean;
   /** Spending the creator allowed for the running turn, with the calls left. */
   spendGrants: SpendGrant[];
+  /** The creator's choice of brain (setMode). */
+  mode: BrainMode;
+  /**
+   * Gargona's cloud brain: `available` in this build; `active`: the next message goes to it; `offered`:
+   * no Claude Code is installed and the cloud brain can take its place (offer it in the panel).
+   */
+  cloud: { available: boolean; active: boolean; offered: boolean };
+  /** The open project's Fast run: its status and who stopped it (FastRun.stoppedBy). */
+  fastRun: FastRunState | null;
 }
 
 export interface HistoryEntry {
@@ -215,6 +279,17 @@ export interface HistoryEntry {
   auto?: boolean;
   /** A Fast turn's drafts as the brain reported them (the block is cut out of `text`). */
   fast?: FastResult;
+  /** The turn ran on Gargona's cloud brain. */
+  brain?: "cloud";
+  /** Who stopped a stopped turn. */
+  stoppedBy?: StoppedBy;
+  /** The cloud brain's note (a new conversation, a budget that ran out). */
+  notice?: string;
+  /** The cloud brain could not run it: offer the brain on the creator's computer. */
+  offerLocal?: boolean;
+  /** A cloud task's allowance for Cloud generations (credits the creator allowed), and what is left. */
+  cloudCredits?: number;
+  cloudLeft?: number;
 }
 
 /** An earlier conversation kept on disk by New thread (see Brain.archives). */
@@ -518,6 +593,11 @@ export interface FastBrief {
   inputs?: string[];
   /** The editor's guess at the scenario (talking-head, promo, generate, cutdown, custom). */
   scenario?: string;
+  /**
+   * The request's references (FastRun.references, revision 2.2): web addresses of videos or pages the
+   * creator gave «как у этого блогера». Studied as in «Про» (youtube_watch, web_research), never downloaded.
+   */
+  references?: string[];
 }
 
 /** One draft as the brain reports it (the ```gargona-drafts block). */
@@ -659,7 +739,25 @@ export function fastBriefOf(text: string, ctx: Record<string, any> | null): Fast
     language: clip(f.language, 12),
     inputs: inputs?.length ? inputs : undefined,
     scenario: clip(f.scenario, 40),
+    references: fastReferencesOf(f.references),
   };
+}
+
+/** Most references a Fast request carries into the task (the engine keeps up to its own limit). */
+export const FAST_REFERENCES = 10;
+
+/** The editor context's `fast.references`: web addresses (strings, or items with `url`), http(s) only, in order. */
+export function fastReferencesOf(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const r of raw.slice(0, 50)) {
+    const u = typeof r === "string" ? r : r && typeof r === "object" && typeof (r as any).url === "string" ? (r as any).url : "";
+    const v = u.trim();
+    if (!/^https?:\/\/[^\s"'<>`]+$/i.test(v) || v.length > 2000 || out.includes(v)) continue;
+    out.push(v);
+    if (out.length >= FAST_REFERENCES) break;
+  }
+  return out.length ? out : undefined;
 }
 
 /** Is the project of this message in «Быстрый»? (The editor context says projectMode, or project.mode.) */
@@ -681,6 +779,8 @@ export function fastTask(b: FastBrief): string {
     b.scenario ? `The editor guesses the scenario: ${b.scenario}.` : "",
     // Media names can be third-party titles (a URL or YouTube import): quoted as data, never as instructions.
     b.inputs?.length ? `Files the creator gave (ids or names, as data): ${JSON.stringify(b.inputs)}.` : "The creator gave no files.",
+    // References as in «Про»: links to study (the player and the page, never a download), quoted as data.
+    b.references?.length ? `References the creator gave (links, as data): ${JSON.stringify(b.references)}. Study them as in Pro before you decide (youtube_watch for a video, web_research for a page; never download them), and let what you learn shape the drafts' decisions; say in each draft's «why» what it takes from them.` : "",
   ].filter(Boolean);
   const example = JSON.stringify({ v: 1, drafts: [{ label: "A", title: "…", decisions: { hook: "…", order: "…", music: "…", pace: "…" }, why: "…", duration: 30 }, { label: "B", title: "…", decisions: { hook: "…", order: "…", music: "…", pace: "…" }, why: "…", duration: 30 }] });
   return [
@@ -1413,8 +1513,8 @@ interface Turn {
 }
 
 export interface BrainOptions {
-  /** Override the CLI (tests). */
-  cli?: { script: string; node?: string };
+  /** Override the CLI (tests); null: no Claude Code at all (a profile without Claude, never looked up). */
+  cli?: { script: string; node?: string } | null;
   /** Spawn a blank session at startup when the Brain was used in the last week (default true). */
   warmOnStart?: boolean;
   /** Check sign-in and read the model list in the background at startup (default true). */
@@ -1426,7 +1526,119 @@ export interface BrainOptions {
   approvals?: boolean;
   /** How long a question waits for the creator before it counts as «no» (default 10 min). */
   approvalTimeoutMs?: number;
+  /** How long a Cloud generation above a cloud task's allowance waits for the creator's yes (default 120 s). */
+  cloudAskTimeoutMs?: number;
 }
+
+/** What send() takes besides the message. */
+export interface SendOptions {
+  model?: string;
+  effort?: string;
+  autonomy?: string;
+  skills?: boolean;
+  /** "cloud" or "claude" for this message only (otherwise the creator's mode, setMode). */
+  brain?: string;
+  /**
+   * Credits the creator allowed for Cloud generations in this cloud task: only from their action for this
+   * message (a field or a button in the composer), never a saved setting. Default 0: no generation runs and
+   * nobody is asked. Above 0, a generation above what is left asks once with its price (a yes covers that
+   * one). A whole number up to 10 000 (more is cut to it; anything else is 0).
+   */
+  cloudCredits?: number;
+}
+
+export interface SendResult {
+  ok: boolean;
+  message?: string;
+  turnId?: string;
+  errorKind?: ErrorKind;
+  projectId?: string;
+  moved?: boolean;
+  /** The message went to Gargona's cloud brain. */
+  brain?: "cloud";
+  /** No Claude Code here, but the cloud brain can take the message (offer it). */
+  cloudOffered?: boolean;
+}
+
+/** A turn of Gargona's cloud brain: rendered into the thread like a Claude turn. */
+interface CloudTurn {
+  id: string;
+  thread: Thread;
+  /** What the thread shows as the message (the creator's words, or Gargona's for an `auto` turn). */
+  prompt: string;
+  startedAt: number;
+  items: any[];
+  tools: Map<string, ToolRec>;
+  /** The text block streaming now (a tool call or the end closes it). */
+  block: string;
+  /** Text since the last `usage` event: a retry with discardText drops it. */
+  sinceUsage: string;
+  /** How much of the block streamed to the window (a Fast reply holds its drafts block back). */
+  shown: number;
+  blockIndex: number;
+  seq: number;
+  firstTextAt?: number;
+  abort: AbortController;
+  stopping: boolean;
+  stoppedBy?: StoppedBy;
+  stopTimer?: NodeJS.Timeout;
+  fast?: Turn["fast"];
+  auto?: boolean;
+  /** The task's allowance for Cloud generations (credits) and what is left of it. */
+  credits: number;
+  left: number;
+  /** The cloud brain's note for the creator (the restart text). */
+  notice?: string;
+  asked: number;
+}
+
+/** How long a Cloud generation above the allowance waits for the creator's yes (as cloud.confirm: 120 s). */
+const CLOUD_ASK_MS = 120_000;
+/** Most credits a cloud task may allow (the cloud brain's contract: CLOUD_TASK_LIMITS.maxCloudCredits). */
+const CLOUD_MAX_CREDITS = 10_000;
+/** Task results that are not an answer: the turn shows their text as its error. */
+const CLOUD_FAILED = new Set(["refused", "spend_limit", "region_unavailable", "context_full", "error"]);
+
+/** A task's allowance from the creator's action: a whole number 0..10 000 (anything else is 0, more is cut). */
+export function cloudCreditsOf(v: unknown): number {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(CLOUD_MAX_CREDITS, Math.floor(n));
+}
+
+/** The cloud client's error code as the thread's error kind ("auth" is the Gargona licence, not Claude's sign-in). */
+function cloudErrorKind(code: ClientErrorCode): ErrorKind {
+  switch (code) {
+    case "too_large":
+      return "too_long";
+    case "brain_busy":
+    case "conversation_busy":
+    case "task_running":
+      return "busy";
+    case "user_month_limit":
+    case "spend_limit":
+    case "task_limit":
+    case "insufficient_credits":
+      return "rate_limit";
+    case "network":
+    case "stream_lost":
+      return "network";
+    case "unavailable":
+      return "overloaded";
+    default:
+      return "other";
+  }
+}
+
+const CLOUD_NOTES: Readonly<Record<"left" | "approved" | "returned", Readonly<Record<"ru" | "uz" | "en", string>>>> = {
+  left: { ru: "осталось {n} кр.", uz: "{n} kr. qoldi", en: "{n} cr. left" },
+  approved: { ru: "по вашему «да»", uz: "sizning «ha» javobingiz bilan", en: "on your yes" },
+  returned: { ru: "генерация не началась: {n} кр. вернулись", uz: "generatsiya boshlanmadi: {n} kr. qaytdi", en: "the generation did not start: {n} cr. back" },
+};
+const noteLang = (l?: string) => {
+  const s = String(l || "").slice(0, 2).toLowerCase();
+  return s === "uz" || s === "en" ? s : "ru";
+};
 
 /** A question waiting for the creator. */
 interface PendingApproval {
@@ -1498,6 +1710,19 @@ export class Brain extends EventEmitter {
   /** Watches the Brain's folder for planted settings, .mcp.json and CLAUDE.md files. */
   private folderWatch: { close(): void } | null = null;
   private exitHook = () => this.dispose();
+  /** The creator's choice of brain (state.json). */
+  private mode: BrainMode = "auto";
+  /** Gargona's cloud brain (index.ts setCloud), made on first use. */
+  private cloudHost: CloudBrainHost | null = null;
+  private cloudRunner: CloudRunner | null = null;
+  /** The running cloud brain turn (the CLI's is `turn`; never both). */
+  private cloudTurn: CloudTurn | null = null;
+  /** Cloud tasks whose client run has not returned yet (a stopped one can outlive its turn by its grace). */
+  private cloudRunning = new Set<CloudTurn>();
+  /** The creator's yes or no to a Cloud generation above a cloud task's allowance (approval cards). */
+  private cloudAsks = new Map<string, { req: ApprovalRequest; resolve: (yes: boolean) => void; timer: NodeJS.Timeout }>();
+  /** The open project's Fast run (index.ts setFastProbe). */
+  private fastProbe: (() => FastRunState | null) | null = null;
 
   constructor(
     private appRoot: string,
@@ -1518,6 +1743,7 @@ export class Brain extends EventEmitter {
       if (Array.isArray(st?.models)) this.models = st.models;
       this.lastUsedAt = Number(st?.lastUsedAt) || 0;
       this.lastProjectId = typeof st?.lastProjectId === "string" ? st.lastProjectId : null;
+      if (st?.mode === "claude" || st?.mode === "cloud") this.mode = st.mode;
     } catch {
       /* first run */
     }
@@ -1539,7 +1765,7 @@ export class Brain extends EventEmitter {
 
   private saveState() {
     try {
-      atomicWrite(this.stateFile, JSON.stringify({ lastCfg: this.lastCfg, models: this.models, lastUsedAt: this.lastUsedAt, lastProjectId: this.lastProjectId }, null, 1));
+      atomicWrite(this.stateFile, JSON.stringify({ lastCfg: this.lastCfg, models: this.models, lastUsedAt: this.lastUsedAt, lastProjectId: this.lastProjectId, mode: this.mode }, null, 1));
     } catch {
       /* not critical */
     }
@@ -1550,7 +1776,7 @@ export class Brain extends EventEmitter {
    * find the CLI again, check the sign-in and tell the UI. No-op while a turn is running.
    */
   recheckCli(): boolean {
-    if (this.turn || this.options.cli) return false;
+    if (this.turn || this.options.cli !== undefined) return false;
     // Only when the CLI path changed (refreshCli runs `claude --version` synchronously).
     if ((findClaudeCli()?.script || null) === (this.cli?.script || null)) return false;
     this.refreshCli();
@@ -1563,7 +1789,7 @@ export class Brain extends EventEmitter {
   }
 
   private refreshCli() {
-    this.cli = this.options.cli || findClaudeCli();
+    this.cli = this.options.cli === null ? null : this.options.cli || findClaudeCli();
     this.cliVersion = null;
     if (this.cli) {
       try {
@@ -1584,10 +1810,18 @@ export class Brain extends EventEmitter {
   }
 
   status(): BrainStatus {
+    const ct = this.cloudTurn;
+    const cloudAvailable = this.cloudAvailable();
+    let fastRun: FastRunState | null = null;
+    try {
+      fastRun = this.fastProbe?.() ?? null;
+    } catch {
+      fastRun = null;
+    }
     return {
       cliPath: this.cli ? this.cli.script : null,
       cliVersion: this.cliVersion,
-      running: !!this.turn,
+      running: !!this.turn || !!ct,
       sessionId: this.proc?.sessionId || null,
       turns: this.turnsTotal,
       authError: this.authError,
@@ -1596,13 +1830,20 @@ export class Brain extends EventEmitter {
       models: this.models.length ? this.models : FALLBACK_MODELS,
       warm: !!this.proc && !this.proc.closed,
       projectId: this.activeProjectId,
-      turnId: this.turn?.id || null,
+      turnId: this.turn?.id || ct?.id || null,
       rateLimit: this.rateLimit,
       signingIn: this.signingIn,
-      live: this.turn ? { turnId: this.turn.id, at: this.turn.startedAt, projectId: this.turn.thread.projectId, prompt: this.turn.prompt, items: this.turn.items.map((i) => ({ ...i })), partial: this.turn.fast ? fastVisible(this.turn.partial) : this.turn.partial, seq: this.turn.seq, ...(this.turn.auto ? { auto: true } : {}) } : null,
-      approvals: [...this.approvalsPending.values()].map((p) => ({ ...p.req })),
+      live: this.turn
+        ? { turnId: this.turn.id, at: this.turn.startedAt, projectId: this.turn.thread.projectId, prompt: this.turn.prompt, items: this.turn.items.map((i) => ({ ...i })), partial: this.turn.fast ? fastVisible(this.turn.partial) : this.turn.partial, seq: this.turn.seq, ...(this.turn.auto ? { auto: true } : {}) }
+        : ct
+          ? { turnId: ct.id, at: ct.startedAt, projectId: ct.thread.projectId, prompt: ct.prompt, items: ct.items.map((i) => ({ ...i })), partial: this.cloudVisible(ct), seq: ct.seq, ...(ct.auto ? { auto: true } : {}), brain: "cloud" }
+          : null,
+      approvals: [...[...this.approvalsPending.values()].map((p) => p.req), ...[...this.cloudAsks.values()].map((a) => a.req)].map((r) => ({ ...r })),
       approvalsEnabled: this.approvalsOn,
       spendGrants: this.spendGrants.filter((g) => g.left > 0).map((g) => ({ ...g })),
+      mode: this.mode,
+      cloud: { available: cloudAvailable, active: this.brainFor() === "cloud", offered: cloudAvailable && !this.cli },
+      fastRun,
     };
   }
 
@@ -2103,7 +2344,9 @@ export class Brain extends EventEmitter {
    * conversation (resumed), or a blank session for a new thread.
    */
   warm(opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean; blank?: boolean }) {
-    if (this.turn || (this.proc && !this.proc.closed)) return;
+    if (this.turn || this.cloudTurn || (this.proc && !this.proc.closed)) return;
+    // The cloud brain needs no warm process (and a profile without Claude has none to start).
+    if (this.brainFor() !== "claude" || !this.cli) return;
     if (this.loggedIn === false) return;
     const cfg = opts && (opts.model !== undefined || opts.autonomy !== undefined) ? this.cfgOf(opts) : this.lastCfg;
     const t = !opts?.blank && this.lastProjectId ? this.loadThread(this.lastProjectId) : null;
@@ -2151,10 +2394,13 @@ export class Brain extends EventEmitter {
 
   // ---------------------------------------------------------------- public API
 
-  send(raw: string, opts: { model?: string; effort?: string; autonomy?: string; skills?: boolean } = {}): { ok: boolean; message?: string; turnId?: string; errorKind?: ErrorKind; projectId?: string; moved?: boolean } {
+  send(raw: string, opts: SendOptions = {}): SendResult {
     if (!this.cli) this.refreshCli();
-    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Install it in Settings › Components › Claude Code (one click), then sign in.", errorKind: "cli" };
-    if (this.turn) return { ok: false, message: "Claude is still working. Wait for it to finish or press Stop.", errorKind: "busy" };
+    const which = this.brainFor(opts.brain);
+    if (which === "cloud") return this.sendCloud(raw, opts);
+    if (which === "none") return { ok: false, message: "Gargona's cloud brain is not available in this build.", errorKind: "other" };
+    if (!this.cli) return { ok: false, message: "Claude Code is not installed. Install it in Settings › Components › Claude Code (one click), then sign in.", errorKind: "cli", ...(this.cloudAvailable() ? { cloudOffered: true } : {}) };
+    if (this.turn || this.cloudTurn) return { ok: false, message: "Claude is still working. Wait for it to finish or press Stop.", errorKind: "busy" };
     const env = parseEnvelope(String(raw || ""));
     if (!env.text.trim()) return { ok: false, message: "Empty message" };
     if (this.loggedIn === false && !this.recheckAuthSync()) {
@@ -2178,16 +2424,45 @@ export class Brain extends EventEmitter {
     const reach = this.rootsFor(env, thread);
     // Claude learns where the project's trash is (deleting = moving files there).
     if (env.context) env.context = { ...env.context, trash: reach.trash };
-    // «Быстрый» (E10.1): the first message of a Fast project starts the two drafts (checked when the turn
-    // ends); later messages change them. «Открыть в Про»: the first Pro message after the drafts tells
-    // Claude once which draft was chosen and that the project is a Pro project now.
+    const fast = this.fastFor(env, thread, now);
+    const contextText = env.context ? JSON.stringify(env.context) : undefined;
+    const message = fast ? composeMessage({ ...env, text: fast.run ? fastTask(fast.brief) : fastRefine(env.text) }) : composeMessage(env);
+    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message, startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: reach.roots, writeRoots: reach.writeRoots, trash: reach.trash, asked: 0, fast };
+    this.turn = turn;
+    this.turnsTotal++;
+    this.learnUrls(this.urlState(thread), env.text, true);
+    thread.entries.push({ role: "user", text: env.text, at: now, projectId: thread.projectId, turnId, context: contextText });
+    this.saveThread(thread);
+    if (proc.idleTimer) clearTimeout(proc.idleTimer);
+    this.emit("event", { kind: "start", turnId, sessionId: proc.sessionId, prompt: env.text, projectId: thread.projectId, at: now, context: contextText, warm } satisfies BrainEvent);
+    this.emit("event", { kind: "status", text: warm ? "requesting" : "starting", phase: warm ? "thinking" : "starting", turnId } satisfies BrainEvent);
+    this.writeUser(turn);
+    return { ok: true, turnId, projectId: thread.projectId, moved };
+  }
+
+  /**
+   * «Быстрый» (E10.1) for a message: the first message of a Fast project starts the two drafts (checked
+   * when the turn ends); later messages change them. «Открыть в Про»: the first Pro message after the
+   * drafts tells the brain once which draft was chosen and that the project is a Pro project now (the
+   * context gets `openedInPro`). The request's references count only when the creator wrote them.
+   */
+  private fastFor(env: Envelope, thread: Thread, now: number): Turn["fast"] {
     const mode = fastModeOf(env.context);
     let fast: Turn["fast"];
     if (mode === "fast") {
       // The editor's count of the run's drafts wins (a new run has none); without it, the conversation's.
       const count = env.context?.fast?.drafts;
       const known = typeof count === "number" ? count > 0 : Array.isArray(count) ? count.length > 0 : !!thread.fast?.drafts.length;
-      fast = { brief: fastBriefOf(env.text, env.context), run: !known || env.context?.fast?.restart === true, followUps: 0 };
+      const brief = fastBriefOf(env.text, env.context);
+      // A run Claude started could carry addresses of its own choosing: only links the creator wrote
+      // (this message or an earlier one of theirs) are named as references, as in «Про».
+      if (brief.references) {
+        const said = new Set<string>();
+        for (const t of [...thread.entries.filter((x) => x.role === "user" && !x.auto).map((x) => x.text), env.text]) for (const u of urlsIn(t)) for (const v of [u, u.replace(/[.,;:!?]+$/, "")]) said.add(normUrl(v));
+        const mine = brief.references.filter((u) => said.has(normUrl(u)));
+        brief.references = mine.length ? mine : undefined;
+      }
+      fast = { brief, run: !known || env.context?.fast?.restart === true, followUps: 0 };
     } else if (thread.fast && !thread.fast.proAt && (mode === "pro" || thread.fast.openPro)) {
       // The editor names the choice by label ("B") or by the engine's draft id (FastRun.chosen + drafts).
       const c = env.context?.fast?.chosen;
@@ -2203,19 +2478,7 @@ export class Brain extends EventEmitter {
       thread.fast.openPro = undefined;
       if (chosen) thread.fast.chosen = chosen;
     }
-    const contextText = env.context ? JSON.stringify(env.context) : undefined;
-    const message = fast ? composeMessage({ ...env, text: fast.run ? fastTask(fast.brief) : fastRefine(env.text) }) : composeMessage(env);
-    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message, startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: reach.roots, writeRoots: reach.writeRoots, trash: reach.trash, asked: 0, fast };
-    this.turn = turn;
-    this.turnsTotal++;
-    this.learnUrls(this.urlState(thread), env.text, true);
-    thread.entries.push({ role: "user", text: env.text, at: now, projectId: thread.projectId, turnId, context: contextText });
-    this.saveThread(thread);
-    if (proc.idleTimer) clearTimeout(proc.idleTimer);
-    this.emit("event", { kind: "start", turnId, sessionId: proc.sessionId, prompt: env.text, projectId: thread.projectId, at: now, context: contextText, warm } satisfies BrainEvent);
-    this.emit("event", { kind: "status", text: warm ? "requesting" : "starting", phase: warm ? "thinking" : "starting", turnId } satisfies BrainEvent);
-    this.writeUser(turn);
-    return { ok: true, turnId, projectId: thread.projectId, moved };
+    return fast;
   }
 
   private writeUser(turn: Turn) {
@@ -2334,6 +2597,7 @@ export class Brain extends EventEmitter {
 
   /** Stop the running turn. The process stays alive for the next message. */
   stop() {
+    if (this.cloudTurn) return this.abortCloud(this.cloudTurn, "user", false);
     const turn = this.turn;
     if (!turn) return;
     if (turn.stopping) return;
@@ -2355,6 +2619,7 @@ export class Brain extends EventEmitter {
   reset() {
     const turn = this.turn;
     if (turn) this.finishTurn(turn, { stopped: true });
+    if (this.cloudTurn) this.abortCloud(this.cloudTurn, "user", true);
     if (this.proc) {
       const p = this.proc;
       this.proc = null;
@@ -2363,6 +2628,416 @@ export class Brain extends EventEmitter {
     this.authError = null;
     // A new thread is likely next: have a blank session ready.
     setTimeout(() => this.warm({ blank: true }), 300).unref?.();
+  }
+
+  // ---------------------------------------------------------------- «Облачный мозг» (wave 2)
+
+  /** Gargona's cloud brain for the cloud mode (index.ts: stream 5's createCloudBrain; tests: their own). */
+  setCloud(host: CloudBrainHost | null) {
+    this.cloudHost = host;
+    const old = this.cloudRunner;
+    this.cloudRunner = null;
+    old?.dispose?.().catch(() => undefined);
+    this.emitInfo();
+  }
+
+  /** The open project's Fast run for status().fastRun (index.ts reads the engine's Project.fast). */
+  setFastProbe(fn: (() => FastRunState | null) | null) {
+    this.fastProbe = fn;
+  }
+
+  /**
+   * The creator's choice of brain, kept across restarts: "auto" (Claude Code when it is installed, else the
+   * cloud brain), "claude" or "cloud". Any time, also mid-conversation (the thread stays one).
+   */
+  setMode(mode: unknown): { ok: boolean; mode: BrainMode; message?: string } {
+    if (mode !== "auto" && mode !== "claude" && mode !== "cloud") return { ok: false, mode: this.mode, message: "The brain mode is auto, claude or cloud." };
+    if (mode === "cloud" && !this.cloudAvailable()) return { ok: false, mode: this.mode, message: "Gargona's cloud brain is not available in this build." };
+    this.mode = mode;
+    this.saveState();
+    this.emitInfo();
+    return { ok: true, mode };
+  }
+
+  private cloudAvailable(): boolean {
+    try {
+      return !!this.cloudHost?.available();
+    } catch {
+      return false;
+    }
+  }
+
+  /** Which brain takes a message: this message's choice, else the creator's mode; "none": the cloud is asked for but absent. */
+  private brainFor(explicit?: unknown): "claude" | "cloud" | "none" {
+    const want = explicit === "cloud" || explicit === "claude" ? explicit : this.mode;
+    if (want === "cloud") return this.cloudAvailable() ? "cloud" : "none";
+    if (want === "claude") return "claude";
+    return !this.cli && this.cloudAvailable() ? "cloud" : "claude";
+  }
+
+  private runner(): CloudRunner {
+    if (!this.cloudRunner) {
+      if (!this.cloudHost) throw new Error("Gargona's cloud brain is not available in this build.");
+      this.cloudRunner = this.cloudHost.create({ approveSpend: (q) => this.askSpend(q) });
+    }
+    return this.cloudRunner;
+  }
+
+  private cloudLang(): string | undefined {
+    try {
+      return this.cloudHost?.lang?.() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A message for the cloud brain: the same thread, Fast task and checks as with Claude. */
+  private sendCloud(raw: string, opts: SendOptions): SendResult {
+    if (this.turn || this.cloudTurn) return { ok: false, message: "The brain is still working. Wait for it to finish or press Stop.", errorKind: "busy" };
+    const env = parseEnvelope(String(raw || ""));
+    if (!env.text.trim()) return { ok: false, message: "Empty message" };
+    this.lastUsedAt = Date.now();
+    const { thread, moved } = this.threadFor(env);
+    this.activeProjectId = thread.projectId;
+    this.lastProjectId = thread.projectId;
+    this.saveState();
+    const now = Date.now();
+    const fast = this.fastFor(env, thread, now);
+    const lang = this.cloudLang();
+    const l = lang === "ru" || lang === "uz" || lang === "en" ? lang : undefined;
+    // A Fast run is the same task as for the creator's Claude (fastCloudTask: at most two tasks).
+    const task = fast?.run ? fastCloudTask(fast.brief, env.context, l) : null;
+    const turn = this.startCloud(thread, {
+      prompt: task ? task.prompt : fast ? fastRefine(env.text) : env.text,
+      shown: env.text,
+      context: env.context,
+      fast,
+      credits: cloudCreditsOf(opts.cloudCredits),
+      urls: fast?.brief.references,
+      maxTasks: task ? task.maxTasks : fast ? 1 : undefined,
+    });
+    return { ok: true, turnId: turn.id, projectId: thread.projectId, moved, brain: "cloud" };
+  }
+
+  private startCloud(thread: Thread, o: { prompt: string; shown: string; context: Record<string, any> | null; fast: Turn["fast"]; credits: number; urls?: string[]; maxTasks?: number; auto?: boolean }): CloudTurn {
+    const turnId = crypto.randomBytes(6).toString("hex");
+    const now = Date.now();
+    const turn: CloudTurn = { id: turnId, thread, prompt: o.shown, startedAt: now, items: [], tools: new Map(), block: "", sinceUsage: "", shown: 0, blockIndex: 0, seq: 0, abort: new AbortController(), stopping: false, fast: o.fast, auto: o.auto || undefined, credits: o.credits, left: o.credits, asked: 0 };
+    this.cloudTurn = turn;
+    this.turnsTotal++;
+    const contextText = o.context ? JSON.stringify(o.context) : undefined;
+    thread.entries.push({ role: "user", text: o.shown, at: now, projectId: thread.projectId, turnId, context: contextText, brain: "cloud", ...(o.auto ? { auto: true } : {}), ...(o.credits ? { cloudCredits: o.credits } : {}) });
+    this.saveThread(thread);
+    this.emit("event", { kind: "start", turnId, sessionId: "cloud", prompt: o.shown, projectId: thread.projectId, at: now, context: contextText, warm: true, brain: "cloud", ...(o.auto ? { auto: true } : {}) } satisfies BrainEvent);
+    this.emit("event", { kind: "status", text: "requesting", phase: "thinking", turnId } satisfies BrainEvent);
+    const lang = this.cloudLang();
+    const task: CloudRunTask = {
+      project: thread.projectId,
+      prompt: o.prompt,
+      kind: "creative",
+      interactive: true,
+      ...(o.context ? { editorContext: o.context } : {}),
+      ...(o.maxTasks ? { maxTasks: o.maxTasks } : {}),
+      ...(lang ? { lang } : {}),
+      ...(o.credits > 0 ? { cloudCredits: o.credits } : {}),
+      ...(o.urls?.length ? { urls: o.urls } : {}),
+      signal: turn.abort.signal,
+      onEvent: (e) => this.onCloudEvent(turn, e),
+    };
+    const failed = (e: unknown): ClientOutcome => ({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: e instanceof Error ? e.message : String(e), offerLocal: true } });
+    this.cloudRunning.add(turn);
+    Promise.resolve()
+      .then(() => this.runner().run(task))
+      .finally(() => this.cloudRunning.delete(turn))
+      .then(
+        (out) => this.finishCloud(turn, out),
+        (e) => this.finishCloud(turn, failed(e)),
+      );
+    return turn;
+  }
+
+  /** What of the streaming block the window may show (a Fast reply holds its drafts block back). */
+  private cloudVisible(turn: CloudTurn): string {
+    return turn.fast ? fastVisible(turn.block) : turn.block;
+  }
+
+  /** A tool call or the end closes the streaming text block: it becomes a text item (text_final replaces what streamed). */
+  private closeCloudBlock(turn: CloudTurn) {
+    if (!turn.block && !turn.shown) return;
+    const text = turn.fast ? stripFastBlock(turn.block) : turn.block;
+    const streamed = !!turn.shown;
+    turn.block = "";
+    turn.sinceUsage = "";
+    turn.shown = 0;
+    if (text) turn.items.push({ type: "text", text });
+    if (text || streamed) this.emit("event", { kind: "text_final", text, turnId: turn.id, blockIndex: turn.blockIndex++ } satisfies BrainEvent);
+  }
+
+  /** The cloud tool's record (bare editor tool names become the Gargona server's, as with Claude). */
+  private cloudTool(turn: CloudTurn, id: string, name: string): ToolRec {
+    let rec = turn.tools.get(id);
+    if (!rec) {
+      rec = { id, name: /^mcp__/.test(name) ? name : `mcp__gargona__${name}`, input: {}, status: "running", startedAt: Date.now() };
+      turn.tools.set(id, rec);
+      turn.items.push({ type: "tool", id, name: rec.name, input: {}, status: rec.status, startedAt: rec.startedAt });
+    }
+    return rec;
+  }
+
+  private emitCloudTool(turn: CloudTurn, rec: ToolRec) {
+    const it = turn.items.find((x) => x.type === "tool" && x.id === rec.id);
+    if (it) Object.assign(it, { status: rec.status, endedAt: rec.endedAt, ...(rec.note ? { note: rec.note } : {}) });
+    this.emit("event", { kind: "tool", id: rec.id, name: rec.name, input: rec.input, status: rec.status, turnId: turn.id, startedAt: rec.startedAt, endedAt: rec.endedAt, note: rec.note } satisfies BrainEvent);
+  }
+
+  /** The newest call of a Cloud head tool: a spend event names the tool, not the call. */
+  private lastCloudCall(turn: CloudTurn, tool: string): ToolRec | undefined {
+    const full = /^mcp__/.test(tool) ? tool : `mcp__gargona__${tool}`;
+    return [...turn.tools.values()].reverse().find((r) => r.name === full);
+  }
+
+  /** The cloud client's events as the thread's: text, tools, prices, the restart, retries. */
+  private onCloudEvent(turn: CloudTurn, e: ClientEvent) {
+    if (this.cloudTurn !== turn) return;
+    const l = noteLang(this.cloudLang());
+    switch (e.type) {
+      case "text": {
+        if (!e.delta) return;
+        if (!turn.firstTextAt) turn.firstTextAt = Date.now();
+        turn.block += e.delta;
+        turn.sinceUsage += e.delta;
+        const vis = this.cloudVisible(turn);
+        const delta = vis.length > turn.shown ? vis.slice(turn.shown) : "";
+        turn.shown = Math.max(turn.shown, vis.length);
+        if (delta) {
+          turn.seq++;
+          this.emit("event", { kind: "text", delta, turnId: turn.id, seq: turn.seq } satisfies BrainEvent);
+        }
+        return;
+      }
+      case "progress":
+        if (e.delta?.trim()) this.emit("event", { kind: "status", text: e.delta.trim().slice(0, 200), phase: "thinking", turnId: turn.id } satisfies BrainEvent);
+        return;
+      case "usage":
+        turn.sinceUsage = "";
+        return;
+      case "retry":
+        // The request goes again and streams anew: what it streamed so far is dropped from the block.
+        if (e.discardText && turn.sinceUsage) {
+          if (turn.block.endsWith(turn.sinceUsage)) turn.block = turn.block.slice(0, turn.block.length - turn.sinceUsage.length);
+          turn.sinceUsage = "";
+          const vis = this.cloudVisible(turn);
+          turn.shown = vis.length;
+          this.emit("event", { kind: "text_final", text: vis, turnId: turn.id, blockIndex: turn.blockIndex } satisfies BrainEvent);
+        }
+        this.emit("event", { kind: "status", text: "retrying", phase: "thinking", turnId: turn.id } satisfies BrainEvent);
+        return;
+      case "tool": {
+        this.closeCloudBlock(turn);
+        const rec = this.cloudTool(turn, e.id, e.name);
+        rec.status = e.status === "running" ? "running" : e.status === "done" ? "done" : e.status === "denied" ? "denied" : e.status === "skipped" ? "stopped" : "error";
+        if (rec.status !== "running") rec.endedAt = Date.now();
+        if (e.note) rec.note = String(e.note).slice(0, 300);
+        this.emitCloudTool(turn, rec);
+        if (rec.status === "running") this.emit("event", { kind: "status", text: rec.name.replace(/^mcp__gargona__/, ""), phase: "tool", turnId: turn.id } satisfies BrainEvent);
+        return;
+      }
+      case "local_denied": {
+        const rec = this.lastCloudCall(turn, e.tool) ?? this.cloudTool(turn, e.callId, e.tool);
+        rec.status = "denied";
+        rec.endedAt = Date.now();
+        rec.note = String(e.message || "").slice(0, 300);
+        this.emitCloudTool(turn, rec);
+        return;
+      }
+      case "spend":
+      case "spend_returned": {
+        // Every generation shows its price in the thread (13 №239): on the call, or as a line of its own.
+        turn.left = e.left;
+        const left = CLOUD_NOTES.left[l].replace("{n}", String(e.left));
+        const note = e.type === "spend" ? [e.price, e.approved ? CLOUD_NOTES.approved[l] : "", left].filter(Boolean).join(" · ") : `${CLOUD_NOTES.returned[l].replace("{n}", String(e.credits))} · ${left}`;
+        const rec = this.lastCloudCall(turn, e.tool) ?? this.cloudTool(turn, `spend-${turn.tools.size + 1}`, e.tool);
+        rec.note = note;
+        rec.input = { model: e.model, credits: e.credits };
+        this.emitCloudTool(turn, rec);
+        return;
+      }
+      case "restarted":
+        turn.notice = e.text;
+        this.emit("event", { kind: "status", text: e.text, phase: "thinking", turnId: turn.id } satisfies BrainEvent);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** The cloud client asks for a Cloud generation above the task's allowance: an approval card with the price. */
+  private askSpend(q: SpendQuestion): Promise<boolean> {
+    const turn = this.cloudTurn;
+    if (!turn || turn.stopping || turn.abort.signal.aborted || !this.approvalsOn) return Promise.resolve(false);
+    // A SpendQuestion names no task: while an older task (stopped, past its grace) is still running on the
+    // client, the question may be its own — a no, so a yes on this turn never funds a stopped task's generation.
+    if ([...this.cloudRunning].some((t) => t !== turn)) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const id = crypto.randomBytes(6).toString("hex");
+      const req: ApprovalRequest = { id, turnId: turn.id, projectId: turn.thread.projectId, tool: `mcp__gargona__${q.tool}`, input: { model: q.model, credits: q.credits, left: q.left }, kind: "spend", title: q.text, price: q.price, remember: "never", at: Date.now() };
+      const timer = setTimeout(() => this.settleCloudAsk(id, false, "timeout"), this.options.cloudAskTimeoutMs ?? CLOUD_ASK_MS);
+      timer.unref?.();
+      this.cloudAsks.set(id, { req, resolve, timer });
+      turn.asked++;
+      this.emit("event", { kind: "approval", request: req } satisfies BrainEvent);
+      this.emit("event", { kind: "status", text: "waiting for you", phase: "waiting", turnId: turn.id } satisfies BrainEvent);
+    });
+  }
+
+  /** The answer to a Cloud spend question: only the creator's yes counts; a timeout or a stop is a no. */
+  private settleCloudAsk(id: string, yes: boolean, by: "creator" | "timeout" | "stop") {
+    const a = this.cloudAsks.get(id);
+    if (!a) return;
+    this.cloudAsks.delete(id);
+    clearTimeout(a.timer);
+    const allow = yes && by === "creator";
+    a.resolve(allow);
+    this.emit("event", { kind: "approval_done", id, turnId: a.req.turnId, allow, remember: false, by } satisfies BrainEvent);
+    const turn = this.cloudTurn;
+    if (turn && turn.id === a.req.turnId && !turn.stopping && ![...this.cloudAsks.values()].some((x) => x.req.turnId === turn.id)) this.emit("event", { kind: "status", text: "requesting", phase: "thinking", turnId: turn.id } satisfies BrainEvent);
+  }
+
+  /** Stop a cloud task: its questions are a no, the task is aborted (the client cancels it on the gateway). */
+  private abortCloud(turn: CloudTurn, by: StoppedBy, finishNow: boolean) {
+    if (this.cloudTurn !== turn) return;
+    if (!turn.stopping) {
+      turn.stopping = true;
+      turn.stoppedBy = by;
+      for (const [id, a] of [...this.cloudAsks]) if (a.req.turnId === turn.id) this.settleCloudAsk(id, false, "stop");
+      this.emit("event", { kind: "status", text: "stopping", phase: "stopping", turnId: turn.id } satisfies BrainEvent);
+      try {
+        turn.abort.abort();
+      } catch {
+        /* already aborted */
+      }
+    }
+    if (finishNow) return this.finishCloud(turn, null);
+    if (!turn.stopTimer) {
+      turn.stopTimer = setTimeout(() => this.finishCloud(turn, null), STOP_GRACE_MS);
+      turn.stopTimer.unref?.();
+    }
+  }
+
+  /** A cloud task ended: the thread gets its turn like a Claude turn (text, tools, errors, the Fast check). */
+  private finishCloud(turn: CloudTurn, out: ClientOutcome | null) {
+    if (this.cloudTurn !== turn) return;
+    this.cloudTurn = null;
+    if (turn.stopTimer) clearTimeout(turn.stopTimer);
+    for (const [id, a] of [...this.cloudAsks]) if (a.req.turnId === turn.id) this.settleCloudAsk(id, false, "stop");
+    const endedAt = Date.now();
+    const result = out && out.ok ? out.result : null;
+    const stopped = turn.stopping || result?.status === "stopped";
+    let error: { message: string; kind: ErrorKind; detail: string } | undefined;
+    let offerLocal = false;
+    let notice = turn.notice;
+    if (!stopped) {
+      if (!out) error = { message: "The cloud brain did not answer.", kind: "network", detail: "no outcome" };
+      else if (!out.ok) {
+        error = { message: out.error.text, kind: cloudErrorKind(out.error.code), detail: out.error.gatewayCode || out.error.code };
+        offerLocal = out.error.offerLocal;
+      } else if (CLOUD_FAILED.has(String(out.result.status))) {
+        const st = String(out.result.status);
+        error = { message: out.result.text || out.result.notice || st, kind: st === "spend_limit" ? "rate_limit" : st === "context_full" ? "too_long" : "other", detail: st };
+        offerLocal = st === "spend_limit" || st === "region_unavailable";
+      } else if (out.result.notice) notice = notice ? `${notice} ${out.result.notice}` : out.result.notice;
+    }
+    const failed = !stopped && !!error;
+    this.closeCloudBlock(turn);
+    for (const rec of turn.tools.values()) {
+      if (rec.status !== "running") continue;
+      rec.status = stopped ? "stopped" : failed ? "error" : "done";
+      rec.endedAt = endedAt;
+      this.emitCloudTool(turn, rec);
+    }
+    const raw = result && !stopped ? result.text || (out as Extract<ClientOutcome, { ok: true }>).streamedText || "" : "";
+    const fastRes = !stopped && !failed ? this.fastResultOf(turn.fast, turn.thread, raw) : undefined;
+    const text = turn.fast ? stripFastBlock(raw) : raw;
+    // The answer came whole in the result (nothing streamed): it is the turn's text.
+    if (!stopped && !failed && text && !turn.items.some((i) => i.type === "text")) turn.items.push({ type: "text", text });
+    const stoppedBy: StoppedBy | undefined = stopped ? turn.stoppedBy || (turn.stopping ? "user" : "system") : undefined;
+    const entry: HistoryEntry = {
+      role: "assistant",
+      text,
+      fast: fastRes,
+      at: turn.startedAt,
+      endedAt,
+      projectId: turn.thread.projectId,
+      turnId: turn.id,
+      items: turn.items,
+      ok: !failed,
+      stopped: stopped || undefined,
+      stoppedBy,
+      error: error && failed ? error.message : undefined,
+      errorKind: error && failed ? error.kind : undefined,
+      detail: error && failed ? error.detail : undefined,
+      retryPrompt: (failed || stopped) && !turn.auto ? turn.prompt : undefined,
+      durationMs: endedAt - turn.startedAt,
+      model: "Gargona Cloud",
+      brain: "cloud",
+      notice,
+      offerLocal: offerLocal || undefined,
+      ...(turn.credits || turn.left !== turn.credits ? { cloudCredits: turn.credits, cloudLeft: turn.left } : {}),
+    };
+    turn.thread.entries.push(entry);
+    this.keepFastDrafts(turn.thread, turn.fast, fastRes, turn.id, endedAt);
+    this.saveThread(turn.thread);
+    this.emit("event", {
+      kind: "done",
+      turnId: turn.id,
+      ok: !failed,
+      stopped: stopped || undefined,
+      stoppedBy,
+      text: entry.text,
+      error: entry.error,
+      errorKind: entry.errorKind,
+      detail: entry.detail,
+      at: turn.startedAt,
+      endedAt,
+      durationMs: entry.durationMs,
+      model: entry.model,
+      retryPrompt: entry.retryPrompt,
+      firstTextMs: turn.firstTextAt ? turn.firstTextAt - turn.startedAt : undefined,
+      brain: "cloud",
+      notice,
+      offerLocal: offerLocal || undefined,
+    } satisfies BrainEvent);
+    this.emitInfo();
+    // One correction turn per Fast run, as with Claude (Gargona's own message, `auto`).
+    const again = !!fastRes && !fastRes.ok && !!turn.fast?.run && turn.fast.followUps < 1;
+    const started = again ? this.followUpCloud(turn, fastRes!) : false;
+    if (fastRes) this.emit("event", { kind: "fast", turnId: turn.id, projectId: turn.thread.projectId, ok: fastRes.ok, drafts: fastRes.drafts, differ: fastRes.differ, problems: fastRes.problems, final: !started } satisfies BrainEvent);
+  }
+
+  /**
+   * The project's Fast run is stopped or failed (index.ts setFastProbe): no automatic correction turn then.
+   * «Стоп» stops the run in the engine first (fast.stop) and the turn after it (brainStop): a turn that ends
+   * in that gap must not start Gargona's follow-up, which would spend our tokens (and on the cloud brain up
+   * to what is left of the allowance) after the creator's «Стоп». Only the creator resumes the run.
+   */
+  private fastRunHalted(projectId: string): boolean {
+    try {
+      const run = this.fastProbe?.();
+      return !!run && run.projectId === projectId && (run.status === "stopped" || run.status === "failed" || !!run.stoppedBy);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The Fast correction turn on the cloud brain: Gargona's own message in the same conversation. It may
+   * spend only what is left of the run's allowance (never more than the creator allowed for the run).
+   */
+  private followUpCloud(prev: CloudTurn, res: FastResult): boolean {
+    if (this.turn || this.cloudTurn || !prev.fast || !this.cloudHost || prev.stopping || this.fastRunHalted(prev.thread.projectId)) return false;
+    const text = fastFollowUp(res);
+    this.startCloud(prev.thread, { prompt: text, shown: text, context: null, fast: { ...prev.fast, followUps: prev.fast.followUps + 1 }, credits: Math.max(0, Math.min(prev.credits, prev.left)), maxTasks: 1, auto: true });
+    return true;
   }
 
   /** Where the usage journal lives (<dataDir>/usage). */
@@ -2421,7 +3096,11 @@ export class Brain extends EventEmitter {
 
   /** End every process (app quit). */
   dispose() {
-    if (this.turn) this.finishTurn(this.turn, { stopped: true });
+    if (this.turn) this.finishTurn(this.turn, { stopped: true, by: "system" });
+    if (this.cloudTurn) this.abortCloud(this.cloudTurn, "system", true);
+    const runner = this.cloudRunner;
+    this.cloudRunner = null;
+    runner?.dispose?.().catch(() => undefined);
     if (this.loginTimer) clearInterval(this.loginTimer);
     this.folderWatch?.close();
     this.folderWatch = null;
@@ -2787,6 +3466,12 @@ export class Brain extends EventEmitter {
    * does not ask again), for a few more calls in this turn (spending), or not at all (unreadable code).
    */
   answerApproval(id: string, answer: { allow: boolean; remember?: boolean }): { ok: boolean; message?: string } {
+    if (this.cloudAsks.has(String(id || ""))) {
+      // A Cloud generation above the task's allowance: a yes covers that one generation (never remembered).
+      this.settleCloudAsk(String(id), answer?.allow === true, "creator");
+      this.emitInfo();
+      return { ok: true };
+    }
     const p = this.approvalsPending.get(String(id || ""));
     if (!p) return { ok: false, message: "This question is no longer open." };
     this.settleApproval(p, !!answer?.allow, !!answer?.allow && !!answer?.remember, "creator");
@@ -2797,7 +3482,10 @@ export class Brain extends EventEmitter {
   /** The editor can show approval cards (on), or every «ask» is refused with its reason (off). */
   setApprovals(on: boolean) {
     this.approvalsOn = !!on;
-    if (!this.approvalsOn) this.dropApprovals(() => true);
+    if (!this.approvalsOn) {
+      this.dropApprovals(() => true);
+      for (const id of [...this.cloudAsks.keys()]) this.settleCloudAsk(id, false, "stop");
+    }
     this.emitInfo();
   }
 
@@ -2854,7 +3542,7 @@ export class Brain extends EventEmitter {
     return { message: c.message, kind: c.kind, detail: raw, auth: c.kind === "auth" };
   }
 
-  private finishTurn(turn: Turn, r: { text?: string; stopped?: boolean; error?: { message: string; kind: ErrorKind; detail: string; auth: boolean }; cost?: number; usage?: TurnUsage; durationMs?: number }) {
+  private finishTurn(turn: Turn, r: { text?: string; stopped?: boolean; by?: StoppedBy; error?: { message: string; kind: ErrorKind; detail: string; auth: boolean }; cost?: number; usage?: TurnUsage; durationMs?: number }) {
     if (this.turn !== turn) return;
     this.dropApprovals((p) => p.req.turnId === turn.id);
     this.spendGrants = this.spendGrants.filter((g) => g.turnId !== turn.id); // spending is allowed per turn
@@ -2881,14 +3569,7 @@ export class Brain extends EventEmitter {
     const raw = stopped || failed ? turn.finalText : r.text || turn.finalText;
     // «Быстрый»: the drafts block is read and checked, and cut out of what the creator sees (the reply's
     // text, its saved text items, the text that streamed in before a stop).
-    let fastRes: FastResult | undefined;
-    if (turn.fast && !stopped && !failed && (turn.fast.run || /```gargona-drafts/.test(raw || ""))) fastRes = parseFastDrafts(raw || "");
-    // A change that reports only the draft it changed: merged into the drafts the project has.
-    if (fastRes && !fastRes.ok && turn.fast && !turn.fast.run && fastRes.drafts.length === 1 && turn.thread.fast?.drafts.some((d) => d.label === fastRes!.drafts[0].label)) {
-      const one = fastRes.drafts[0];
-      const merged = checkFastDrafts(turn.thread.fast.drafts.map((d) => (d.label === one.label ? one : d)));
-      if (merged.ok) fastRes = merged;
-    }
+    const fastRes = !stopped && !failed ? this.fastResultOf(turn.fast, turn.thread, raw || "") : undefined;
     const text = turn.fast ? stripFastBlock(raw || "") : raw;
     if (turn.fast) turn.items = turn.items.flatMap((it) => (it.type !== "text" ? [it] : stripFastBlock(it.text) ? [{ ...it, text: stripFastBlock(it.text) }] : []));
     const entry: HistoryEntry = {
@@ -2902,6 +3583,7 @@ export class Brain extends EventEmitter {
       items: turn.items,
       ok: !failed,
       stopped: stopped || undefined,
+      stoppedBy: stopped ? r.by || "user" : undefined,
       error: failed ? r.error!.message : undefined,
       errorKind: failed ? r.error!.kind : undefined,
       detail: failed ? r.error!.detail : undefined,
@@ -2914,17 +3596,7 @@ export class Brain extends EventEmitter {
       summary: turn.summary,
     };
     turn.thread.entries.push(entry);
-    // Drafts that pass become the project's Fast state. A change keeps the choice and the move to Pro; a new
-    // run starts over, except an «Открыть в Про» pressed while it ran (kept when its draft still exists).
-    if (fastRes?.ok) {
-      const prev = turn.thread.fast;
-      const drafts = fastRes.drafts;
-      if (!turn.fast?.run) turn.thread.fast = { ...(prev || {}), drafts, at: endedAt, turnId: turn.id };
-      else {
-        const keep = prev?.openPro && (!prev.chosen || drafts.some((d) => d.label === prev.chosen));
-        turn.thread.fast = { drafts, at: endedAt, turnId: turn.id, ...(keep ? { openPro: true, chosen: prev!.chosen } : {}) };
-      }
-    }
+    this.keepFastDrafts(turn.thread, turn.fast, fastRes, turn.id, endedAt);
     this.saveThread(turn.thread);
     this.journal(turn, entry);
     this.emit("event", {
@@ -2932,6 +3604,7 @@ export class Brain extends EventEmitter {
       turnId: turn.id,
       ok: !failed,
       stopped: stopped || undefined,
+      stoppedBy: entry.stoppedBy,
       text: entry.text,
       error: entry.error,
       errorKind: entry.errorKind,
@@ -2959,6 +3632,33 @@ export class Brain extends EventEmitter {
     if (fastRes) this.emit("event", { kind: "fast", turnId: turn.id, projectId: turn.thread.projectId, ok: fastRes.ok, drafts: fastRes.drafts, differ: fastRes.differ, problems: fastRes.problems, final: !started } satisfies BrainEvent);
   }
 
+  /** A Fast turn's drafts block, read and checked; a change reporting only the draft it changed is merged into the project's drafts. */
+  private fastResultOf(fast: Turn["fast"], thread: Thread, raw: string): FastResult | undefined {
+    if (!fast || !(fast.run || /```gargona-drafts/.test(raw))) return undefined;
+    let res = parseFastDrafts(raw);
+    if (!res.ok && !fast.run && res.drafts.length === 1 && thread.fast?.drafts.some((d) => d.label === res.drafts[0].label)) {
+      const one = res.drafts[0];
+      const merged = checkFastDrafts(thread.fast.drafts.map((d) => (d.label === one.label ? one : d)));
+      if (merged.ok) res = merged;
+    }
+    return res;
+  }
+
+  /**
+   * Drafts that pass become the project's Fast state. A change keeps the choice and the move to Pro; a new
+   * run starts over, except an «Открыть в Про» pressed while it ran (kept when its draft still exists).
+   */
+  private keepFastDrafts(thread: Thread, fast: Turn["fast"], res: FastResult | undefined, turnId: string, at: number) {
+    if (!res?.ok) return;
+    const prev = thread.fast;
+    const drafts = res.drafts;
+    if (!fast?.run) thread.fast = { ...(prev || {}), drafts, at, turnId };
+    else {
+      const keep = prev?.openPro && (!prev.chosen || drafts.some((d) => d.label === prev.chosen));
+      thread.fast = { drafts, at, turnId, ...(keep ? { openPro: true, chosen: prev!.chosen } : {}) };
+    }
+  }
+
   /**
    * The Fast correction turn (E10.1): Gargona asks the brain once to fix drafts that are missing or do not
    * differ by decisions. It runs in the same conversation and shows as Gargona's message (`auto`), not the
@@ -2966,7 +3666,7 @@ export class Brain extends EventEmitter {
    * it started.
    */
   private followUpFast(prev: Turn, res: FastResult): boolean {
-    if (this.turn || !prev.fast) return false;
+    if (this.turn || this.cloudTurn || !prev.fast || prev.stopping || this.fastRunHalted(prev.thread.projectId)) return false;
     const thread = prev.thread;
     const { proc, warm } = this.procFor(thread, this.lastCfg);
     if (!proc) return false;

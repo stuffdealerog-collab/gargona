@@ -6,15 +6,20 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
 import { ControlServer } from "./control-server";
+import { registerCraftCommands } from "./craft-commands";
+import { registerCloud, type CloudEndpoint } from "./cloud";
 import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, privateInstance, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
-import { Brain } from "./brain";
+import { Brain, type FastRunState } from "./brain";
+import { createCloudBrain } from "./cloud-brain";
+import { adviceHeadsFor, registerAdviceCommands } from "./mcp-manager-advice";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
 import { registerHeadsIpc } from "./mcp-manager-ipc";
 import { ProjectStore, registerProjects } from "../engine/projects";
 import { License, licenseRpc } from "./license";
+import { Region, regionRpc } from "./region";
 import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
-import { appId, flavorHome, product, unpackedPath } from "./product";
+import { appId, flavorHome, gatewayUrl, product, unpackedPath } from "./product";
 import { initUpdater, registerUpdaterIpc, scheduleUpdateChecks, stopUpdater } from "./updater";
 import { applyToEngine, initComponents, registerComponentsIpc, removeAllComponents, shutdownComponents } from "./components";
 import { WindowRecorder } from "./recorder";
@@ -127,6 +132,7 @@ let brain: Brain | undefined;
 let stopKeeper: (() => void) | undefined;
 let projects: ProjectStore | undefined;
 let license: License | undefined;
+let region: Region | undefined;
 
 function send(channel: string, payload: any) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -457,6 +463,74 @@ async function createWindow() {
   await win.loadFile(path.join(rendererDir, "index.html"), Object.keys(query).length ? { query } : undefined);
 }
 
+/** The creator's language for the cloud head's texts: GARGONA_LANG, else the system's (ru, uz, en; default ru). */
+function uiLang(): string {
+  const l = (process.env.GARGONA_LANG || app.getLocale() || "").slice(0, 2).toLowerCase();
+  return l === "uz" || l === "en" ? l : "ru";
+}
+
+/**
+ * «Облако» (E6.2): stream 5's cloud.* methods against Gargona's gateway with the licence JWT
+ * (License.gatewayToken: refreshed when due, never logged). A build without a gateway registers nothing:
+ * no cloud.generate, so the MCP bridge lists no cloud_* tools (server.ts gated groups). Signed out: the
+ * methods answer cloud_unavailable. A 401 from the gateway: one licence refresh and one retry (cloud.ts).
+ */
+function registerCloudHead(eng: Engine, lic: License) {
+  const remote = gatewayUrl();
+  const local = LOCAL_GEN ? localGateway() : null;
+  if (!remote && !local) return;
+  if (local) {
+    // the owner's local gateway (GARGONA_LOCAL_GEN=1): started with the app (now, before any cloud call can
+    // ask for an endpoint: from here on preferLocal knows it was asked for), stopped on quit (before-quit)
+    const failed = (e: any) => console.error(`[gargona] local gateway did not start: ${e?.message || e}`);
+    try {
+      Promise.resolve(local.startLocalGateway({ home: gargonaHome(), log: (m: string) => console.log(`[local-gateway] ${m}`) })).catch(failed);
+    } catch (e: any) {
+      failed(e);
+    }
+  }
+  // Gargona's gateway with the licence JWT (signed out: none).
+  const remoteEndpoint = async (): Promise<CloudEndpoint | null> => {
+    if (!remote) return null;
+    const token = await lic.gatewayToken();
+    return token ? { url: remote, token, local: false } : null;
+  };
+  // With GARGONA_LOCAL_GEN=1 the local gateway is the only one once it was asked for: while it starts, after it
+  // failed or exited, cloud.* answer cloud_unavailable (cloud-local.ts preferLocal) — never a silent switch to
+  // the paid gateway with the licence JWT. A start it refused (a packaged stable build): Gargona's gateway.
+  const endpoint = local ? () => local.preferLocal(remoteEndpoint) : remoteEndpoint;
+  registerCloud(eng, { endpoint, refreshToken: () => lic.refresh(true), lang: uiLang });
+}
+
+/** GARGONA_LOCAL_GEN=1: generation through the owner's local gateway (stream 5's cloud-local.ts). */
+const LOCAL_GEN = process.env.GARGONA_LOCAL_GEN === "1";
+
+/** Stream 5's local gateway module (src/main/cloud-local.ts): start, stop, and the endpoint resolver preferLocal. */
+interface LocalGatewayModule {
+  startLocalGateway(o: { home: string; log: (m: string) => void }): unknown;
+  stopLocalGateway(): unknown;
+  localGatewayEndpoint(): CloudEndpoint | null;
+  preferLocal(remote: () => Promise<CloudEndpoint | null>): Promise<CloudEndpoint | null>;
+  /** How long a stop waits for the gateway before it kills it. */
+  STOP_GRACE_MS?: number;
+}
+let localGatewayLoaded: LocalGatewayModule | null | undefined;
+/**
+ * The local gateway module, or null in a build without it. Loaded lazily (and only with GARGONA_LOCAL_GEN=1):
+ * the creator's builds never start it.
+ */
+function localGateway(): LocalGatewayModule | null {
+  if (localGatewayLoaded !== undefined) return localGatewayLoaded;
+  try {
+    const m = require("./cloud-local") as Partial<LocalGatewayModule>;
+    localGatewayLoaded = typeof m.startLocalGateway === "function" && typeof m.stopLocalGateway === "function" && typeof m.localGatewayEndpoint === "function" && typeof m.preferLocal === "function" ? (m as LocalGatewayModule) : null;
+  } catch {
+    localGatewayLoaded = null;
+  }
+  if (!localGatewayLoaded) console.error("[gargona] GARGONA_LOCAL_GEN=1, but this build has no local gateway (cloud-local)");
+  return localGatewayLoaded;
+}
+
 async function start() {
   // Managed tools first (Settings › Components, components.ts): initComponents() points GARGONA_FFMPEG /
   // _FFPROBE / _STT_PYTHON at installed components (or system ones) before the engine looks; the yt-dlp
@@ -529,12 +603,34 @@ async function start() {
   });
   license.onChange((s) => send("license", s));
   license.start();
+  // R1.1 (note 23 §2.4, §3.2): the declared country, the site's /api/region answer (a place, never an IP) and the
+  // licence's payment claim → std / ru_by / closed, the first run's gate and the telemetry flag (region.ts).
+  region = new Region({ home: gargonaHome(), license, lang: uiLang });
+  region.onChange((s) => send("region", s));
+  region.start();
+  registerCloudHead(eng, license);
   // Projects: folders under ~/Documents/Gargona, recent list, autosave and crash recovery.
   // A private instance (GARGONA_HOME elsewhere: a test, a second copy) keeps its projects in its own home:
   // it never lists, creates or touches the creator's ~/Documents/Gargona.
   projects = new ProjectStore(eng, { home: gargonaHome(), ...(PRIVATE_INSTANCE ? { root: path.join(gargonaHome(), "Projects") } : {}) });
   registerProjects(eng, projects);
   projects.enableAutosave();
+  // «Брак» (E1.4): craft.review and craft.panel / fix / mark / unmark / feedback / recheck (craft-commands.ts).
+  registerCraftCommands(eng);
+  // МП0б: Claude's connectors_advise (heads.advise) and the creator's advice journal (connectors.adviceLog,
+  // connectors.whyNot); connected heads by the static map's identity — the ones the asking brain can call
+  // (the app's Brain: confirmed heads only; Claude Desktop / Code: their own config) — the cloud by its commands.
+  registerAdviceCommands(eng, {
+    connected: (brain) => {
+      try {
+        return adviceHeadsFor(brain, heads.list());
+      } catch {
+        return [];
+      }
+    },
+    cloud: () => eng.listCommands().includes("cloud.generate"),
+    lang: uiLang,
+  });
   eng.registerCommand("heads.get", {
     mutates: false,
     handler: async (q: any) => {
@@ -702,9 +798,20 @@ async function start() {
 
   ipcMain.handle("rpc", async (_e, { method, params }) => {
     try {
+      // region.* and the acknowledgement go through the region (it adds the declared country and the server's place).
+      if (region && typeof method === "string" && (method.startsWith("region.") || method === "license.ackStatus" || method === "license.acknowledge")) {
+        const r = await regionRpc(region, method, params);
+        return { result: r === undefined ? null : r };
+      }
       if (typeof method === "string" && method.startsWith("license.") && license) {
         const r = await licenseRpc(license, method, params);
         return { result: r === undefined ? null : r };
+      }
+      // The brain step (region.ts chooseCloudBrain) picks the brain over rpc too.
+      if (method === "brain.setMode") {
+        if (!brain) return { error: "The in-app Brain is not running." };
+        const r = brain.setMode(params?.mode);
+        return r.ok ? { result: r } : { error: r.message };
       }
       const result = await eng.dispatch(method, params, { source: "ui" });
       return { result: result === undefined ? null : result };
@@ -858,6 +965,36 @@ async function start() {
     // for the creator instead of being refused.
     brain = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads, { approvals: true });
     brain.on("event", (e) => send("brain", e));
+    // «Облачный мозг» (wave 2): Gargona's cloud brain in the same thread, on Gargona's gateway with the
+    // licence JWT (the owner's local generator has no brain). Offered when no Claude Code is installed.
+    const remote = gatewayUrl();
+    brain.setCloud({
+      available: () => !!remote,
+      lang: uiLang,
+      create: ({ approveSpend }) =>
+        createCloudBrain({
+          engine: eng,
+          endpoint: async () => {
+            const token = remote && license ? await license.gatewayToken() : null;
+            return remote && token ? { url: remote, token, local: false } : null;
+          },
+          refreshToken: () => (license ? license.refresh(true) : Promise.resolve()),
+          lang: uiLang,
+          appRoot,
+          home: gargonaHome(),
+          approveSpend,
+          log: (m) => console.log(`[cloud-brain] ${m}`),
+        }),
+    });
+    // «Остановлено вами / Claude» in the Brain panel: the open project's Fast run (FastRun.stoppedBy).
+    brain.setFastProbe((): FastRunState | null => {
+      const r = eng.project.fast;
+      if (!r) return null;
+      const stopped = r.status === "stopped" || r.status === "failed";
+      // A stopped run without stoppedBy (a file from before the field) counts as the creator's.
+      const by = stopped ? (r.stoppedBy ?? (r.status === "stopped" ? "user" : undefined)) : undefined;
+      return { projectId: eng.project.id, status: r.status, ...(by ? { stoppedBy: by } : {}), ...(stopped && r.stopReason ? { stopReason: r.stopReason } : {}) };
+    });
   } catch (e: any) {
     brainError = e?.message || String(e);
     console.error(`[gargona] Brain unavailable: ${brainError}`);
@@ -874,7 +1011,10 @@ async function start() {
       return { ok: false, message: e?.message || String(e) };
     }
   };
-  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy, skills }) => brainCall((b) => b.send(String(prompt || ""), { model, effort, autonomy, skills: skills === true })));
+  // brain: "cloud" | "claude" for this message; cloudCredits: the creator's allowance for this cloud task (their action, default 0).
+  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy, skills, brain: which, cloudCredits }) => brainCall((b) => b.send(String(prompt || ""), { model, effort, autonomy, skills: skills === true, brain: which, cloudCredits })));
+  // The creator picks the brain (auto, claude, cloud) in the Brain panel or on the brain step.
+  ipcMain.handle("brain.setMode", (_e, a) => brainCall((b) => b.setMode(a?.mode)));
   ipcMain.handle("brain.warm", (_e, o) => brainCall((b) => b.warm({ ...(o || {}), skills: o?.skills === true })));
   ipcMain.handle("brain.answerApproval", (_e, a) => brainCall((b) => b.answerApproval(String(a?.id || ""), { allow: a?.allow === true, remember: a?.remember === true })));
   // Settings › Claude › Расход: the usage journal of the in-app Brain.
@@ -944,6 +1084,42 @@ function shutdown() {
   control?.stop();
   brain?.dispose();
   engine?.shutdown();
+  // after the engine: no cloud call is left to ask for an endpoint once the local gateway is stopped. The
+  // before-quit handler waits for this stop; here it is only the fallback (a quit that did not wait).
+  void stopLocalGatewayOnce();
+}
+
+let localGatewayStop: Promise<void> | null = null;
+/**
+ * Stop the owner's local gateway once (GARGONA_LOCAL_GEN=1), resolved when it has exited or been killed after
+ * its grace period (cloud-local STOP_GRACE_MS), at most 2 s more. Its child is detached on Windows: a quit
+ * that did not wait would leave a gateway that hangs on stdin close running on the owner's machine.
+ */
+function stopLocalGatewayOnce(): Promise<void> {
+  if (localGatewayStop) return localGatewayStop;
+  const m = LOCAL_GEN ? localGatewayLoaded : null;
+  if (!m) return (localGatewayStop = Promise.resolve());
+  const waitMs = (typeof m.STOP_GRACE_MS === "number" && m.STOP_GRACE_MS > 0 ? m.STOP_GRACE_MS : 10_000) + 2_000;
+  let timer: NodeJS.Timeout | undefined;
+  const stopped = Promise.resolve()
+    .then(() => m.stopLocalGateway())
+    .then(
+      () => undefined,
+      (e: any) => console.error(`[gargona] local gateway stop: ${e?.message || e}`),
+    );
+  const limit = new Promise<void>((res) => (timer = setTimeout(res, waitMs)));
+  localGatewayStop = Promise.race([stopped, limit]).finally(() => clearTimeout(timer));
+  return localGatewayStop;
+}
+
+/** The quit waits (once) for the local gateway's stop, then goes on. */
+let quitAfterGateway = false;
+function beforeQuit(e: Electron.Event) {
+  shutdown();
+  if (quitAfterGateway || !LOCAL_GEN || !localGatewayLoaded) return;
+  quitAfterGateway = true;
+  e.preventDefault();
+  void stopLocalGatewayOnce().finally(() => app.quit());
 }
 
 // One editor per user: a second launch (shortcut, Claude Desktop, Claude Code) focuses the first one,
@@ -971,5 +1147,5 @@ if (CLI_MODE) {
     shutdown();
     app.quit();
   });
-  app.on("before-quit", shutdown);
+  app.on("before-quit", beforeQuit);
 }
