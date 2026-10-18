@@ -62,6 +62,23 @@ const url = (v: unknown): string | null => {
   return /^https?:\/\/[^\s]+$/i.test(s) ? s : null;
 };
 
+/**
+ * An API base the app appends paths to and sends a token with (the gateway, the licence server): http(s) with a host and
+ * no user name, password, query or fragment ("https://u:p@host/?x" would carry them into every call).
+ */
+const apiBase = (v: unknown): string | null => {
+  const s = url(v);
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (!u.hostname || u.username || u.password || u.search || u.hash || s.includes("?") || s.includes("#")) return null;
+  return s;
+};
+
 /** A packaged build (the app runs from resources/app.asar), not a developer checkout. */
 export function isPackagedApp(root: string = appRootDir()): boolean {
   return /[\\/]app\.asar$/i.test(root) || /[\\/]app\.asar[\\/]/i.test(root);
@@ -76,7 +93,7 @@ export function isPackagedApp(root: string = appRootDir()): boolean {
 export function product(root: string = appRootDir()): Product {
   const f = readFile(root) || {};
   const out: Product = {
-    licenseUrl: url(f.licenseUrl),
+    licenseUrl: apiBase(f.licenseUrl),
     licenseRequired: f.licenseRequired === true,
     updateUrl: url(f.updateUrl),
     channel: f.channel === "qa" ? "qa" : "stable",
@@ -84,7 +101,7 @@ export function product(root: string = appRootDir()): Product {
   const env = process.env;
   const locked = out.channel === "stable" && isPackagedApp(root);
   if (!locked) {
-    if (env.GARGONA_LICENSE_URL !== undefined) out.licenseUrl = url(env.GARGONA_LICENSE_URL);
+    if (env.GARGONA_LICENSE_URL !== undefined) out.licenseUrl = apiBase(env.GARGONA_LICENSE_URL);
     if (env.GARGONA_LICENSE_REQUIRED !== undefined && env.GARGONA_LICENSE_REQUIRED.trim() !== "") out.licenseRequired = env.GARGONA_LICENSE_REQUIRED.trim() === "1";
     if (env.GARGONA_UPDATE_URL !== undefined) out.updateUrl = url(env.GARGONA_UPDATE_URL);
   }
@@ -93,6 +110,22 @@ export function product(root: string = appRootDir()): Product {
   if (out.licenseUrl) out.licenseUrl = out.licenseUrl.replace(/\/+$/, "");
   if (out.updateUrl && !out.updateUrl.endsWith("/")) out.updateUrl += "/";
   return out;
+}
+
+/**
+ * Base address of Gargona's cloud gateway (the Cloud head, E6.2; the cloud brain), or null: this build
+ * has no cloud. product.json `gatewayUrl` (scripts/release.mjs --gateway-url writes it); the
+ * GARGONA_GATEWAY_URL environment variable overrides it in a developer checkout and the QA flavour,
+ * never in a packaged stable build, which also trusts only https. Kept apart from product() so the
+ * Product shape stays what the licence and update code compare.
+ */
+export function gatewayUrl(root: string = appRootDir()): string | null {
+  const f = (readFile(root) || {}) as Partial<Product> & { gatewayUrl?: unknown };
+  let u = apiBase(f.gatewayUrl);
+  const locked = f.channel !== "qa" && isPackagedApp(root);
+  if (!locked && process.env.GARGONA_GATEWAY_URL !== undefined) u = apiBase(process.env.GARGONA_GATEWAY_URL);
+  if (u && locked && !/^https:\/\//i.test(u)) u = null;
+  return u ? u.replace(/\/+$/, "") : null;
 }
 
 /** Forget the cached product.json (tests). */

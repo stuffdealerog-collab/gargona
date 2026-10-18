@@ -143,6 +143,11 @@ export function generateKind(tool: string): CloudKind | null {
 export const JOB_PARAM_INPUTS: readonly string[] = ["prompt", "text", "negative", "duration", "aspect", "seed", "textInPrompt"];
 /** Inputs that place the result in the project (stream 1's `placement`): the app's, never the gateway's. */
 export const PLACEMENT_INPUTS: readonly string[] = ["name", "start", "trackId"];
+/**
+ * Inputs that choose the route, sent beside the params (POST /v1/jobs): allowSubstitute names the one
+ * substitute the gateway offers for an unavailable model (note 23 §2.5), priced as itself before launch.
+ */
+export const ROUTING_INPUTS: readonly string[] = ["allowSubstitute"];
 
 export function jobParams(input: Record<string, unknown>): CloudJobParams {
   const prompt = typeof input.prompt === "string" ? input.prompt : typeof input.text === "string" ? input.text : "";
@@ -181,6 +186,14 @@ export function unsupportedInputs(input: Record<string, unknown>): string[] {
  * the request went out, idempotency_conflict, a failed import afterwards) cloud.generate returns the
  * job with its status instead, never an error: the app's running total keeps those credits, so an
  * allowance is never used twice (app-client.ts gives credits back only for these codes).
+ *
+ * The app's own codes: no_quote (the price before launch could not be fetched, so nothing runs:
+ * decisions 13 №239, №340), cloud_unavailable (no gateway in this build, or the creator is not signed
+ * in), unauthorized (the gateway refused the licence token, also after one refresh); account_on_hold is
+ * the gateway's refusal of a new job for an account on moderation hold. not_confirmed: a generation an
+ * outside client asked for (Claude Desktop, Claude Code) that the creator declined or did not answer in
+ * time (the desktop's cloud-confirm.ts); price_changed: the model's price grew above what the creator
+ * agreed to (the cloud brain's allowance, or a yes) between the question and the launch.
  */
 export const CLOUD_NOT_STARTED: readonly string[] = [
   "invalid_params",
@@ -191,6 +204,12 @@ export const CLOUD_NOT_STARTED: readonly string[] = [
   "moderation_cooldown",
   "unsupported_inputs",
   "kind_mismatch",
+  "no_quote",
+  "cloud_unavailable",
+  "unauthorized",
+  "account_on_hold",
+  "not_confirmed",
+  "price_changed",
 ];
 
 /** The not-started code of a failed cloud.generate result (see CLOUD_NOT_STARTED), or null: then the credits stay counted. */
@@ -290,6 +309,26 @@ export function safeDownloadUrl(u: unknown): URL | null {
   return url;
 }
 
+/**
+ * The one exception to safeDownloadUrl: the owner's local gateway (GARGONA_LOCAL_GEN, a dev checkout or
+ * the QA flavour) serves its outputs from its own origin, http on a loopback port. Only that exact
+ * origin (scheme, host and port) passes, never another loopback address or port, and never with
+ * credentials in the URL. `origin` is the gateway the app itself started; null: no exception.
+ */
+export function trustedLocalUrl(u: unknown, origin: string | null | undefined): URL | null {
+  if (typeof u !== "string" || u.length > 4096 || !origin) return null;
+  let url: URL;
+  let base: URL;
+  try {
+    url = new URL(u);
+    base = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || base.username || base.password) return null;
+  return url.origin === base.origin ? url : null;
+}
+
 /** A file name the project can hold: ASCII letters, digits, dots and dashes only (the model id names it). */
 function slug(s: string): string {
   return (
@@ -356,11 +395,11 @@ export type CloudImportProblem = "not_finished" | "no_output" | "unsafe_url" | "
  * The import of a succeeded job, or the problem. `by` is who started it (Claude through a tool, the
  * creator in the head's panel); `request` what the app sent (the job view does not echo the prompt).
  */
-export function importPlan(job: CloudJob, o: { by: "user" | "claude" | "system"; request: CloudRequestFacts; now: number; kind?: string }): CloudImportPlan | { problem: CloudImportProblem } {
+export function importPlan(job: CloudJob, o: { by: "user" | "claude" | "system"; request: CloudRequestFacts; now: number; kind?: string; trustedOrigin?: string | null }): CloudImportPlan | { problem: CloudImportProblem } {
   if (job.status !== "succeeded") return { problem: "not_finished" };
   const out = job.output;
   if (!out) return { problem: "no_output" };
-  const url = safeDownloadUrl(out.url);
+  const url = safeDownloadUrl(out.url) ?? trustedLocalUrl(out.url, o.trustedOrigin);
   if (!url) return { problem: "unsafe_url" };
   const type = CLOUD_MEDIA_TYPES[String(out.mime || "").toLowerCase().split(";")[0].trim()];
   if (!type) return { problem: "unsupported_type" };
@@ -418,7 +457,7 @@ export function genPassport(job: CloudJob, o: { by: "user" | "claude" | "system"
 // -----------------------------------------------------------------------------------------------
 // Texts the app shows around a generation (stream 8)
 
-export const CLOUD_TEXTS: Readonly<Record<"approve" | "overAllowance" | "insufficient" | "refunded" | "noModels" | "mediaInputs" | "unsafe", Record<Lang, string>>> = {
+export const CLOUD_TEXTS: Readonly<Record<"approve" | "overAllowance" | "insufficient" | "refunded" | "noModels" | "mediaInputs" | "unsafe" | "confirmAsk" | "confirmNo" | "confirmTimeout" | "confirmBusy" | "priceChanged", Record<Lang, string>>> = {
   approve: {
     ru: "Сгенерировать в «Облаке»? {price}",
     uz: "«Bulut»da yaratilsinmi? {price}",
@@ -453,6 +492,33 @@ export const CLOUD_TEXTS: Readonly<Record<"approve" | "overAllowance" | "insuffi
     ru: "Файл генерации пришёл по адресу, который Gargona не скачивает. Задача сохранена, напишите в поддержку.",
     uz: "Yaratish fayli Gargona yuklab olmaydigan manzildan keldi. Vazifa saqlandi, qoʻllab-quvvatlashga yozing.",
     en: "The generated file came from an address Gargona does not download from. The job is kept; please contact support.",
+  },
+  // The creator's yes for a generation an outside client (Claude Desktop, Claude Code) or the cloud brain
+  // asks for (the desktop's cloud-confirm.ts; stream 8 renders the dialog).
+  confirmAsk: {
+    ru: "{client} хочет сгенерировать в «Облаке» ({kind}, {model}). {price}",
+    uz: "{client} «Bulut»da yaratmoqchi ({kind}, {model}). {price}",
+    en: "{client} wants to generate in the Cloud head ({kind}, {model}). {price}",
+  },
+  confirmNo: {
+    ru: "Создатель не разрешил эту генерацию в «Облаке»: ничего не запущено, кредиты не списаны.",
+    uz: "Yaratuvchi «Bulut»dagi bu yaratishga ruxsat bermadi: hech narsa boshlanmadi, kreditlar yechilmadi.",
+    en: "The creator did not allow this Cloud head generation: nothing was started and no credits were spent.",
+  },
+  confirmTimeout: {
+    ru: "Создатель не ответил за {sec} с: генерация в «Облаке» не запущена, кредиты не списаны. Спросите снова, когда он будет у компьютера.",
+    uz: "Yaratuvchi {sec} soniya ichida javob bermadi: «Bulut»da yaratish boshlanmadi, kreditlar yechilmadi. U kompyuter oldida boʻlganda yana soʻrang.",
+    en: "The creator did not answer within {sec} s: the Cloud head generation was not started and no credits were spent. Ask again when the creator is at the computer.",
+  },
+  confirmBusy: {
+    ru: "Ответа создателя уже ждут другие генерации в «Облаке»: эта не запущена. Повторите после его ответа.",
+    uz: "Yaratuvchining javobini «Bulut»dagi boshqa yaratishlar allaqachon kutmoqda: bu boshlanmadi. U javob bergandan keyin takrorlang.",
+    en: "Other Cloud head generations are already waiting for the creator's answer: this one was not started. Try again after the creator answers.",
+  },
+  priceChanged: {
+    ru: "Цена {model} выросла до {credits} кр. — больше, чем согласовано ({agreed} кр.): генерация не запущена.",
+    uz: "{model} narxi {credits} kr. gacha oshdi — kelishilganidan ({agreed} kr.) koʻproq: yaratish boshlanmadi.",
+    en: "The price of {model} rose to {credits} cr., above what was agreed ({agreed} cr.): the generation was not started.",
   },
 };
 

@@ -18,7 +18,9 @@ import {
   PLACEMENT_INPUTS,
   priceLine,
   safeDownloadUrl,
+  trustedLocalUrl,
   UNSUPPORTED_INPUTS,
+  ROUTING_INPUTS,
   unsupportedInputs,
   usdText,
   type CloudJob,
@@ -234,6 +236,20 @@ describe("a finished job becomes a media file with its passport (contract for st
     assert.equal(safeDownloadUrl(42), null);
     assert.equal(safeDownloadUrl("not a url"), null);
   });
+
+  it("the owner's local gateway: exactly its own origin passes, no other loopback address or port", () => {
+    const origin = "http://127.0.0.1:47011";
+    assert.ok(trustedLocalUrl("http://127.0.0.1:47011/v1/files/j1.png", origin));
+    for (const u of ["http://127.0.0.1:47012/v1/files/j1.png", "https://127.0.0.1:47011/x", "http://localhost:47011/x", "http://[::1]:47011/x", "http://127.0.0.2:47011/x", "http://u:p@127.0.0.1:47011/x", "file:///C:/x.png", 7]) {
+      assert.equal(trustedLocalUrl(u, origin), null, String(u));
+    }
+    assert.equal(trustedLocalUrl("http://127.0.0.1:47011/x", null), null, "no local gateway: no exception");
+    const local = { ...JOB, output: { url: "http://127.0.0.1:47011/v1/files/j1.mp4?sig=1", mime: "video/mp4" } };
+    assert.deepEqual(importPlan(local, { by: "system", request: REQUEST, now: 1 }), { problem: "unsafe_url" });
+    const plan = importPlan(local, { by: "system", request: REQUEST, now: 1, trustedOrigin: origin });
+    assert.ok(!("problem" in plan) && plan.url.startsWith(origin) && plan.passport.sourceUrl === `${origin}/v1/files/j1.mp4`);
+    assert.deepEqual(importPlan(local, { by: "system", request: REQUEST, now: 1, trustedOrigin: "http://127.0.0.1:47012" }), { problem: "unsafe_url" });
+  });
 });
 
 describe("from a tool call to the gateway's job", () => {
@@ -253,7 +269,7 @@ describe("from a tool call to the gateway's job", () => {
   it("every input of stream 1's generate tools is handled: a job param, placement, the model, or named as not supported yet", (t) => {
     const reg = registrations();
     if (!reg.has("cloud_generate_video")) return t.skip("src/mcp registers no cloud_* tools");
-    const handled = new Set(["model", ...JOB_PARAM_INPUTS, ...PLACEMENT_INPUTS, ...UNSUPPORTED_INPUTS]);
+    const handled = new Set(["model", ...JOB_PARAM_INPUTS, ...PLACEMENT_INPUTS, ...ROUTING_INPUTS, ...UNSUPPORTED_INPUTS]);
     const unhandled: string[] = [];
     for (const name of CLOUD_HEAD_GENERATE) {
       const keys = topLevelKeys(reg.get(name)!.shape);

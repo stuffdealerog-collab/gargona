@@ -78,6 +78,8 @@ interface Running {
   userId: string;
   relay: ToolRelay;
   abort: AbortController;
+  /** E7.3: the creator's "stop at a safe step" (BrainTask.safeStop). */
+  safe: { requested: boolean };
 }
 
 export class CloudTaskService {
@@ -109,6 +111,7 @@ export class CloudTaskService {
     this.busy.add(lock);
     const taskId = ctx.taskId || this.newId();
     const abort = new AbortController();
+    const safe = { requested: false };
     let relay: ToolRelay | null = null;
     try {
       let conv: StoredConversation | null = null;
@@ -137,7 +140,7 @@ export class CloudTaskService {
       // A stop ends every call waiting on the editor at once (tools/list carries no signal of its own).
       if (abort.signal.aborted) r.close("the task was stopped");
       else abort.signal.addEventListener("abort", () => r.close("the task was stopped"), { once: true });
-      this.running.set(taskId, { userId: ctx.userId, relay: r, abort });
+      this.running.set(taskId, { userId: ctx.userId, relay: r, abort, safe });
 
       // Decide the route once: the same decision goes to the brain and to the spend-limit pause.
       const decision: RouteDecision = (this.o.region || defaultRegionPolicy).decide(ctx.region);
@@ -173,6 +176,7 @@ export class CloudTaskService {
             lang: req.lang,
             scope: { roots: req.scope.roots, writeRoots: req.scope.writeRoots, urls: req.scope.urls, ...(req.cloudCredits ? { cloudCredits: req.cloudCredits } : {}) },
             history: prior,
+            safeStop: safe,
             signal: abort.signal,
           });
         } catch (e) {
@@ -224,6 +228,17 @@ export class CloudTaskService {
     const r = this.running.get(taskId);
     if (!r || r.userId !== userId) throw new CloudTaskError("unknown_task", "no such running task");
     r.abort.abort();
+  }
+
+  /**
+   * E7.3: stop this user's running task at the nearest safe step: the call in progress finishes, no
+   * further request or tool starts, and the task ends "stopped" with a valid history (unlike cancel(),
+   * which aborts what is in flight). The gateway route for it is not there yet.
+   */
+  safeStop(taskId: string, userId: string): void {
+    const r = this.running.get(taskId);
+    if (!r || r.userId !== userId) throw new CloudTaskError("unknown_task", "no such running task");
+    r.safe.requested = true;
   }
 
   /** DELETE /v1/brain/conversations/:id: forget it now (not while a task runs in it). */

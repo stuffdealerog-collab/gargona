@@ -12,8 +12,10 @@
 //
 // The tools are registered only when the editor offers cloud.generate (server.ts gated groups) or
 // GARGONA_CLOUD_TOOLS=1, so Claude never sees a cloud head the app cannot run. In Gargona's Brain every
-// cloud_generate_* call asks the creator before it spends credits, in every access level (brain.ts), and
-// files it sends must be the project's own.
+// cloud_generate_* call asks the creator before it spends credits, in every access level (brain.ts); for
+// any other client (Claude Desktop, Claude Code) the editor asks in its window before the job
+// (src/main/cloud-confirm.ts, 120 s; no or no answer: not_confirmed); the cloud brain runs these tools
+// in process under its task's allowance (src/main/cloud-brain.ts). Files it sends must be the project's own.
 import { z } from "zod";
 
 type Rpc = (method: string, params?: any) => Promise<any>;
@@ -29,8 +31,16 @@ const placement = {
   trackId: z.string().optional(),
 };
 
+/** What the generation tools share about the route: the one substitute the gateway offers (note 23 §2.5). */
+const route = {
+  allowSubstitute: z
+    .string()
+    .optional()
+    .describe("When cloud_models marks the model unavailable and names a substitute for it: that substitute's id, to run it instead at its own price (shown in cloud_models). Any other id is refused."),
+};
+
 const SPEND =
-  "Spends the creator's Gargona Cloud credits: the price is shown before launch («оптом $X · у нас N кр.», cloud_models), and in Gargona's Brain the creator says yes first. Failed or critically broken results are refunded automatically. Returns a job id at once: poll cloud_job; the finished file is imported into the project by itself, with its generation passport (model, prompt, seed, price).";
+  "Spends the creator's Gargona Cloud credits: the price is shown before launch («оптом $X · у нас N кр.», cloud_models), and the creator says yes first (in Gargona's window; no answer within 2 minutes is a no). not_confirmed means the creator declined or did not answer: nothing started and nothing was spent; do not ask again unless the creator wants it. Failed or critically broken results are refunded automatically. Returns a job id at once: poll cloud_job; the finished file is imported into the project by itself, with its generation passport (model, prompt, seed, price).";
 const FILES = "Images and videos you pass (refs, frames, masks) must be the project's own media (an asset or media id, or a file inside the project): import other files first.";
 
 /** The cloud head's tools (E6.2). `rpc` reaches the editor's cloud.* methods. */
@@ -56,6 +66,7 @@ export function registerCloudTools(T: Tool, rpc: Rpc) {
       seed: z.number().int().optional(),
       refs: z.array(z.string()).max(8).optional().describe("Reference images: asset or media ids of the project"),
       ...placement,
+      ...route,
     },
     async (a) => text(await rpc("cloud.generate", { ...a, kind: "image" })),
   );
@@ -81,25 +92,26 @@ export function registerCloudTools(T: Tool, rpc: Rpc) {
       chain: z.object({ from: z.string().describe("Media id of the shot to continue"), frames: z.number().int().min(1).max(64) }).optional(),
       guide_video: z.string().optional().describe("Experimental: a guide video asset"),
       ...placement,
+      ...route,
     },
     async (a) => text(await rpc("cloud.generate", { ...a, kind: "video" })),
   );
   T(
     "cloud_generate_voice",
     `Speak a text with a Gargona Cloud voice model (voice-over). ${SPEND}`,
-    { model: z.string().optional(), text: z.string(), voice: z.string().optional().describe("Voice id from cloud_models"), language: z.string().optional(), speed: z.number().min(0.5).max(2).optional(), ...placement },
+    { model: z.string().optional(), text: z.string(), voice: z.string().optional().describe("Voice id from cloud_models"), language: z.string().optional(), speed: z.number().min(0.5).max(2).optional(), ...placement, ...route },
     async (a) => text(await rpc("cloud.generate", { ...a, kind: "voice" })),
   );
   T(
     "cloud_generate_music",
     `Compose music with a Gargona Cloud model. ${SPEND}`,
-    { model: z.string().optional(), prompt: z.string(), duration: z.number().optional(), instrumental: z.boolean().optional(), seed: z.number().int().optional(), ...placement },
+    { model: z.string().optional(), prompt: z.string(), duration: z.number().optional(), instrumental: z.boolean().optional(), seed: z.number().int().optional(), ...placement, ...route },
     async (a) => text(await rpc("cloud.generate", { ...a, kind: "music" })),
   );
   T(
     "cloud_generate_sfx",
     `Make a sound effect with a Gargona Cloud model. ${SPEND}`,
-    { model: z.string().optional(), prompt: z.string(), duration: z.number().optional(), ...placement },
+    { model: z.string().optional(), prompt: z.string(), duration: z.number().optional(), ...placement, ...route },
     async (a) => text(await rpc("cloud.generate", { ...a, kind: "sfx" })),
   );
   T(

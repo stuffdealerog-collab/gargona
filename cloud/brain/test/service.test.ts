@@ -254,6 +254,28 @@ describe("cloud task service: conversations, cancel and relay errors", () => {
     assert.equal(await t.store.get("u1", id), null);
   });
 
+  it("E7.3 safeStop: the call in progress finishes, nothing starts after it, the task ends stopped with a valid history", async () => {
+    const t = setup([
+      turn([{ type: "tool_use", id: "s1", name: "timeline_add_text", input: { content: "Hi" } }, { type: "tool_use", id: "s2", name: "editor_status", input: {} }], "tool_use"),
+      turn([{ type: "text", text: "never" }], "end_turn"),
+    ]);
+    const b = app(t.service, t.editor, { answerCalls: false });
+    const pending = run(t.service, b, {});
+    await b.callSeen;
+    assert.throws(() => t.service.safeStop(b.taskId, "u2"), (e: unknown) => e instanceof CloudTaskError && e.code === "unknown_task");
+    t.service.safeStop(b.taskId, "u1");
+    const call = b.events.find((e) => e.type === "relay" && e.method === "tools/call") as Extract<WireEvent, { type: "relay" }>;
+    t.service.relayReply(b.taskId, "u1", { callId: call.callId, result: await t.editor.callTool("timeline_add_text", { content: "Hi" }) });
+    const out = await pending;
+    assert.equal(out.wire.status, "stopped");
+    assert.equal(t.api.requests.length, 1, "no request after the safe step");
+    assert.equal(b.events.filter((e) => e.type === "relay" && e.method === "tools/call").length, 1, "the second call never reached the editor");
+    const stored = (await t.store.get("u1", out.wire.conversationId))!;
+    const last = stored.messages.at(-1) as any;
+    assert.deepEqual(last.content.map((x: any) => x.tool_use_id), ["s1", "s2"]);
+    assert.equal(last.content[1].is_error, true);
+  });
+
   it("a refused task leaves the conversation as it was; an app that disconnects stops the task", async () => {
     const t = setup([
       turn([{ type: "text", text: "первый" }], "end_turn"),

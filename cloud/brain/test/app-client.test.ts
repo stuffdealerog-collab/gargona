@@ -383,8 +383,10 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
     };
     const asked: unknown[] = [];
     const approve = o.approve;
+    const opts: Array<{ maxCredits?: number }> = [];
+    const base = editorOf(fake);
     const { c } = client(gw, {
-      editor: editorOf(fake),
+      editor: { ...base, callTool: (name, args, op) => (opts.push(op), base.callTool(name, args, op)) },
       quote: async (model) => (o.quoteOf ? o.quoteOf(model) : quote(65)),
       ...(approve !== undefined ? { approveSpend: async (q) => (asked.push(q), typeof approve === "function" ? approve() : approve) } : {}),
     });
@@ -398,7 +400,7 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
     sseRef!.send("result", result({ taskId: "tg" }));
     sseRef!.close();
     await run;
-    return { gw, fake, events: t.events, asked, body: gw.taskPosts()[0].body };
+    return { gw, fake, events: t.events, asked, body: gw.taskPosts()[0].body, opts };
   }
 
   it("within the allowance a generation runs; the next one above what is left is refused without the creator's yes", async () => {
@@ -409,6 +411,7 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
     assert.match(r.gw.relays[1].result.content[0].text, /стоит 65 кр\., а на задачу разрешено ещё 35 кр\./);
     assert.deepEqual(r.fake.calls.map((x) => x.name), ["cloud_generate_video"]);
     assert.deepEqual(r.events.filter((e) => e.type === "spend").map((e) => (e as { left: number }).left), [35]);
+    assert.deepEqual(r.opts.map((x) => x.maxCredits), [65], "the generation carries the price this call committed (per call, not per model)");
   });
 
   it("the creator's yes lets one more through; a no keeps it refused", async () => {

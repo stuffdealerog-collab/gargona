@@ -56,6 +56,21 @@ export type { McpClientLike, ToolAdapter, ToolOutput, ToolSpec } from "./tools.t
 export { JsonlUsageSink, MemoryUsageSink, TeeUsageSink } from "./usage-log.ts";
 export type { UsageRecord, UsageSink } from "./usage-log.ts";
 export { createGatewayClient } from "./client.ts";
+// E7.3 brain v1 (start): routing by task type, the estimate in tasks, cache markers, routine with a dollar cap, background batches, the safe-step stop and the run journal.
+export { isTaskType, LocalTaskError, routeByType, TASK_TYPE_NAMES, TASK_TYPES } from "./routing.ts";
+export type { Lane, TaskType, Tier, TypeChoice, TypeRoute } from "./routing.ts";
+export { ESTIMATE_TEXTS, estimateTask, planTask, PRIOR_PROFILES, runCostUsd } from "./estimate.ts";
+export type { EstimateInput, RunProfile, TaskEstimate, TaskPlan } from "./estimate.ts";
+export { BATCH_CACHE_TTL, breakpointsOf, cacheMarkerProblems, MAX_CACHE_BREAKPOINTS, seriesParams } from "./cache.ts";
+export type { Breakpoint, SeriesPrompt } from "./cache.ts";
+export { MIN_ROUTINE_OUTPUT_TOKENS, ROUTINE_CAP_USD, ROUTINE_USD_PER_TASK, RoutineMeter, runRoutine } from "./routine.ts";
+export type { PlanId, Reservation, RoutineDone, RoutineItem, RoutineOptions, RoutineOutcome } from "./routine.ts";
+export { BackgroundBatches, BATCH_DISCOUNT, BATCH_MAX_TOKENS, batchWorstUsd, FakeBatchApi, MAX_BATCH_REQUESTS } from "./batch.ts";
+export type { BackgroundJob, BackgroundOptions, BackgroundResult, BackgroundSeries, BatchApi, BatchInfo, BatchItemResult, BatchRequest, BatchResultLine } from "./batch.ts";
+export { historyProblems, journalProblems, RunJournal } from "./journal.ts";
+export type { JournalEntry } from "./journal.ts";
+export { runPlanned, SafeStop } from "./v1.ts";
+export type { PlannedRun, PlannedTask } from "./v1.ts";
 export { CLOUD_MEDIA_TYPES, CLOUD_NOT_STARTED, CLOUD_PARAM_LIMITS, CLOUD_TEXTS, cloudText, CREDIT_USD, generateKind, generationNotStarted, genPassport, importPlan, JOB_PARAM_INPUTS, jobParams, MAX_CLOUD_FILE_BYTES, PLACEMENT_INPUTS, priceLine, safeDownloadUrl, UNSUPPORTED_INPUTS, unsupportedInputs, usdText } from "./cloud-head.ts";
 export type { CloudGenPassport, CloudImportPlan, CloudImportProblem, CloudJob, CloudJobOutput, CloudJobParams, CloudJobPassport, CloudJobStatus, CloudQuote, CloudRequestFacts } from "./cloud-head.ts";
 export { APP_CLIENT_MODULES, appScope, CLIENT_TEXTS, clientErrorOf, CloudBrainClient, conversationKey, MemoryConversations } from "./app-client.ts";

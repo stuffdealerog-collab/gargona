@@ -20,6 +20,7 @@ import { CLOUD_HEAD_GENERATE, CREATIVE_TOOLSET, decideCloudTool, NEVER_TOOL, nor
 import { CREATIVE_SYSTEM, DELEGATE_SYSTEM, DELEGATE_TOOL, DELEGATE_TOOL_NAME, ROUTINE_SYSTEM } from "./prompts.ts";
 import { defaultRegionPolicy, pickLang, UnavailableAltBrain, type AltBrainProvider, type Lang, type RegionInput, type RegionPolicy, type RouteDecision } from "./region.ts";
 import { ADVISOR_MAX_TOKENS, ADVISOR_MAX_USES, advisorTool, answerText, buildParams, echoContent, executableToolUses, systemBlocks, type BlockBinding } from "./request.ts";
+import { LocalTaskError, routeByType, type TaskType, type Tier } from "./routing.ts";
 import { validate } from "./schema.ts";
 import { DEFAULT_RESULT_LIMITS, errorResult, firstAbsolutePath, resultReserveTokens, toApiTools, toToolResult, type ResultLimits, type ToolAdapter, type ToolSpec } from "./tools.ts";
 import type { BetaMessage, BetaMessageParam, BetaTextBlockParam, BetaToolResultBlockParam, BetaToolUnion, BetaToolUseBlock, BetaUsage, MessageStreamParams } from "./types.ts";
@@ -34,8 +35,18 @@ export interface BrainTask {
   editorContext?: string;
   /** creative (default): brief -> result on Sonnet / Opus. routine: checkable chores on Haiku. */
   kind?: Route;
-  /** Force a config (CONFIGS id); otherwise routed by kind. */
+  /** Force a config (CONFIGS id); otherwise routed by type, then by kind. */
   config?: string;
+  /** E7.3: the type of work (routing.ts); routes the task (a `kind` that disagrees is an error) and goes into the usage log. */
+  type?: TaskType;
+  /** E7.3: "max" runs creative types on Opus 5.5 (two tasks per task). */
+  tier?: Tier;
+  /**
+   * E7.3: stop at the nearest safe step. Read before every request and before every tool call: once
+   * it reads true, no request is sent and no further tool is started (the calls not run are answered
+   * with a note, so the history stays valid), and the task ends as "stopped" with `safeStop`.
+   */
+  safeStop?: { readonly requested: boolean };
   /** «Up to N tasks» the creator allowed in advance (budget x N): an integer 1..MAX_TASKS_CAP. */
   maxTasks?: number;
   /** An interactive session: no task budget (control cost with effort and max_tokens instead). */
@@ -92,6 +103,8 @@ export interface TaskResult {
   tokens?: TokenCounts;
   refusal?: { category: string | null; explanation: string | null };
   error?: string;
+  /** Ended by BrainTask.safeStop at a safe step (status "stopped"). */
+  safeStop?: true;
 }
 
 export type ToolEventStatus = "running" | "done" | "error" | "denied" | "skipped";
@@ -113,6 +126,8 @@ export interface CloudBrainOptions {
   region?: RegionPolicy;
   alt?: AltBrainProvider;
   defaults?: { creative?: string; routine?: string };
+  /** E7.3: the E7.2 winners per task type (CONFIGS ids), for tasks routed by `type`. */
+  typeOverrides?: Partial<Record<TaskType, string>>;
   onEvent?: (e: BrainEvent) => void;
   /** Requests per task (a safety net under the budget). Default 60 creative, 16 routine. */
   maxSteps?: number;
@@ -251,7 +266,13 @@ export class CloudBrain {
     let config: BrainConfig;
     let tasks: number;
     try {
-      ({ route, config } = routeTask(task, this.o.defaults));
+      if (task.type !== undefined) {
+        const c = routeByType(task.type, { tier: task.tier, overrides: this.o.typeOverrides });
+        if (c.lane === "local" || !c.config) throw new LocalTaskError(task.type, c.tool || "a Gargona tool");
+        if (task.kind && task.kind !== c.lane) throw new RangeError(`kind "${task.kind}" disagrees with type "${task.type}" (${c.lane})`);
+        route = c.lane;
+        config = task.config ? configById(task.config) : c.config;
+      } else ({ route, config } = routeTask(task, this.o.defaults));
       tasks = taskCount(task.maxTasks);
     } catch (e) {
       return { taskId: task.id, status: "error", provider: "anthropic", route: decision, text: "", config: null, model: null, costUsd: 0, budgetUsd: 0, units: 0, requests: 0, toolCalls: 0, messages: [...(task.history || [])], error: errText(e) };
@@ -337,6 +358,8 @@ export class CloudBrain {
     try {
       for (let step = 1; ; step++) {
         if (task.signal?.aborted) return finish("stopped");
+        // Safe step: everything before this point is answered and in the history.
+        if (task.safeStop?.requested) return finish("stopped", { safeStop: true });
         if (step > maxSteps) return finish("max_steps");
         const want = desired;
         const prompt = est;
@@ -416,7 +439,12 @@ export class CloudBrain {
         }
         const results: BetaToolResultBlockParam[] = [];
         let halt: StoppedError | SpendLimitError | null = null;
+        let safeStopped = false;
         for (const use of uses) {
+          if (!halt && !task.signal?.aborted && (safeStopped ||= !!task.safeStop?.requested)) {
+            results.push(this.skip(run, use, "Not run: the creator stopped the task at a safe step."));
+            continue;
+          }
           if (halt || task.signal?.aborted) {
             results.push(this.skip(run, use, halt instanceof SpendLimitError ? "Not run: Gargona's cloud brain is unavailable (spend limit)." : "Not run: the creator stopped the task."));
             continue;
@@ -433,6 +461,7 @@ export class CloudBrain {
         }
         run.messages.push({ role: "user", content: results });
         if (halt) throw halt;
+        if (safeStopped) return finish("stopped", { safeStop: true });
         est = { prefixTokens: est.prefixTokens, newTokens: est.newTokens + estimateTokens(results) };
       }
     } catch (e) {
@@ -715,6 +744,7 @@ export class CloudBrain {
       ...(r.requestId ? { requestId: r.requestId } : {}),
       ...(r.fallbacksOff ? { fallbacksOff: true } : {}),
       ...(r.pricedCold ? { pricedCold: true } : {}),
+      ...(run.task.type ? { taskType: run.task.type } : {}),
       ...r.extra,
     };
     this.o.usage?.record(record);

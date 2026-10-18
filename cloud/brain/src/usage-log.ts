@@ -49,6 +49,10 @@ export interface UsageRecord {
   failed?: FailedAttempt;
   /** costUsd is the budgeted estimate, not usage the API reported (a failed attempt without final usage). */
   estimated?: boolean;
+  /** E7.3: the task type (routing.ts), for per-type cost measurement. */
+  taskType?: string;
+  /** E7.3: a Batch API item (costUsd already at batch prices). */
+  batch?: boolean;
 }
 
 /** Why a started attempt failed: unparseable tool JSON, an error event in the stream, a dropped connection, a stop, anything else. */

@@ -44,7 +44,11 @@ const TASK_RUNNING_RETRY_MS = 2000;
 /** The creator's local Gargona MCP server (the same tools the creator's own Claude uses). */
 export interface LocalEditor {
   listTools(cursor?: string): Promise<{ tools: Array<{ name: string; description?: string; inputSchema?: unknown }>; nextCursor?: string }>;
-  callTool(name: string, args: Record<string, unknown>, opts: { signal: AbortSignal }): Promise<{ content: unknown[]; isError?: boolean }>;
+  /**
+   * `maxCredits` (a Cloud head generation only): the price this one call committed against the task's
+   * allowance, the most it may cost. Per call, never per model: another task's quote cannot raise it.
+   */
+  callTool(name: string, args: Record<string, unknown>, opts: { signal: AbortSignal; maxCredits?: number }): Promise<{ content: unknown[]; isError?: boolean }>;
 }
 
 /** A conversation the app continues: its id on the gateway and the web addresses the creator gave in it. */
@@ -759,7 +763,7 @@ export class CloudBrainClient {
       committed = spend;
     }
     // A call that throws may have reached the gateway (a job may exist): its credits stay counted.
-    const out = await this.o.editor.callTool(name, args, { signal });
+    const out = await this.o.editor.callTool(name, args, committed ? { signal, maxCredits: committed.credits } : { signal });
     const notStarted = committed ? generationNotStarted(out) : null;
     if (committed && notStarted) {
       // No job was created (CLOUD_NOT_STARTED): the credits, and a yes the creator gave for this one, are back.
