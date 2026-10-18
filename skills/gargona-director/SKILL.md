@@ -1,6 +1,6 @@
 ---
 name: gargona-director
-description: Run a video project end to end in Gargona — from a one-line idea, references or raw files to a finished, exported video. Use when the user asks to make, produce, generate or "собери" a video, reel, ad, clip, intro, explainer or trailer, or to turn photos/footage/music into a finished piece in Gargona. Covers the idea and structure, the storyboard, choosing which head (GPT image, ElevenLabs, Higgsfield, Tripo, Blender, motion, user footage) makes each shot, assembling, reviewing against templated looks and delivering per platform.
+description: Run a video project end to end in Gargona — from a one-line idea, references or raw files to a finished, exported video. Use when the user asks to make, produce, generate or "собери" a video, reel, ad, clip, intro, explainer or trailer, or to turn photos/footage/music into a finished piece in Gargona. Covers the idea and structure, the storyboard, choosing which head (GPT image, ElevenLabs, Higgsfield, Tripo, Blender, motion, user footage) makes each shot, assembling, reviewing against templated looks and delivering per platform, with the price before every paid generation and honest advice on which services are worth connecting.
 ---
 
 # Gargona director
@@ -71,19 +71,69 @@ in one line, and set them with `project_settings` before placing anything.
 Generation can cost the creator money or credits. Before a paid generation say what you will make and, when
 the head shows it, the price; generate only what the piece needs.
 
+**Gargona Cloud (`cloud_*`): price first, within the allowance, wait after «Стоп».** Cloud generations spend the
+creator's credits, so:
+- **The price before the start.** `cloud_models` gives each model's price before launch («оптом $X · у нас N кр.»),
+  `cloud_balance` the credits and what expires first. Before a `cloud_generate_*` call, say in one line what you
+  will make, with which model, and its price; for a set of shots, the total. If you cannot name the price, ask
+  before you spend.
+- **The allowance.** Spend only within what the creator allowed for this task. In Gargona's Brain every
+  `cloud_generate_*` asks the creator first; in the cloud brain the allowance is the `<cloud_allowance>` line, and
+  anything over it needs the creator's «да» for that one generation. A «да» covers that generation only: never
+  carry it to the next one or to another task, and never split a generation to stay under the allowance.
+- **Spend where it shows.** Decide the piece first (storyboard, blockout, the creator's footage, motion), then
+  generate the shots that need it. Reuse a result instead of generating again for a small change.
+- **Results.** A finished job is already in the project with its passport (`cloud_job`); a failed or broken result
+  is refunded, so say what happened instead of quietly generating again. `cloud_cancel` returns the reserve of a
+  job that has not finished.
+- **After «Стоп».** When the creator stops («Стоп»), stop: no new generations, no retries, no restart. A tool that
+  refuses because the creator stopped is the signal to wait, not to try another way: tell them what is left and
+  wait for «Продолжить». Only the creator lifts their stop.
+
 Generation consistency (critical for AI shots): write a short **style bible** once (palette, lighting, lens,
 era, character description with fixed traits) and repeat it verbatim in every prompt. Use the creator's
 references (`refs_list`) as image inputs when the head supports it. Use generated clips for the part that
 works, not whole by default. After each result: `storyboard_update_shot` with `mediaId` and status `ready`.
 
-## 4. Assemble, then edit like a human
+## 4. Connections: when to advise and when not
+Connected services (Tripo, Higgsfield, ElevenLabs, Blender asset libraries, Figma, Notion…) are optional heads.
+Advise one only when it changes the result of this task, never as an upsell.
+- If `connectors_advise` is among your tools, ask it before you mention a service you would connect: the
+  capability (for example `3d.object.final`, `voice.clone`), the stage of the shot and one line of why. Give its
+  verdict as one line of text:
+  - `not_needed`: the free path of the creator's plan is enough, so say nothing about the service;
+  - `use_connected`: it is already connected, use it;
+  - `use_cloud`: the paid Gargona Cloud path, with its price (the cloud rules above);
+  - `ask_line`: a free library without an account, one line asking whether to use it;
+  - `gap`: the step cannot be done without a service (a voice clone), one status line such as «без ElevenLabs клон
+    голоса не получится»;
+  - `suggest`: name the service, what it gives here, its price, what leaves the computer, and the free path without it;
+  - `blocked`: the licence, the brain mode or the region, one line why;
+  - `muted`: the creator hid this advice, say nothing.
+  Without the tool, apply the same rules yourself.
+- **Advise when:** a gap (nothing connected or built in can do the step); clearly better (a full 3D turn of a
+  product instead of a 2.5D move from photos, and for 3D only once the previz is approved); cheaper once you count
+  what expires first; the creator asked («что подключить?»), and then the honest answer may be «не нужно»; a
+  login that expired (a status line, not advice).
+- **Do not advise when:** the built-in path is enough (previz, storyboard, blockouts, camera timing, a 3D title, a
+  logo from SVG, a talking-head edit, captions, titles, cleaning the sound); the task is a draft and only the final
+  needs the service (advise after the draft or the previz is approved); in Авто (a gap is one line in the weekly
+  report); in Быстрый, unless the service is already connected or is a library without an account, and only after
+  a finished draft; the creator already said no; the price is unknown; the service's free plan does not fit a
+  commercial project; a paid head of the marketplace.
+- No pressure: no urgency, no «рекомендуем» on one option, no asking again after a no. Advice comes at the end of a
+  step or in the plan, never in the middle of the work.
+- 3D: blockouts in code first (three.js in a motion composition, Blender primitives). Tripo and asset libraries are
+  for a final shot only, after the previz is approved and the creator agreed to turn the shot into a final.
+
+## 5. Assemble, then edit like a human
 - `storyboard_assemble` lays it out. It puts a Ken Burns move on every photo and the music on a ducked track
   by default: pass `kenBurns: false` when you will decide each photo's move (or stillness) yourself.
 - Then edit by the editing-craft guide (story, motive of every cut, pauses by meaning), the motion-design guide
   (graphics where they carry information or are the language of the piece, typography) and the sound guide.
 - Transitions are events (a change of place, time or idea); hard cuts carry most edits.
 
-## 5. Review loop (never skip)
+## 6. Review loop (never skip)
 - `timeline_look` at the opening, at every turn and graphic, at the peak and the last frame.
 - Defects first: text outside the frame or the safe areas, captions on faces or under the platform UI, black or
   frozen frames, words cut mid-way, clipping, Uzbek ʻ written as ' or ‘.
@@ -95,7 +145,7 @@ works, not whole by default. After each result: `storyboard_update_shot` with `m
   reference, brand kit, their earlier work, or your choice). They can pin notes on any frame.
 - Notes: `notes_list(open)` → `notes_look` → fix → `notes_resolve` with a one-line reply.
 
-## 6. Spiras (workflows)
+## 7. Spiras (workflows)
 A **Спира** (Spira) is a workflow: the plan of a job saved as **Узлы** (Knots, nodes) joined by cords. For a
 beginner a node is a **Шаг** (Step). Old words — «workflow», «воркфлоу», «нода», «рецепт» — mean the same
 things. «Сценарий» usually means a video script; it means a Spira only when the creator talks about repeating
@@ -104,7 +154,7 @@ When a creator asks to repeat a job on new material, repeat the decision-making,
 re-decide what depends on the material (cuts, timing, framing, music edits) and keep what the creator fixed
 (brand, format, rubric structure).
 
-## 7. Deliver
+## 8. Deliver
 - `export_start` with the platform preset and `loudness` (Platform facts).
 - Report: path, length, what each head contributed, the decisions you are least sure about, and one or two
   ideas for the next iteration.

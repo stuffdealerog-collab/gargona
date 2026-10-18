@@ -758,6 +758,30 @@ for (const g of guides) {
   ok(badApi.length === 0, `gargona.* names exist in the motion runtime${badApi.length ? " — unknown: " + badApi.join(", ") : ""}`);
 }
 
+section("Director and references guides: cloud generations, connections advice (МП0б), references in Быстрый");
+const director = guides.find((g) => g.folder === "gargona-director");
+if (director) {
+  const cloud = director.raw.match(/\*\*Gargona Cloud \(`cloud_\*`\)[\s\S]*?(?=\n## )/)?.[0] ?? "";
+  ok(/price before the start/i.test(cloud) && /cloud_models/.test(cloud) && /cloud_balance/.test(cloud), "director: the price of a cloud generation is named before the start (cloud_models, cloud_balance)");
+  ok(/allowance/i.test(cloud) && /<cloud_allowance>/.test(cloud) && /«да» for that one generation/.test(cloud) && /never split a generation/.test(cloud), "director: spending stays within the creator's allowance; over it, a «да» for that one generation");
+  ok(/After «Стоп»/.test(cloud) && /no retries/.test(cloud) && /wait for «Продолжить»/.test(cloud) && /Only the creator lifts their stop/.test(cloud), "director: after the creator's «Стоп» — no new generations or retries, wait (a refusal is the signal to wait)");
+  const cloudSrc = fs.readFileSync(path.join(root, "src", "mcp", "cloud-tools.ts"), "utf8");
+  const cloudNamed = [...new Set([...cloud.matchAll(/`(cloud_[a-z]+(?:_[a-z]+)*)`/g)].map((m) => m[1]))];
+  const cloudUnknown = cloudNamed.filter((t) => !new RegExp(`"${t}"`).test(cloudSrc));
+  ok(cloudNamed.length >= 4 && cloudUnknown.length === 0, `director: the cloud tools it names exist in src/mcp/cloud-tools.ts (${cloudNamed.join(", ")})${cloudUnknown.length ? " — unknown: " + cloudUnknown.join(", ") : ""}`);
+  const conn = director.headings.find((h) => /^\d+\. Connections: when to advise and when not$/.test(h.heading));
+  const connText = conn ? director.raw.split("\n").slice(conn.n).join("\n").split(/\n## /)[0] : "";
+  const verdicts = ["not_needed", "use_connected", "use_cloud", "ask_line", "gap", "suggest", "blocked", "muted"];
+  ok(!!conn && verdicts.every((v) => connText.includes(`\`${v}\``)), `director: section «Connections: when to advise and when not» (26 §5.1, МП0б) with every connectors_advise verdict${conn ? "" : " — missing"}`);
+  ok(/connectors_advise/.test(connText) && /\*\*Advise when:\*\*/.test(connText) && /\*\*Do not advise when:\*\*/.test(connText) && /Быстрый/.test(connText) && /Авто/.test(connText) && /previz is approved/.test(connText), "director: when to advise and when not (26 §5.2–5.3), Быстрый and Авто included, 3D only after the previz");
+}
+const refsGuide = guides.find((g) => g.folder === "gargona-references");
+if (refsGuide) {
+  const fast = refsGuide.headings.find((h) => /^\d+\. References in Быстрый \(Fast\)$/.test(h.heading));
+  const fastText = fast ? refsGuide.raw.split("\n").slice(fast.n).join("\n").split(/\n## /)[0] : "";
+  ok(!!fast && /as in Про/.test(fastText) && /Never a download/.test(fastText) && /«why»/.test(fastText) && /differ by decisions/.test(fastText), "references: links in a Быстрый request are read as in Про (no download), and a reference shapes a draft's decisions");
+}
+
 section("Motion guide: runtime contract");
 const motion = guides.find((g) => g.folder === "gargona-motion-design");
 if (motion) {

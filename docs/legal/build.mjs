@@ -2,10 +2,10 @@
 // Legal drafts (E9.3, R0.6) and support templates (E22.8): Markdown sources → docs/legal/legal.json, and the
 // checks that keep them importable by the site (site/src/content/legal: LegalSet) and the app.
 //
-//   node docs/legal/build.mjs            rebuild legal.json from <locale>/*.md
-//   node docs/legal/build.mjs --check    check the sources and that legal.json is up to date (exit 1 on findings)
+//   node docs/legal/build.mjs            rebuild legal.json and site/src/content/legal/public.ts (R0.3) from <locale>/*.md
+//   node docs/legal/build.mjs --check    check the sources and that both are up to date (exit 1 on findings)
 //   node docs/legal/build.mjs --check --vault "<Obsidian vault>"
-//                                        also compare source/23-2.5.md with the live note 23 §2.5
+//                                        also compare source/23-2.5.md and source/23-2.4-2.6.md with the live note 23
 //   node docs/legal/build.mjs --self-test  prove that every check catches what it claims to
 //   node docs/legal/build.mjs --placeholders [--locale ru]  every [placeholder] the owner fills, with where it is
 //   node docs/legal/build.mjs --lock-ack   record the current acknowledgement versions in ack-lock.json (a version
@@ -32,6 +32,9 @@ export const VERSION = "2026-10-18";
 export const ACK_VERSION = "2026-10-18";
 const OUT = path.join(here, "legal.json");
 const LOCK = path.join(here, "ack-lock.json");
+/** The site's R0.3 module (stream 7 renders it on the download, Founders and «Где что работает» pages). */
+export const SITE_PUBLIC = path.join(here, "..", "..", "site", "src", "content", "legal", "public.ts");
+const PUBLIC_SOURCE = path.join(here, "source", "23-2.4-2.6.md");
 
 // ---------------------------------------------------------------- parsing
 
@@ -138,6 +141,7 @@ function loadLocale(locale) {
   const p = read("public");
   if (p.preamble?.length) throw new Error(`${locale}/public.md: text before the first section`);
   for (const x of p.sections) if (x.note != null) throw new Error(`${locale}/public.md#${x.id}: quoted notes belong to support templates only`);
+  for (const x of p.sections) if (x.body.some((b) => typeof b !== "string")) throw new Error(`${locale}/public.md#${x.id}: paragraphs only (the site module ${path.basename(SITE_PUBLIC)} has no lists)`);
   const pub = { title: p.title, summary: p.summary ?? "", sections: p.sections.map(({ id, title, body }) => ({ id, title, body })) };
   return { legal, acknowledgement: ack, support, public: pub };
 }
@@ -206,7 +210,101 @@ export function canonicalPublic(text) {
   return { download: canon(quote.join("\n")), videoLine: canon(m[1]) };
 }
 
-export function check(built, { vault = null } = {}) {
+/**
+ * The fixed uz and en texts of the same two R0.3 texts («Переводы» of source/23-2.4-2.6.md; note 23 is Russian
+ * only): { uz: { download, videoLine }, en: { … } } from the quoted lines under «### <locale> {#download|#video-line}».
+ */
+export function canonicalTranslations(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out = {};
+  lines.forEach((l, i) => {
+    const m = /^### (\w+) \{#(download|video-line)\}\s*$/.exec(l);
+    if (!m) return;
+    const quote = [];
+    for (let k = i + 1; k < lines.length && !/^#{2,3} /.test(lines[k]); k++) if (/^>/.test(lines[k])) quote.push(lines[k]);
+    (out[m[1]] ??= {})[m[2] === "download" ? "download" : "videoLine"] = canon(quote.join("\n"));
+  });
+  return out;
+}
+
+/** Sentences of a canonical text (a translation keeps the sentences of the Russian original). */
+const sentenceCount = (s) => s.split(/(?<=[.!?…])\s+/).filter(Boolean).length;
+const PROVIDERS = ["Anthropic", "OpenAI", "Google"];
+
+/** The locale constants of the site module (separate constants: no object of ru/uz strings for the uz-beta scanner). */
+const SITE_CONST = { ru: "whereRu", uz: "whereUz", en: "whereEn" };
+
+/**
+ * site/src/content/legal/public.ts — R0.3 for the site (stream 7): WHERE_IT_WORKS[locale].download / .founders /
+ * .page / .videoLine. The closing «Подробнее — на странице «Где что работает».» line of a block becomes `more` (the
+ * link to the page): it is the last paragraph wherever the Russian block ends with «Подробнее».
+ */
+export function publicTs(built) {
+  const q = (s) => JSON.stringify(s);
+  const block = (l, id, ind) => {
+    const s = built.public[l].sections.find((x) => x.id === id);
+    const ru = built.public.ru.sections.find((x) => x.id === id);
+    if (!s || !ru) throw new Error(`${s ? "ru" : l}.public#${id} missing`);
+    const hasMore = /^Подробнее\s/.test(blockText(ru.body.at(-1)));
+    const paras = s.body.map(blockText);
+    const body = hasMore ? paras.slice(0, -1) : paras;
+    return [`{`, `${ind}  title: ${q(s.title)},`, `${ind}  paragraphs: [`, ...body.map((p) => `${ind}    ${q(p)},`), `${ind}  ],`, `${ind}  more: ${hasMore ? q(paras.at(-1)) : "null"},`, `${ind}}`].join("\n");
+  };
+  const loc = (l) => {
+    const p = built.public[l];
+    const video = p.sections.find((x) => x.id === "video-line");
+    return [
+      `const ${SITE_CONST[l]}: WhereItWorks = {`,
+      `  title: ${q(p.title)},`,
+      `  summary: ${q(p.summary)},`,
+      `  download: ${block(l, "download", "  ")},`,
+      `  founders: ${block(l, "founders", "  ")},`,
+      `  page: ${block(l, "page", "  ")},`,
+      `  videoLine: ${q(blockText(video.body[0]))},`,
+      `};`,
+    ].join("\n");
+  };
+  return `// Generated by docs/legal/build.mjs from docs/legal/<locale>/public.md (R0.3, note 23 §2.4 and §2.6) — edit the
+// Markdown, then run \`node docs/legal/build.mjs\`; \`--check\` fails while this file is out of date.
+/**
+ * R0.3 «Где что работает» for the site: the block at the bottom of the download page (\`download\`, 23 §2.4 word
+ * for word), the block on the Founders page (\`founders\`: the same text, then what Founders includes), the page
+ * «Где что работает» itself (\`page\`; under it the site shows the offer's Appendix 2, LEGAL[locale].offer section
+ * \`where\`) and the line for the descriptions of the founder's videos (\`videoLine\`, 23 §2.6 p. 3). DRAFTS like the
+ * rest of docs/legal: the Founders paragraph and the page wait for the lawyer (E9.7); the Uzbek text for the
+ * native speaker's proofreading. Ways around providers' restrictions are never mentioned (23 §2.6 p. 4).
+ */
+import type { Locale } from "../../i18n/locales.ts";
+
+/** A block: its heading, its paragraphs and the closing line that links to the page «Где что работает» (or null). */
+export interface WhereBlock {
+  title: string;
+  paragraphs: string[];
+  more: string | null;
+}
+
+export interface WhereItWorks {
+  title: string;
+  summary: string;
+  download: WhereBlock;
+  founders: WhereBlock;
+  page: WhereBlock;
+  videoLine: string;
+}
+
+/** Date of these texts (docs/legal/build.mjs VERSION). */
+export const WHERE_IT_WORKS_VERSION = ${q(VERSION)};
+
+/** Sections of LEGAL[locale].offer the page uses: the table under its text and the terms its last paragraph names. */
+export const WHERE_IT_WORKS_OFFER_SECTIONS = { table: "where", terms: "regions" } as const;
+
+${LOCALES.map(loc).join("\n\n")}
+
+export const WHERE_IT_WORKS: Record<Locale, WhereItWorks> = { ${LOCALES.map((l) => `${l}: ${SITE_CONST[l]}`).join(", ")} };
+`;
+}
+
+export function check(built, { vault = null, publicSource = fs.readFileSync(PUBLIC_SOURCE, "utf8"), sitePublic = SITE_PUBLIC } = {}) {
   const findings = [];
   const f = (msg) => findings.push(msg);
   // count [placeholders] in the text leaves only (JSON brackets of arrays must not count)
@@ -310,12 +408,30 @@ export function check(built, { vault = null } = {}) {
   for (const l of LOCALES) if (!built.legal[l].offer.sections.some((s) => s.id === "sanctions") || !built.legal[l].offer.sections.some((s) => s.id === "where")) f(`${l}.offer: the appendices of (к) p. 8 and p. 9 are missing`);
   // R0.3: the download block (and the first paragraph of the Founders block) and the video line are word for word
   //       note 23 §2.4 and §2.6 p. 3
-  const cp = canonicalPublic(fs.readFileSync(path.join(here, "source", "23-2.4-2.6.md"), "utf8"));
-  const pubRu = (id) => built.public?.ru?.sections.find((s) => s.id === id);
-  const first = (id) => (pubRu(id)?.body?.[0] != null ? canon(blockText(pubRu(id).body[0])) : null);
+  const cp = canonicalPublic(publicSource);
+  const pubOf = (l, id) => built.public?.[l]?.sections.find((s) => s.id === id);
+  const firstOf = (l, id) => (pubOf(l, id)?.body?.[0] != null ? canon(blockText(pubOf(l, id).body[0])) : null);
+  const first = (id) => firstOf("ru", id);
   if (first("download") !== cp.download) f(`ru.public#download differs from 23 §2.4:\n  have: ${first("download")}\n  want: ${cp.download}`);
   if (first("founders") !== cp.download) f(`ru.public#founders (first paragraph) differs from 23 §2.4:\n  have: ${first("founders")}\n  want: ${cp.download}`);
-  if (first("video-line") !== cp.videoLine || pubRu("video-line")?.body.length !== 1) f(`ru.public#video-line differs from 23 §2.6 p. 3 (one paragraph):\n  have: ${first("video-line")}\n  want: ${cp.videoLine}`);
+  if (first("video-line") !== cp.videoLine || pubOf("ru", "video-line")?.body.length !== 1) f(`ru.public#video-line differs from 23 §2.6 p. 3 (one paragraph):\n  have: ${first("video-line")}\n  want: ${cp.videoLine}`);
+  //       … and in uz and en word for word the fixed translations of the excerpt («Переводы»), which keep the
+  //       sentences of the Russian text and the provider names it gives as examples
+  const tr = canonicalTranslations(publicSource);
+  for (const l of LOCALES.filter((x) => x !== "ru")) {
+    const want = tr[l];
+    if (!want?.download || !want?.videoLine) {
+      f(`source/23-2.4-2.6.md: the ${l} translation of 23 §2.4 or §2.6 p. 3 is missing («### ${l} {#download}», «### ${l} {#video-line}»)`);
+      continue;
+    }
+    for (const [k, ru] of [["download", cp.download], ["videoLine", cp.videoLine]]) {
+      if (sentenceCount(want[k]) !== sentenceCount(ru)) f(`source/23-2.4-2.6.md: the ${l} ${k} has ${sentenceCount(want[k])} sentences, the Russian text ${sentenceCount(ru)} — a translation does not drop or merge sentences`);
+    }
+    for (const name of PROVIDERS) if (!want.download.includes(name)) f(`source/23-2.4-2.6.md: the ${l} download text lost the provider ${name}`);
+    if (firstOf(l, "download") !== want.download) f(`${l}.public#download differs from its fixed translation of 23 §2.4 (source/23-2.4-2.6.md «Переводы»):\n  have: ${firstOf(l, "download")}\n  want: ${want.download}`);
+    if (firstOf(l, "founders") !== want.download) f(`${l}.public#founders (first paragraph) differs from its fixed translation of 23 §2.4:\n  have: ${firstOf(l, "founders")}\n  want: ${want.download}`);
+    if (firstOf(l, "video-line") !== want.videoLine || pubOf(l, "video-line")?.body.length !== 1) f(`${l}.public#video-line differs from its fixed translation of 23 §2.6 p. 3 (one paragraph):\n  have: ${firstOf(l, "video-line")}\n  want: ${want.videoLine}`);
+  }
   if (vault) {
     const note = path.join(vault, "Projects", "Gargona", "Стратегия 2026-10", "23 Пользователи из России.md");
     const text = fs.readFileSync(note, "utf8");
@@ -339,6 +455,16 @@ export function check(built, { vault = null } = {}) {
   // 8. the generated file is current
   const onDisk = fs.existsSync(OUT) ? fs.readFileSync(OUT, "utf8") : "";
   if (onDisk !== JSON.stringify(built, null, 2) + "\n") f("legal.json is out of date: run node docs/legal/build.mjs");
+  // 9. the site's R0.3 module is current, and the offer sections it names exist in every locale
+  const siteOnDisk = fs.existsSync(sitePublic) ? fs.readFileSync(sitePublic, "utf8").replace(/\r\n/g, "\n") : "";
+  let siteModule = null;
+  try {
+    siteModule = publicTs(built);
+  } catch (e) {
+    f(`site module public.ts cannot be generated: ${e.message}`);
+  }
+  if (siteModule != null && siteOnDisk !== siteModule) f(`${path.relative(path.join(here, "..", ".."), sitePublic).replace(/\\/g, "/")} is out of date: run node docs/legal/build.mjs`);
+  for (const l of LOCALES) for (const id of ["where", "regions"]) if (!built.legal[l].offer.sections.some((s) => s.id === id)) f(`${l}.offer#${id} missing: the page «Где что работает» names it (WHERE_IT_WORKS_OFFER_SECTIONS)`);
   return findings;
 }
 
@@ -378,6 +504,7 @@ export function selfTest() {
   const base = build();
   const clone = () => JSON.parse(JSON.stringify(base));
   const sec = (b, l, d, id) => b.legal[l][d].sections.find((s) => s.id === id);
+  const pubSec = (b, l, id) => b.public[l].sections.find((s) => s.id === id);
   const cases = [
     ["the Russian acknowledgement edited", (b) => (b.acknowledgement.ru.body[0] += " Изменено."), /differs from 23 §2\.5 \(а\)/],
     ["the Russian #regions edited", (b) => (sec(b, "ru", "offer", "regions").body[0] = "1. Другой текст."), /differs from 23 §2\.5 \(к\)/],
@@ -403,15 +530,22 @@ export function selfTest() {
     ["a public section missing in Uzbek", (b) => (b.public.uz.sections = b.public.uz.sections.filter((s) => s.id !== "founders")), /uz\.public: sections/],
     ["VPN on a public page", (b) => (b.public.en.sections[0].body[0] += " Use a VPN."), /VPN/],
     ["Cyrillic in the Uzbek public texts", (b) => (b.public.uz.summary += " Где"), /uz: Cyrillic/],
+    ["the Uzbek download block edited (R0.3)", (b) => (pubSec(b, "uz", "download").body[0] += " Oʻzgartirildi."), /uz\.public#download differs from its fixed translation/],
+    ["the English Founders block without the verbatim paragraph", (b) => pubSec(b, "en", "founders").body.shift(), /en\.public#founders \(first paragraph\) differs/],
+    ["the English video line edited", (b) => (pubSec(b, "en", "video-line").body[0] = "Payment is not available."), /en\.public#video-line differs/],
+    ["a translation that drops a sentence", () => {}, /en download has 3 sentences/, (t) => ({ publicSource: t.replace(" Payment from Russia and Belarus is not available yet.\n", "\n") })],
+    ["a translation that loses a provider", () => {}, /uz download text lost the provider OpenAI/, (t) => ({ publicSource: t.replace("(masalan, Anthropic, OpenAI, Google)", "(masalan, Anthropic, Google)") })],
+    ["the site module out of date", () => {}, /public\.ts is out of date/, () => ({ sitePublic: path.join(here, "no-such-public.ts") })],
   ];
   let failed = 0;
+  const publicSource = fs.readFileSync(PUBLIC_SOURCE, "utf8");
   const baseline = check(base);
   console.log(`${baseline.length ? "✗" : "✓"} the current drafts pass every check${baseline.length ? `: ${baseline.join("; ")}` : ""}`);
   if (baseline.length) failed++;
-  for (const [name, mutate, re] of cases) {
+  for (const [name, mutate, re, opts] of cases) {
     const b = clone();
     mutate(b);
-    const hit = check(b).some((x) => re.test(x));
+    const hit = check(b, opts ? opts(publicSource) : {}).some((x) => re.test(x));
     console.log(`${hit ? "✓" : "✗"} caught: ${name}`);
     if (!hit) failed++;
   }
@@ -468,11 +602,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const findings = check(built, { vault });
       for (const x of findings) console.log(`✗ ${x}`);
       const n = (o) => Object.values(o).reduce((s, d) => s + d.sections.length, 0);
-      console.log(findings.length ? `\n${findings.length} finding(s)` : `✓ legal drafts: ${DOCS.length} documents × ${LOCALES.length} locales (${LOCALES.map((l) => `${l} ${n(built.legal[l])} sections`).join(", ")}), acknowledgement ${built.acknowledgement.ru.version} ${built.acknowledgement.ru.sha256.slice(0, 19)}…, ${built.support.ru.templates.length} support templates, R0.3 public texts (${built.public.ru.sections.map((s) => "#" + s.id).join(" ")})${vault ? ", excerpt matches note 23" : ""}`);
+      console.log(findings.length ? `\n${findings.length} finding(s)` : `✓ legal drafts: ${DOCS.length} documents × ${LOCALES.length} locales (${LOCALES.map((l) => `${l} ${n(built.legal[l])} sections`).join(", ")}), acknowledgement ${built.acknowledgement.ru.version} ${built.acknowledgement.ru.sha256.slice(0, 19)}…, ${built.support.ru.templates.length} support templates, R0.3 public texts (${built.public.ru.sections.map((s) => "#" + s.id).join(" ")}; ru/uz/en verbatim to the 23 excerpt, site public.ts current)${vault ? ", excerpt matches note 23" : ""}`);
       process.exit(findings.length ? 1 : 0);
     }
     fs.writeFileSync(OUT, JSON.stringify(built, null, 2) + "\n");
-    console.log(`wrote ${path.relative(process.cwd(), OUT)}`);
+    fs.writeFileSync(SITE_PUBLIC, publicTs(built));
+    console.log(`wrote ${path.relative(process.cwd(), OUT)} and ${path.relative(process.cwd(), SITE_PUBLIC)}`);
   } catch (e) {
     console.error(`legal build: ${e.message}`);
     process.exit(2);

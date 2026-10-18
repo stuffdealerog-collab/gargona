@@ -223,6 +223,8 @@ export function scoreSeries({ key, rows: rawRows, primary = "gargona-v2", baseli
   return {
     schema: SCORE_SCHEMA,
     series: key.series ?? null,
+    // ratings of a dry run (bench dry-run): made up, never a G4 number (report.mjs labels them)
+    ...(key.synthetic ? { synthetic: true } : {}),
     primary,
     baseline,
     errors,

@@ -227,3 +227,8 @@ node bench/bench.mjs series report --name pilot --score score.json --vendi <да
 `GARGONA_FFPROBE`. `node test/bench-series.mjs` — серии без FFmpeg: слоты всех видов, пакет исходников, готовность
 и «да» владельца, исходы и повторы, флаги протокола, перенос пилота, пары, Vendi серии и монитора, отчёт G4,
 страница оценщика (её CSV проходит проверку `score`) и CLI.
+
+`node test/bench-dryrun.mjs` — сухой прогон (`node bench/bench.mjs dry-run`, `lib/dryrun.mjs`): вся основная серия на
+выдуманных данных во временной папке, от `init` до `report`; отчёт помечен «SYNTHETIC — NOT G4» (заголовок, строка под
+ним, примечание, конец), вердикта G4 нет. Серия, `approval.json`, ключ, счёт и Vendi сухого прогона несут
+`synthetic: true`: такое разрешение не открывает настоящую серию, а `series report` не берёт такой счёт в настоящую.

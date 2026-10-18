@@ -626,7 +626,7 @@ try {
   const prompts = [];
   const T = (name, description, shape, handler) => tools.set(name, { description, shape, handler });
   registerResearchTools(T, (m, p) => d(m, p), { registerPrompt: (name) => prompts.push(name) });
-  const expected = ["youtube_search", "youtube_watch", "youtube_transcript", "link_marker_add", "link_marker_list", "link_marker_update", "link_marker_remove", "channel_style", "telegram_channel", "web_research", "research_save", "research_list", "style_dna", "media_analyze_style", "ideas_save", "ideas_list", "research_job", "gaze_status"];
+  const expected = ["youtube_search", "youtube_watch", "youtube_transcript", "link_marker_add", "link_marker_list", "link_marker_update", "link_marker_remove", "channel_style", "telegram_channel", "web_research", "research_save", "research_list", "style_dna", "media_analyze_style", "ideas_save", "ideas_list", "idea_check", "content_plan", "channel_report", "research_job", "gaze_status"];
   ok(expected.every((n) => tools.has(n)) && tools.size === expected.length && prompts.join() === "study_reference,idea_to_video", `${tools.size} tools and 2 prompts registered`);
   const parse = (name, args) => z.object(tools.get(name).shape).safeParse(args).success;
   ok(parse("youtube_watch", { url: "jNQXAC9IVRw" }) && !parse("youtube_watch", {}) && parse("link_marker_add", { url: "https://youtu.be/jNQXAC9IVRw", in: "1:20", out: 95, layout: "pip" }) && !parse("link_marker_add", { url: "x", layout: "zoom" }) && parse("channel_style", { source: "@durov", sample: 60 }) && !parse("telegram_channel", { channel: "x", media: "import" }) && parse("ideas_save", { ideas: [{ title: "x", beats: [{ t: 0, beat: "hook" }] }] }) && parse("gaze_status", {}), "tool schemas accept valid and reject invalid arguments (no media import, layouts checked)");
@@ -644,6 +644,82 @@ try {
   ok(/NO_JOB/.test(mcpPending.error || ""), "research_job with an unknown id explains itself");
   const mcpDna = await tools.get("style_dna").handler({});
   ok(/No Style DNA|telegram-testchan|youtube-/.test(mcpDna.content[0].text), "style_dna lists profiles via MCP");
+  // E12.7 and E12.4 through MCP (gaze-core): the idea check, its save onto the card, and the content plan.
+  const slop = await tools.get("idea_check").handler({ idea: { title: "10 фактов о Самарканде", format: "озвучка ИИ, кадры сгенерировать" } });
+  const slopJson = JSON.parse(slop.content[0].text.split("\nJSON: ")[1]);
+  ok(slopJson.verdict === "rework" && slopJson.slopRisk.level === "high" && slopJson.slopRisk.signals.includes("no_author_layer") && slopJson.rules.includes("yt.inauthentic:violation") && /ниша не покрыта/i.test(slop.content[0].text), "idea_check flags the slop-bait fixture (10 фактов о Самарканде, озвучка ИИ, кадры сгенерировать): high risk, YPP inauthentic, niche not covered");
+  const chosen = (await d("research.ideasList", {})).find((i) => i.status === "chosen");
+  const chk = await tools.get("idea_check").handler({ ideaId: chosen.id, plan: { face: true, ownVoice: true, ownFootage: true, shoot: true, hours: 4 }, claude: { scores: { gap: 4 } }, save: true });
+  const checked = (await d("research.ideasList", {})).find((i) => i.id === chosen.id);
+  ok(/Saved on the idea card/.test(chk.content[0].text) && checked.slopRisk === "low" && checked.check?.version === "v0" && checked.check.scores.gap.source === "none" && checked.scores.cost === 3 && checked.scores.demand === 5 && checked.title === chosen.title && /без причины не принята/.test(chk.content[0].text), "idea_check save: slopRisk, the stamp and the known scores land on the card (the rest kept); a score from Claude without a reason is refused");
+  const planText = (await tools.get("content_plan").handler({ from: "2026-12-01", to: "2027-03-31", perWeek: 2 })).content[0].text;
+  ok(["День Конституции", "Новый год", "Рамазон (проверить)", "Рамазон хайит (проверить)", "Международный женский день", "Навруз", "Зимние каникулы в школах (проверить)"].every((x) => planText.includes(x)) && /напомнить/.test(planText) && planText.includes(chosen.title), "content_plan Dec 2026 – Mar 2027: the calendar lane with «(проверить)» marks, reminders, the saved ideas in the slots");
+  ok(!parse("content_plan", { from: "1.12.2026" }) && parse("content_plan", { from: "2026-12-01", perWeek: 3 }) && parse("idea_check", { idea: { title: "x" }, plan: { face: true } }) && !parse("idea_check", { platform: "vk" }), "content_plan and idea_check schemas");
+  // E12.6 through MCP: the creator's own channel from YouTube Studio CSV files (dates relative to today,
+  // all after YouTube's 27.08.2026 view-count change), cards with videoId in the usefulness score.
+  {
+    const dayMs = 86400_000;
+    const iso = (t) => new Date(t).toISOString().slice(0, 10);
+    const today = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+    const vids = Array.from({ length: 14 }, (_, i) => ({ id: `own${String(i).padStart(8, "0")}`, title: `Свой ролик про монтаж ${i + 1}`, published: iso(today - (4 + 3 * i) * dayMs), total: [2, 5, 8].includes(i) ? 1600 : 1000 }));
+    const w7 = [0.3, 0.2, 0.12, 0.08, 0.06, 0.05, 0.04];
+    const days = (v) => { const out = []; for (let t = Date.parse(`${v.published}T00:00:00Z`), k = 0; t < today; t += dayMs, k++) out.push([iso(t), Math.round(v.total * (k < 7 ? w7[k] : 0.004))]); return out; };
+    const tableF = path.join(tmp, "Table data.csv");
+    const chartF = path.join(tmp, "Chart data.csv");
+    fs.writeFileSync(tableF, ["Content,Video title,Video publish time,Duration,Views,Impressions click-through rate (%),Average percentage viewed (%)", "Total,,,,0,5,70", ...vids.map((v) => `${v.id},${v.title},${v.published},40,${days(v).reduce((a, [, n]) => a + n, 0)},5.0,70`)].join("\n"));
+    fs.writeFileSync(chartF, ["Date,Content,Views", ...vids.flatMap((v) => days(v).map(([dd, n]) => `${dd},${v.id},${n}`))].join("\n"));
+    const imp = await tools.get("channel_report").handler({ paths: [tableF, chartF] });
+    const impText = imp.content[0].text;
+    const chRefs = await d("research.list", { role: "channel" });
+    ok(/^Imported 14 videos from Table data\.csv \(table, en\), Chart data\.csv \(chart, en\)/.test(impText) && /Ваш канал по выгрузке YouTube Studio: 14 роликов \(Shorts 14, длинные 0\)/.test(impText) && /за первый день \(предварительно\)/.test(impText) && chRefs.length === 1 && fs.existsSync(chRefs[0].path) && chRefs[0].path.includes(`${path.sep}channel${path.sep}`), "channel_report imports Studio CSV (table + chart) into the project and reports the latest video against the norm");
+    await d("research.ideasSave", { ideas: [2, 5, 8].map((i) => ({ title: `Карточка ${i}`, videoId: vids[i].id, ...(i === 2 ? { trendId: "t-1" } : {}) })) });
+    const useJson = JSON.parse((await tools.get("channel_report").handler({})).content[0].text.split("\nJSON: ")[1]);
+    ok(useJson.usefulness.status === "ok" && useJson.usefulness.gargona.n === 3 && useJson.usefulness.gargona.median > 1.5 && useJson.usefulness.other.median < 1.1 && useJson.usefulness.ratio > 1.4, `usefulness from idea cards with videoId: ×${useJson.usefulness.gargona.median} against ×${useJson.usefulness.other.median}`);
+    const badF = path.join(tmp, "broken.csv");
+    fs.writeFileSync(badF, 'Content,Video title,Views\nabcdefghijk,"broken,10\n');
+    const bad = await tools.get("channel_report").handler({ paths: [badF] }).catch((e) => ({ error: String(e.message) }));
+    ok(/CSV_MALFORMED/.test(bad.error || "") && /незакрытая кавычка/.test(bad.error) && (await d("research.list", { role: "channel" })).length === 1, "a malformed CSV is refused with a clear message and the last good import stays");
+    // Every client reaches research.channelImport, so the engine fences its paths like FFmpeg's (closedPath):
+    // nothing secret is read, and a wrong file's first line never comes back to the model.
+    const secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const tokenHex = "0123456789abcdef0123456789abcdef";
+    const envF = path.join(tmp, ".env");
+    const bridgeF = path.join(tmp, "bridge.json");
+    const keysCsv = path.join(tmp, "keys.csv");
+    const tokenCsv = path.join(tmp, "token.csv");
+    const homeCsv = path.join(process.env.GARGONA_HOME, "export.csv");
+    const notesF = path.join(tmp, "notes.txt");
+    fs.writeFileSync(envF, `ANTHROPIC_API_KEY=${secret}\n`);
+    fs.writeFileSync(bridgeF, JSON.stringify({ port: 7777, token: tokenHex }));
+    fs.writeFileSync(keysCsv, `ANTHROPIC_API_KEY=${secret}\nOTHER=1\n`);
+    fs.writeFileSync(tokenCsv, `{"port":7777,"token":"${tokenHex}"}\n{}\n`);
+    fs.writeFileSync(homeCsv, "Content,Views\nabcdefghijk,1\n");
+    fs.writeFileSync(notesF, "Content,Views\nabcdefghijk,1\n");
+    const codeOf = (p) => {
+      try {
+        R.readStudioCsv(p);
+        return "read";
+      } catch (e) {
+        return e.code;
+      }
+    };
+    const codes = [envF, bridgeF, path.join(tmp, "missing", "bridge.json"), homeCsv, "Table data.csv", "..\\.env", notesF, tableF].map(codeOf);
+    ok(codes.join() === "CSV_CLOSED,CSV_CLOSED,CSV_CLOSED,CSV_CLOSED,CSV_NOT_ABSOLUTE,CSV_NOT_ABSOLUTE,CSV_NOT_CSV,read", `readStudioCsv refuses .env, bridge.json (even a missing one: before any read), a file in Gargona's data folder, relative paths and a non-CSV; reads a Studio CSV (${codes.join(", ")})`);
+    const leak = [];
+    for (const p of [envF, bridgeF, keysCsv, tokenCsv, homeCsv]) leak.push(await tools.get("channel_report").handler({ paths: [p] }).then(() => "imported", (e) => String(e.message)));
+    ok(leak.every((m) => m !== "imported" && !m.includes("ABCDEFGHIJ") && !m.includes("ANTHROPIC_API_KEY") && !m.includes("0123456789ab")) && (await d("research.list", { role: "channel" })).length === 1, `channel_report never shows a secret file's contents to the model (${leak.map((m) => (m.match(/CSV_\w+/) || [m.slice(0, 30)])[0]).join(", ")})`);
+    const oauth = await tools.get("channel_report").handler({ source: "oauth" }).catch((e) => ({ error: String(e.message) }));
+    let stub = "";
+    try {
+      R.channelOAuth({ GARGONA_YT_OAUTH_BETA: "1" });
+    } catch (e) {
+      stub = e.code;
+    }
+    ok(/OAUTH_OFF/.test(oauth.error || "") && stub === "OAUTH_STUB" && !process.env.GARGONA_YT_OAUTH_BETA, "the OAuth path is off without the flag and a stub with it: no request either way");
+    const own = await d("research.ideaCheck", { idea: { title: "Свой ролик про монтаж: переходы" }, plan: { face: true, ownVoice: true, ownFootage: true } });
+    ok(own.scores.demand.source === "author_data" && /14|1[0-9] ваш/.test(own.scores.demand.reason), `idea_check reads the Studio export as the creator's own data (${own.scores.demand.reason.slice(0, 60)}…)`);
+    ok(parse("channel_report", { paths: ["a.csv"], tags: { abcdefghijk: "trend" } }) && !parse("channel_report", { paths: [] }) && !parse("channel_report", { tags: { x: "other" } }) && !parse("channel_report", { source: "api" }), "channel_report schema");
+  }
   // GAZE answers before the server's own detach (server.ts: 45 s for most clients, 10 min for Claude Code).
   const srvAs = (name) => ({ server: { getClientVersion: () => ({ name }) } });
   ok(RT.detachBudgetSec(srvAs("claude-ai")) === 45 && RT.detachBudgetSec(srvAs("claude-code")) === 600 && RT.detachBudgetSec({}) === 45, "detach budget mirrors server.ts: 45 s, Claude Code 600 s");

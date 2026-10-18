@@ -291,6 +291,7 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
     status: z.enum(["idea", "chosen", "scripted", "storyboarded", "dropped"]).optional(),
     script: z.string().optional(),
     notes: z.string().optional(),
+    videoId: z.string().optional().describe("The YouTube id of the creator's video published from this card (channel_report counts it in the usefulness score)"),
   });
   T(
     "ideas_save",
@@ -298,7 +299,103 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
     { ideas: z.array(ideaShape).min(1).max(40) },
     async (a) => textOut(await rpc("research.ideasSave", a)),
   );
-  T("ideas_list", "Idea cards saved in the project, best score first (demand + gap + fit + novelty − cost).", { status: z.enum(["idea", "chosen", "scripted", "storyboarded", "dropped"]).optional() }, async (a) => textOut(await rpc("research.ideasList", a)));
+  T("ideas_list", "Idea cards saved in the project, best score first (demand + gap + fit + novelty − cost); cards with a high slop risk (idea_check) come last.", { status: z.enum(["idea", "chosen", "scripted", "storyboarded", "dropped"]).optional() }, async (a) => textOut(await rpc("research.ideasList", a)));
+
+  // E12.7 and E12.4 (gaze-core): the idea check and the content plan with the Uzbekistan calendar.
+  const scoreKeys = ["demand", "gap", "fit", "novelty", "cost"] as const;
+  T(
+    "idea_check",
+    "Check an idea before anyone films or generates it (v0): the slop-bait risk (low / medium / high) with reasons and what the author should add; the platform rules it touches (YouTube YPP: inauthentic and reused content, shock and manipulation, AI personas on health/money/law, the synthetic-content label; TikTok, Instagram, Telegram); the critic's rubric before filming (yes / no / unsure, always with evidence); and the five card scores from the creator's OWN data (their YouTube Studio export imported with channel_report, then their own-file Style DNA; or `author` you pass: their videos with views, comments, searches), each with its source. There is no market data: the gap stays empty and the card says «niche not covered». The topic alone never raises the risk. You may change a score only with a reason (claude.scores + claude.reasons; a score without a reason is refused). plan: what the author will bring (face, own voice, own footage, opinion) and use (AI voice, generated visuals, slideshow, stock, others' clips, AI persona), plus shoot / generations / hours for the cost; without it the idea's words are read. save: true writes the known scores, slopRisk and the check onto the idea card (a new card for an idea passed in).",
+    {
+      ideaId: z.string().optional().describe("A saved idea card (ideas_list)"),
+      idea: ideaShape.partial().optional().describe("The idea itself, or fields that override the saved card for this check"),
+      platform: z.enum(["youtube", "shorts", "tiktok", "instagram", "telegram"]).optional(),
+      plan: z
+        .object({
+          face: z.boolean().optional(),
+          ownVoice: z.boolean().optional(),
+          ownFootage: z.boolean().optional(),
+          opinion: z.boolean().optional(),
+          aiVoice: z.boolean().optional(),
+          generatedVisuals: z.boolean().optional(),
+          slideshow: z.boolean().optional(),
+          stock: z.boolean().optional(),
+          reusedClips: z.boolean().optional(),
+          aiPersona: z.boolean().optional(),
+          shoot: z.boolean().optional(),
+          generations: z.number().min(0).max(1000).optional(),
+          hours: z.number().min(0).max(1000).optional(),
+        })
+        .optional(),
+      author: z
+        .object({
+          videos: z.array(z.object({ title: z.string(), views: z.number().nullable().optional(), published: z.string().nullable().optional(), duration: z.number().nullable().optional() })).max(500).optional(),
+          comments: z.array(z.string()).max(500).optional(),
+          searches: z.array(z.string()).max(200).optional(),
+          capabilities: z.object({ face: z.boolean().optional(), voice: z.boolean().optional(), films: z.boolean().optional() }).optional(),
+        })
+        .optional()
+        .describe("The creator's own data; default: their YouTube Studio export imported with channel_report first, then the project's Style DNA of their own files"),
+      claude: z
+        .object({
+          scores: z.object(Object.fromEntries(scoreKeys.map((k) => [k, z.number().min(1).max(5).optional()]))).optional(),
+          reasons: z.object(Object.fromEntries(scoreKeys.map((k) => [k, z.string().optional()]))).optional(),
+        })
+        .optional(),
+      lang: z.enum(["ru", "en"]).optional(),
+      save: z.boolean().optional(),
+    },
+    async (a) => {
+      if (!a.ideaId && !a.idea?.title) throw new Error("idea_check needs ideaId or an idea with a title");
+      const r = await rpc("research.ideaCheck", a);
+      let saved = "";
+      if (a.save) {
+        const s = await rpc("research.ideasSave", { ideas: [r.patch] });
+        saved = `\nSaved on the idea card ${s?.ideas?.[0]?.id ?? "?"} (scores, slopRisk, check).`;
+      }
+      const brief = { verdict: r.verdict, slopRisk: { level: r.slopRisk.level, points: r.slopRisk.points, signals: r.slopRisk.signals.map((x: any) => x.id) }, rules: r.platformRules.filter((x: any) => x.status !== "ok").map((x: any) => `${x.id}:${x.status}`), scores: Object.fromEntries(scoreKeys.map((k) => [k, r.scores[k].value])), rank: r.rank };
+      return textOut(`${r.text}${saved}\nJSON: ${JSON.stringify(brief)}`);
+    },
+  );
+  T(
+    "content_plan",
+    "The content plan for a period (default: today + 90 days) with the Uzbekistan calendar as a lane of its own: public holidays and days off, memorable dates, Ramazon and the hayits, school terms and holidays, seasons; dates set anew every year are marked «(проверить)» and must be checked before publishing. A reminder comes 10–14 days before each occasion. Publication slots (perWeek) are filled with the saved ideas, best first (a high slop risk stays out unless includeHighRisk), or the author's rubrics in turn; a slot before an occasion says so.",
+    {
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("YYYY-MM-DD"),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("YYYY-MM-DD"),
+      perWeek: z.number().int().min(1).max(7).optional(),
+      rubrics: z.array(z.string()).max(20).optional(),
+      skipKinds: z.array(z.enum(["holiday", "religious", "memorial", "school", "season", "commerce"])).optional(),
+      includeHighRisk: z.boolean().optional(),
+      lang: z.enum(["ru", "uz", "en"]).optional(),
+    },
+    async (a) => textOut((await rpc("research.contentPlan", a)).text),
+  );
+
+  // E12.6 (gaze-core channel): the creator's own channel from a YouTube Studio CSV.
+  T(
+    "channel_report",
+    "The creator's OWN YouTube channel from their YouTube Studio export (never someone else's channel). Ask them to export CSV in Studio › Analytics › Advanced mode › period «Lifetime» › Export: «Table data.csv» (one row per video) plus «Chart data.csv» (views by day, for the 7-day norm); Russian or English headers. paths imports them (a malformed or wrong file is refused with what to export instead); without paths it reports on the last import. Answers: each video's multiple of the channel's own norm (the median of their other videos of the same type, Shorts and long apart, never across YouTube's view-count changes of 31.03.2025 and 27.08.2026; fewer than 10 to compare with gives «too little data»), the latest video, the best and weakest, CTR and average percentage viewed against the channel median, and the usefulness score: videos made from Gargona cards (ideas_save with videoId, or tags) against the rest over windowWeeks (default 8). The reasons are your judgement: look at the openings of the best videos. The data stays in this project (the creator's own data, never shared); idea_check uses it as the creator's own data. source \"oauth\" is the beta path (up to 100 people): not connected in this build, it makes no calls.",
+    {
+      paths: z.array(z.string()).min(1).max(8).optional().describe("Full (absolute) paths of the .csv files from YouTube Studio; other files are refused"),
+      tags: z.record(z.string(), z.enum(["trend", "idea"])).optional().describe("Video id → made from a Gargona trend card or idea card"),
+      windowWeeks: z.number().int().min(1).max(52).optional(),
+      lang: z.enum(["ru", "en"]).optional(),
+      source: z.enum(["csv", "oauth"]).optional(),
+    },
+    async (a) => {
+      let imported = "";
+      if (a.paths?.length && a.source !== "oauth") {
+        const im = await rpc("research.channelImport", { paths: a.paths });
+        imported = `Imported ${im.videos} videos from ${im.files.map((f: any) => `${f.name} (${f.kind}, ${f.lang})`).join(", ")}.
+`;
+      }
+      const r = await rpc("research.channelReport", a);
+      const brief = { videos: r.channel.videos, latest: r.latest ? { id: r.latest.id, multiple: r.latest.multiple, status: r.latest.status, basis: r.latest.basis } : null, best: r.best.map((x: any) => [x.id, x.multiple]), usefulness: { status: r.usefulness.status, gargona: r.usefulness.gargona, other: r.usefulness.other, ratio: r.usefulness.ratio } };
+      return textOut(`${imported}${r.text}
+JSON: ${JSON.stringify(brief)}`);
+    },
+  );
 
   T(
     "research_job",

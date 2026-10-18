@@ -366,7 +366,7 @@ export function carryOverCheck(pilot, data, freeze, { despite = [], allowlist = 
 }
 
 /** A new series (not written). `pilot`: the loaded pilot series (main only); `withSeries`: the main series (asis). */
-export function initSeries({ kind, name, data, briefsFile = BRIEFS_FILE, allowlist = loadAllowlist(), perDay = 6, repeats = MONITOR_REPEATS, pilot = null, withSeries = null, release = null, despite = [], build = null, now = new Date().toISOString(), root = repoRoot }) {
+export function initSeries({ kind, name, data, briefsFile = BRIEFS_FILE, allowlist = loadAllowlist(), perDay = 6, repeats = MONITOR_REPEATS, pilot = null, withSeries = null, release = null, despite = [], build = null, now = new Date().toISOString(), root = repoRoot, synthetic = false }) {
   if (!KINDS[kind]) throw new Error(`unknown series kind ${kind} (${Object.keys(KINDS).join(", ")})`);
   seriesName(name);
   if (!Number.isInteger(perDay) || perDay < 1) throw new Error("--per-day: a positive whole number");
@@ -397,6 +397,9 @@ export function initSeries({ kind, name, data, briefsFile = BRIEFS_FILE, allowli
     schema: SERIES_SCHEMA,
     name,
     kind,
+    // a dry run on made-up data (bench dry-run): its report is labelled «synthetic — not G4» and it takes only a
+    // synthetic approval; a real series never carries this field
+    ...(synthetic ? { synthetic: true } : {}),
     what: KINDS[kind].what,
     createdAt: now,
     release: release ?? null,
@@ -432,6 +435,8 @@ export function readApproval(file, series) {
   if (!String(a.approvedBy ?? "").trim()) problems.push("approvedBy is empty: only the owner fills it");
   if (!Number.isFinite(Date.parse(a.approvedAt ?? ""))) problems.push("approvedAt: the date of the owner's yes (ISO date)");
   if (a.decisions != null && (typeof a.decisions !== "object" || Array.isArray(a.decisions))) problems.push('decisions: { "<slot>": "lost" | "repeat" | "repeat:N" }');
+  // a dry run's approval never opens a real series, and a dry run never runs on the owner's approval
+  if (Boolean(a.synthetic) !== Boolean(series.synthetic)) problems.push(series.synthetic ? "a synthetic (dry-run) series takes only a synthetic approval" : "this approval is synthetic (written by bench dry-run, not the owner): a real series needs the owner's approval.json");
   return { ok: problems.length === 0, problems, approval: a, sha256: sha256FileSync(file) };
 }
 
@@ -716,7 +721,7 @@ export function seriesPairs({ series, data, withSeries = null, partial = false, 
   if (incomplete.length) errors.push(`the series is not complete (pass --partial to blind what is in): ${incomplete.join("; ")}`);
   if (blocked.length) errors.push(`final runs the protocol excludes or the operator has not confirmed — fix run.json (outcome, a file after the limit is "no-deliverable", README §3 p. 4) or pass --partial to leave the brief out: ${blocked.join("; ")}`);
   if (errors.length) throw new Error(errors.join(". "));
-  return { series: series.name, envs: sides, pairs, notes };
+  return { series: series.name, ...(series.synthetic ? { synthetic: true } : {}), envs: sides, pairs, notes };
 }
 
 /** The last attempt of every slot (for the report): [{ slot, brief, side, verdict, runId, run, wall, attempts, decision, blockers }]. */
@@ -830,6 +835,7 @@ export function seriesVendi({ series, data, withSeries = null, baselineSeries = 
   return {
     series: series.name,
     kind: series.kind,
+    ...(series.synthetic ? { synthetic: true } : {}),
     sample: "paired",
     pairedBriefs: paired,
     ...byEnv,

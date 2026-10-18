@@ -8,3 +8,5 @@
 !/allowlist.json
 !/lib/
 !/profiles/
+!/backtest.mjs
+!/backtest/

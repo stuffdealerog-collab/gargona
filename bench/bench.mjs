@@ -5,6 +5,7 @@
 // (README §3 p. 1 — the owner's files by design); it only reads them, never copies or changes them, and
 // agents never run it on the owner's files. See bench/README.md.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadBriefs } from "./lib/briefs.mjs";
@@ -21,6 +22,7 @@ import { buildRaterApps } from "./lib/rater-app.mjs";
 import { g4Report } from "./lib/report.mjs";
 import { manifestTemplate, parseSourceTable, briefSourceIds } from "./lib/sources.mjs";
 import { guardedFs } from "./lib/safety.mjs";
+import { dryRun } from "./lib/dryrun.mjs";
 import { approvalTemplate, checkReadiness, initSeries, KINDS, loadSeries, planSeries, saveSeries, seriesDir, seriesPairs, seriesRuns, seriesStatus, seriesVendi } from "./lib/series.mjs";
 import { spawnSync } from "node:child_process";
 
@@ -63,10 +65,15 @@ const HELP = `node bench/bench.mjs <command> [options]
   series vendi --name NAME [--out FILE] [--partial] [--baseline-series NAME]
   series report --name NAME --score FILE [--vendi FILE] [--key FILE] [--md FILE]     the G4 report (README §8)
       --key: checked against keySha256 in blind-log-<series>.json next to it; key, score and Vendi must be of --name
+
+  dry-run [--out FILE] [--keep] [--seed S]
+      The whole chain on made-up data in a fresh temp folder (series init → check → plan → run logs → status →
+      pairs → blinding → sheets → score → vendi → report): no Claude, no FFmpeg, no network, never the data folder.
+      The report is labelled «SYNTHETIC — NOT G4»; --keep keeps the temp folder to look at (docs/bench/RUN.md, step 0).
 `;
 
 /** Flags that never take a value: "measure --craft out/final.mp4" keeps the file as a positional. */
-const BOOLEAN_FLAGS = new Set(["dry-run", "craft", "json", "help", "accept-context", "no-motion", "partial"]);
+const BOOLEAN_FLAGS = new Set(["dry-run", "craft", "json", "help", "accept-context", "no-motion", "partial", "keep"]);
 
 export function parseArgs(argv) {
   const pos = [];
@@ -302,6 +309,8 @@ async function seriesCommand(sub, opt) {
     // files of different series must not mix: the score, Vendi and key all name the series of the report
     if (score.series != null && score.series !== name) throw new Error(`--score is of series "${score.series}", not "${name}"`);
     if (vendi?.series != null && vendi.series !== name) throw new Error(`--vendi is of series "${vendi.series}", not "${name}"`);
+    // a dry run's numbers never go into a real series' report (bench dry-run marks them synthetic)
+    if ((score.synthetic || vendi?.synthetic) && !series.synthetic) throw new Error("--score or --vendi come from a dry run (synthetic: true): they never go into the report of a real series");
     let keySha256 = null;
     if (opt.key != null) keySha256 = verifyKey(str(opt.key, "--key"), name);
     const withSeries = withOf(series);
@@ -439,6 +448,17 @@ async function main(argv) {
     return 0;
   }
   if (cmd === "series") return seriesCommand(sub, opt);
+  if (cmd === "dry-run") {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const outFile = opt.out != null ? str(opt.out, "--out") : path.join(os.tmpdir(), `gargona-g4-synthetic-${stamp}.md`);
+    const r = await dryRun({ out: outFile, keep: Boolean(opt.keep), seed: opt.seed != null ? str(opt.seed, "--seed") : "dry-run" });
+    const s = r.summary;
+    out(`${s.label}: dry run of series ${s.series} on made-up data — ${s.briefs} briefs, ${s.runs} runs (repeat: ${s.repeats.join(", ") || "none"}), ${s.pairsShown} pairs shown + ${s.pairsAuto} automatic, ${s.transcodeCommands} transcoding commands listed, raters ${s.raters.join(", ")}`);
+    out(`score W/L/T ${s.score.W}/${s.score.L}/${s.score.T} of ${s.score.n}; Vendi ${Object.entries(s.vendi).map(([k, v]) => `${k} ${Number.isFinite(v.all) ? v.all.toFixed(3) : "—"} (n ${v.n})`).join(", ")} — made-up numbers, not G4`);
+    out(`report → ${r.reportFile}${r.dir ? `
+temp folder kept → ${r.dir}` : ""}`);
+    return 0;
+  }
   if (cmd === "score") {
     const key = readJson(str(opt.key, "--key"));
     const sheetsDir = path.resolve(str(opt.sheets, "--sheets"));

@@ -150,7 +150,24 @@ Style DNA is evidence, not a preset: the material of this piece still decides.
 
 Check the result with `timeline_look` at the opening, at every re-hook and at the payoff, then the distance check.
 
-## 8. The ideas pipeline (idea → research → angle → hook → script → shot list → storyboard_set)
+## 8. References in Быстрый (Fast)
+
+In Быстрый the creator writes one request and gets drafts that differ by decisions. Links and files in that request
+are references and are read exactly as in Про:
+- Someone else's YouTube video: `youtube_watch` for its metadata and chapters, and a link marker (section 2) when a
+  fragment belongs in the edit. Never a download, never a file of it. A Telegram channel, a product page or a site:
+  as in the table of section 1.
+- The creator's own files sent with the request: study them fully (`media_analyze_style`). Their own style comes
+  before any reference.
+- A reference shapes decisions, not surfaces: it can be the reason one draft takes its hook, order or pace (say so
+  in that draft's «why»). The drafts still differ by decisions: two readings of one reference are two decisions,
+  the same look twice is not.
+- Do not send the creator a questionnaire about the reference: they chose Быстрый to skip one. When all you could
+  read is metadata (someone else's video), say in one line what you took from it and that pinning notes in the
+  player would let you follow it closer.
+- Distance still applies: the principles → reinterpretation → distance check of section 6 runs on Fast drafts too.
+
+## 9. The ideas pipeline (idea → research → angle → hook → script → shot list → storyboard_set)
 
 Not a template to fill in: every step is a decision you justify with evidence from the research.
 
@@ -170,6 +187,13 @@ Not a template to fill in: every step is a decision you justify with evidence fr
    other channels off). A gap is demand that nobody served well.
 4. **Score** demand, gap, fit (the creator, the brand, the heads available), novelty and cost on the
    `ideas_save` scale (Tool facts). Keep the few best. `ideas_save`.
+   **Check** each kept idea with `idea_check` before any script: it gives the slop-bait risk with reasons
+   and what the author must add, the platform rules it touches, the critic's rubric before filming and the
+   scores from the creator's own data. Pass `plan` (face, own voice, own footage, opinion; AI voice,
+   generated visuals, slideshow, stock, others' clips, AI persona; shoot, generations, hours) when you know
+   it. A high risk: rework the idea with what the card says to add, never present it as is; `stop` (shock,
+   staged rescues): drop it. Change a score only with a reason (`claude.reasons`). `save: true` writes the
+   result onto the card.
 5. **Package first.** A title and a thumbnail that read at the size the platform shows them, before any
    script. Drop ideas that have no clickable package.
 6. **Hooks.** A hook in each form: the visual, the first line, the on-screen text. The first frame must
@@ -183,7 +207,21 @@ Not a template to fill in: every step is a decision you justify with evidence fr
 
 Show the creator the best ideas with their evidence before producing; their choice beats your score.
 
-## 9. Etiquette, limits, failures
+**Content plan.** For a period of publishing (the «Авто» plan, an SMM month) call `content_plan`: the
+Uzbekistan calendar comes as a lane of its own (holidays, memorable dates, Ramazon and the hayits, school
+holidays, seasons) with a reminder ahead of each occasion (Tool facts), and the saved ideas fill the slots. Dates
+marked «(проверить)» change every year (the moon, decrees, the ministry's order): say so to the creator and
+never state them as certain. Ideas for an occasion follow its tone (Ramazon: restrained; Navruz: family,
+spring, sumalak).
+
+**The creator's own channel.** When the creator runs a YouTube channel, ask for a YouTube Studio export and
+call `channel_report` with the CSV paths (Tool facts): each video against their own norm, the latest one, the
+best and weakest, CTR and how much is watched. Find the reasons in the openings of their best videos and say
+them with the numbers. When a video comes out of one of your idea cards, `ideas_save` its `videoId`: the
+usefulness score compares those videos with the rest. `idea_check` then reads the export as the creator's own
+data. Never ask for someone else's channel export.
+
+## 10. Etiquette, limits, failures
 
 - Reference media is for analysis only: it stays in Gargona's cache and never goes onto the timeline or into an
   export.
@@ -207,7 +245,20 @@ Show the creator the best ideas with their evidence before producing; their choi
 - `youtube_watch` `comments`: the top comment threads from the YouTube API through Gargona's gateway, without
   their authors; Gargona keeps them at most 30 days.
 - `ideas_save` scores demand, gap, fit, novelty and cost from 1 to 5; `ideas_list` sorts by
-  demand + gap + fit + novelty − cost.
+  demand + gap + fit + novelty − cost, with a high slop risk last.
+- `idea_check` (v0) has no market data: the gap stays empty and the card says «ниша не покрыта». The topic
+  alone never raises the risk; a sensitive niche (health, money, law, children) makes the check stricter.
+  Rules of TikTok and Instagram on the card are marked to verify. It never names someone else's video as slop.
+- `channel_report` takes «Table data.csv» (one row per video) and, for the 7-day norm, «Chart data.csv» (views by
+  day) from Studio › Analytics › Advanced mode › Lifetime › Export, with Russian or English headers; a wrong or
+  broken file is refused with what to export instead. Pass full paths of the unzipped .csv files: other files,
+  and secrets or Gargona's own files, are refused before reading. A video 7–27 days old without daily views for
+  its first week (`no_daily`) needs a «Chart data» export that covers it. The norm is the median of the
+  creator's other videos of the same type; Shorts and long apart; never across YouTube's view-count changes of
+  31.03.2025 and 27.08.2026; fewer than 10 to compare with is «мало данных». The data stays in the project and
+  is never shared.
+- `content_plan` reminds 10–14 days before an occasion and excludes ideas with a high slop risk unless `includeHighRisk`; `skipKinds: ["school"]` for a
+  channel without a school audience.
 - `youtube_search` works through Gargona's YouTube API gateway with a small daily quota and without outlier
   scores; `youtube_watch` gives metadata and chapters only.
 

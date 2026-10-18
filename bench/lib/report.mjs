@@ -9,6 +9,8 @@ import { G4_MAX_LOSSES, STAGE1_MIN_WINS, STAGE1_N } from "./score.mjs";
 import { repoRoot } from "./profiles.mjs";
 
 export const TEMPLATE = path.join(repoRoot, "docs", "bench", "templates", "g4-report.md");
+/** The label of a dry run's report (bench dry-run): in the title, under it, in the note and at the end. */
+export const SYNTHETIC_LABEL = "SYNTHETIC — NOT G4";
 const SIGS = ["all", "edit", "motion", "sound"];
 
 const yes = (b) => (b == null ? "открыто" : b ? "да" : "нет");
@@ -111,7 +113,7 @@ function versionsSection(series, runs) {
   rows.push(["Навыки `gargona-*` в профилях", prof.length === 1 ? (prof[0] === "{}" ? "нет (B, C)" : "одинаковые во всех прогонах") : `${prof.length} разных наборов — см. run.json`]);
   rows.push(["allowlist.json", short(fz.allowlist)], ["rubric.md", short(fz.rubric)], ["briefs.md", short(fz.briefs)], ["Протокол (README)", short(fz.protocol)]);
   if (series.sources) rows.push(["Пакет исходников (sources.json)", short(series.sources.manifestSha256)]);
-  if (series.approval) rows.push(["«Да» владельца", `${series.approval.runs} прогонов, ${series.approval.approvedAt} (${short(series.approval.sha256)})`]);
+  if (series.approval) rows.push([series.synthetic ? "Разрешение (bench dry-run, не владелец)" : "«Да» владельца", `${series.approval.runs} прогонов, ${series.approval.approvedAt} (${short(series.approval.sha256)})`]);
   if (series.carryOver) rows.push(["Пилот в зачёте", series.carryOver.ok ? `да: ${series.carryOver.briefs.join(", ")}${series.carryOver.accepted?.length ? ` (принято несмотря на изменения: ${series.carryOver.accepted.join(", ")})` : ""}` : `нет: ${series.carryOver.reasons.join("; ")}`]);
   return table(["Что", "Версия"], rows);
 }
@@ -139,15 +141,19 @@ export function g4Report({ series, status = null, score, vendi = null, runs = []
   const sens = score.sensitivity ?? {};
   // G4 is defined on the 30 briefs of the main series: a pilot, «как было», variant C or a partial series gets
   // its score, never a G4 verdict (score.mjs checks n, the report checks the kind too)
-  const applicable = series.kind === "main" && s.n === STAGE1_N && score.g4.applicable !== false;
+  // a dry run on made-up data (bench dry-run) is never G4, whatever its kind and n: anything synthetic — the
+  // series, the score or Vendi — labels the whole report
+  const synthetic = Boolean(series.synthetic || score.synthetic || vendi?.synthetic);
+  const applicable = !synthetic && series.kind === "main" && s.n === STAGE1_N && score.g4.applicable !== false;
   const na = "не применимо";
   const triple = (t) => (t ? `${t.W} / ${t.L} / ${t.T}${applicable && t.g4LossesOk != null ? ` (проигрышей ≤ ${G4_MAX_LOSSES}: ${yes(t.g4LossesOk)})` : ""}` : "—");
   const notes = [];
-  if (!applicable) notes.push(`**G4 не применимо** (серия ${series.kind}, брифов: ${s.n}): счёт справочный; ворота G4 и этапа 1 считаются только по ${STAGE1_N} брифам основной серии.`);
+  if (synthetic) notes.push(`**${SYNTHETIC_LABEL}.** Сухой прогон скриптов серии, протокола и Vendi на выдуманных данных: прогонов Claude не было, листы оценщиков, время, токены и подписи сгенерированы. Числа ничего не говорят о Gargona; G4 без чисел настоящей серии читается как «хуже» (13 №362).`);
+  else if (!applicable) notes.push(`**G4 не применимо** (серия ${series.kind}, брифов: ${s.n}): счёт справочный; ворота G4 и этапа 1 считаются только по ${STAGE1_N} брифам основной серии.`);
   if (score.g4.note) notes.push(`G4: ${score.g4.note}.`);
   if (score.errors?.length) notes.push("Ошибки в листах (G4 и этап 1 открыты, пока их не исправят):", ...score.errors.map((e) => `- ${e}`));
   const fields = {
-    reportKind: applicable ? "к G4" : `серии ${series.kind} (G4 не применимо)`,
+    reportKind: synthetic ? `(${SYNTHETIC_LABEL})` : applicable ? "к G4" : `серии ${series.kind} (G4 не применимо)`,
     title: `${p} против ${b}`,
     series: series.name,
     kind: series.what ?? series.kind,
@@ -183,5 +189,11 @@ export function g4Report({ series, status = null, score, vendi = null, runs = []
   out = out.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in fields ? fields[k] : m));
   const left = out.match(/\{\{\w+\}\}/g);
   if (left) throw new Error(`report template: unfilled fields ${[...new Set(left)].join(", ")}`);
+  // the label stands right under the title too, and closes the report: a page torn out of it still says so
+  if (synthetic) {
+    const banner = `> **${SYNTHETIC_LABEL}** — сухой прогон на выдуманных данных, не отчёт к G4.`;
+    out = out.replace(/^(# .*\n)/, `$1\n${banner}\n`);
+    out = `${out.replace(/\n*$/, "\n")}\n${banner}\n`;
+  }
   return out;
 }
