@@ -8,7 +8,9 @@
  *       attempt, the refund policy and the free regenerations left → the decision is stored first, then
  *       applied (a retry re-applies the stored decision; every step is idempotent):
  *       accept       → "accepted": the clip may enter the project
- *       keep-out     → "keep_out": out of the project, no refund (warned by the linter, metric below threshold)
+ *       keep-out     → "keep_out": out of the project, no refund (warned by the linter, metric below threshold);
+ *                      a keep-out the refund policy alone held back (decision.shadowRefund) keeps its code as
+ *                      result.shadow: a «shadow» case for a person — never sent, exported with action "shadow"
  *       blind-check  → "blind_pending": the judge's Messages API body (the strip's frames inside) waits in
  *                      check_blind; the cloud brain (stream 5) fetches it at GET /v1/jobs/:id/check and
  *                      posts the answer to POST /v1/jobs/:id/check/blind; step 3 (`--decide`) decides.
@@ -168,7 +170,7 @@ export class GenCheckService {
     // that never have one (not premium, 04 §6.2) say so instead (handoff to stream 4: a state flag).
     const premium = this.d.registry.models.get(job.model)?.tier === "premium";
     const reason = premium ? decision.reason : decision.reason.replace(NO_FREE_LEFT, NOT_PREMIUM);
-    const craftCode = decision.refund?.evidence?.craftCode;
+    const craftCode = (decision.refund ?? decision.shadowRefund)?.evidence?.craftCode;
     return {
       action: decision.action,
       codes: [...new Set(decision.defects.map((d) => d.gateway))],
@@ -176,6 +178,7 @@ export class GenCheckService {
       reason,
       intoProject: decision.intoProject,
       report: doc?.report?.id ?? null,
+      ...(decision.action === "keep-out" && decision.shadowRefund ? { shadow: decision.shadowRefund.code } : {}),
     };
   }
 
@@ -393,25 +396,30 @@ export class GenCheckService {
     if (r.changes !== 1) throw new CheckError("not_found", `job ${jobId} has no finished check`);
   }
 
-  /** Labelled refund decisions as stream 4's refund cases (docs/accuracy.md): one object per job. */
-  async cases(since = 0): Promise<Array<{ jobId: string; gateway: string; craftCode?: string; action: "refund" | "regenerate"; human: string; model: string; at: string; reviewer: string }>> {
+  /**
+   * Labelled refund decisions as stream 4's refund cases (docs/accuracy.md): one object per job — refunds,
+   * regenerations, and «shadow» keep-outs (a refund only the policy held back; never sent).
+   */
+  async cases(since = 0): Promise<Array<{ jobId: string; gateway: string; craftCode?: string; action: "refund" | "regenerate" | "shadow"; human: string; model: string; at: string; reviewer: string }>> {
     const rows = await this.d.db.all<{ id: string; served_model: string | null; model: string; refund_reason: string | null; check_status: string; check_result: string | null; check_label: string }>(
-      "SELECT id, served_model, model, refund_reason, check_status, check_result, check_label FROM jobs WHERE check_label IS NOT NULL AND check_status IN ('refunded', 'regenerated') AND check_at >= ? ORDER BY check_at",
+      "SELECT id, served_model, model, refund_reason, check_status, check_result, check_label FROM jobs WHERE check_label IS NOT NULL AND check_status IN ('refunded', 'regenerated', 'keep_out') AND check_at >= ? ORDER BY check_at",
       [since],
     );
-    return rows.map((r) => {
+    return rows.flatMap((r) => {
       const label = JSON.parse(r.check_label) as { human: string; by: string; at: number };
       const res = r.check_result ? (JSON.parse(r.check_result) as CheckResult) : {};
-      return {
+      const shadow = r.check_status === "keep_out" ? res.shadow : null;
+      if (r.check_status === "keep_out" && !shadow) return [];
+      return [{
         jobId: r.id,
-        gateway: r.refund_reason ?? res.codes?.[0] ?? "?",
+        gateway: shadow ?? r.refund_reason ?? res.codes?.[0] ?? "?",
         ...(res.craftCode ? { craftCode: res.craftCode } : {}),
-        action: r.check_status === "regenerated" ? "regenerate" : "refund",
+        action: shadow ? ("shadow" as const) : r.check_status === "regenerated" ? ("regenerate" as const) : ("refund" as const),
         human: label.human,
         model: r.served_model ?? r.model,
         at: new Date(label.at).toISOString(),
         reviewer: label.by,
-      };
+      }];
     });
   }
 

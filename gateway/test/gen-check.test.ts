@@ -283,6 +283,39 @@ test("a refund the gateway's own list refuses (metric below the threshold) keeps
   assert.equal((await h.gw.ledger.balance("u1")).available, 92);
 });
 
+test("a keep-out the refund policy alone held back (shadowRefund) is a «shadow» case: no money moves, a person's verdict exports it with action shadow", async () => {
+  const h = await harness();
+  await fund(h, "u1", 100);
+  const job = await delivered(h, "sh1");
+  const plain = await delivered(h, "sh2");
+  const shadowJudge = h.judge;
+  const base = shadowJudge.check.bind(shadowJudge);
+  shadowJudge.check = async (i) => {
+    const out = await base(i);
+    if (out.ok && i.jobId === job.id) {
+      const d = { ...out.decision, shadowRefund: { jobId: job.id, code: "black_frames", evidence: { craftCode: "D1.black-frames", shadow: true } } };
+      return { ...out, decision: d, line: { ...out.line, decision: d } };
+    }
+    return out;
+  };
+  h.judge.scripts.set(job.id, [{ action: "keep-out", code: "black_frames", kind: "metric" }]);
+  h.judge.scripts.set(plain.id, [{ action: "keep-out", code: "flicker", kind: "metric" }]);
+  const after = await checked(h, job.id);
+  await checked(h, plain.id);
+  assert.equal(after.check?.status, "keep_out");
+  assert.equal(after.check?.result?.shadow, "black_frames");
+  assert.equal(after.check?.result?.craftCode, "D1.black-frames");
+  assert.equal((await h.gw.ledger.balance("u1")).available, 100 - 2 * 8, "both clips stay charged: a shadow case never refunds");
+  await auditOk(h);
+  const app = createApp(h.gw);
+  const owner = { authorization: "Bearer tok-owner", "content-type": "application/json" };
+  for (const id of [job.id, plain.id]) assert.equal((await app.request(`/admin/checks/${id}/label`, { method: "POST", headers: owner, body: JSON.stringify({ human: "defect" }) })).status, 200);
+  const cases = (await (await app.request("/admin/checks/cases", { headers: owner })).text()).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, string>);
+  assert.deepEqual(cases.map((c) => [c.jobId, c.action, c.gateway, c.craftCode]), [[job.id, "shadow", "black_frames", "D1.black-frames"]], "only the shadow keep-out is a case; a plain keep-out is not");
+  const summary = (await (await app.request("/admin/checks", { headers: owner })).json()) as { refunds: { labelled: number } };
+  assert.equal(summary.refunds.labelled, 0, "shadow verdicts never enter the precision of refunds that were sent");
+});
+
 test("no verdict is never a refund: an environment failure or a refused download ends unchecked; a crash is retried, the last attempt ends unchecked", async () => {
   const h = await harness();
   await fund(h, "u1", 100);

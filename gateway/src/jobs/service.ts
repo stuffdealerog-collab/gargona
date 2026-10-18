@@ -123,6 +123,8 @@ export interface CheckResult {
   regeneration?: { jobId: string } | { notStarted: string };
   /** A blind check waits for the judge: the strip's labels and times, and the question (the frames are in check_blind). */
   blind?: { frames: Array<{ label: string; t: number }>; question: string };
+  /** keep-out held back only by the refund policy: the code a refund would have had (a case for a person, never sent). */
+  shadow?: string | null;
 }
 
 export type JobErrorCode =

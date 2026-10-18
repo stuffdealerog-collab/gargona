@@ -204,12 +204,20 @@ export function formatUserCode(code: string): string {
 
 // ── errors ──
 
-const CODES: readonly LicenseErrorCode[] = ["network", "bad_key", "key_used", "code_expired", "denied", "device_limit", "rate_limited", "server"];
+const CODES: readonly LicenseErrorCode[] = ["network", "bad_key", "key_used", "code_expired", "denied", "device_limit", "rate_limited", "refused", "server"];
+/**
+ * Refusals the main process words for the creator (src/main/license.ts LICENCE_TEXTS): they cross IPC as
+ * "<reason>: <text in the creator's language>", and that text is what the activation screen shows.
+ */
+const REFUSALS = ["key_expired", "key_paused", "identity_required", "recipient_mismatch", "grant_cap", "cohort_region", "update_required", "keys_missing"] as const;
+const REFUSAL_RE = new RegExp(`^(?:Error: )?(${REFUSALS.join("|")}): ([\\s\\S]+)$`);
 
 /** Normalise anything a LicenseClient rejected with (object, string from RPC, Error) to a shape. */
 export function toLicenseError(e: unknown): LicenseErrorShape {
   if (e && typeof e === "object" && "code" in e && CODES.includes((e as { code: LicenseErrorCode }).code)) return e as LicenseErrorShape;
   const text = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  const refusal = REFUSAL_RE.exec(text.trim());
+  if (refusal) return { code: "refused", reason: refusal[1], text: refusal[2].trim(), message: text };
   const hit = CODES.find((c) => new RegExp(`(^|[^a-z_])${c}([^a-z_]|$)`).test(text));
   if (hit) return { code: hit, message: text };
   if (/fetch|network|offline|ENOTFOUND|ECONN|ETIMEDOUT|timeout/i.test(text)) return { code: "network", message: text };

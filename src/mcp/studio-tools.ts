@@ -204,7 +204,7 @@ export function registerFastTools(T: Tool, rpc: Rpc) {
   T("fast_get", "The Fast run of the open project: request, scenario, plan steps (cards the creator sees) and drafts with their decisions, which draft is on screen and which one the creator chose.", { commands: z.boolean().optional() }, async (a) => text(await rpc("fast.get", a)));
   T(
     "fast_start",
-    "Start a Fast run in the open project (it switches the project to «Быстрый»): what to make (the creator's words), from which of their media, the format chip (reels, shorts, youtube, ad, post or an aspect), length, language, and the brain (own or cloud). The scenario is read from the files unless you give it. A run already going answers with an error: use fast_get (restart: true drops its drafts).",
+    "Start a Fast run in the open project (it switches the project to «Быстрый»): what to make (the creator's words), from which of their media, the format chip (reels, shorts, youtube, ad, post or an aspect), length, language, and the brain (own or cloud). The scenario is read from the files unless you give it. A run already going answers with an error: use fast_get. Replacing a run that has drafts needs restart: true, whatever its status — its drafts are gone for good (history_undo does not bring them back). A run the creator stopped («Стоп») is refused: only the creator starts or resumes it.",
     {
       prompt: z.string().optional(),
       mediaIds: z.array(z.string()).max(50).optional(),
@@ -245,6 +245,6 @@ export function registerFastTools(T: Tool, rpc: Rpc) {
   T("fast_compare", "How two drafts differ: decisions, length, cuts, music, text — to make sure they differ by decisions, not by chance.", { a: z.string().optional(), b: z.string().optional() }, async (a) => text(await rpc("fast.compare", a)));
   T("fast_choose", "Choose the draft the creator picked (only when they told you which one; they usually pick it themselves).", draftRef, async (a) => text(await rpc("fast.choose", a)));
   T("fast_open_pro", "Open the video in «Про» (the timeline, layers and every tool for the creator): only when the creator asks for it. The drafts are kept; undo brings Fast back.", {}, async () => text(await rpc("fast.openPro")));
-  T("fast_stop", "Stop the Fast run (running steps pause; fast_resume goes on). failed: true when it cannot be finished, with the reason.", { reason: z.string().optional(), failed: z.boolean().optional() }, async (a) => text(await rpc("fast.stop", a)));
-  T("fast_resume", "Resume a stopped Fast run.", {}, async () => text(await rpc("fast.resume")));
+  T("fast_stop", "Stop the Fast run (running steps pause). failed: true when it cannot be finished, with the reason.", { reason: z.string().optional(), failed: z.boolean().optional() }, async (a) => text(await rpc("fast.stop", a)));
+  T("fast_resume", "Resume a Fast run that you stopped, only when the creator asks for it. A run the creator stopped («Стоп») is refused: the engine never lets you lift their stop — tell them what is left and wait for «Продолжить».", {}, async () => text(await rpc("fast.resume")));
 }

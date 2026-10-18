@@ -285,9 +285,35 @@ Caddy — только точная версия в `docker-compose.yml`. Нов
   ```
   В `.env` — `GEO_DB_PATH=/geo/dbip-country-lite.mmdb` (docker-compose монтирует `./geo`). Сайт сам читает страну адреса, новый файл подхватывает без перезапуска; без файла правила работают по заявленной стране и профилю (в журнале сайта — предупреждение). Лицензия DB-IP Lite — CC BY 4.0: на сайте нужна строка «IP geolocation by DB-IP» со ссылкой на db-ip.com (handoff в политику конфиденциальности). `TRUST_GEO_HEADERS` оставьте 0.
 
+## 19. Ключ лицензий: плановая смена (К0a №12)
+
+Сборки приложения закрепляют ключи проверки лицензий в себе (`assets/license-public.json`, `scripts/release.mjs`) и чужим ключам не верят. Чтобы сменить ключ без обновления приложения, следующий ключ публикуется **заранее** и попадает в сборки вместе с текущим.
+
+1. На своём компьютере (не на сервере):
+   ```bash
+   openssl genpkey -algorithm ed25519 -out licence-next.key.pem            # закрытый — хранить у себя, офлайн
+   openssl pkey -in licence-next.key.pem -pubout -out licence-ed25519.next.pub.pem
+   ```
+2. Положите `licence-ed25519.next.pub.pem` в `DATA_DIR/keys/` (или `LICENCE_NEXT_PUBLIC_KEY_PEM` в `.env`) и перезапустите сайт. `/api/license/public-key` отдаёт его в поле `next`, `/api/license/jwks.json` — вторым ключом; лицензии по-прежнему подписываются текущим.
+3. Следующие сборки: `npm run dist -- --require-license …` закрепит оба ключа сам. Шлюз читает оба из того же JSON (`GATEWAY_LICENCE_PUBLIC_KEY_FILE`).
+4. Смена (когда старые сборки обновились): `licence-next.key.pem` → `DATA_DIR/keys/licence-ed25519.key.pem` (права 0600), `licence-ed25519.next.pub.pem` удалить, перезапустить. Сборки с обоими ключами продолжают работать; сборки только со старым ключом показывают «Обновите Gargona» и после обновления проверяют лицензию сразу.
+
+## 20. Сервер шлюза: проверка готовых роликов (E1.3, авто-возврат)
+
+Шлюз (`gateway/`) с `GATEWAY_GEN_CHECK=craft` сам проверяет каждый готовый ролик и возвращает кредиты за брак. На сервере шлюза:
+
+```bash
+git clone <репозиторий приложения> /opt/gargona/app && cd /opt/gargona/app
+npm ci && npm run build:main                                 # собирает dist/main/craft; во время работы ничего не компилируется
+apt-get install -y ffmpeg                                    # ffmpeg и ffprobe в PATH
+node scripts/craft/check-generation.mjs; echo "exit $?"      # ожидается справка и exit 2; exit 4 — «не собрано»
+```
+
+В `.env` шлюза: `GATEWAY_GEN_CHECK=craft`, `GATEWAY_GEN_CHECK_SCRIPT=/opt/gargona/app/scripts/craft/check-generation.mjs`. `/health` шлюза предупреждает, если проверка не готова. Пока этих шагов нет, бета не может полагаться на авто-возврат (ролики идут без проверки, `unchecked`). Политику возврата по метрике (`GATEWAY_REFUND_METRICS`) включает только владелец — по отчёту точности (`scripts/craft/accuracy-report.mjs`).
+
 ## Чего здесь нет (следующие задачи)
 
 - Founders: оплаченная касса Freemius/Lava.top с признаком lifetime и офлайн-сроком 60 дней в лицензии, переход из десктопа (handoff), отмена, возврат и портал кассы — неделя 7 (до 06.12); там же номер и цена фиксируются строкой при открытии кассы, чтобы оплата после смены цены на №101 сверялась с ценой открытия. Страница Founders (E15.2).
-- Десктоп (поток 1/8): набор ключей подписи лицензий в сборке (К0a, критерий 12), понятные тексты для `reason` отказов (`key_expired`, `key_paused`, `identity_required`, `recipient_mismatch`, `grant_cap`), открытие подтверждения Telegram при `identity_required`, учёт `region` в лицензии.
-- Шлюз (поток 6): забрать бонус-кредиты из `credit_grants` в журнал кредитов (E8.3, поле `synced_at`). Пока этого нет, 200 бонус-кредитов тестеров видны в базе сайта, но потратить их нельзя. Шлюз тоже читает `region` из лицензии.
+- Десктоп (поток 1/8): сделано в спринте 3 — закреплённый набор ключей в сборке (К0a, критерий 12; §19), понятные тексты всех `reason` отказов, включая `cohort_region`.
+- Шлюз (поток 6): бонус-кредиты из `credit_grants` шлюз забирает сам (`/api/license/credit-grants`, тот же секрет, что у списка отзыва) — сделано в спринте 3; на сервере шлюза нужны его `.env` и шаги §20.
 - Сверка платежа Stars через `getStarTransactions` и ротация секрета вебхука раз в месяц — до включения Stars.

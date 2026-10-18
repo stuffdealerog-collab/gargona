@@ -50,6 +50,13 @@ files:
     to: .
     filter:
       - product.json
+  # The R0.6 acknowledgement (text, version, sha256) that License reads at <app>/docs/legal/legal.json:
+  # without it a packaged build answers needed:true, ack:null and stops every RU/BY tester. Only this
+  # file of docs/ ships (no drafts, sources or the vault excerpt).
+  - from: docs/legal
+    to: docs/legal
+    filter:
+      - legal.json
   # Renderer-only packages: Vite bundles them into dist/renderer.
   - "!node_modules/{react,react-dom,scheduler,marked,dompurify}/**"
   # Motion head libraries: only what gargona://lib serves (src/main/motion-host.ts).

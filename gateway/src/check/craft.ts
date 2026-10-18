@@ -50,6 +50,12 @@ export type GenAction = "accept" | "blind-check" | "regenerate" | "refund" | "ke
 export interface GenDecision {
   action: GenAction;
   refund: { jobId: string | null; code: string; evidence: Record<string, unknown> } | null;
+  /**
+   * keep-out held back only by the refund policy (a metric code not enabled yet; stream 4's
+   * generation.ts): stored as a «shadow» case for a person's review and exported with action "shadow" —
+   * never sent, no money moves. Absent in decisions of older judge builds.
+   */
+  shadowRefund?: { jobId: string | null; code: string; evidence: Record<string, unknown> } | null;
   regenerate: boolean;
   nextAttempt: number | null;
   regenerationOf: string | null;
@@ -106,6 +112,7 @@ export function validDecision(d: unknown): d is GenDecision {
   if (o.refund !== null && (typeof o.refund !== "object" || typeof o.refund?.code !== "string")) return false;
   if (o.action === "blind-check" && (!o.blindCheck || !Array.isArray(o.blindCheck.frames) || !Array.isArray(o.blindCheck.findings))) return false;
   if ((o.action === "refund" || o.action === "regenerate") && !o.refund) return false;
+  if (o.shadowRefund != null && (typeof o.shadowRefund !== "object" || typeof o.shadowRefund.code !== "string")) return false;
   return true;
 }
 

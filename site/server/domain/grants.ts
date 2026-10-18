@@ -687,7 +687,8 @@ function endRedemptions(deps: D, codeId: number, reason: string): EndedAccess[] 
         .prepare("UPDATE subscriptions SET status = 'expired', current_period_end = MIN(current_period_end, ?), updated_at = ? WHERE id = ?")
         .run(now, now, r.subscription_id);
     }
-    if (r.credit_grant_id) deps.db.prepare("UPDATE credit_grants SET revoked_at = ?, revoke_reason = ? WHERE id = ? AND revoked_at IS NULL").run(now, reason, r.credit_grant_id);
+    // synced_at = NULL: the gateway takes the revocation on its next pull (domain/credit-sync.ts)
+    if (r.credit_grant_id) deps.db.prepare("UPDATE credit_grants SET revoked_at = ?, revoke_reason = ?, synced_at = NULL WHERE id = ? AND revoked_at IS NULL").run(now, reason, r.credit_grant_id);
     deps.db.prepare("UPDATE grant_redemptions SET ended_at = ?, ended_reason = ? WHERE id = ?").run(now, reason, r.id);
     recomputeEntitlement(deps, r.user_id);
     ended.push({ userId: r.user_id, codeId });

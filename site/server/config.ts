@@ -29,6 +29,8 @@ const schema = z.object({
   TRUST_PROXY: flag,
   APP_SECRET: opt,
   LICENCE_PRIVATE_KEY_PEM: opt,
+  /** Public key (PEM) of the next licence key of a planned rotation; else DATA_DIR/keys/licence-ed25519.next.pub.pem. */
+  LICENCE_NEXT_PUBLIC_KEY_PEM: opt,
 
   SESSION_TTL_DAYS: intIn(30, 1, 365),
   DEVICE_LIMIT: intIn(2, 1, 50),

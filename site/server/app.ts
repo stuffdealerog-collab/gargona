@@ -51,7 +51,7 @@ export async function createDeps(opts: CreateDepsOptions): Promise<Deps> {
   const fetchImpl = opts.fetch ?? fetch;
   const db = opts.db ?? openDb(config.dbFile);
   const appSecret = opts.appSecret ?? loadAppSecret(config.keysDir, config.APP_SECRET, log);
-  const licenceKeys = opts.licenceKeys ?? (await loadOrCreateLicenceKeys(config.keysDir, config.LICENCE_PRIVATE_KEY_PEM, log));
+  const licenceKeys = opts.licenceKeys ?? (await loadOrCreateLicenceKeys(config.keysDir, config.LICENCE_PRIVATE_KEY_PEM, log, config.LICENCE_NEXT_PUBLIC_KEY_PEM));
   const telegram =
     opts.telegram !== undefined
       ? opts.telegram

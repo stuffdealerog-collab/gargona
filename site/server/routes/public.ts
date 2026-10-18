@@ -8,6 +8,7 @@ import type { Deps } from "../deps.ts";
 import { readAppFlags } from "../domain/app-flags.ts";
 import { publicKeyResponse } from "../domain/licence.ts";
 import { revocationList, signedRevocationList } from "../domain/revocations.ts";
+import { ackGrants, pendingGrants } from "../domain/credit-sync.ts";
 import { countVisit } from "../domain/visits.ts";
 import { RULES } from "../lib/ratelimit.ts";
 import { safeEqual } from "../lib/crypto.ts";
@@ -75,7 +76,8 @@ export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
   app.get("/api/config", (c) => c.json(publicConfig(deps)));
   app.get("/api/release", (c) => c.json(readRelease(deps)));
   app.get("/api/license/public-key", (c) => c.json(publicKeyResponse(deps)));
-  app.get("/api/license/jwks.json", (c) => c.json({ keys: [deps.licenceKeys.publicJwk] }));
+  // The current key and, during a planned rotation, the next one (keys[1]): a build pins both.
+  app.get("/api/license/jwks.json", (c) => c.json({ keys: [deps.licenceKeys.publicJwk, ...(deps.licenceKeys.next ? [deps.licenceKeys.next.publicJwk] : [])] }));
   // The cookie-less visit counter (E19.8, domain/visits.ts): page, day, source — nothing about the visitor.
   app.post("/api/hit", async (c) => {
     rateLimit(deps, RULES.pageHit, `hit:${c.get("ip")}`);
@@ -88,15 +90,37 @@ export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
     countVisit(deps, { path: body?.path, ref: body?.ref }, { dnt: c.req.header("dnt"), gpc: c.req.header("sec-gpc"), ua: c.req.header("user-agent") });
     return c.body(null, 204);
   });
-  // The licence-token revocation list for the gateway (domain/revocations.ts): bearer token, signed body.
-  app.get("/api/license/revocations", async (c) => {
+  // The gateway's pulls (contract v1, gateway/src/site/contract.ts): one bearer secret, GATEWAY_REVOCATIONS_TOKEN.
+  const gatewayOnly = (authorization: string | undefined) => {
     const expected = deps.config.GATEWAY_REVOCATIONS_TOKEN;
     if (!expected) throw new HttpError(404, "not_found");
-    const auth = c.req.header("authorization") ?? "";
+    const auth = authorization ?? "";
     const given = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
     if (!given || !safeEqual(given, expected)) throw new HttpError(401, "unauthorized");
+  };
+  // The licence-token revocation list for the gateway (domain/revocations.ts): bearer token, signed body.
+  app.get("/api/license/revocations", async (c) => {
+    gatewayOnly(c.req.header("authorization"));
     const list = revocationList(deps);
     return c.json({ ...list, jwt: await signedRevocationList(deps, list) });
+  });
+  // Bonus credit grants for the gateway's ledger (E8.3, domain/credit-sync.ts).
+  app.get("/api/license/credit-grants", (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    return c.json(pendingGrants(deps, c.req.query("limit")));
+  });
+  app.post("/api/license/credit-grants/ack", async (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    const raw = await c.req.text();
+    if (raw.length > 64 * 1024) throw new HttpError(413, "payload_too_large");
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, "bad_request");
+    }
+    ackGrants(deps, body);
+    return c.body(null, 204);
   });
   // The app's server switches for an app without a licence (a licensed one gets them with /api/license).
   app.get("/api/app/flags", (c) => c.json({ flags: readAppFlags(deps) }));

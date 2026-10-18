@@ -103,7 +103,9 @@ export function KeyPanel({ client, onRedeemed, onDeviceLimit, extendHint, compac
             ? tm("err.rate")
             : err.code === "device_limit"
               ? t("act.devices")
-              : tm("err.server");
+              : err.code === "refused" && err.text
+                ? err.text
+                : tm("err.server");
 
   const left = KEY_BODY_LEN - body.length;
   const fieldEl = (

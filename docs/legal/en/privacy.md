@@ -14,7 +14,7 @@ The personal data operator is ARTIFICIUM [full legal name and legal form]; conta
 - account: Telegram data at sign-in (ID, name, username, profile photo) or an email address;
 - payments: plan, amount, status and payment number, the country of the payment method — without card data;
 - devices: computer name, operating system, program version and a technical device identifier to bind the licence;
-- country: the country you stated, the country of your payment method and the country of your IP address at the time of a cloud task, payment, sign-in or licence check. The IP address itself is not stored for this;
+- country: the country you stated, the country of your payment method and the country of your IP address at the time of a cloud task, payment, sign-in or licence check. The website finds the country of an IP address in its own local database, without asking third-party services (IP geolocation by DB-IP, https://db-ip.com). The IP address itself is not stored for this; the country of the IP address is kept only in an «I am not in Russia — check» request;
 - confirmation of the section "Regions and third-party services": text version, date, account or a random installation ID — without the IP address;
 - waitlist and price survey: country, language, role, whether you have your own Claude subscription, your price answer, the source tag and an email address for the beta invitation. If you stated Russia or Belarus, no email or other contact is stored;
 - cloud services: prompts, files you sent to cloud generation, rendering or a cloud task, and their results — only when you use these services;
@@ -90,7 +90,7 @@ Some recipients in the section "Whom we share data with" are outside Uzbekistan 
 
 ## Cookies {#cookies}
 
-The website uses only necessary cookies: a session cookie for sign-in and a cookie for the chosen language. There are no advertising or analytics trackers on the website.
+The website uses only necessary cookies: a session cookie for sign-in and a cookie for the chosen language. There are no advertising or analytics trackers on the website. The website counts visits with its own counter without cookies: only the day, the page and the referring source in general form — without the IP address or any visitor identifier; when the browser sends a «Do Not Track» or «Global Privacy Control» signal, the visit is not counted.
 
 ## Your rights {#rights}
 

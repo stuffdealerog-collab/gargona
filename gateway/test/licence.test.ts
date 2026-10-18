@@ -137,6 +137,12 @@ test("public keys in the site's formats: PEM (with \\n escapes), JWK, JWKS, the 
     assert.equal(keys.length, 1);
     assert.equal(keys[0].kid, kid);
   }
+  // a planned rotation: the site publishes the next key beside the current one (public-key `next`, jwks keys[1])
+  const nx = keyPair().publicKey;
+  const nextJwk = { ...(nx.export({ format: "jwk" }) as Record<string, unknown>), kid: kidOf(nx), alg: "EdDSA", use: "sig" };
+  for (const spec of [JSON.stringify({ kid, alg: "EdDSA", crv: "Ed25519", jwk, pem, issuer: ISS, audience: AUD, next: { kid: kidOf(nx), pem: nx.export({ format: "pem", type: "spki" }).toString(), jwk: nextJwk } }), JSON.stringify({ keys: [jwk, nextJwk] })]) {
+    assert.deepEqual(parseLicenceKeys(spec).map((k) => k.kid), [kid, kidOf(nx)], "the current and the next key");
+  }
   assert.throws(() => parseLicenceKeys(privateKey.export({ format: "pem", type: "pkcs8" }).toString()), /private key/);
   assert.throws(() => parseLicenceKeys(JSON.stringify(privateKey.export({ format: "jwk" }))), /private JWK/);
   assert.throws(() => parseLicenceKeys(JSON.stringify({ ...jwk, kid: "not-the-thumbprint" })), /does not match/);

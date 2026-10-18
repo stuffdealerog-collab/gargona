@@ -32,7 +32,8 @@
 // off and only routes our own cloud accounts (and asks for the R0.6 acknowledgement).
 //
 // Activation refusals (К0a, 24 §4.6): the site answers `key_invalid` with a `reason` (key_expired,
-// key_paused, identity_required, recipient_mismatch, grant_cap); they cross IPC as "<reason>: <text>" in
+// key_paused, identity_required, recipient_mismatch, grant_cap, cohort_region — a wave-2 code from Russia or
+// Belarus, site/server/domain/redeem.ts); they cross IPC as "<reason>: <text>" in
 // the creator's language (refusalText).
 //
 // R0.6 (note 23 §2.5 (а), §3.13): the «Сторонние сервисы и ваш регион» acknowledgement comes from
@@ -85,7 +86,7 @@ export interface DeviceLink {
 }
 
 /** Why the site refused to activate a code (К0a): `key_invalid` + `reason`. */
-export type ActivationRefusal = "key_expired" | "key_paused" | "identity_required" | "recipient_mismatch" | "grant_cap";
+export type ActivationRefusal = "key_expired" | "key_paused" | "identity_required" | "recipient_mismatch" | "grant_cap" | "cohort_region";
 export type LicenseErrorCode = "network" | "bad_key" | "key_used" | "code_expired" | "denied" | "device_limit" | "rate_limited" | "server" | ActivationRefusal | "update_required";
 
 /** Errors cross IPC as "code" or "code: detail" (the activation UI parses them, see rpc-client.ts). */
@@ -96,7 +97,7 @@ export class LicenseError extends Error {
 }
 
 export type UiLang = "ru" | "uz" | "en";
-const REFUSALS: readonly ActivationRefusal[] = ["key_expired", "key_paused", "identity_required", "recipient_mismatch", "grant_cap"];
+const REFUSALS: readonly ActivationRefusal[] = ["key_expired", "key_paused", "identity_required", "recipient_mismatch", "grant_cap", "cohort_region"];
 
 /**
  * What the creator reads for a refusal or a notice (24 §5.6 «понятные тексты»). Kept free of the words the
@@ -112,6 +113,7 @@ export const LICENCE_TEXTS: Record<UiLang, Record<ActivationRefusal | LicenseNot
     grant_cap: "Вы уже получили максимум бесплатного доступа на одного человека. Продлить доступ можно в кабинете.",
     grant_cap_days: "Вы уже получили максимум бесплатных дней за год ({limit}). Продлить доступ можно в кабинете.",
     grant_cap_credits: "Вы уже получили максимум бонус-кредитов за 30 дней ({limit}). Новые можно будет получить позже.",
+    cohort_region: "Этот код — для группы беты с нашим облачным мозгом, а она не подключается из России и Беларуси. Все функции Gargona работают с вашим собственным мозгом; за кодом первой волны напишите тому, кто дал этот код.",
     update_required: "Обновите Gargona: мы сменили ключ защиты лицензий.",
     keys_missing: "В этой сборке Gargona нет ключей проверки лицензий. Скачайте Gargona заново с сайта.",
   },
@@ -123,6 +125,7 @@ export const LICENCE_TEXTS: Record<UiLang, Record<ActivationRefusal | LicenseNot
     grant_cap: "Bir kishiga beriladigan bepul kirish chegarasiga yetdingiz. Kirishni kabinetda uzaytirish mumkin.",
     grant_cap_days: "Bir yilda beriladigan bepul kunlar chegarasiga yetdingiz ({limit}). Kirishni kabinetda uzaytirish mumkin.",
     grant_cap_credits: "30 kunda beriladigan bonus kreditlar chegarasiga yetdingiz ({limit}). Yangilarini keyinroq olish mumkin.",
+    cohort_region: "Bu kod bulutli miyamiz bilan ishlaydigan beta guruhi uchun, u esa Rossiya va Belarusdan ulanmaydi. Gargonaning barcha funksiyalari oʻz miyangiz bilan ishlaydi; birinchi toʻlqin kodi uchun sizga bu kodni bergan odamga yozing.",
     update_required: "Gargonaʼni yangilang: litsenziyalarni himoyalash kalitini almashtirdik.",
     keys_missing: "Gargonaʼning bu yigʻmasida litsenziyalarni tekshirish kalitlari yoʻq. Gargonaʼni saytdan qayta yuklab oling.",
   },
@@ -134,6 +137,7 @@ export const LICENCE_TEXTS: Record<UiLang, Record<ActivationRefusal | LicenseNot
     grant_cap: "You have already received the most free access one person can get. You can extend it in your account on the site.",
     grant_cap_days: "You have already received the most free days a year allows ({limit}). You can extend access in your account on the site.",
     grant_cap_credits: "You have already received the most bonus credits 30 days allow ({limit}). You can get more later.",
+    cohort_region: "This code is for the beta group with our cloud brain, which cannot be joined from Russia or Belarus. Every Gargona feature works with your own brain; for a wave-1 code, write to whoever gave you this one.",
     update_required: "Update Gargona: we changed the key that protects licences.",
     keys_missing: "This Gargona build has no licence keys. Download Gargona again from the site.",
   },

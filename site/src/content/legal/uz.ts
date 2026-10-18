@@ -335,7 +335,7 @@ export const legalUz: LegalSet = {
               "hisob: kirishda Telegram maʼlumotlari (identifikator, ism, foydalanuvchi nomi, profil surati) yoki email;",
               "toʻlovlar: tarif, summa, holat va toʻlov raqami, toʻlov usuli mamlakati — karta maʼlumotlarisiz;",
               "qurilmalar: kompyuter nomi, tizim, dastur versiyasi va litsenziyani bogʻlash uchun qurilmaning texnik identifikatori;",
-              "mamlakat: siz koʻrsatgan mamlakat, toʻlov usuli mamlakati va bulutli vazifa, toʻlov, kirish va litsenziya tekshiruvi paytidagi IP-manzil mamlakati. Buning uchun IP-manzilning oʻzi saqlanmaydi;",
+              "mamlakat: siz koʻrsatgan mamlakat, toʻlov usuli mamlakati va bulutli vazifa, toʻlov, kirish va litsenziya tekshiruvi paytidagi IP-manzil mamlakati. IP-manzil mamlakatini sayt uchinchi tomon xizmatlariga murojaat qilmasdan, oʻzining mahalliy bazasi orqali aniqlaydi (IP geolocation by DB-IP, https://db-ip.com). Buning uchun IP-manzilning oʻzi saqlanmaydi; IP-manzil mamlakati faqat «Men Rossiyada emasman — tekshirish» arizasida saqlanadi;",
               "«Hududlar va uchinchi tomon xizmatlari» boʻlimini tasdiqlash: matn versiyasi, sana, hisob yoki oʻrnatishning tasodifiy identifikatori — IP-manzilsiz;",
               "kutish roʻyxati va narx soʻrovi: mamlakat, til, rol, oʻz Claude obunangiz bormi, narx boʻyicha javob, manba belgisi va beta haqidagi xat uchun email. Agar siz Rossiya yoki Belarusni koʻrsatgan boʻlsangiz, email va boshqa kontaktlar saqlanmaydi;",
               "bulutli xizmatlar: promptlar, siz bulutli generatsiya, render yoki bulutli vazifaga yuborgan fayllar va ularning natijalari — faqat siz bu xizmatlardan foydalanganingizda;",
@@ -456,7 +456,7 @@ export const legalUz: LegalSet = {
         id: "cookies",
         title: "Cookies",
         body: [
-          "Sayt faqat zarur cookie-fayllardan foydalanadi: kirish uchun sessiya cookie va tanlangan til cookie. Saytda reklama va analitika trekerlari yoʻq.",
+          "Sayt faqat zarur cookie-fayllardan foydalanadi: kirish uchun sessiya cookie va tanlangan til cookie. Saytda reklama va analitika trekerlari yoʻq. Tashriflarni sayt cookie-fayllarsiz oʻz hisoblagichi bilan sanaydi: faqat kun, sahifa va oʻtish manbai umumiy koʻrinishda — IP-manzil va tashrifchi identifikatorlarisiz; brauzer «Do Not Track» yoki «Global Privacy Control» signalini yuborsa, tashrif sanalmaydi.",
         ],
       },
       {

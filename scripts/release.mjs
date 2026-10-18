@@ -12,7 +12,9 @@
 //   --require-license       editing needs an active licence (product.json licenseRequired); the site's
 //                           licence key is then pinned in the build (assets/license-public.json): from
 //                           --license-key, or fetched from <license-url>/api/license/public-key
-//   --license-key <file>    the site's public key (licence-ed25519.pub.pem, or the JSON the site serves)
+//   --license-key <file>    the site's licence keys: the JSON of <site>/api/license/public-key (the current kid
+//                           and, when published, the next one), a set {issuer, audience, keys}, or a PEM (its
+//                           issuer then comes from <license-url>/api/license/public-key)
 //   --unsigned              allow a stable build without a code-signing certificate (SmartScreen warns,
 //                           updates are not signature-checked); otherwise CSC_LINK / CSC_SHA1 is required
 //   --qa                    QA flavour, output in release/qa/
@@ -36,6 +38,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { KeysetError, pinnedKeyset } from "./license-keyset.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -126,9 +129,11 @@ fs.mkdirSync(path.dirname(productFile), { recursive: true });
 fs.writeFileSync(productFile, `${JSON.stringify(productJson, null, 2)}\n`);
 console.log(`${product} ${version}  ${dirOnly ? "(unpacked only)" : ""}\nproduct.json ${JSON.stringify(productJson)}`);
 
-// ---- the site's licence key, pinned in the build (assets/license-public.json; restored at exit) ----
-// Without it the app trusts the first key the licence server sends (trust on first use). A build that
-// REQUIRES a licence always pins it: --license-key, or the key the site publishes right now.
+// ---- the site's licence keys, pinned in the build (assets/license-public.json; restored at exit) ----
+// Without them the app trusts the first key the licence server sends (trust on first use). A build that
+// REQUIRES a licence always pins them: --license-key, or the keys the site publishes right now — the current
+// kid and the next one of a planned rotation (scripts/license-keyset.mjs). The file is
+// {issuer, audience, keys: [...]}: a pinned key without an issuer is not used by the app (keys_missing).
 const keyFile = path.join(root, "assets", "license-public.json");
 const keyBefore = fs.existsSync(keyFile) ? fs.readFileSync(keyFile) : null;
 process.on("exit", () => {
@@ -139,30 +144,31 @@ process.on("exit", () => {
 });
 let pinnedKey = null;
 const keyOpt = opt("--license-key");
-if (keyOpt) {
-  const raw = fs.readFileSync(path.resolve(root, keyOpt), "utf8").trim();
-  pinnedKey = raw.startsWith("{") ? JSON.parse(raw) : { pem: raw, audience: "gargona-desktop" };
-} else if (flag("--require-license")) {
+const sitePublicKey = async () => {
   const u = `${licenseUrl.replace(/\/+$/, "")}/api/license/public-key`;
-  console.log(`fetching the licence key: ${u}`);
-  try {
-    const r = await fetch(u, { headers: { accept: "application/json" } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const j = await r.json();
-    pinnedKey = { kid: j.kid, pem: j.pem, issuer: j.issuer, audience: j.audience || "gargona-desktop" };
-  } catch (e) {
-    fail(`--require-license: could not fetch the site's licence key (${e?.message || e}); pass it with --license-key <licence-ed25519.pub.pem>`);
+  console.log(`fetching the licence keys: ${u}`);
+  const r = await fetch(u, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+try {
+  if (keyOpt) {
+    const raw = fs.readFileSync(path.resolve(root, keyOpt), "utf8").trim();
+    const parsed = raw.startsWith("{") ? JSON.parse(raw) : raw;
+    // a bare PEM or a JWKS carries no issuer: the site's public-key answer names it
+    const needsIssuer = typeof parsed === "string" || (!parsed.issuer && !(Array.isArray(parsed.keys) ? parsed.keys : [parsed]).every((k) => k?.issuer));
+    const issuer = needsIssuer && licenseUrl ? (await sitePublicKey()).issuer : undefined;
+    pinnedKey = pinnedKeyset(parsed, { issuer });
+  } else if (flag("--require-license")) {
+    pinnedKey = pinnedKeyset(await sitePublicKey());
   }
+} catch (e) {
+  if (e instanceof KeysetError) fail(`the licence key: ${e.message}`);
+  fail(`could not get the site's licence keys (${e?.message || e}); pass them with --license-key <the JSON of <site>/api/license/public-key>`);
 }
 if (pinnedKey) {
-  if (!/BEGIN PUBLIC KEY/.test(pinnedKey.pem || "")) fail("the licence key is not a PEM public key");
-  try {
-    crypto.createPublicKey(pinnedKey.pem);
-  } catch (e) {
-    fail(`the licence key does not parse: ${e?.message || e}`);
-  }
   fs.writeFileSync(keyFile, `${JSON.stringify(pinnedKey, null, 2)}\n`);
-  console.log(`licence key pinned${pinnedKey.kid ? ` (kid ${pinnedKey.kid})` : ""}`);
+  console.log(`licence keys pinned: ${pinnedKey.keys.map((k) => k.kid || "(no kid)").join(", ")} (issuer ${pinnedKey.issuer || "per key"})`);
 } else if (keyBefore) {
   // a key file left in the tree would ship with a build that did not ask for it
   fs.rmSync(keyFile, { force: true });
@@ -225,7 +231,7 @@ const mustExist = [
 for (const f of mustExist) if (!fs.existsSync(f)) fail(`packaged app is missing ${path.relative(root, f)}`);
 const asar = require("@electron/asar");
 const asarFiles = new Set(asar.listPackage(path.join(res, "app.asar")).map((f) => f.replace(/\\/g, "/")));
-for (const f of ["/product.json", "/dist/main/mcp/server.js", "/dist/renderer/index.html", "/node_modules/gsap/dist/gsap.min.js", "/node_modules/three/build/three.module.js", "/node_modules/three/examples/jsm/controls/OrbitControls.js", "/node_modules/lottie-web/build/player/lottie.min.js", "/node_modules/animejs/dist/bundles/anime.umd.min.js", "/node_modules/@fontsource-variable/inter/index.css", "/node_modules/@modelcontextprotocol/sdk/package.json", "/node_modules/zod/package.json", "/node_modules/electron-updater/package.json"]) {
+for (const f of ["/product.json", "/docs/legal/legal.json", "/dist/main/mcp/server.js", "/dist/renderer/index.html", "/node_modules/gsap/dist/gsap.min.js", "/node_modules/three/build/three.module.js", "/node_modules/three/examples/jsm/controls/OrbitControls.js", "/node_modules/lottie-web/build/player/lottie.min.js", "/node_modules/animejs/dist/bundles/anime.umd.min.js", "/node_modules/@fontsource-variable/inter/index.css", "/node_modules/@modelcontextprotocol/sdk/package.json", "/node_modules/zod/package.json", "/node_modules/electron-updater/package.json"]) {
   if (!asarFiles.has(f)) fail(`app.asar is missing ${f}`);
 }
 const packedProduct = JSON.parse(asar.extractFile(path.join(res, "app.asar"), "product.json").toString("utf8"));
@@ -234,7 +240,7 @@ if (JSON.stringify(packedProduct) !== JSON.stringify(productJson)) fail(`app.asa
 const packedKey = path.join(res, "app.asar.unpacked", "assets", "license-public.json");
 if (pinnedKey) {
   if (!asarFiles.has("/assets/license-public.json") || !fs.existsSync(packedKey)) fail("the build lacks assets/license-public.json (the pinned licence key)");
-  if (JSON.parse(fs.readFileSync(packedKey, "utf8")).pem !== pinnedKey.pem) fail("the build carries a different licence key");
+  if (JSON.stringify(JSON.parse(fs.readFileSync(packedKey, "utf8"))) !== JSON.stringify(pinnedKey)) fail("the build carries a different licence key set");
 } else if (fs.existsSync(packedKey)) fail("the build carries a licence key nobody asked for (assets/license-public.json)");
 
 // ---- signatures (a signed build must really be signed, and electron-updater must check the publisher) ----

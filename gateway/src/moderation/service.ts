@@ -1,6 +1,6 @@
 /**
- * Moderation of cloud jobs (E22.6, minimum; decisions s6-R1…R5 and s6-R15…R25 of gateway/README.md —
- * the integrator moves them into 13):
+ * Moderation of cloud jobs (E22.6, minimum; decisions 13 №294–№298 and №308–№318, gateway/README.md items 28–32
+ * and 42–52):
  *
  *   before a job   the account is not on hold → the prompt screen of the prompt and the negative prompt
  *                  (deny list, screen.ts; free) → the job's own region and cooldown checks → an external
@@ -21,7 +21,7 @@
  *     releases the hold the case set; evidence of a reviewed case that was not preserved is purged
  *     after GATEWAY_MODERATION_RETAIN_DAYS (90). Evidence of an open case, or of the case that holds an
  *     account, is never purged; preserved evidence (confirmed, reported) is kept until the owner
- *     releases it (`preserve: false`), s6-R19.
+ *     releases it (`preserve: false`), №312.
  * The screen never tells the user which word matched; refusals count towards the moderation cooldown.
  */
 import type { OwnerAlerts } from "../alerts.ts";
@@ -400,7 +400,7 @@ export class ModerationService {
 
   /**
    * Evidence older than the retention period is erased (the case row stays) — only of a reviewed case
-   * the owner did not preserve: an open case, and the case an account is held by, keep it (s6-R19).
+   * the owner did not preserve: an open case, and the case an account is held by, keep it (№312).
    */
   async purge(): Promise<number> {
     const before = this.now() - (this.d.retainDays ?? 90) * 86_400_000;

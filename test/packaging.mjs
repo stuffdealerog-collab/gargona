@@ -114,6 +114,52 @@ const { product, unpackedPath, resetProductCache, appId } = require(dist("main/p
   ok(inst.entryBelongsTo(d, root) && !inst.entryBelongsTo(d, `${root}2`) && inst.entryBelongsTo(e, res) && !inst.entryBelongsTo(e, root), "entryBelongsTo matches only the copy whose server.js it starts");
 }
 
+section("electron-builder.yml: what the build packs");
+{
+  const yml = require("js-yaml").load(fs.readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
+  const legal = (yml.files || []).find((f) => f && typeof f === "object" && String(f.from).replace(/\\/g, "/") === "docs/legal");
+  ok(!!legal && String(legal.to).replace(/\\/g, "/") === "docs/legal" && Array.isArray(legal.filter) && legal.filter.length === 1 && legal.filter[0] === "legal.json", "docs/legal/legal.json is packed at <app>/docs/legal/legal.json, and nothing else of docs/ (License reads the R0.6 text there)");
+  ok(fs.existsSync(path.join(root, "docs", "legal", "legal.json")), "docs/legal/legal.json exists in the tree (docs/legal/build.mjs writes it)");
+  // License's default path, resolved from dist/main/main the way the packaged app resolves it inside app.asar
+  ok(path.resolve(root, "dist", "main", "main", "..", "..", "..", "docs", "legal", "legal.json") === path.join(root, "docs", "legal", "legal.json"), "the default legalFile of License (dist/main/main/../../../docs/legal/legal.json) is that file");
+}
+
+section("licence key set pinned by scripts/release.mjs (assets/license-public.json)");
+{
+  const { pinnedKeyset, KeysetError } = await import("../scripts/license-keyset.mjs");
+  const { normalizeKeyset } = require(dist("main/license.js"));
+  const mkKey = () => {
+    const { publicKey } = crypto.generateKeyPairSync("ed25519");
+    const jwk = publicKey.export({ format: "jwk" });
+    const kid = crypto.createHash("sha256").update(jwk.x).digest("base64url").slice(0, 16);
+    return { kid, pem: String(publicKey.export({ type: "spki", format: "pem" })), jwk: { ...jwk, kid, alg: "EdDSA", use: "sig" } };
+  };
+  const cur = mkKey();
+  const next = mkKey();
+  const ISS = "https://site.test";
+  // the site's /api/license/public-key with the next kid of a planned rotation
+  const set = pinnedKeyset({ kid: cur.kid, pem: cur.pem, jwk: cur.jwk, issuer: ISS, audience: "gargona-desktop", next: { kid: next.kid, pem: next.pem, jwk: next.jwk } });
+  ok(set.issuer === ISS && set.audience === "gargona-desktop" && set.keys.map((k) => k.kid).join() === `${cur.kid},${next.kid}`, "the site's public-key answer → {issuer, audience, keys: [current, next]}");
+  const read = normalizeKeyset(set, { requireIssuer: true });
+  ok(read.length === 2 && read.every((k) => k.issuer === ISS && k.audience === "gargona-desktop"), "License reads both pinned keys with the issuer (requireIssuer, as a stable build does)");
+  // the site's jwks.json + the issuer of public-key
+  const fromJwks = pinnedKeyset({ keys: [cur.jwk, next.jwk, { kty: "OKP", crv: "X25519", x: cur.jwk.x, kid: "enc", use: "enc" }] }, { issuer: ISS });
+  ok(fromJwks.keys.length === 2 && normalizeKeyset(fromJwks, { requireIssuer: true }).length === 2, "jwks.json keys + the issuer → the same two keys (an encryption key is left out)");
+  ok(pinnedKeyset({ kid: cur.kid, pem: cur.pem, issuer: ISS }).keys.length === 1, "a site that publishes no next kid → one key");
+  const refuses = (input, opts, re) => {
+    try {
+      pinnedKeyset(input, opts);
+      return false;
+    } catch (e) {
+      return e instanceof KeysetError && re.test(e.message);
+    }
+  };
+  ok(refuses({ keys: [cur.jwk] }, {}, /no issuer/), "a set without an issuer is refused (the app would show keys_missing)");
+  ok(refuses({ issuer: ISS, keys: [{ pem: cur.pem }, { pem: next.pem }] }, {}, /kid/), "two keys without kids are refused");
+  ok(refuses({ issuer: ISS, kid: "x", pem: String(crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "pem" })) }, {}, /not Ed25519/), "a key that is not Ed25519 is refused");
+  ok(refuses({ issuer: ISS, keys: [{ kid: "same", pem: cur.pem }, { kid: "same", pem: next.pem }] }, {}, /share the kid/), "two keys with one kid are refused");
+}
+
 section("private instance or the product (where projects live)");
 {
   const H = "C:\\Users\\creator";
@@ -556,7 +602,13 @@ if (runBuilt) built: {
   const asar = require("@electron/asar");
   const files = new Set(asar.listPackage(asarRoot).map((f) => f.replace(/\\/g, "/")));
   ok(["/dist/main/mcp/server.js", "/dist/renderer/index.html", "/product.json", "/node_modules/zod/package.json", "/node_modules/three/examples/jsm/controls/OrbitControls.js"].every((f) => files.has(f)), "app.asar holds the bridge, the renderer, product.json, zod and three/addons");
-  ok(![...files].some((f) => /^\/(src|test|site|docs|installer)\//.test(f) || /\/\.venv\//.test(f) || /^\/node_modules\/(react|react-dom|electron|electron-builder|typescript|vite)\//.test(f)), "no sources, tests, site, venvs, dev tools or renderer-only packages in app.asar");
+  ok(![...files].some((f) => /^\/(src|test|site|installer)\//.test(f) || (/^\/docs\//.test(f) && !/^\/docs(\/legal(\/legal\.json)?)?$/.test(f)) || /\/\.venv\//.test(f) || /^\/node_modules\/(react|react-dom|electron|electron-builder|typescript|vite)\//.test(f)), "no sources, tests, site, docs (but docs/legal/legal.json), venvs, dev tools or renderer-only packages in app.asar");
+  ok(files.has("/docs/legal/legal.json"), "app.asar holds docs/legal/legal.json (the R0.6 acknowledgement License reads at <app>/docs/legal/legal.json)");
+  {
+    const packedLegal = JSON.parse(asar.extractFile(asarRoot, path.join("docs", "legal", "legal.json")).toString("utf8"));
+    const srcLegal = JSON.parse(fs.readFileSync(path.join(root, "docs", "legal", "legal.json"), "utf8"));
+    ok(packedLegal.version === srcLegal.version && JSON.stringify(packedLegal.acknowledgement) === JSON.stringify(srcLegal.acknowledgement), `the packaged legal.json is this tree's (version ${packedLegal.version})`);
+  }
   const sizeMb = (() => {
     let b = 0;
     const walk = (d) => {

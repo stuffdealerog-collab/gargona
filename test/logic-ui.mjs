@@ -240,5 +240,17 @@ async function load(rel) {
   ok(peakVariant("afterglow", "x", t0, broken) === "full", "H. a blocked storage never breaks a peak");
 }
 
+// ── A. activation refusals (src/renderer-next/activation/model.ts; К0a: the site's reasons in the creator's words) ──
+{
+  const { toLicenseError } = await load("src/renderer-next/activation/model.ts");
+  const ru = "Этот код — для группы беты с нашим облачным мозгом, а она не подключается из России и Беларуси.";
+  const a = toLicenseError(`cohort_region: ${ru}`);
+  const b = toLicenseError(new Error("key_paused: Активация кодов этой партии временно приостановлена."));
+  const c = toLicenseError("Error: grant_cap: Вы уже получили максимум бесплатных дней за год (180).");
+  ok(a.code === "refused" && a.reason === "cohort_region" && a.text === ru, `A. «cohort_region: <text>» from the main process → refused with the text to show (${a.code}/${a.reason})`);
+  ok(b.code === "refused" && b.reason === "key_paused" && c.code === "refused" && c.reason === "grant_cap" && /180/.test(c.text), "A. key_paused and grant_cap (an Error, an «Error: » prefix) keep their texts");
+  ok(toLicenseError("rate_limited: 30").code === "rate_limited" && toLicenseError("bad_key").code === "bad_key" && toLicenseError("boom").code === "server", "A. the other codes are read as before");
+}
+
 console.log(`\n${failed ? `✗ ${failed} FAILED` : `✓ ${passed} interface logic checks passed`}`);
 process.exit(failed ? 1 : 0);

@@ -304,6 +304,8 @@ export interface PublicKeyResponse {
   pem: string;
   issuer: string;
   audience: string;
+  /** The next key of a planned rotation (public only; licences are still signed with `kid`): builds pin both. */
+  next?: { kid: string; pem: string; jwk: { kty: "OKP"; crv: "Ed25519"; x: string; kid: string; alg: "EdDSA"; use: "sig" } };
 }
 
 export interface ReleaseInfo {

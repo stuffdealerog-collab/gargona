@@ -125,5 +125,7 @@ export function publicKeyResponse(deps: Pick<BaseDeps, "config" | "licenceKeys">
     pem: deps.licenceKeys.publicPem,
     issuer: licenceIssuer(deps),
     audience: LICENCE_AUDIENCE,
+    // the next key of a planned rotation: builds pin it beside the current one (scripts/license-keyset.mjs)
+    ...(deps.licenceKeys.next ? { next: { kid: deps.licenceKeys.next.kid, pem: deps.licenceKeys.next.publicPem, jwk: deps.licenceKeys.next.publicJwk } } : {}),
   };
 }

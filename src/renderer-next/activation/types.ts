@@ -121,6 +121,7 @@ export type LicenseErrorCode =
   | "denied" // the user cancelled in the bot
   | "device_limit" // no free device slot
   | "rate_limited" // too many attempts / slow_down
+  | "refused" // the site refused the code for a reason the creator can act on (key_paused, cohort_region…): show `text`
   | "server"; // anything else (5xx, bad signature)
 
 /** What LicenseClient methods reject with (plain data, so it survives IPC). */
@@ -132,6 +133,10 @@ export interface LicenseErrorShape {
   devices?: LicenseDevices;
   /** developer detail, never shown as is */
   message?: string;
+  /** refused: the site's reason (key_expired, key_paused, identity_required, recipient_mismatch, grant_cap, cohort_region) */
+  reason?: string;
+  /** refused: the text to show, already in the creator's language (main process, license.ts refusalText) */
+  text?: string;
 }
 
 /** Where the activation UI sends people. All open in the system browser. */

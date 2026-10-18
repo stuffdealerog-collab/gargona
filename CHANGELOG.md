@@ -13,6 +13,10 @@ Uzbek uses ʻ (U+02BB) in oʻ / gʻ and ʼ (U+02BC) for the tutuq belgisi, never
 - Ролики YouTube больше не скачиваются: метка-ссылка открывает официальный плеер рядом с таймлайном.
 - Движение интерфейса настраивается: «Обычный», «Студийный» или «Выкл».
 - FFmpeg по просьбе Claude работает только с файлами и открытыми адресами и никогда не открывает ключи и настройки.
+- Режим «Быстрый»: опишите идею или дайте файлы — Claude соберёт два черновика, разных по решениям (начало, порядок, музыка, темп); выберите один или нажмите «Открыть в Про».
+- Вкладка «Брак»: найденный брак становится заметкой на кадре; на кнопке «Исправить» видна цена, «Это намеренно» запоминает ваш выбор.
+- В паспорте медиа можно отметить «Моя съёмка» и указать лицензию; перед экспортом Gargona предупреждает о лицензиях и непроверенном браке.
+- Если код активации не подходит, Gargona объясняет почему: срок, пауза партии, вход через Telegram, лимит или регион.
 
 ### uz
 - Claudeʼda topilgan boshlarni Gargona Brainʼga faqat siz «Boshlar»da tekshirganingizdan keyin yuklaydi: ishga tushirish buyrugʻi koʻrinadi, oʻzgargan yozuv esa yana tasdiqlashni kutadi.
@@ -20,6 +24,10 @@ Uzbek uses ʻ (U+02BB) in oʻ / gʻ and ʼ (U+02BC) for the tutuq belgisi, never
 - YouTube videolari endi yuklab olinmaydi: havola-belgi rasmiy pleyerni taymlayn yonida ochadi.
 - Interfeys harakati sozlanadi: «Oddiy», «Studiya» yoki «Oʻchiq».
 - Claude soʻragan FFmpeg faqat fayllar va ochiq manzillar bilan ishlaydi, kalitlar va sozlamalarni hech qachon ochmaydi.
+- «Tezkor» rejimi: gʻoyani yozing yoki fayllarni bering — Claude qarorlari bilan farq qiladigan ikkita qoralama yigʻadi (boshlanish, tartib, musiqa, temp); bittasini tanlang yoki «Proʼda ochish»ni bosing.
+- «Nuqson» yorligʻi: topilgan nuqson kadrdagi izohga aylanadi; «Tuzatish» tugmasida narx koʻrinadi, «Bu ataylab» tanlovingizni eslab qoladi.
+- Media pasportida «Oʻzim suratga olganman» deb belgilash va litsenziyani koʻrsatish mumkin; eksportdan oldin Gargona litsenziyalar va tekshirilmagan nuqsonlar haqida ogohlantiradi.
+- Faollashtirish kodi mos kelmasa, Gargona sababini tushuntiradi: muddat, partiya pauzasi, Telegram orqali kirish, limit yoki hudud.
 
 ### en
 - Heads found in Claude are loaded into the Brain only after you check them in Heads: you see the launch command, and a changed record waits for your confirmation again.
@@ -27,6 +35,10 @@ Uzbek uses ʻ (U+02BB) in oʻ / gʻ and ʼ (U+02BC) for the tutuq belgisi, never
 - YouTube videos are no longer downloaded: a link marker opens the official player next to the timeline.
 - Interface motion is a setting: Standard, Studio or Off.
 - FFmpeg run for Claude works only with files and public addresses and never opens keys or settings.
+- Fast mode: describe an idea or give files — Claude builds two drafts that differ by decisions (opening, order, music, pace); pick one or press Open in Pro.
+- Defects tab: a defect found becomes a note on the frame; the Fix button shows its price, and «It is intentional» remembers your choice.
+- The media passport can mark «My own footage» and set a licence; before an export Gargona warns about licences and defects it could not check.
+- When an activation code does not fit, Gargona says why: expired, batch on hold, Telegram sign-in needed, a limit or the region.
 
 ## 0.2.0 — 2026-10-11
 

@@ -455,7 +455,7 @@ T("playback_pause", "Pause playback.", {}, async () => text(await rpc("playback.
 T("export_start", `Render the timeline to an MP4 file. Presets: ${EXPORT_PRESETS.map((p) => `${p.id} (${p.label})`).join(", ")}. Returns a job id at once (phase "preparing" while motion graphics render, then "rendering"); poll export_status. A second export to a file that is still being written is refused.`, { outputPath: z.string(), preset: z.enum(EXPORT_PRESETS.map((p) => p.id) as [string, ...string[]]).optional(), range: z.object({ start: z.number(), end: z.number() }).optional(), loudness: z.number().optional().describe("Normalize the mix to this integrated loudness in LUFS: -14 YouTube/Spotify, -16 podcasts, -23 broadcast") }, async (a) => text(await rpc("export.start", a)));
 T("export_status", "Progress of export jobs.", { jobId: z.string().optional() }, async (a) => text(await rpc("export.status", a)));
 T("export_cancel", "Cancel an export job.", { jobId: z.string() }, async (a) => text(await rpc("export.cancel", a)));
-T("history_undo", "Undo the last edit.", {}, async () => text(await rpc("history.undo")));
+T("history_undo", "Undo the last edit. In a Fast project the answer may name onScreen: the draft now on screen — check it (fast_get) before you build on.", {}, async () => text(await rpc("history.undo")));
 T("history_redo", "Redo.", {}, async () => text(await rpc("history.redo")));
 
 // Where a placed motion graphic landed and what it overwrote. The engine reports the track and any

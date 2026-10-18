@@ -14,7 +14,7 @@
  *     the gateway uses only the signed payload, so a proxy in between can neither drop entries nor
  *     replay an old list for longer than 10 minutes.
  *
- * 2. Credit grants (E8.3) — proposed by the gateway (handoff to stream 7), version 1:
+ * 2. Credit grants (E8.3), version 1 — the site's routes: site/server/domain/credit-sync.ts (sprint 3 integration):
  *
  *   GET  /api/license/credit-grants?limit=N        (N ≤ 200)
  *        → { v: 1, grants: SiteGrant[], more: boolean }

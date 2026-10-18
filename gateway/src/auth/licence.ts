@@ -131,7 +131,8 @@ export function parseLicenceKeys(spec: string): LicenceKey[] {
       : Array.isArray((v as { keys?: unknown }).keys)
         ? ((v as { keys: Record<string, unknown>[] }).keys)
         : (v as { jwk?: unknown }).jwk
-          ? [(v as { jwk: Record<string, unknown> }).jwk]
+          ? // the site's public-key JSON: the current key and, during a planned rotation, the next one
+            [(v as { jwk: Record<string, unknown> }).jwk, ...((v as { next?: { jwk?: Record<string, unknown> } }).next?.jwk ? [(v as { next: { jwk: Record<string, unknown> } }).next.jwk] : [])]
           : [v as Record<string, unknown>];
     return list.map(fromJwk);
   }

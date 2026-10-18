@@ -75,6 +75,7 @@ const REFUSED = {
   "GRG-RCPT-0000-0000": { reason: "recipient_mismatch" },
   "GRG-CAPD-0000-0000": { reason: "grant_cap", cap: "person_days_year", limit: 180 },
   "GRG-CAPC-0000-0000": { reason: "grant_cap", cap: "person_credits_month", limit: 600 },
+  "GRG-COHO-0000-0000": { reason: "cohort_region" },
 };
 const res = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 async function fakeFetch(url, init = {}) {
@@ -553,8 +554,9 @@ await assert.rejects(ru.redeemKey("GRG-CAPC-0000-0000"), (e) => /600/.test(e.mes
 await assert.rejects(ru.redeemKey("GRG-EXPD-0000-0000"), (e) => e.message === `key_expired: ${LICENCE_TEXTS.ru.key_expired}`);
 await assert.rejects(mk({ file: t15.file, lang: () => "en" }).redeemKey("GRG-PAUS-0000-0000"), (e) => e.message === `key_paused: ${LICENCE_TEXTS.en.key_paused}`);
 await assert.rejects(mk({ file: t15.file, lang: () => "uz" }).redeemKey("GRG-RCPT-0000-0000"), (e) => e.message === `recipient_mismatch: ${LICENCE_TEXTS.uz.recipient_mismatch}`);
+await assert.rejects(mk({ file: t15.file, lang: () => "en" }).redeemKey("GRG-COHO-0000-0000"), (e) => e.message === `cohort_region: ${LICENCE_TEXTS.en.cohort_region}` && /Russia or Belarus/.test(e.message));
 await rejects(ru.redeemKey("GRG-NOPE-0000-0000"), "bad_key", "key_invalid without a reason is still bad_key");
-ok("refusals key_expired, key_paused, identity_required, recipient_mismatch, grant_cap → their code and a clear text (ru/uz/en)");
+ok("refusals key_expired, key_paused, identity_required, recipient_mismatch, grant_cap, cohort_region → their code and a clear text (ru/uz/en)");
 
 // 16. R0.6: the acknowledgement journal (version and sha256 from legal.json, no IP)
 const legal = JSON.parse(fs.readFileSync(path.join(root, "docs/legal/legal.json"), "utf8"));

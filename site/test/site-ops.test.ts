@@ -255,3 +255,81 @@ test("the 5-minute segment job reads the journal by index, never a full scan", a
   assert.match(plan("SELECT COUNT(*) AS rows, MIN(id) AS first_id, MAX(id) AS last_id FROM audit_log WHERE segment = ?", "2026-10"), /USING (COVERING )?INDEX audit_log_segment/);
   assert.match(plan("SELECT MAX(before_at) AS t FROM licence_revocations WHERE kind = 'user' AND subject = ?", "1"), /USING (COVERING )?INDEX licence_revocations_subject/);
 });
+
+test("planned key rotation: the next licence key (public only) is published beside the current one; licences stay signed with the current kid", async () => {
+  const { createEphemeralLicenceKeys, loadOrCreateLicenceKeys } = await import("../server/lib/secrets.ts");
+  const { generateKeyPairSync } = await import("node:crypto");
+  // without a next key: one key, no `next`
+  const h = await createHarness();
+  const one = await h.json("/api/license/public-key");
+  assert.equal(one.body.next, undefined);
+  assert.equal((await h.json("/api/license/jwks.json")).body.keys.length, 1);
+  // with one: public-key `next` and jwks.json keys[1]; the current kid still signs
+  h.deps.licenceKeys = await createEphemeralLicenceKeys({ withNext: true });
+  const pk = await h.json("/api/license/public-key");
+  assert.equal(pk.body.kid, h.deps.licenceKeys.kid);
+  assert.equal(pk.body.next.kid, h.deps.licenceKeys.next!.kid);
+  assert.notEqual(pk.body.next.kid, pk.body.kid);
+  assert.match(pk.body.next.pem, /BEGIN PUBLIC KEY/);
+  assert.equal(pk.body.next.jwk.use, "sig");
+  const jwks = (await h.json("/api/license/jwks.json")).body.keys;
+  assert.deepEqual(jwks.map((k: { kid: string }) => k.kid), [pk.body.kid, pk.body.next.kid]);
+  // the loader: DATA_DIR/keys/licence-ed25519.next.pub.pem, or the env; a broken file is ignored, the same key is no rotation
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grg-keys-"));
+  try {
+    const nextPem = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    fs.writeFileSync(path.join(dir, "licence-ed25519.next.pub.pem"), nextPem);
+    const k = await loadOrCreateLicenceKeys(dir, null);
+    assert.ok(k.next && k.next.publicPem === nextPem && k.next.kid !== k.kid, "the next key file is read");
+    const fromEnv = await loadOrCreateLicenceKeys(dir, null, undefined, k.publicPem.replace(/\n/g, "\n"));
+    assert.equal(fromEnv.next, null, "the env wins, and a next key equal to the current one is no rotation");
+    fs.writeFileSync(path.join(dir, "licence-ed25519.next.pub.pem"), "not a key");
+    const warned: string[] = [];
+    const broken = await loadOrCreateLicenceKeys(dir, null, { debug() {}, info() {}, warn: (m: string) => warned.push(m), error() {} } as never);
+    assert.equal(broken.next, null);
+    assert.equal(broken.kid, k.kid, "the current key is unchanged");
+    assert.ok(warned.some((m) => /next licence key/.test(m)), "a broken next key is reported, not fatal");
+    fs.writeFileSync(path.join(dir, "licence-ed25519.next.pub.pem"), generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    const priv = await loadOrCreateLicenceKeys(dir, null, { debug() {}, info() {}, warn: (m: string) => warned.push(m), error() {} } as never);
+    assert.equal(priv.next, null, "a private key in the next key file is never read");
+    assert.ok(warned.some((m) => /PRIVATE key/.test(m)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("credit grants for the gateway's ledger (E8.3, contract v1): listed until acknowledged; a revocation is listed again; ack rules by state", async () => {
+  const h = await createHarness({ GATEWAY_REVOCATIONS_TOKEN: GW });
+  assert.equal((await h.json("/api/license/credit-grants")).status, 401);
+  assert.equal((await h.json("/api/license/credit-grants", { headers: { authorization: "Bearer wrong" } })).status, 401);
+  const auth = { authorization: `Bearer ${GW}` };
+  await h.login();
+  const userId = (h.deps.db.prepare("SELECT id FROM users ORDER BY id DESC LIMIT 1").get() as { id: number }).id;
+  const add = (credits: number) =>
+    Number(h.deps.db.prepare("INSERT INTO credit_grants (user_id, credits, bucket, source, created_at, expires_at) VALUES (?, ?, 'bonus', 'grant:7', ?, ?)").run(userId, credits, h.clock.now, h.clock.now + 30 * DAY).lastInsertRowid);
+  const a = add(200);
+  const b = add(100);
+  const c = add(50);
+  const page = await h.json("/api/license/credit-grants?limit=2", { headers: auth });
+  assert.equal(page.status, 200);
+  assert.equal(page.body.v, 1);
+  assert.equal(page.body.more, true);
+  assert.deepEqual(page.body.grants[0], { id: a, userId, credits: 200, bucket: "bonus", source: "grant:7", createdAt: h.clock.now, expiresAt: h.clock.now + 30 * DAY, revokedAt: null, revokeReason: null });
+  const ack = (acks: unknown[]) => h.req("/api/license/credit-grants/ack", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ v: 1, acks }) });
+  assert.equal((await h.req("/api/license/credit-grants/ack", { method: "POST", body: "{}" })).status, 401);
+  assert.equal((await ack([{ id: a, state: "granted" }, { id: String(b), state: "review" }])).status, 204);
+  assert.equal((await ack([{ id: c, state: "nonsense" }])).status, 400, "an unknown state is refused whole");
+  assert.deepEqual((await h.json("/api/license/credit-grants", { headers: auth })).body.grants.map((g: { id: number }) => g.id), [c]);
+  // a revocation (the code revoked «with the end of access») lists the grant again; «granted» does not cover it
+  h.clock.advance(1000);
+  h.deps.db.prepare("UPDATE credit_grants SET revoked_at = ?, revoke_reason = 'manual', synced_at = NULL WHERE id = ?").run(h.clock.now, a);
+  const again = (await h.json("/api/license/credit-grants", { headers: auth })).body.grants;
+  assert.deepEqual(again.map((g: { id: number; revokedAt: number | null }) => [g.id, g.revokedAt]), [[a, h.clock.now], [c, null]]);
+  await ack([{ id: a, state: "granted" }]);
+  assert.ok((await h.json("/api/license/credit-grants", { headers: auth })).body.grants.some((g: { id: number }) => g.id === a), "a stale «granted» does not swallow the revocation");
+  await ack([{ id: a, state: "revoked" }, { id: c, state: "rejected" }]);
+  assert.deepEqual((await h.json("/api/license/credit-grants", { headers: auth })).body.grants, []);
+  // the site's own revocation path clears synced_at too (domain/grants.ts)
+  const src = fs.readFileSync(path.join(ROOT, "server", "domain", "grants.ts"), "utf8");
+  assert.match(src, /UPDATE credit_grants SET revoked_at = \?, revoke_reason = \?, synced_at = NULL/);
+});

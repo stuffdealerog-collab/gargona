@@ -289,7 +289,7 @@ ALTER TABLE jobs ADD COLUMN cancel_sent_at BIGINT;
     name: "brain_conversation_kind",
     sql: `
 -- The kind of task a cloud-brain conversation runs (creative | routine), fixed by its first task
--- (cloud/brain StoredConversation.kind, decision s5-R7). NULL for rows written before: the brain then
+-- (cloud/brain StoredConversation.kind, decision 13 №200). NULL for rows written before: the brain then
 -- infers the kind from the history.
 ALTER TABLE brain_conversations ADD COLUMN kind TEXT;
 `,
