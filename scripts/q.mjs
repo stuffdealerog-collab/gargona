@@ -15,7 +15,10 @@ if (!args.length) {
   console.error("usage: node scripts/q.mjs <command...>");
   process.exit(2);
 }
-const cmd = args.join(" ");
+// One argument is a whole shell command ("cd site && npm test"). Several are argv words that the
+// calling shell already unquoted, so quote the ones with spaces again (paths like "FABLE GAME").
+const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+const cmd = args.length === 1 ? args[0] : args.map(quote).join(" ");
 const dir = path.join(os.tmpdir(), "gargona-q");
 fs.mkdirSync(dir, { recursive: true });
 const slug = cmd.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 48) || "cmd";
