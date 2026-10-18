@@ -1,0 +1,12 @@
+/**
+ * craft-core: the pure TypeScript part of «Взгляд мастера» (17, §9.2): code registry, report
+ * schema and validator, animation-map schema. Runs on the desktop, the server and in the browser.
+ */
+export * from "./codes.js";
+export * from "./report.js";
+export * from "./validate.js";
+export * from "./anim-map.js";
+export * from "./findings.js";
+export * from "./motion-signals.js";
+export * from "./text-signals.js";
+export * from "./review.js";

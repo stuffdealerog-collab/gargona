@@ -1,0 +1,12 @@
+{
+  // «Взгляд мастера» (craft judge). Builds into dist/main/craft, the same place the main build puts it
+  // once tsconfig.main.json includes "src/craft". core/ is pure TypeScript (desktop, server, browser);
+  // signals/ runs FFmpeg in Node.
+  //   npx tsc -p src/craft/tsconfig.json
+  "extends": "../../tsconfig.main.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../../dist/main/craft"
+  },
+  "include": ["./**/*.ts"]
+}

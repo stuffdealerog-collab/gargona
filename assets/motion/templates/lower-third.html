@@ -44,7 +44,15 @@
     panel.style.background = P.panel;
     const margin = 110 * u;
     const pos = P.position || "left";
-    lt.style.top = H * (P.y ?? 0.8) + "px";
+    // Vertical frames (Shorts / Reels / TikTok): the plate stays above the bottom interface band, its
+    // lower edge at least 0.22·H from the bottom (captions.html sits at 0.24·H). Placed again once the
+    // fonts are in, when the plate has its final height.
+    const place = () => {
+      let top = H * (P.y ?? 0.8);
+      if (H > W) top = Math.min(top, H * 0.78 - lt.offsetHeight / 2);
+      lt.style.top = top + "px";
+    };
+    place();
     lt.style.transform = "translateY(-50%)";
     if (pos === "left") lt.style.left = margin + "px";
     else if (pos === "right") { lt.style.right = margin + "px"; lt.style.flexDirection = "row-reverse"; panel.style.textAlign = "right"; }
@@ -54,6 +62,7 @@
     gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
     gargona.ready(document.fonts.load(`800 ${58 * u}px "${P.font}"`).then(build, build));
     function build() {
+      place();
       const fromSide = pos === "right" ? "inset(0 0 0 100%)" : pos === "center" ? "inset(0 50% 0 50%)" : "inset(0 100% 0 0)";
       tl.from(bar, { scaleY: 0, transformOrigin: "50% 100%", duration: 0.45, ease: "expo.out" }, 0)
         .fromTo(panel, { clipPath: fromSide }, { clipPath: "inset(0 0% 0 0%)", duration: 0.7, ease: "expo.inOut" }, 0.12)

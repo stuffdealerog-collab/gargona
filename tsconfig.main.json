@@ -12,5 +12,5 @@
     "sourceMap": true,
     "types": ["node"]
   },
-  "include": ["src/shared", "src/engine", "src/main", "src/mcp", "src/preload.ts"]
+  "include": ["src/shared", "src/engine", "src/main", "src/mcp", "src/craft", "src/preload.ts"]
 }

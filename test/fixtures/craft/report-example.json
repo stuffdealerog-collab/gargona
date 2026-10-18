@@ -1,0 +1,126 @@
+{
+ "schema": "gargona.craft-report/1",
+ "id": "cr-example-1",
+ "createdAt": "2026-10-18T12:00:00.000Z",
+ "target": { "kind": "motion", "id": "media-7", "path": "motion/promo.v3.html", "duration": 12, "width": 1080, "height": 1920, "fps": 30, "hash": "sha1:8f2c…" },
+ "depth": "standard",
+ "mode": "full",
+ "intent": { "genre": "product-promo-motion", "platform": "shorts", "style": null, "intentional": ["M10"] },
+ "provenance": { "known": true, "shares": { "motion": 1 } },
+ "gates": [
+  { "id": "defects", "status": "fail", "blocking": ["f1"], "note": null }
+ ],
+ "dimensions": [
+  {
+   "dim": "motion",
+   "status": "measured",
+   "band": "close",
+   "score": 63,
+   "interval": [48, 77],
+   "percentile": { "value": 31, "method": "leave-one-out", "n": 30, "interval": [18, 47], "of": "dimension-score" },
+   "reference": { "class": "rough-norm", "genre": "product-promo-motion", "corpus": null, "n": null, "compared": "грубая норма до корпуса моушна с ключевыми кадрами (17, §6.4)" },
+   "checks": { "passed": 5, "failed": 2, "unsure": 1, "skipped": 1 },
+   "findings": ["f1", "f2", "f3"]
+  },
+  {
+   "dim": "text",
+   "status": "partial",
+   "band": null,
+   "score": 100,
+   "checks": { "passed": 2, "failed": 0, "unsure": 0, "skipped": 1 },
+   "findings": []
+  }
+ ],
+ "findings": [
+  {
+   "id": "f1",
+   "dim": "motion",
+   "code": "M8.text-outside-frame",
+   "severity": "critical",
+   "time": [2.4, 9.8],
+   "region": { "x": 0.62, "y": 0.41, "w": 0.38, "h": 0.07 },
+   "layers": ["title"],
+   "evidence": {
+    "measured": "«Launch day» обрезан правым краем кадра: 4 из 9 глифов за краем 7.4 с",
+    "value": 0.44,
+    "unit": null,
+    "threshold": { "low": null, "high": 0, "status": "rule" },
+    "reference": { "class": "rough-norm", "text": "объективный брак или правило площадки" },
+    "frames": [{ "t": 2.4 }, "sheet-1#3"],
+    "timecodes": [2.4, 5],
+    "detector": { "id": "M8.text-outside-frame", "version": "craft-signals/0.1" }
+   },
+   "provenance": "моушн по коду",
+   "why": "Текст обрезан краем кадра: его невозможно прочитать целиком.",
+   "measurement_confidence": 0.95,
+   "judgement": "signal-only",
+   "fixes": [
+    { "label": "Вписать текст в кадр с полями безопасной зоны", "by": "claude", "tool": "motion_update", "auto": true },
+    { "label": "Это намеренно", "by": "user", "needs_reason": false, "remember": ["project", "style"] }
+   ]
+  },
+  {
+   "id": "f2",
+   "dim": "motion",
+   "code": "M1.roles-same-speed",
+   "severity": "minor",
+   "time": [0.2, 1.4],
+   "region": null,
+   "layers": ["title", "card-1", "card-2"],
+   "evidence": {
+    "measured": "заголовок и плашки: одна скорость 1 400 px/с и одновременный старт в 3 сценах из 4",
+    "reference": { "class": "rough-norm", "text": "гипотеза: главный и служебный элемент различаются скоростью или задержкой" },
+    "frames": ["sheet-3#4", "sheet-3#7"]
+   },
+   "provenance": "кривая и длительность из гайда по умолчанию; человек значений не ставил",
+   "why": "Все элементы приходят одновременно с одной скоростью, глазу не за что зацепиться первым",
+   "measurement_confidence": 0.95,
+   "judgement": "signal-only",
+   "fixes": [
+    { "label": "Заголовок раньше и медленнее, плашки быстрее с задержкой", "by": "claude", "tool": "motion_update", "auto": false, "cost": "входит в задачу" },
+    { "label": "Показать дорожки анимаций", "by": "user" },
+    { "label": "Это намеренно", "by": "user", "needs_reason": false, "remember": ["project", "style"] }
+   ]
+  },
+  {
+   "id": "f3",
+   "dim": "motion",
+   "code": "M13.no-match-cut",
+   "severity": "unsure",
+   "time": [6, 6.4],
+   "region": null,
+   "layers": null,
+   "evidence": { "measured": "на стыке сцен 2 и 3 ключевой объект меняет место и размер; мотив не ясен" },
+   "provenance": null,
+   "why": "Сцены не связаны: каждая раскладывает всё заново",
+   "measurement_confidence": 0.6,
+   "judgement": "unsure",
+   "fixes": [{ "label": "Это намеренно", "by": "user", "remember": ["project"] }]
+  }
+ ],
+ "metrics": [
+  { "id": "motion.overshoot-share", "dim": "motion", "value": 0.12, "unit": null, "band": "genre-level" }
+ ],
+ "skipped": [
+  { "code": "N1.caption-on-face", "reason": "not-implemented", "note": "детектор лиц (YuNet) — этап 1" },
+  { "code": "M10.overshoot-everywhere", "reason": "intent", "note": "отмечено «Это намеренно» для проекта" }
+ ],
+ "judge": {
+  "rubric": "craft-rubric/1",
+  "model": "claude-sonnet-5-5",
+  "effort": "low",
+  "promptHash": "sha256:51e0…",
+  "context": "separate",
+  "calibrated": false,
+  "answers": [
+   { "q": 1, "codes": ["ID1"], "answer": "yes", "evidence": { "text": "Мысль: «запуск за один день»; совпадает с брифом", "quote": "бриф: показать, что запуск занимает день" } },
+   { "q": 4, "codes": ["ID4"], "answer": "no", "evidence": { "time": [11, 12], "text": "ролик обрывается на логотипе без финальной точки" } },
+   { "q": 7, "codes": ["T1"], "answer": "unsure", "evidence": null }
+  ],
+  "raw": null,
+  "usage": { "inputTokens": 18200, "outputTokens": 900, "thinkingTokens": 0, "usd": 0.06 }
+ },
+ "engine": { "craftCore": "0.1.0", "detectors": [{ "id": "M8.text-outside-frame", "version": "craft-signals/0.1" }], "ffmpeg": null },
+ "usage": null,
+ "automatic": true
+}

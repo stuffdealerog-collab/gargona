@@ -1,0 +1,27 @@
+<!--
+  Text without the layer contract (test/craft-anim-map.mjs), vertical 1080×1920:
+  - a static <h1> (no id, no data-layer, never animated) placed past the right edge from the start;
+  - #cap: captions an onFrame writes word by word from 0.5 s (empty before), low in the frame, under
+    the bottom interface band of Shorts / Reels / TikTok;
+  - an SVG <text> label inside the frame;
+  - <script>, <style> and an empty element carry no text layer.
+-->
+<style>
+  body { font-family: sans-serif; color: #fff; background: #1b1e26; }
+  h1 { position: absolute; margin: 0; left: 700px; top: 600px; font-size: 120px; white-space: nowrap; }
+  #cap { position: absolute; left: 90px; top: 1660px; font-size: 64px; font-weight: 800; display: flex; gap: 0.3em; }
+  #cap span { display: inline-block; }
+  svg { position: absolute; left: 100px; top: 200px; }
+</style>
+<h1>Static headline</h1>
+<div id="cap"></div>
+<svg width="400" height="120"><text x="10" y="80" font-size="60" fill="#fff">Label</text></svg>
+<div id="empty"></div>
+<script>
+  const cap = document.getElementById("cap");
+  const words = ["Bugun", "biz", "montaj", "qilamiz"];
+  gargona.onFrame((t) => {
+    const n = t < 0.5 ? 0 : Math.min(words.length, 1 + Math.floor((t - 0.5) / 0.5));
+    if (cap.childElementCount !== n) cap.innerHTML = words.slice(0, n).map((w) => `<span>${w}</span>`).join("");
+  });
+</script>

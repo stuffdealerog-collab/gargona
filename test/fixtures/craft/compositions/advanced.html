@@ -1,0 +1,47 @@
+<!--
+  Harder GSAP patterns for the animation map (test/craft-anim-map.mjs). Known motion:
+  - headline (contract layer): SplitText chars, y 40 → 0, stagger 0.05 from 0.2 s, 0.4 s each, power3.out
+  - #dot: attr cx 20 → 180, 0..1 s, sine.inOut
+  - #blink: opacity 1 → 0.2, 0.25 s, repeat 3, yoyo, from 0.5 s (ends at 1.5 s)
+  - #kf: keyframes x 0 → 200 (0..0.5 s) → 100 (0.5..1 s)
+  - #fast: x 0 → 400, duration 1 inside a nested timeline at 1.0 s with timeScale 2 (0.5 s in composition time)
+  - #over: x 0 → 500 over 0..2 s, overwritten by x → 100 over 1..1.5 s (overlap)
+  - #typed: TextPlugin "" → "Hello", 2..3 s
+  - #setme: set opacity 0.5 at 1.5 s
+  - #late: a paused tween driven with an offset, y 0 → 200, composition 2.5..3.5 s
+-->
+<style>
+  body { font-family: "Inter Variable", sans-serif; color: #fff; }
+  #headline { position: absolute; left: 80px; top: 60px; font-size: 72px; margin: 0; }
+  #ring { position: absolute; left: 80px; top: 220px; }
+  .box { position: absolute; width: 60px; height: 60px; background: #468; }
+  #typed { position: absolute; left: 600px; top: 600px; font-size: 40px; margin: 0; min-width: 10px; min-height: 48px; }
+</style>
+<h2 id="headline" data-layer="headline" data-role="title">Craft Review</h2>
+<svg id="ring" width="200" height="200"><circle id="dot" cx="20" cy="100" r="10" fill="#fff" /></svg>
+<div id="blink" class="box" style="left:400px;top:220px"></div>
+<div id="kf" class="box" style="left:400px;top:320px"></div>
+<div id="fast" class="box" style="left:400px;top:420px"></div>
+<div id="over" class="box" style="left:400px;top:520px"></div>
+<p id="typed"></p>
+<div id="setme" class="box" style="left:800px;top:220px"></div>
+<div id="late" class="box" style="left:800px;top:320px"></div>
+<script>
+  const tl = gsap.timeline({ paused: true });
+  gargona.onFrame((x) => tl.totalTime(Math.min(x, tl.totalDuration())));
+  const split = SplitText.create("#headline", { type: "chars" });
+  tl.from(split.chars, { y: 40, duration: 0.4, ease: "power3.out", stagger: 0.05 }, 0.2)
+    .to("#dot", { attr: { cx: 180 }, duration: 1, ease: "sine.inOut" }, 0)
+    .to("#blink", { opacity: 0.2, duration: 0.25, repeat: 3, yoyo: true, ease: "none" }, 0.5)
+    .to("#kf", { keyframes: [{ x: 200, duration: 0.5 }, { x: 100, duration: 0.5 }] }, 0)
+    .to("#over", { x: 500, duration: 2, ease: "none" }, 0)
+    .to("#over", { x: 100, duration: 0.5, ease: "none" }, 1)
+    .set("#setme", { opacity: 0.5 }, 1.5)
+    .to("#typed", { text: "Hello", duration: 1, ease: "none" }, 2);
+  const inner = gsap.timeline();
+  inner.to("#fast", { x: 400, duration: 1, ease: "power2.inOut" });
+  inner.timeScale(2);
+  tl.add(inner, 1);
+  const late = gsap.to("#late", { y: 200, duration: 1, ease: "power1.out", paused: true });
+  gargona.onFrame((x) => late.totalTime(Math.max(0, x - 2.5)));
+</script>

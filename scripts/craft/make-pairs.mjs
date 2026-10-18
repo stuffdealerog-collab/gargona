@@ -1,0 +1,888 @@
+// Minimal pairs for «Взгляд мастера» (17 §10.1, §13; plan 18 E1.5): the same clip with and without
+// exactly one defect, built locally from synthetic sources (FFmpeg lavfi, flite speech, HTML motion
+// compositions, subtitle text). Free labels without noise: each detector must flag the defect side
+// and stay silent on the clean side. Controls are pairs whose second side is a legitimate variant
+// (a cut 2 frames before the beat, an entrance from off-screen, a URL with an apostrophe).
+//
+//   node scripts/craft/make-pairs.mjs [--out test/fixtures/craft/pairs] [--only D1-01,Z6-02] [--force] [--list]
+//   node scripts/craft/make-pairs.mjs --extended 60 [--codes D1,D2,Z6,N3,M8,N1] [--seed 1]
+//
+// Writes <out>/<id>/{clean,defect}.{mp4,html,srt} and the manifest test/fixtures/craft/pairs.json
+// (deterministic: the same content on every run). Media are not committed (.gitignore); the manifest is.
+// --extended N: N seeded random variants per code family (bases, positions, lengths, levels, platforms,
+// words) for the stage-0 acceptance count (≥ 60 pairs per code, 17 §13), into <os temp>/gargona-craft-pairs-ext/
+// with its own manifest there (about 1.5 GB at N = 60: kept out of the repository folder). --seed S mixes
+// S into every family's seed: seed 0 (the default) is the set the thresholds were tuned on, any other
+// seed gives a held-out set nobody looked at (<os temp>/gargona-craft-pairs-ext-s<S>/).
+// A pair is rebuilt when its definition changes (a stamp next to its files), so old media never pass
+// for a new definition.
+// FFmpeg: GARGONA_FFMPEG or ffmpeg on PATH. Nothing leaves the machine.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..", "..");
+const args = process.argv.slice(2);
+const flag = (n) => args.includes(n);
+const value = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
+const EXTENDED = flag("--extended") ? Math.max(1, Number(value("--extended", 60)) || 60) : 0;
+const SEED = Math.max(0, Math.floor(Number(value("--seed", 0)) || 0));
+const CODES = value("--codes", "") ? new Set(value("--codes", "").split(",")) : null;
+const OUT = path.resolve(value("--out", EXTENDED ? path.join(os.tmpdir(), `gargona-craft-pairs-ext${SEED ? `-s${SEED}` : ""}`) : path.join(root, "test", "fixtures", "craft", "pairs")));
+const MANIFEST = EXTENDED ? path.join(OUT, "manifest.json") : path.join(root, "test", "fixtures", "craft", "pairs.json");
+const ONLY = value("--only", "") ? new Set(value("--only", "").split(",")) : null;
+const FORCE = flag("--force");
+const FF = process.env.GARGONA_FFMPEG || "ffmpeg";
+export const GENERATOR = "make-pairs/2";
+
+const FPS = 30;
+const LAND = [640, 360];
+const VERT = [360, 640];
+
+// ---------------------------------------------------------------- sources
+// Every base moves on every frame (a still base would look frozen) and has no black border.
+const VIDEO = {
+  pattern: (w, h, d) => `testsrc2=size=${w}x${h}:rate=${FPS}:duration=${d}`,
+  fractal: (w, h, d) => `mandelbrot=size=${w}x${h}:rate=${FPS}:start_scale=2.2:end_scale=0.9:end_pts=${d * FPS}:inner=mincol:outer=normalized_iteration_count,trim=duration=${d}`,
+  life: (w, h, d) => `life=size=${w / 4}x${h / 4}:rate=${FPS}:ratio=0.35:seed=7:death_color=#26384a:life_color=#f0c050:mold=0,scale=${w}:${h}:flags=neighbor,trim=duration=${d}`,
+  // gradients picks random colors unless they are given; drawbox places its box once, overlay moves it per frame
+  scene: (w, h, d) =>
+    `gradients=size=${w}x${h}:rate=${FPS}:c0=0x2a6f97:c1=0xe0b050:nb_colors=2:speed=0.03:seed=5:duration=${d}[g];` +
+    `color=c=white:s=${Math.round(w / 8)}x${Math.round(w / 8)}:r=${FPS}:d=${d}[b];[g][b]overlay=x='mod(t*${Math.round(w / 3)},${w})':y=${Math.round(h / 3)}`,
+};
+const BASES = Object.keys(VIDEO);
+const MUSIC = (d, gain = 1) =>
+  `aevalsrc='${gain}*(0.12*sin(2*PI*220*t)+0.09*sin(2*PI*277.18*t)+0.07*sin(2*PI*329.63*t)+0.04*sin(2*PI*440*t)*(0.6+0.4*sin(2*PI*2*t)))':s=48000:d=${d}`;
+const CLICKS = (d, bpm = 120) => `aevalsrc='0.45*sin(2*PI*1200*t)*exp(-60*mod(t,${60 / bpm}))+0.06*sin(2*PI*110*t)':s=48000:d=${d}`;
+const SPEECH_TEXT = [
+  "This is a short test of the craft review. It has pauses, and then it keeps speaking for a while.",
+  "A second voice clip follows the cut. The level should match the first one closely.",
+  "Every frame tells the viewer something. Sound carries the story when the picture rests.",
+];
+
+/** While a recipe is taken, FFmpeg calls are written down instead of run (see recipe()). */
+let recording = null;
+function ff(argv, what) {
+  if (recording) {
+    recording.push(argv.join(" "));
+    return { status: 0, stderr: "" };
+  }
+  const r = spawnSync(FF, ["-hide_banner", "-y", "-v", "error", ...argv], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+  if (r.status !== 0) throw new Error(`ffmpeg failed (${what}):\n${r.stderr}\n${argv.join(" ")}`);
+  return r;
+}
+function maxVolume(file) {
+  const r = spawnSync(FF, ["-hide_banner", "-i", file, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" });
+  const m = /max_volume:\s*(-?[\d.]+) dB/.exec(r.stderr || "");
+  return m ? Number(m[1]) : 0;
+}
+/** Speech (flite) at a fixed sample peak over a quiet room tone, 48 kHz mono WAV, cached. */
+function speech(k, peakDb, d) {
+  const dir = path.join(OUT, "_src");
+  fs.mkdirSync(dir, { recursive: true });
+  const raw = path.join(dir, `speech-${k}-raw.wav`);
+  const out = path.join(dir, `speech-${k}-${peakDb}-${d}.wav`);
+  // a recipe needs the name only: the name says what the source is
+  if (recording || (fs.existsSync(out) && !FORCE)) return out;
+  if (!fs.existsSync(raw) || FORCE) atomically(raw, (tmp) => ff(["-f", "lavfi", "-i", `flite=text='${SPEECH_TEXT[k]}':voice=slt`, "-af", "aresample=48000", "-ac", "1", tmp], "flite"));
+  const gain = peakDb - maxVolume(raw);
+  atomically(out, (tmp) =>
+    ff(
+      [
+        "-i", raw,
+        "-f", "lavfi", "-i", `anoisesrc=color=pink:amplitude=0.0012:seed=${11 + k}:sample_rate=48000:duration=${d}`,
+        "-filter_complex", `[0:a]volume=${gain.toFixed(2)}dB,apad=whole_dur=${d},atrim=0:${d}[s];[1:a]atrim=0:${d}[n];[s][n]amix=inputs=2:duration=first:normalize=0[a]`,
+        "-map", "[a]", "-ac", "1", "-ar", "48000", tmp,
+      ],
+      "speech",
+    ),
+  );
+  return out;
+}
+/**
+ * A shared source written under a temporary name and renamed into place: generators running side by
+ * side (--shard) never read a half-written file. When another one got there first, its file stays.
+ */
+function atomically(file, write) {
+  const tmp = `${file}.${process.pid}.tmp${path.extname(file)}`;
+  write(tmp);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    if (!fs.existsSync(file)) throw e;
+  }
+}
+
+const ENC_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", String(FPS), "-g", String(FPS)];
+const ENC_A = ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "1"];
+/** One clip: inputs (lavfi strings or files), a filter graph producing [v] and [a]. */
+function encode(out, { inputs, graph, d, video = ENC_V }) {
+  const argv = [];
+  for (const i of inputs) {
+    if (i.file) argv.push("-i", i.file);
+    else argv.push("-f", "lavfi", "-i", i);
+  }
+  argv.push("-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-t", String(d), ...video, ...ENC_A, "-movflags", "+faststart", out);
+  ff(argv, path.relative(root, out));
+}
+
+// ---------------------------------------------------------------- pairs
+const pairs = [];
+const pad2 = (n) => String(n).padStart(2, "0");
+const sec = (n) => Math.round((n / FPS) * 1000) / 1000;
+function add(p) {
+  pairs.push(p);
+}
+function videoPair(id, code, title, o) {
+  const [w, h] = o.size || LAND;
+  const d = o.d || 3;
+  const v = (b) => VIDEO[b](w, h, d);
+  add({
+    id, code, kind: "video", origin: o.origin || "generated", title, control: !!o.control,
+    params: { base: o.base, size: [w, h], duration: d, ...(o.params || {}) },
+    context: o.context || {},
+    expected: { clean: [], defect: o.control ? [] : [{ code, time: o.time }] },
+    build: (side, file) => encode(file, { inputs: o.inputs ? o.inputs(side, v) : [v(o.base), o.audio || MUSIC(d)], graph: o.graph(side), d, video: o.video }),
+  });
+}
+
+// D1 black frames: a run of black frames inside a moving clip (§8.1 critical list).
+[[45, 1], [40, 3], [30, 10], [0, 6]].forEach(([s, n], i) => {
+  const e = s + n - 1;
+  videoPair(`D1-${pad2(i + 1)}`, "D1.black-frames", `${n} black frame(s) ${s ? `from frame ${s}` : "at the start"}`, {
+    base: BASES[i % 4], params: { first: s, frames: n }, time: [sec(s), sec(e + 1)],
+    graph: (side) => `[0:v]${side === "defect" ? `drawbox=enable='between(n,${s},${e})':x=0:y=0:w=iw:h=ih:color=black:t=fill` : "null"}[v];[1:a]anull[a]`,
+  });
+});
+// D2 frozen frames: the picture stops while time goes on.
+[[40, 8], [30, 15], [20, 30], [70, 20]].forEach(([s, n], i) => {
+  const e = s + n - 1;
+  videoPair(`D2-${pad2(i + 1)}`, "D2.frozen-frames", `${n} frozen frames from frame ${s}`, {
+    base: BASES[(i + 1) % 4], params: { first: s, frames: n }, time: [sec(s), sec(e + 1)],
+    graph: (side) => (side === "defect" ? `[0:v]split[x][y];[x][y]freezeframes=first=${s}:last=${e}:replace=${s}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+  });
+});
+// Controls for D1 and D2 (17 §4.7: critical only «вне намерения»): a dip to black in the middle of a
+// generated clip is a transition the detector must recognise; a still at the end is a decision for
+// material other than a generation, asked as a question (counted as nothing here).
+videoPair("D1-C1", "D1.black-frames", "dip to black in the middle (fade out, 5 black frames, fade in): a transition", {
+  base: "scene", control: true, params: { fade: 0.37 },
+  graph: (side) => (side === "defect" ? `[0:v]split[a][b];[a]trim=0:1.5,setpts=PTS-STARTPTS,fade=t=out:st=1.0:d=0.37[x];[b]trim=1.5:3,setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.37[y];[x][y]concat=n=2:v=1:a=0[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+videoPair("D2-C1", "D2.frozen-frames", "motion: the title holds for the last second (a decision: question, not a defect)", {
+  base: "scene", origin: "motion", control: true, params: { hold: 1 },
+  graph: (side) => (side === "defect" ? `[0:v]trim=0:2,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+videoPair("D2-C2", "D2.frozen-frames", "live edit ending on a freeze frame for 1 s (a decision: question, not a defect)", {
+  base: "fractal", origin: "live", control: true, params: { hold: 1 },
+  graph: (side) => (side === "defect" ? `[0:v]trim=0:2,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+// D3 flashing: full-frame luminance flashes faster than 3 per second (photosensitivity rule).
+[[5, "white"], [8, "white"], [10, "white"], [6, "red"]].forEach(([hz, color], i) => {
+  videoPair(`D3-${pad2(i + 1)}`, "D3.flashing", `${hz} Hz ${color} flashes for 1 s`, {
+    base: BASES[(i + 2) % 4], params: { hz, color }, time: [1, 2],
+    graph: (side) => `[0:v]${side === "defect" ? `drawbox=enable='between(t,1,2)*lt(mod(t*${hz},1),0.5)':x=0:y=0:w=iw:h=ih:color=${color}:t=fill` : "null"}[v];[1:a]anull[a]`,
+  });
+});
+// Z6 clipping and true peak.
+[
+  ["music", 12, [1, 2], "clipping", "music pushed 12 dB into hard clipping for 1 s", 1],
+  ["music", 6, [0.5, 2.5], "clipping", "louder music pushed 6 dB into hard clipping for 2 s", 2],
+  ["speech", 14, [0, 6], "clipping", "speech clipped all through", 1],
+  ["music", 10.5, [0, 3], "true-peak", "music at about −0.3 dBFS sample peak (true peak over −1 dBTP), no clipping", 1],
+].forEach(([src, gain, time, slug, title, level], i) => {
+  const d = src === "speech" ? 6 : 3;
+  const enable = slug === "true-peak" ? "" : `enable='between(t,${time[0]},${time[1]})':`;
+  add({
+    id: `Z6-${pad2(i + 1)}`, code: `Z6.${slug}`, kind: "video", origin: "live", title, control: false,
+    params: { base: BASES[i % 4], source: src, level, gainDb: gain, size: LAND, duration: d },
+    context: {},
+    expected: { clean: [], defect: [{ code: `Z6.${slug}`, time }] },
+    build: (side, file) =>
+      encode(file, {
+        d,
+        inputs: [VIDEO[BASES[i % 4]](...LAND, d), src === "speech" ? { file: speech(0, -9, d) } : MUSIC(d, level)],
+        graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=${enable}volume=${gain}dB,asoftclip=type=hard` : "anull"}[a]`,
+      }),
+  });
+});
+// Z4 loudness jumps: a stretch far louder than the rest (short form: max momentary vs integrated, §4.5).
+[
+  ["music", 11, [2.5, 4], "music 11 dB louder for 1.5 s"],
+  ["speech", 11, [2, 3.5], "speech 11 dB louder for 1.5 s"],
+  ["music", 14, [3, 3.5], "a 0.5 s burst 14 dB over the bed"],
+  ["speech", 12, [4, 6], "the last 2 s of speech 12 dB louder"],
+].forEach(([src, gain, time, title], i) => {
+  const d = 6;
+  add({
+    id: `Z4-${pad2(i + 1)}`, code: "Z4.loudness-jump", kind: "video", origin: "live", title, control: false,
+    params: { base: BASES[(i + 1) % 4], source: src, gainDb: gain, size: LAND, duration: d },
+    context: {},
+    expected: { clean: [], defect: [{ code: "Z4.loudness-jump", time }] },
+    build: (side, file) =>
+      encode(file, {
+        d,
+        inputs: [VIDEO[BASES[(i + 1) % 4]](...LAND, d), src === "speech" ? { file: speech(0, -20, d) } : MUSIC(d, 0.3)],
+        graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=enable='between(t,${time[0]},${time[1]})':volume=${gain}dB` : "anull"}[a]`,
+      }),
+  });
+});
+// IS8 voice level jump between two clips (live footage): the second clip quieter or louder.
+[[-9, "second clip 9 dB quieter"], [6, "second clip 6 dB louder"], [-12, "second clip 12 dB quieter"]].forEach(([diff, title], i) => {
+  const d = 6;
+  add({
+    id: `IS8-${pad2(i + 1)}`, code: "IS8.level-jump", kind: "video", origin: "live", title, control: false,
+    params: { bases: [BASES[i % 4], BASES[(i + 1) % 4]], diffDb: diff, size: LAND, duration: d },
+    context: { cuts: [3] },
+    expected: { clean: [], defect: [{ code: "IS8.level-jump", time: [3, 6] }] },
+    build: (side, file) =>
+      encode(file, {
+        d,
+        inputs: [VIDEO[BASES[i % 4]](...LAND, 3), VIDEO[BASES[(i + 1) % 4]](...LAND, 3), { file: speech(0, -12, 3) }, { file: speech(1, side === "defect" ? -12 + diff : -12, 3) }],
+        // the sound is crossfaded over 15 ms at the cut: only the level differs, no click on either side
+        graph: `[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]acrossfade=d=0.015:c1=tri:c2=tri,apad=whole_dur=${d}[a]`,
+      }),
+  });
+});
+// IS8 control: music, a quiet verse cut to a chorus 5 dB louder. Not a voice level (no speech): Ис8
+// stays out, and 5 dB is under the З4 peak rule.
+add({
+  id: "IS8-C1", code: "IS8.level-jump", kind: "video", origin: "live", title: "music: verse cut to a chorus 5 dB louder (no voice: not a level jump of a voice)", control: true,
+  params: { bases: ["pattern", "life"], diffDb: 5, size: LAND, duration: 6 },
+  context: { cuts: [3] },
+  expected: { clean: [], defect: [] },
+  build: (side, file) =>
+    // two clips of music crossfaded over 15 ms at the cut (a gain step mid-wave would be a click)
+    encode(file, { d: 6, inputs: [VIDEO.pattern(...LAND, 3), VIDEO.life(...LAND, 3), MUSIC(3, 0.3), MUSIC(3, side === "defect" ? r2(0.3 * 10 ** (5 / 20)) : 0.3)], graph: `[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]acrossfade=d=0.015:c1=tri:c2=tri,apad=whole_dur=6[a]` }),
+});
+// Z7 clicks at cuts: continuous sound spliced without a crossfade (a jump in the waveform).
+[
+  ["0.3*sin(2*PI*220*t)", "0.3*sin(2*PI*330*t+PI/2)", "tone 220 → 330 Hz spliced at the peak"],
+  ["0.25*(sin(2*PI*196*t)+0.5*sin(2*PI*293.66*t))", "0.25*(cos(2*PI*246.94*t)+0.5*cos(2*PI*369.99*t))", "chord change spliced mid-wave"],
+  ["0.2*sin(2*PI*110*t)+0.1*sin(2*PI*880*t)", "-0.2*cos(2*PI*110*t)", "bass line flips at the cut"],
+  ["0.3*cos(2*PI*150*t)", "0", "sound stops dead at the cut"],
+].forEach(([a, b, title], i) => {
+  const d = 6, cut = 3;
+  const hard = `if(lt(t,${cut}),${a},${b})`;
+  const soft = `(1-clip((t-${cut})/0.015,0,1))*(${a})+clip((t-${cut})/0.015,0,1)*(${b})`;
+  add({
+    id: `Z7-${pad2(i + 1)}`, code: "Z7.click-at-cut", kind: "video", origin: "live", title, control: false,
+    params: { base: BASES[(i + 2) % 4], size: LAND, duration: d, crossfadeMs: 15 },
+    context: { cuts: [cut] },
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [cut - 0.02, cut + 0.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO[BASES[(i + 2) % 4]](...LAND, d), `aevalsrc='${side === "defect" ? hard : soft}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+});
+// Z5 digital silence inside speech: the room tone replaced by zeros.
+[[2, 2.6], [3.4, 3.8], [1.2, 2.2]].forEach(([s, e], i) => {
+  const d = 6;
+  add({
+    id: `Z5-${pad2(i + 1)}`, code: "Z5.digital-silence", kind: "video", origin: "live", title: `zeros from ${s} to ${e} s inside speech`, control: false,
+    params: { base: BASES[(i + 3) % 4], size: LAND, duration: d },
+    context: {},
+    expected: { clean: [], defect: [{ code: "Z5.digital-silence", time: [s, e] }] },
+    build: (side, file) =>
+      encode(file, { d, inputs: [VIDEO[BASES[(i + 3) % 4]](...LAND, d), { file: speech(i % 3, -12, d) }], graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=enable='between(t,${s},${e})':volume=0` : "anull"}[a]` }),
+  });
+});
+// K10 black bars: the picture does not fill the frame.
+[
+  [LAND, 640, 270, "letterbox: 16:9 frame with 2.37:1 picture"],
+  [VERT, 360, 202, "horizontal picture in a vertical frame"],
+  [LAND, 624, 352, "thin 8 px bars all round"],
+  [LAND, 480, 360, "pillarbox: 4:3 picture in a 16:9 frame"],
+].forEach(([size, pw, ph, title], i) => {
+  const [w, h] = size;
+  videoPair(`K10-${pad2(i + 1)}`, "K10.black-bars", title, {
+    size, base: ["pattern", "scene", "life", "pattern"][i], params: { picture: [pw, ph] }, time: [0, 3],
+    graph: (side) => (side === "defect" ? `[0:v]scale=${pw}:${ph},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+  });
+});
+// K10 soft upscale: a small render blown up to the frame size.
+[[4, "pattern"], [4, "life"], [3, "fractal"], [4, "scene"]].forEach(([k, base], i) => {
+  videoPair(`K10-${pad2(i + 5)}`, "K10.soft-upscale", `${base} rendered at 1/${k} size and upscaled`, {
+    base, params: { factor: k }, time: [0, 3],
+    graph: (side) => (side === "defect" ? `[0:v]scale=iw/${k}:ih/${k}:flags=area,scale=${LAND[0]}:${LAND[1]}:flags=bicubic[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+  });
+});
+// K10 frame-rate judder: lower-rate motion repeated up to 30 fps.
+[[24, "pattern"], [15, "scene"], [20, "fractal"]].forEach(([rate, base], i) => {
+  videoPair(`K10-${pad2(i + 9)}`, "K10.fps-judder", `${rate} fps motion shown at 30 fps`, {
+    base, params: { sourceFps: rate }, time: [0, 3],
+    graph: (side) => (side === "defect" ? `[0:v]fps=${rate},fps=${FPS}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+  });
+});
+// T2 cuts against the beat (17 §5.6): the phase of all cuts against the beat, not each cut on its own.
+// Music at 120 BPM (a beat every 0.5 s, 15 frames); a 5 s clip cut on beats 2, 3, 5, 6, 7 and 9.
+// Defects: every cut the same N frames off; cuts on every beat for 9 beats. Controls: every cut 2
+// frames early (craft), one cut late among cuts on the beat (a decision, not a pattern).
+/** A clip cut at the given frames, the shots taken from the bases in turn, over a click track. */
+function cutClip(file, cutFrames, d, bpm) {
+  const [w, h] = LAND;
+  // trimmed by frame numbers (trim in seconds rounds a half frame down: every cut came a frame early)
+  const edges = [0, ...cutFrames, Math.round(d * FPS)];
+  const shots = edges.slice(0, -1).map((_, k) => BASES[k % BASES.length]);
+  const graph = shots.map((_, k) => `[${k}:v]trim=start_frame=${edges[k]}:end_frame=${edges[k + 1]},setpts=PTS-STARTPTS[s${k}]`).join(";") + `;${shots.map((_, k) => `[s${k}]`).join("")}concat=n=${shots.length}:v=1:a=0[v];[${shots.length}:a]anull[a]`;
+  encode(file, { d, inputs: [...shots.map((b) => VIDEO[b](w, h, d)), CLICKS(d, bpm)], graph });
+}
+function t2Pair(id, code, title, o) {
+  const p = 60 / o.bpm;
+  add({
+    id, code, kind: "video", origin: "generated", title, control: !!o.control,
+    params: { bpm: o.bpm, size: LAND, duration: o.d, cuts: { clean: o.clean, defect: o.defect }, ...(o.params || {}) },
+    context: { beats: Array.from({ length: Math.floor(o.d / p) + 1 }, (_, k) => Math.round(k * p * 10000) / 10000), bpm: o.bpm },
+    expected: { clean: [], defect: o.control ? [] : [{ code, time: o.time }] },
+    build: (side, file) => cutClip(file, side === "defect" ? o.defect : o.clean, o.d, o.bpm),
+  });
+}
+{
+  const onBeat = [2, 3, 5, 6, 7, 9].map((b) => b * 15);
+  [[4, false], [6, false], [8, false], [-6, false], [-2, true]].forEach(([n, control], i) => {
+    const defect = onBeat.map((f) => f + n);
+    t2Pair(control ? "T2-C1" : `T2-${pad2(i + 1)}`, "T2.cut-off-beat", control ? "every cut 2 frames before the beat (craft, not a defect)" : `every cut ${Math.abs(n)} frames ${n > 0 ? "after" : "before"} the beat`, {
+      bpm: 120, d: 5, clean: onBeat, defect, control, params: { offsetFrames: n }, time: [sec(defect[0]), sec(defect[defect.length - 1])],
+    });
+  });
+  t2Pair("T2-05", "T2.cut-every-beat", "a cut on every beat for 9 beats", { bpm: 120, d: 5, clean: onBeat, defect: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((b) => b * 15), time: [0.5, 4.5] });
+  t2Pair("T2-C2", "T2.cut-off-beat", "one cut 6 frames late among cuts on the beat (a decision, not a pattern)", { bpm: 120, d: 5, clean: onBeat, defect: onBeat.map((f, k) => (k === 3 ? f + 6 : f)), control: true });
+}
+// M11 strobing: fast motion without motion blur (the fix: blur over the shutter angle).
+[[2400, "white box crossing the frame in 0.3 s"], [1800, "card sweeping at 60 px per frame"], [3000, "bar flying past"]].forEach(([speed, title], i) => {
+  const [w, h] = LAND, d = 3;
+  const size = 100 - i * 20;
+  const src = `color=c=0x202830:s=${w}x${h}:r=120:d=${d}[bg];color=c=white:s=${size}x${size}:r=120:d=${d}[box];[bg][box]overlay=x='mod(t*${speed},${w + 120})-120':y=${120 + i * 40}`;
+  add({
+    id: `M11-${pad2(i + 1)}`, code: "M11.strobing", kind: "video", origin: "motion", title, control: false,
+    params: { pxPerSecond: speed, size: LAND, duration: d },
+    context: {},
+    expected: { clean: [], defect: [{ code: "M11.strobing", time: [0, d] }] },
+    build: (side, file) => encode(file, { d, inputs: [src, MUSIC(d)], graph: `[0:v]${side === "defect" ? `fps=${FPS}` : `tmix=frames=4,fps=${FPS}`}[v];[1:a]anull[a]` }),
+  });
+});
+// M12 banding: a dark gradient quantized into steps vs the same gradient dithered.
+[["0x0b0b16", "0x2c2c40"], ["0x101010", "0x343434"], ["0x0a1420", "0x203a58"]].forEach(([c0, c1], i) => {
+  const [w, h] = LAND, d = 3;
+  add({
+    id: `M12-${pad2(i + 1)}`, code: "M12.banding", kind: "video", origin: "motion", title: `dark gradient ${c0} → ${c1} posterized`, control: false,
+    params: { colors: [c0, c1], size: LAND, duration: d },
+    context: {},
+    expected: { clean: [], defect: [{ code: "M12.banding", time: [0, d] }] },
+    build: (side, file) =>
+      encode(file, {
+        d,
+        inputs: [`gradients=size=${w}x${h}:rate=${FPS}:c0=${c0}:c1=${c1}:nb_colors=2:speed=0.01:seed=${3 + i}:duration=${d}`, MUSIC(d)],
+        graph: `[0:v]${side === "defect" ? "lutyuv=y='val-mod(val,4)'" : "noise=alls=5:allf=t+u"}[v];[1:a]anull[a]`,
+        video: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-tune", "grain", "-pix_fmt", "yuv420p", "-r", String(FPS), "-g", String(FPS)],
+      }),
+  });
+});
+
+// ---------------------------------------------------------------- motion compositions (HTML)
+function htmlPair(id, code, title, o) {
+  const comp = o.clean.params || o.defect.params ? { clean: o.clean.params || {}, defect: o.defect.params || {} } : null;
+  add({
+    id, code, kind: "motion", origin: "motion", title, control: !!o.control,
+    params: { width: o.w, height: o.h, duration: o.d || 3, ...(comp ? { comp } : {}) },
+    context: o.context || {},
+    expected: { clean: [], defect: o.control ? [] : [{ code, time: o.time }] },
+    build: (side, file) => fs.writeFileSync(file, composition(o, side)),
+  });
+}
+/** A composition: the side's own HTML (a shipped template, a static page) or a title paragraph. */
+function composition(o, side) {
+  const s = o[side];
+  if (s.html) return `<!-- minimal pair: ${side} side; ${o.note || ""} -->\n${s.html}`;
+  return [
+    `<!-- minimal pair: ${side} side; ${o.note || ""} -->`,
+    `<style>body{font-family:"Inter Variable",sans-serif;color:#fff;background:#14161c}#t{position:absolute;margin:0;white-space:nowrap;font-weight:700}</style>`,
+    `<p id="t" data-layer="${o.layer || "title"}" data-role="${o.role || "title"}" style="${s.style}">${o.text}</p>`,
+    s.script ? `<script>${s.script}</script>` : "",
+  ].join("\n");
+}
+// M8 text outside the frame (motion: glyph boxes from the runtime's animation map).
+htmlPair("M8-01", "M8.text-outside-frame", "title placed past the right edge", {
+  w: 1920, h: 1080, text: "Craft review 2026", time: [0, 3],
+  clean: { style: "left:200px;top:400px;font-size:120px" }, defect: { style: "left:1500px;top:400px;font-size:120px" },
+});
+htmlPair("M8-02", "M8.text-outside-frame", "vertical: title below the bottom edge", {
+  w: 1080, h: 1920, text: "Новый сезон", time: [0, 3],
+  clean: { style: "left:120px;top:900px;font-size:140px" }, defect: { style: "left:120px;top:1850px;font-size:140px" },
+});
+htmlPair("M8-03", "M8.text-outside-frame", "a long line that does not fit and does not wrap", {
+  w: 1920, h: 1080, text: "Ozbekistondagi eng yaxshi montaj ustalari bilan", time: [0, 3],
+  clean: { style: "left:100px;top:500px;font-size:56px" }, defect: { style: "left:100px;top:500px;font-size:110px" },
+});
+htmlPair("M8-04", "M8.text-outside-frame", "slides in and stops half outside", {
+  w: 1920, h: 1080, text: "Launch day", time: [0.6, 3],
+  clean: { style: "left:0;top:500px;font-size:120px", script: `const tl=gsap.timeline({paused:true});gargona.onFrame((x)=>tl.totalTime(x));tl.fromTo("#t",{x:2000},{x:300,duration:0.6,ease:"power3.out"});` },
+  defect: { style: "left:0;top:500px;font-size:120px", script: `const tl=gsap.timeline({paused:true});gargona.onFrame((x)=>tl.totalTime(x));tl.fromTo("#t",{x:2000},{x:1700,duration:0.6,ease:"power3.out"});` },
+});
+htmlPair("M8-C1", "M8.text-outside-frame", "entrance from off-screen (passes the edge, rests inside): not a defect", {
+  w: 1920, h: 1080, text: "Launch day", control: true,
+  clean: { style: "left:300px;top:500px;font-size:120px" },
+  defect: { style: "left:0;top:500px;font-size:120px", script: `const tl=gsap.timeline({paused:true});gargona.onFrame((x)=>tl.totalTime(x));tl.fromTo("#t",{x:2000},{x:300,duration:0.4,ease:"power3.out"});` },
+});
+// M8 on a static title without the layer contract and without any animation: text the runtime
+// finds in the DOM by itself (a map without it used to pass М8 for want of any text layer).
+htmlPair("M8-05", "M8.text-outside-frame", "static <h1> without data-layer or id, past the right edge", {
+  w: 1920, h: 1080, text: "", time: [0, 3],
+  clean: { html: `<style>body{font-family:sans-serif;color:#fff;background:#202430}</style><h1 style="position:absolute;margin:0;left:240px;top:420px;font-size:110px;white-space:nowrap">Montaj darsi 2026</h1>` },
+  defect: { html: `<style>body{font-family:sans-serif;color:#fff;background:#202430}</style><h1 style="position:absolute;margin:0;left:1380px;top:420px;font-size:110px;white-space:nowrap">Montaj darsi 2026</h1>` },
+});
+// N1 captions under the platform interface (vertical, captions as layers with role "caption").
+[
+  ["shorts", "left:120px;top:1250px;font-size:56px", "left:120px;top:1690px;font-size:56px", "caption in the bottom band under the title and buttons"],
+  ["shorts", "left:120px;top:1150px;font-size:56px", "left:330px;top:1150px;font-size:56px", "caption under the right-hand button rail"],
+  ["reels", "left:120px;top:1250px;font-size:56px", "left:120px;top:60px;font-size:56px", "caption in the top bar"],
+  ["tiktok", "left:120px;top:1100px;font-size:56px", "left:120px;top:1620px;font-size:56px", "caption under the description"],
+].forEach(([platform, clean, defect, title], i) => {
+  htmlPair(`N1-${pad2(i + 1)}`, "N1.caption-under-ui", title, {
+    w: 1080, h: 1920, text: "Bugun biz montaj qilamiz", layer: "caption", role: "caption", time: [0, 3], context: { platform },
+    clean: { style: clean }, defect: { style: defect },
+  });
+});
+
+// N1 on the shipped captions template (assets/motion/templates/captions.html): no layer contract, the
+// words are written by onFrame, the block is "#cap" (not marked as captions, so any text counts).
+// Clean: the template's defaults with short phrases. Defect: full-width captions (maxWidth 1) with
+// long phrases: the line ends run under the Shorts button rail.
+{
+  const template = fs.readFileSync(path.join(root, "assets", "motion", "templates", "captions.html"), "utf8");
+  const words = (s, a, b) => s.split(" ").map((t, i, all) => ({ t, s: +(a + ((b - a) * i) / all.length).toFixed(2), e: +(a + ((b - a) * (i + 1)) / all.length).toFixed(2) }));
+  const short = [{ s: 0.2, e: 1.4, w: words("Salom", 0.2, 1.4) }, { s: 1.5, e: 2.9, w: words("Bugun dars", 1.5, 2.9) }];
+  const long = [{ s: 0.2, e: 1.4, w: words("Bugun biz yangi montaj darsini boshlaymiz", 0.2, 1.4) }, { s: 1.5, e: 2.9, w: words("Kanalimizga obuna boʻlishni unutmang doʻstlar", 1.5, 2.9) }];
+  htmlPair("N1-05", "N1.text-under-ui", "captions template: full-width captions run under the Shorts button rail", {
+    w: 1080, h: 1920, text: "", time: [0.2, 2.9], context: { platform: "shorts" },
+    clean: { html: template, params: { phrases: short } },
+    defect: { html: template, params: { phrases: long, maxWidth: 1, size: 96 } },
+  });
+}
+
+// ---------------------------------------------------------------- subtitles (text)
+function srt(cues) {
+  const ts = (x) => {
+    const ms = Math.round(x * 1000);
+    const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60;
+    return `${pad2(h)}:${pad2(m)}:${pad2(s)},${String(ms % 1000).padStart(3, "0")}`;
+  };
+  return cues.map(([a, b, text], i) => `${i + 1}\n${ts(a)} --> ${ts(b)}\n${text}\n`).join("\n");
+}
+function textPair(id, code, title, o) {
+  add({
+    id, code, kind: "text", origin: "live", title, control: !!o.control,
+    params: { language: "uz" },
+    context: { language: "uz" },
+    expected: { clean: [], defect: o.control ? [] : [{ code, time: o.time }] },
+    build: (side, file) => fs.writeFileSync(file, srt(o[side])),
+  });
+}
+const lead = [0, 2, "Salom, doʻstlar!"];
+textPair("N3-01", "N3.uz-okina", "Oʻzbekiston written with a plain apostrophe (U+0027)", {
+  time: [2, 4.5], clean: [lead, [2, 4.5, "Oʻzbekiston boʻylab sayohat"]], defect: [lead, [2, 4.5, "O'zbekiston boʻylab sayohat"]],
+});
+textPair("N3-02", "N3.uz-okina", "gʻoya written with a backtick (U+0060)", {
+  time: [2, 4], clean: [lead, [2, 4, "Bu yangi gʻoya"]], defect: [lead, [2, 4, "Bu yangi g`oya"]],
+});
+textPair("N3-03", "N3.uz-okina", "oʻqish written with a left quote (U+2018)", {
+  time: [2, 4], clean: [lead, [2, 4, "Kitob oʻqish foydali"]], defect: [lead, [2, 4, "Kitob o‘qish foydali"]],
+});
+textPair("N3-05", "N3.uz-okina", "a title in capitals: O'ZBEKISTON BO'YLAB with plain apostrophes", {
+  time: [2, 4], clean: [lead, [2, 4, "OʻZBEKISTON BOʻYLAB SAYOHAT"]], defect: [lead, [2, 4, "O'ZBEKISTON BO'YLAB SAYOHAT"]],
+});
+textPair("N3-04", "N3.mixed-script", "Latin word with a Cyrillic suffix", {
+  time: [2, 4], clean: [lead, [2, 4, "Biz Toshkentda yashaymiz"]], defect: [lead, [2, 4, "Biz Toshkentда yashaymiz"]],
+});
+textPair("N3-C1", "N3.uz-okina", "an apostrophe inside a URL and an English name stays (not a defect)", {
+  control: true, clean: [lead, [2, 4, "Batafsil: gargona.uz"]], defect: [lead, [2, 4, "Batafsil: https://gargona.uz/o'quv va O'Brien"]],
+});
+
+// ---------------------------------------------------------------- extended set (--extended N)
+// N variants per family from a seeded generator: the same N gives the same pairs on every run.
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const seedOf = (s) => [...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7);
+const pick = (r, xs) => xs[Math.floor(r() * xs.length)];
+const between = (r, a, b) => a + (b - a) * r();
+const int = (r, a, b) => Math.floor(between(r, a, b + 1 - 1e-9));
+const r2 = (x) => Math.round(x * 100) / 100;
+const MUSIC_PEAK = 0.2907; // measured peak of MUSIC(d, 1)
+const UZ_WORDS = ["oʻzbek", "oʻqituvchi", "gʻalaba", "toʻgʻri", "boʻlim", "koʻp", "yoʻq", "qoʻl", "oʻyin", "bogʻ", "togʻ", "soʻz", "oʻrtoq", "Oʻzbekiston", "goʻzal", "oʻqish", "gʻoya", "koʻcha", "boʻyicha", "toʻy"];
+const UZ_PLAIN = ["bugun", "biz", "yangi", "montaj", "qilamiz", "va", "bilan", "uchun", "kino", "video", "kanal", "bu", "juda", "yaxshi", "dars", "shahar"];
+const WRONG = ["'", "`", "‘", "’", "ʼ"];
+const HOMO = { a: "а", e: "е", o: "о", c: "с", p: "р", x: "х", y: "у" };
+const TITLES = ["Launch day", "Craft review", "Новый сезон", "Yangi mavsum", "Big sale 50%", "Behind the scenes", "Montaj darsi", "Season finale", "Итоги года"];
+const FAMILIES = {
+  D1: (r, id) => {
+    const n = int(r, 1, 12);
+    const s = r() < 0.15 ? 0 : int(r, 3, 86 - n);
+    const e = s + n - 1;
+    videoPair(id, "D1.black-frames", `${n} black frame(s) from frame ${s}`, {
+      size: r() < 0.25 ? VERT : LAND, base: pick(r, BASES), params: { first: s, frames: n }, time: [sec(s), sec(e + 1)],
+      graph: (side) => `[0:v]${side === "defect" ? `drawbox=enable='between(n,${s},${e})':x=0:y=0:w=iw:h=ih:color=black:t=fill` : "null"}[v];[1:a]anull[a]`,
+    });
+  },
+  D2: (r, id) => {
+    const n = int(r, 4, 30);
+    const s = int(r, 5, 85 - n);
+    const e = s + n - 1;
+    videoPair(id, "D2.frozen-frames", `${n} frozen frames from frame ${s}`, {
+      size: r() < 0.25 ? VERT : LAND, base: pick(r, BASES), params: { first: s, frames: n }, time: [sec(s), sec(e + 1)],
+      graph: (side) => (side === "defect" ? `[0:v]split[x][y];[x][y]freezeframes=first=${s}:last=${e}:replace=${s}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+    });
+  },
+  D3: (r, id) => {
+    const hz = int(r, 4, 12);
+    const color = pick(r, ["white", "red", "black"]);
+    const a = r2(between(r, 0.3, 1.4));
+    const b = r2(a + between(r, 1.0, 1.4));
+    videoPair(id, "D3.flashing", `${hz} Hz ${color} flashes ${a}–${b} s`, {
+      base: pick(r, BASES), params: { hz, color }, time: [a, b],
+      graph: (side) => `[0:v]${side === "defect" ? `drawbox=enable='between(t,${a},${b})*lt(mod((t-${a})*${hz},1),0.5)':x=0:y=0:w=iw:h=ih:color=${color}:t=fill` : "null"}[v];[1:a]anull[a]`,
+    });
+  },
+  Z6c: (r, id) => {
+    const speechSrc = r() < 0.3;
+    const d = speechSrc ? 6 : 3;
+    const level = speechSrc ? 1 : r2(between(r, 1, 2.5));
+    const peak = speechSrc ? 0.355 : MUSIC_PEAK * level;
+    const gain = r2(20 * Math.log10(between(r, 1.4, 4) / peak));
+    const len = between(r, 0.5, Math.min(2, d - 0.4));
+    const a = r2(between(r, 0.2, d - len - 0.2));
+    const b = r2(a + len);
+    const base = pick(r, BASES);
+    add({
+      id, code: "Z6.clipping", kind: "video", origin: "live", title: `${speechSrc ? "speech" : "music"} pushed ${gain} dB into clipping ${a}–${b} s`, control: false,
+      params: { base, source: speechSrc ? "speech" : "music", level, gainDb: gain, size: LAND, duration: d }, context: {},
+      expected: { clean: [], defect: [{ code: "Z6.clipping", time: [a, b] }] },
+      build: (side, file) => encode(file, { d, inputs: [VIDEO[base](...LAND, d), speechSrc ? { file: speech(0, -9, d) } : MUSIC(d, level)], graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=enable='between(t,${a},${b})':volume=${gain}dB,asoftclip=type=hard` : "anull"}[a]` }),
+    });
+  },
+  Z6t: (r, id) => {
+    const level = r2(between(r, 1, 2));
+    const gain = r2(20 * Math.log10(between(r, 0.94, 0.985) / (MUSIC_PEAK * level)));
+    const base = pick(r, BASES);
+    add({
+      id, code: "Z6.true-peak", kind: "video", origin: "live", title: `music ${gain} dB up to just under full scale (true peak over −1 dBTP)`, control: false,
+      params: { base, level, gainDb: gain, size: LAND, duration: 3 }, context: {},
+      expected: { clean: [], defect: [{ code: "Z6.true-peak", time: [0, 3] }] },
+      build: (side, file) => encode(file, { d: 3, inputs: [VIDEO[base](...LAND, 3), MUSIC(3, level)], graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=${gain}dB` : "anull"}[a]` }),
+    });
+  },
+  Z4: (r, id) => {
+    const speechSrc = r() < 0.5;
+    const d = 6;
+    const gain = r2(between(r, 9, 15));
+    const len = speechSrc ? between(r, 1.2, 2.5) : between(r, 0.4, 2);
+    const a = r2(between(r, 0.6, d - len - 0.4));
+    const b = r2(a + len);
+    const base = pick(r, BASES);
+    const k = int(r, 0, 2);
+    add({
+      id, code: "Z4.loudness-jump", kind: "video", origin: "live", title: `${speechSrc ? "speech" : "music"} ${gain} dB louder ${a}–${b} s`, control: false,
+      params: { base, source: speechSrc ? "speech" : "music", gainDb: gain, size: LAND, duration: d }, context: {},
+      expected: { clean: [], defect: [{ code: "Z4.loudness-jump", time: [a, b] }] },
+      build: (side, file) => encode(file, { d, inputs: [VIDEO[base](...LAND, d), speechSrc ? { file: speech(k, -20, d) } : MUSIC(d, 0.3)], graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=enable='between(t,${a},${b})':volume=${gain}dB` : "anull"}[a]` }),
+    });
+  },
+  IS8: (r, id) => {
+    const diff = r2((r() < 0.5 ? -1 : 1) * between(r, 5, 12));
+    const b1 = pick(r, BASES);
+    const b2 = pick(r, BASES.filter((x) => x !== b1));
+    const k1 = int(r, 0, 2);
+    const k2 = (k1 + 1 + int(r, 0, 1)) % 3;
+    add({
+      id, code: "IS8.level-jump", kind: "video", origin: "live", title: `second clip ${Math.abs(diff)} dB ${diff < 0 ? "quieter" : "louder"}`, control: false,
+      params: { bases: [b1, b2], diffDb: diff, size: LAND, duration: 6 }, context: { cuts: [3] },
+      expected: { clean: [], defect: [{ code: "IS8.level-jump", time: [3, 6] }] },
+      build: (side, file) =>
+        encode(file, { d: 6, inputs: [VIDEO[b1](...LAND, 3), VIDEO[b2](...LAND, 3), { file: speech(k1, -12, 3) }, { file: speech(k2, side === "defect" ? r2(-12 + diff) : -12, 3) }], graph: `[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]acrossfade=d=0.015:c1=tri:c2=tri,apad=whole_dur=6[a]` }),
+    });
+  },
+  Z7: (r, id) => {
+    const cut = 3;
+    let a, b, fa, fb, aa, ab, pa, pb;
+    do {
+      // the same level on both sides of the cut (else the pair also carries a level jump): only the wave jumps
+      fa = r2(between(r, 150, 500));
+      fb = r2(between(r, 150, 500));
+      aa = r2(between(r, 0.15, 0.35));
+      ab = r() < 0.15 ? 0 : aa;
+      pa = r2(between(r, 0, 6.28));
+      pb = r2(between(r, 0, 6.28));
+      a = aa * Math.sin(2 * Math.PI * fa * cut + pa);
+      b = ab * Math.sin(2 * Math.PI * fb * cut + pb);
+    } while (Math.abs(a - b) < 0.12);
+    const A = `${aa}*sin(2*PI*${fa}*t+${pa})`;
+    const B = `${ab}*sin(2*PI*${fb}*t+${pb})`;
+    const hard = `if(lt(t,${cut}),${A},${B})`;
+    const soft = `(1-clip((t-${cut})/0.015,0,1))*(${A})+clip((t-${cut})/0.015,0,1)*(${B})`;
+    const base = pick(r, BASES);
+    add({
+      id, code: "Z7.click-at-cut", kind: "video", origin: "live", title: `${fa} Hz → ${ab ? `${fb} Hz` : "silence"} spliced with a jump of ${Math.abs(a - b).toFixed(2)}`, control: false,
+      params: { base, size: LAND, duration: 6 }, context: { cuts: [cut] },
+      expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [cut - 0.02, cut + 0.02] }] },
+      build: (side, file) => encode(file, { d: 6, inputs: [VIDEO[base](...LAND, 6), `aevalsrc='${side === "defect" ? hard : soft}':s=48000:d=6`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+    });
+  },
+  Z5: (r, id) => {
+    const len = between(r, 0.15, 0.9);
+    const s = r2(between(r, 0.8, 5.2 - len));
+    const e = r2(s + len);
+    const k = int(r, 0, 2);
+    const base = pick(r, BASES);
+    add({
+      id, code: "Z5.digital-silence", kind: "video", origin: "live", title: `zeros from ${s} to ${e} s`, control: false,
+      params: { base, size: LAND, duration: 6 }, context: {},
+      expected: { clean: [], defect: [{ code: "Z5.digital-silence", time: [s, e] }] },
+      build: (side, file) => encode(file, { d: 6, inputs: [VIDEO[base](...LAND, 6), { file: speech(k, -12, 6) }], graph: `[0:v]null[v];[1:a]${side === "defect" ? `volume=enable='between(t,${s},${e})':volume=0` : "anull"}[a]` }),
+    });
+  },
+  K10b: (r, id) => {
+    const size = r() < 0.3 ? VERT : LAND;
+    const [w, h] = size;
+    const mode = pick(r, ["letter", "pillar", "all"]);
+    const pw = mode === "letter" ? w : 2 * Math.round((w * between(r, 0.45, 0.96)) / 2);
+    const ph = mode === "pillar" ? h : 2 * Math.round((h * between(r, 0.45, 0.96)) / 2);
+    videoPair(id, "K10.black-bars", `${pw}×${ph} picture in a ${w}×${h} frame`, {
+      size, base: pick(r, ["pattern", "scene", "life"]), params: { picture: [pw, ph] }, time: [0, 3],
+      graph: (side) => (side === "defect" ? `[0:v]scale=${pw}:${ph},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+    });
+  },
+  K10s: (r, id) => {
+    const k = r2(between(r, 2.5, 6));
+    const flags = pick(r, ["bicubic", "bilinear", "lanczos"]);
+    videoPair(id, "K10.soft-upscale", `rendered at 1/${k} size and upscaled`, {
+      base: pick(r, BASES), params: { factor: k }, time: [0, 3],
+      graph: (side) => (side === "defect" ? `[0:v]scale=trunc(iw/${k}/2)*2:trunc(ih/${k}/2)*2:flags=area,scale=${LAND[0]}:${LAND[1]}:flags=${flags}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+    });
+  },
+  K10j: (r, id) => {
+    const rate = pick(r, [15, 18, 20, 24, 25]);
+    videoPair(id, "K10.fps-judder", `${rate} fps motion shown at 30 fps`, {
+      base: pick(r, BASES), params: { sourceFps: rate }, time: [0, 3],
+      graph: (side) => (side === "defect" ? `[0:v]fps=${rate},fps=${FPS}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+    });
+  },
+  T2: (r, id) => {
+    const bpm = pick(r, [100, 120, 128]);
+    const p = 60 / bpm;
+    const d = 6;
+    const last = Math.floor((d - 0.4) / p);
+    const beatFrame = (k) => Math.round(k * p * FPS);
+    if (r() < 0.25) {
+      // cuts on every beat for 8–10 beats; the clean side keeps two of every three of them
+      const from = int(r, 1, 2);
+      const run = Array.from({ length: Math.min(last - from + 1, int(r, 8, 10)) }, (_, k) => from + k);
+      t2Pair(id, "T2.cut-every-beat", `a cut on every beat for ${run.length} beats at ${bpm} BPM`, {
+        bpm, d, clean: run.filter((_, k) => k % 3 !== 1).map(beatFrame), defect: run.map(beatFrame), time: [sec(beatFrame(run[0])), sec(beatFrame(run[run.length - 1]))],
+      });
+      return;
+    }
+    // 6–8 cuts on beats of the clip (a phase needs ≥ 5; at 100 BPM the clip has 9 beats to choose from),
+    // never 8 beats in a row (that would be the other defect); every cut shifted by the same offset;
+    // beats off the frame grid land up to half a frame away, so offsets keep a margin to the window
+    const pool = Array.from({ length: last }, (_, k) => k + 1);
+    const want = Math.min(int(r, 6, 8), pool.length - 2);
+    while (pool.length > want) pool.splice(Math.floor(r() * pool.length), 1);
+    for (;;) {
+      // the longest run of consecutive beats; one out of its middle when it reaches 8
+      let best = [0, 0];
+      for (let i = 0, s = 0; i < pool.length; i++) {
+        if (i && pool[i] !== pool[i - 1] + 1) s = i;
+        if (i - s + 1 > best[1]) best = [s, i - s + 1];
+      }
+      if (best[1] < 8) break;
+      pool.splice(best[0] + (best[1] >> 1), 1);
+    }
+    const beatsIdx = pool;
+    const n = r() < 0.6 ? int(r, 3, 10) : -int(r, 4, 10);
+    const clean = beatsIdx.map(beatFrame);
+    const defect = clean.map((f) => f + n);
+    t2Pair(id, "T2.cut-off-beat", `${clean.length} cuts ${Math.abs(n)} frames ${n > 0 ? "after" : "before"} the beat at ${bpm} BPM`, {
+      bpm, d, clean, defect, params: { offsetFrames: n }, time: [sec(defect[0]), sec(defect[defect.length - 1])],
+    });
+  },
+  M12: (r, id) => {
+    const lo = [int(r, 8, 30), int(r, 8, 30), int(r, 8, 40)];
+    const hi = lo.map((v) => v + int(r, 24, 50));
+    const hex = (c) => "0x" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+    const [w, h] = LAND;
+    const type = int(r, 0, 1);
+    add({
+      id, code: "M12.banding", kind: "video", origin: "motion", title: `dark gradient ${hex(lo)} → ${hex(hi)} posterized`, control: false,
+      params: { colors: [hex(lo), hex(hi)], size: LAND, duration: 3 }, context: {},
+      expected: { clean: [], defect: [{ code: "M12.banding", time: [0, 3] }] },
+      build: (side, file) =>
+        encode(file, {
+          d: 3,
+          inputs: [`gradients=size=${w}x${h}:rate=${FPS}:c0=${hex(lo)}:c1=${hex(hi)}:nb_colors=2:speed=0.01:seed=3:type=${type}:duration=3`, MUSIC(3)],
+          graph: `[0:v]${side === "defect" ? "lutyuv=y='val-mod(val,4)'" : "noise=alls=5:allf=t+u"}[v];[1:a]anull[a]`,
+          video: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-tune", "grain", "-pix_fmt", "yuv420p", "-r", String(FPS), "-g", String(FPS)],
+        }),
+    });
+  },
+  M8: (r, id) => {
+    const vertical = r() < 0.4;
+    const [w, h] = vertical ? [1080, 1920] : [1920, 1080];
+    const text = pick(r, TITLES);
+    // text widths are estimated (bold Inter ≈ 0.62 em per char at most): the clean side keeps a margin
+    const size = Math.min(int(r, 60, 140), Math.floor((w - 160) / (0.62 * text.length)));
+    const tw = 0.62 * size * text.length;
+    const lh = 1.2 * size;
+    const edge = pick(r, ["right", "left", "bottom", "top"]);
+    const frac = between(r, 0.15, 0.55);
+    const inX = Math.round(Math.max(40, Math.min(w - tw - 40, between(r, 40, w - tw - 40))));
+    // vertical: above the platform's button rail and bottom band, so the clean side is clean of Н1 too
+    const inY = Math.round(vertical ? between(r, 0.12 * h, 0.25 * h) : between(r, 0.2 * h, 0.75 * h));
+    let x = inX;
+    // The overflow is anchored to the edge itself (right:-N, bottom:-N...): the text crosses it by N px
+    // whatever its real width; N is a share of the narrowest width the text can have (0.45 em per char).
+    const narrow = 0.45 * size * text.length;
+    const over = Math.round(edge === "top" || edge === "bottom" ? lh * frac : narrow * frac);
+    if (edge === "right") x = Math.round(w - narrow * (1 - frac));
+    if (edge === "left") x = -over;
+    const animated = r() < 0.3 && (edge === "right" || edge === "left");
+    const css = (left, top) => `left:${left}px;top:${top}px;font-size:${size}px`;
+    const edgeCss = { right: `right:${-over}px;top:${inY}px`, left: `left:${-over}px;top:${inY}px`, bottom: `left:${inX}px;bottom:${-over}px`, top: `left:${inX}px;top:${-over}px` }[edge];
+    const slide = (to) => `const tl=gsap.timeline({paused:true});gargona.onFrame((t)=>tl.totalTime(t));tl.fromTo("#t",{x:${edge === "left" ? -w : w}},{x:${to},duration:0.5,ease:"power3.out"});`;
+    htmlPair(id, "M8.text-outside-frame", `«${text}» ${size}px cut by the ${edge} edge${animated ? " after sliding in" : ""}`, {
+      w, h, text, time: [animated ? 0.5 : 0, 3],
+      clean: animated ? { style: css(0, inY), script: slide(inX) } : { style: css(inX, inY) },
+      defect: animated ? { style: css(0, inY), script: slide(x) } : { style: `${edgeCss};font-size:${size}px` },
+    });
+  },
+  N1: (r, id) => {
+    const platform = pick(r, ["shorts", "reels", "tiktok"]);
+    const [W, H] = [1080, 1920];
+    const words = Array.from({ length: int(r, 2, 4) }, () => pick(r, UZ_PLAIN));
+    const text = words.join(" ");
+    // the clean caption ends left of the button rail (0.85 W) whatever the real text width
+    const size = Math.min(int(r, 44, 60), Math.floor(760 / (0.62 * text.length)));
+    const zone = pick(r, ["top", "bottom", "rail"]);
+    const masks = { shorts: { top: 0.08, bottom: 0.82, rail: [0.86, 0.42, 0.82] }, reels: { top: 0.09, bottom: 0.8, rail: [0.86, 0.45, 0.8] }, tiktok: { top: 0.09, bottom: 0.8, rail: [0.85, 0.35, 0.8] } }[platform];
+    const safeTop = Math.round(between(r, 0.5, 0.65) * H);
+    const at = `left:60px;top:${safeTop}px`;
+    let defect = at;
+    if (zone === "top") defect = `left:60px;top:${Math.round(between(r, 0.005, masks.top - 0.03) * H)}px`;
+    if (zone === "bottom") defect = `left:60px;top:${Math.round(between(r, masks.bottom + 0.01, 0.92) * H)}px`;
+    // right-aligned against the frame edge: under the rail whatever its width
+    if (zone === "rail") defect = `right:16px;top:${Math.round(between(r, masks.rail[1] + 0.03, masks.rail[2] - 0.06) * H)}px`;
+    htmlPair(id, "N1.caption-under-ui", `${platform}: caption in the ${zone} interface zone`, {
+      w: W, h: H, text, layer: "caption", role: "caption", time: [0, 3], context: { platform },
+      clean: { style: `${at};font-size:${size}px` }, defect: { style: `${defect};font-size:${size}px` },
+    });
+  },
+  N3o: (r, id) => {
+    const target = pick(r, UZ_WORDS);
+    const mark = pick(r, WRONG);
+    const words = [pick(r, UZ_PLAIN), target, pick(r, UZ_PLAIN)];
+    if (r() < 0.5) words.reverse();
+    // every fourth variant in capitals (titles, captions in caps); chosen by index, not by a draw, so the
+    // other variants stay what they were
+    const caps = Number(id.slice(-3)) % 4 === 0;
+    const good = caps ? words.join(" ").toUpperCase() : words.join(" ");
+    const bad = good.replace(caps ? target.toUpperCase() : target, (caps ? target.toUpperCase() : target).replace(/ʻ/, mark));
+    const t0 = r2(between(r, 1, 6));
+    textPair(id, "N3.uz-okina", `«${caps ? target.toUpperCase() : target}» with ${JSON.stringify(mark)}`, { time: [t0, t0 + 2], clean: [lead, [t0, t0 + 2, good]], defect: [lead, [t0, t0 + 2, bad]] });
+  },
+  // controls: a dip to black in a generated clip (a transition), music that gets louder at a cut (no voice)
+  D1dip: (r, id) => {
+    const fade = r2(between(r, 0.25, 0.6));
+    const black = int(r, 1, 8);
+    const mid = r2(between(r, 1.2, 1.8));
+    const out = r2(mid - black / FPS - fade);
+    videoPair(id, "D1.black-frames", `dip to black at ${mid} s: ${fade} s fades, ${black} black frame(s)`, {
+      size: r() < 0.25 ? VERT : LAND, base: pick(r, BASES), control: true, params: { fade, black, mid },
+      graph: (side) => (side === "defect" ? `[0:v]split[a][b];[a]trim=0:${mid},setpts=PTS-STARTPTS,fade=t=out:st=${out}:d=${fade}[x];[b]trim=${mid}:3,setpts=PTS-STARTPTS,fade=t=in:st=0:d=${fade}[y];[x][y]concat=n=2:v=1:a=0[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+    });
+  },
+  IS8m: (r, id) => {
+    const diff = r2(between(r, 3, 6));
+    const level = r2(between(r, 0.2, 0.5));
+    const b1 = pick(r, BASES);
+    const b2 = pick(r, BASES.filter((x) => x !== b1));
+    add({
+      id, code: "IS8.level-jump", kind: "video", origin: "live", title: `music ${diff} dB louder after the cut (no voice)`, control: true,
+      params: { bases: [b1, b2], diffDb: diff, size: LAND, duration: 6 }, context: { cuts: [3] }, expected: { clean: [], defect: [] },
+      build: (side, file) => encode(file, { d: 6, inputs: [VIDEO[b1](...LAND, 3), VIDEO[b2](...LAND, 3), MUSIC(3, level), MUSIC(3, side === "defect" ? r2(level * 10 ** (diff / 20)) : level)], graph: `[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]acrossfade=d=0.015:c1=tri:c2=tri,apad=whole_dur=6[a]` }),
+    });
+  },
+  N3m: (r, id) => {
+    const word = pick(r, UZ_PLAIN.filter((w) => /[aeocpxy]/.test(w)));
+    const idx = [...word].findIndex((c) => HOMO[c]);
+    const bad = word.slice(0, idx) + HOMO[word[idx]] + word.slice(idx + 1);
+    const words = [pick(r, UZ_PLAIN), word, pick(r, UZ_PLAIN)];
+    const good = words.join(" ");
+    const t0 = r2(between(r, 1, 6));
+    textPair(id, "N3.mixed-script", `«${word}» with a Cyrillic «${HOMO[word[idx]]}»`, { time: [t0, t0 + 2], clean: [lead, [t0, t0 + 2, good]], defect: [lead, [t0, t0 + 2, words.join(" ").replace(word, bad)]] });
+  },
+};
+if (EXTENDED) {
+  pairs.length = 0;
+  // every family is listed (the manifest stays whole); --codes only limits what is built
+  for (const [fam, make] of Object.entries(FAMILIES)) {
+    const r = rng(seedOf(fam) ^ Math.imul(SEED, 0x9e3779b1));
+    for (let k = 1; k <= EXTENDED; k++) make(r, `X-${fam}-${String(k).padStart(3, "0")}`);
+  }
+}
+
+// ---------------------------------------------------------------- run
+const EXT = { video: "mp4", motion: "html", text: "srt" };
+if (flag("--list")) {
+  for (const p of pairs) console.log(`${p.id.padEnd(7)} ${p.code.padEnd(22)} ${p.control ? "(control) " : ""}${p.title}`);
+  process.exit(0);
+}
+/** The FFmpeg calls that build a pair, as text: the stamp that says its media are still current. */
+function recipe(p) {
+  recording = [];
+  try {
+    for (const side of ["clean", "defect"]) p.build(side, `<${side}>`);
+    return recording.join("\n");
+  } finally {
+    recording = null;
+  }
+}
+// --shard k/n: build every n-th pair from k (several generators in parallel); shard 0 writes the manifest
+const [SHARD, SHARDS] = value("--shard", "0/1").split("/").map(Number);
+fs.mkdirSync(OUT, { recursive: true });
+let built = 0;
+for (const [i, p] of pairs.entries()) {
+  if (ONLY && !ONLY.has(p.id)) continue;
+  if (CODES && !CODES.has(p.code.split(".")[0]) && !CODES.has(p.id.split("-")[1])) continue;
+  if (i % SHARDS !== SHARD) continue;
+  const dir = path.join(OUT, p.id);
+  fs.mkdirSync(dir, { recursive: true });
+  // video is rebuilt when the pair's definition changed; compositions and subtitles cost nothing: always
+  const stamp = path.join(dir, "pair.stamp");
+  const def = JSON.stringify({ generator: GENERATOR, code: p.code, origin: p.origin, control: p.control, params: p.params, context: p.context, expected: p.expected, recipe: p.kind === "video" ? recipe(p) : null });
+  const fresh = p.kind === "video" && !FORCE && fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8") === def;
+  for (const side of ["clean", "defect"]) {
+    const file = path.join(dir, `${side}.${EXT[p.kind]}`);
+    if (fresh && fs.existsSync(file)) continue;
+    p.build(side, file);
+    built++;
+  }
+  fs.writeFileSync(stamp, def);
+  process.stdout.write(".");
+}
+const manifest = {
+  schema: "gargona.craft-pairs/1",
+  generator: GENERATOR,
+  seed: EXTENDED ? SEED : null,
+  fps: FPS,
+  note: "Minimal pairs: the same clip with and without one defect. Media are built by scripts/craft/make-pairs.mjs into test/fixtures/craft/pairs/ (not committed).",
+  pairs: pairs.map(({ build, ...p }) => ({ ...p, files: { clean: `${p.id}/clean.${EXT[p.kind]}`, defect: `${p.id}/defect.${EXT[p.kind]}` } })),
+};
+if (SHARD === 0) fs.writeFileSync(MANIFEST, JSON.stringify(manifest, null, 1) + "\n");
+console.log(`\n${pairs.length} pairs (${pairs.filter((p) => p.control).length} controls), ${built} file(s) built → ${path.relative(root, OUT)}; manifest ${path.relative(root, MANIFEST)}`);

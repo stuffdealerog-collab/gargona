@@ -1,0 +1,26 @@
+<!--
+  Runtime edge cases (test/craft-anim-map.mjs):
+  - gsap.set in onFrame on every frame (the root timeline must not keep a tween per frame);
+  - a paused timeline the composition drives through an ease (tl.progress(ease(t))): no straight
+    clock, so the map must say its times are its own;
+  - an async onFrame that marks the time it finished (a seek resolves only after its frame is done).
+-->
+<style>
+  body { color: #fff; font-family: sans-serif; }
+  #dot { position: absolute; left: 0; top: 400px; width: 40px; height: 40px; background: #fc3; }
+  #eased { position: absolute; left: 100px; top: 600px; width: 60px; height: 60px; background: #3cf; }
+</style>
+<div id="dot"></div>
+<div id="eased"></div>
+<script>
+  const tl = gsap.timeline({ paused: true });
+  tl.to("#eased", { x: 800, duration: 2, ease: "none" });
+  gargona.onFrame((t) => {
+    gsap.set("#dot", { x: t * 200 });
+    tl.progress(gargona.ease.inOutCubic(Math.min(1, t / gargona.duration)));
+  });
+  gargona.onFrame(async (t) => {
+    await new Promise((r) => setTimeout(r, 20));
+    window.__frameDone = t;
+  });
+</script>
