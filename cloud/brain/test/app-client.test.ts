@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EDITOR_TOOLS, FakeEditor } from "./helpers.ts";
-import { APP_CLIENT_MODULES, appScope, CLIENT_TEXTS, clientErrorOf, CloudBrainClient, conversationKey, MemoryConversations, type ClientEvent, type ClientTask, type LocalEditor } from "../src/app-client.ts";
+import { APP_CLIENT_MODULES, appScope, CLIENT_TEXTS, clientErrorOf, CloudBrainClient, conversationKey, MemoryConversations, type ClientEvent, type ClientTask, type LocalEditor, type SpendQuestion } from "../src/app-client.ts";
 import type { CloudQuote } from "../src/cloud-head.ts";
 
 const BASE = "https://cloud.gargona.test";
@@ -363,7 +363,7 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
   const quote = (credits: number): CloudQuote => ({ model: "video.kling30.720p", title: "Kling 3.0", kind: "video", tier: "premium", credits, ourUsd: credits / 100, wholesaleUsd: 0.42, analogueApiUsd: null, attribution: null });
   const gen = (callId: string, extra: Record<string, unknown> = {}) => ({ callId, method: "tools/call", params: { name: "cloud_generate_video", arguments: { model: "video.kling30.720p", prompt: "плов", ...extra } } });
 
-  async function runGenerations(o: { cloudCredits?: number; approve?: boolean | (() => Promise<boolean>); calls: Array<Record<string, unknown>>; editorError?: string | Error; quoteOf?: (model: string) => CloudQuote | null }) {
+  async function runGenerations(o: { cloudCredits?: number; approve?: boolean | (() => Promise<boolean>); taskApprove?: (q: SpendQuestion) => Promise<boolean>; calls: Array<Record<string, unknown>>; editorError?: string | Error; quoteOf?: (model: string) => CloudQuote | null }) {
     let sseRef = null as Sse | null;
     const gw = new FakeGateway([
       streaming((sse) => {
@@ -390,7 +390,7 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
       quote: async (model) => (o.quoteOf ? o.quoteOf(model) : quote(65)),
       ...(approve !== undefined ? { approveSpend: async (q) => (asked.push(q), typeof approve === "function" ? approve() : approve) } : {}),
     });
-    const t = task({ ...(o.cloudCredits !== undefined ? { cloudCredits: o.cloudCredits } : {}) });
+    const t = task({ ...(o.cloudCredits !== undefined ? { cloudCredits: o.cloudCredits } : {}), ...(o.taskApprove ? { approveSpend: o.taskApprove } : {}) });
     const run = c.run(t);
     for (const [i, call] of o.calls.entries()) {
       while (!sseRef) await new Promise((r) => setTimeout(r, 1));
@@ -421,6 +421,18 @@ describe("cloud brain client: Cloud head generations at their real price", () =>
     assert.match((yes.asked[0] as { price: string }).price, /^оптом \$0,42 · у нас 65 кр\. \(≈ \$0,65\)$/);
     const no = await runGenerations({ cloudCredits: 100, approve: false, calls: [gen("g1"), gen("g2")] });
     assert.equal(no.gw.relays[1].result.isError, true);
+  });
+
+  it("a task's own approveSpend answers its questions; the client-wide one is not asked", async () => {
+    const own: SpendQuestion[] = [];
+    const yes = await runGenerations({ cloudCredits: 100, approve: false, taskApprove: async (q) => (own.push(q), true), calls: [gen("g1"), gen("g2")] });
+    assert.equal(yes.gw.relays[1].result.isError, undefined, "the task's yes lets it through");
+    assert.equal(own.length, 1);
+    assert.equal(own[0].left, 35);
+    assert.equal(yes.asked.length, 0, "the client's approveSpend is not asked when the task has its own");
+    const no = await runGenerations({ cloudCredits: 100, approve: true, taskApprove: async () => false, calls: [gen("g1"), gen("g2")] });
+    assert.equal(no.gw.relays[1].result.isError, true, "the task's no wins over a client-wide yes");
+    assert.equal(no.asked.length, 0);
   });
 
   it("no allowance: refused here as on the gateway; every spend shows its price", async () => {

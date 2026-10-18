@@ -32,12 +32,18 @@
  *                 split over the job's bucket lines in proportion to their credits (the last takes the
  *                 remainder, so the lines sum to the cost exactly); our own models show none (04 §4.4:
  *                 the API analogue is shown instead of our GPU cost), nor does the brain (v1).
+ * Grant and renew lines carry the grant's `source` as the ledger keeps it (site:<…> for a site grant, admin:<who>
+ * for the owner's own, the renewal's source), when it is printable ASCII of at most 200 characters (the site's
+ * rule for the field): the cabinet tells an owner's gift from a purchase by it.
  * A new system account in ledger.ts needs its line kind here, or the sums above stop matching.
  */
 import type { Registry } from "../registry/types.ts";
 import type { LedgerLine } from "../site/contract.ts";
 import { int, type SqlDb } from "../storage/db.ts";
 import { BUCKETS, SYS, type Bucket } from "./ledger.ts";
+
+/** A grant's source as a line may carry it (site/server/domain/credit-lines.ts accepts exactly this). */
+const SOURCE_TEXT = /^[\x20-\x7e]{1,200}$/;
 
 export type LedgerLineKind = "grant" | "renew" | "charge" | "refund" | "expire" | "revoke";
 export const LEDGER_LINE_KINDS: readonly LedgerLineKind[] = ["grant", "renew", "charge", "refund", "expire", "revoke"];
@@ -170,6 +176,7 @@ export async function ledgerLinesOf(q: SqlDb, txns: readonly LedgerTxnRow[], reg
     const job = jobId ? (jobs.get(jobId) ?? null) : null;
     const model = job ? (job.served ?? job.model) : brainTask ? "brain" : typeof meta.model === "string" ? meta.model : null;
     const ref = jobId ? { jobId, ...(model ? { model } : {}) } : brainTask ? { jobId: brainTask, model: "brain" } : {};
+    const source = typeof meta.source === "string" && SOURCE_TEXT.test(meta.source) ? { source: meta.source } : {};
     const byBucket = (pick: (p: PartRow) => number, only: (p: PartRow) => boolean = () => true) => {
       const w = new Map<Bucket, number>();
       for (const p of ps) if (only(p)) w.set(p.bucket, (w.get(p.bucket) ?? 0) + pick(p));
@@ -182,7 +189,7 @@ export async function ledgerLinesOf(q: SqlDb, txns: readonly LedgerTxnRow[], reg
     for (const { account, amount } of sys.get(t.id) ?? []) {
       if (account.startsWith(ISSUED)) {
         const b = account.slice(ISSUED.length);
-        if (isBucket(b)) add(t.kind === "renew" ? "renew" : "grant", b, -amount);
+        if (isBucket(b)) add(t.kind === "renew" ? "renew" : "grant", b, -amount, source);
       } else if (account === SYS.revenue) {
         const kind: LedgerLineKind = amount > 0 ? "charge" : "refund";
         const total = Math.abs(amount);

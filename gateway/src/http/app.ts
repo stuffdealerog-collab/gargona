@@ -8,7 +8,8 @@
  *   GET  /v1/balance                  credits by bucket, held
  *   GET  /v1/ledger?limit=N&before=   users: { lines, next } the caller's own credit history, newest first (ledger/lines.ts,
  *                                     the lines of contract §4: credits, bucket, job, model, wholesale / our USD)
- *   POST /v1/jobs                     { model, params, allowSubstitute?: "<substitute model id>" }   Idempotency-Key required
+ *   POST /v1/jobs                     { model, params, allowSubstitute?: "<substitute model id>", maxCredits?: n }   Idempotency-Key required
+ *                                     (maxCredits: the price the client showed; a dearer route → 409 price_changed, nothing reserved)
  *                                     (allowSubstitute names the substitute the client was shown in
  *                                     `substitutes` of a no_route answer — or `substitute` of the catalogue —
  *                                     with its price and text (д)); the job then has `substituteOf`
@@ -19,7 +20,8 @@
  *                                     still submitted, `cancelRequested: true`; 409 not_cancelable, 429 cancel_limit
  *   POST /v1/jobs/:id/defect          { code, evidence }   judge or admin (E1.3 server-side auto-refund)
  *   GET  /v1/checks/blind?limit=N     judge or admin: { jobs: [{ jobId, since }] } the checks waiting for the blind judge, oldest first
- *   GET  /v1/jobs/:id/check           judge or admin: the blind judge's Messages API body of a check that waits for it
+ *   GET  /v1/jobs/:id/check           judge or admin: the blind judge's Messages API body of a check that waits for it,
+ *                                     with `since` (ms: when the check began to wait, as in /v1/checks/blind)
  *   POST /v1/jobs/:id/check/blind     { answer } | { flagged: ["A", …] } | { unavailable: true }   judge or admin:
  *                                     the blind judge's answer (E1.3, 17 §8.1 p. 1; stream 4's worker protocol, step 3)
  *   GET  /v1/route/:provider          route_ok for this request: reason and its category («Почему?»)
@@ -97,6 +99,7 @@ const JOB_STATUS: Record<string, 400 | 402 | 403 | 404 | 409 | 422 | 429> = {
   moderation_cooldown: 429,
   cancel_limit: 429,
   not_cancelable: 409,
+  price_changed: 409,
 };
 const LEDGER_STATUS: Record<string, 400 | 402 | 404 | 409> = {
   insufficient_credits: 402,
@@ -421,6 +424,10 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     if (sub !== undefined && sub !== null && sub !== false && typeof sub !== "string") {
       throw new HttpError(400, "bad_request", "allowSubstitute is the id of the substitute model you were offered (see `substitutes` of a no_route answer)");
     }
+    const max = body.maxCredits;
+    if (max !== undefined && max !== null && !(typeof max === "number" && Number.isFinite(max) && max >= 0)) {
+      throw new HttpError(400, "bad_request", "maxCredits is the most the job may cost, in credits (a number ≥ 0)");
+    }
     const job = await gw.jobs.create({
       userId: c.get("principal").id,
       model: body.model,
@@ -428,6 +435,7 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
       location: await locate(c),
       idempotencyKey: key,
       allowSubstitute: typeof sub === "string" ? sub : null,
+      maxCredits: typeof max === "number" ? max : null,
     });
     const status = job.status === "submitted" ? 201 : job.status === "failed" && (job.error === "no_provider" || job.error === "daily_limit") ? 503 : 200;
     return c.json(view(c, job), status);

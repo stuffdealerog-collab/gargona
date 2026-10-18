@@ -894,9 +894,10 @@ await sleep(300);
   reloaded.dispose();
   cb.dispose();
 
-  // A spend question names no task: while a stopped task is still running on the client (its quote was slow),
-  // a question during the creator's next turn is a no without a card — a yes there never funds the stopped
-  // task's generation. Once the old task has returned, the new turn's question is a card again.
+  // A spend question belongs to its task (CloudRunTask.approveSpend, bound to its turn): while a stopped task is
+  // still running on the client (its quote was slow), its question during the creator's next turn is a no
+  // without a card — a yes there never funds the stopped task's generation — while the new turn's own question
+  // is a card on that turn even before the old run returns. A question that names no task is always a no.
   {
     let approve = null;
     const runs = [];
@@ -912,15 +913,15 @@ await sleep(300);
     ok(!sb.status().running && runs[0].t.signal.aborted, "the first task is stopped and aborted; its client run has not returned");
     const s2 = sb.send(`Вторая${ctx("S2")}`, { cloudCredits: 10 });
     await waitFor(() => runs.length === 2, 3000, "the second cloud run");
-    const late = await approve(q);
-    ok(s1.ok && s2.ok && late === false && !sev.some((e) => e.kind === "approval"), "a spend question while the stopped task still runs: no, and no card on the new turn");
-    runs[0].res({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: "aborted" } });
-    await sleep(50);
-    const asked = approve(q);
+    const late = await runs[0].t.approveSpend(q);
+    const unbound = await approve(q);
+    ok(s1.ok && s2.ok && late === false && unbound === false && !sev.some((e) => e.kind === "approval"), "the stopped task's own question while it still runs: no, and no card on the new turn; a question with no task: no");
+    const asked = runs[1].t.approveSpend(q);
     const card = await waitFor(() => sev.find((e) => e.kind === "approval"), 3000, "the new turn's spend card");
-    ok(card && card.request.turnId === s2.turnId, "after the old task returned, the new turn's own question is a card on that turn");
-    sb.answerApproval(card.request.id, { allow: false });
-    ok((await asked) === false, "…answered by the creator");
+    ok(card && card.request.turnId === s2.turnId, "the new turn's own question is a card on that turn, although the old task has not returned");
+    sb.answerApproval(card.request.id, { allow: true });
+    ok((await asked) === true, "…and the creator's yes goes to that question");
+    runs[0].res({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: "aborted" } });
     sb.reset();
     runs[1].res({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: "aborted" } });
     sb.dispose();

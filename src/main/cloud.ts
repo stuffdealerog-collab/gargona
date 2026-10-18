@@ -8,7 +8,8 @@
 //   cloud.balance  {}                 credits by bucket, `total` = what can be spent now
 //   cloud.generate {kind, model, …,   checks, then the quote (GET /v1/models/:id), then POST /v1/jobs;
 //     allowSubstitute?, maxCredits?}  allowSubstitute: the substitute the gateway offers for an unavailable
-//                                     model (its own price), maxCredits: the price the caller showed (a ceiling)
+//                                     model (its own price), maxCredits: the price the caller showed (a ceiling),
+//                                     idempotencyKey: a Spira instance's own key (gargona-spira-<40 hex> only)
 //   cloud.job      {jobId, waitSec?}  polls; a succeeded job is downloaded and imported with its passport
 //   cloud.cancel   {jobId}            the gateway's cancel (the reserve comes back)
 //
@@ -114,6 +115,8 @@ const gatewayRef = (ep: CloudGatewayRef): CloudGatewayRef => ({ url: ep.url.repl
 const sameGateway = (a: CloudGatewayRef, b: CloudGatewayRef) => a.local === b.local && a.url.replace(/\/+$/, "") === b.url.replace(/\/+$/, "");
 
 const FINAL = new Set(["succeeded", "failed", "refunded", "canceled"]);
+/** The Idempotency-Key a caller may bring to cloud.generate: a Spira instance's (src/engine/spira/keys.ts). */
+const SPIRA_KEY = /^gargona-spira-[a-f0-9]{40}$/;
 /** The handle of each engine's cloud.* methods (cloud-brain.ts asks prices through it). */
 const handles = new WeakMap<Engine, CloudHandle>();
 const MAX_FACTS = 500;
@@ -486,6 +489,10 @@ export function registerCloud(engine: Engine, o: CloudOptions) {
       if (params.negativePrompt && params.negativePrompt.length > CLOUD_PARAM_LIMITS.negativePromptChars) throw new Error(`invalid_params: negative is longer than ${CLOUD_PARAM_LIMITS.negativePromptChars} characters`);
       if (params.durationSec !== undefined && !(params.durationSec > 0 && params.durationSec <= CLOUD_PARAM_LIMITS.maxDurationSec)) throw new Error(`invalid_params: duration is 0–${CLOUD_PARAM_LIMITS.maxDurationSec} s`);
       if (params.aspectRatio && !(CLOUD_PARAM_LIMITS.aspectRatios as readonly string[]).includes(params.aspectRatio)) throw new Error(`invalid_params: aspect is one of ${CLOUD_PARAM_LIMITS.aspectRatios.join(", ")}`);
+      // A caller's own Idempotency-Key: only a Spira instance's shape. Anything else is refused rather than
+      // replaced — a caller counting on its key would otherwise make a second job on its resend.
+      if (q?.idempotencyKey !== undefined && q?.idempotencyKey !== null && !(typeof q.idempotencyKey === "string" && SPIRA_KEY.test(q.idempotencyKey)))
+        throw new Error("invalid_params: idempotencyKey is a Spira instance's key (gargona-spira-<40 hex>); leave it out and Gargona makes one");
       // 2. the price before launch: no quote, no job. allowSubstitute: the substitute the gateway offered
       //    for an unavailable model, at its own price; maxCredits: the price the caller showed, a ceiling.
       const sub = str(q?.allowSubstitute, 120);
@@ -506,7 +513,8 @@ export function registerCloud(engine: Engine, o: CloudOptions) {
       }
       // 4. the job: the same Idempotency-Key on every try, so a retry never makes a second one. maxCredits:
       //    the price checked here, so a gateway that knows it refuses a dearer job before its reserve.
-      const key = `gargona-${crypto.randomUUID()}`;
+      //    A Spira instance brings its own key (spira/keys.ts), so its resend after a crash finds the same job.
+      const key = typeof q?.idempotencyKey === "string" ? q.idempotencyKey : `gargona-${crypto.randomUUID()}`;
       const body = { model: price.model, params, ...(price.allowSubstitute ? { allowSubstitute: price.allowSubstitute } : {}), maxCredits: price.credits };
       let last = "";
       // whether a request may have reached a gateway (then a job may exist, and nothing after it is a refusal)

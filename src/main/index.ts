@@ -7,7 +7,8 @@ import { Readable } from "node:stream";
 import { Engine } from "../engine/engine";
 import { ControlServer } from "./control-server";
 import { registerCraftCommands } from "./craft-commands";
-import { registerCloud, type CloudEndpoint } from "./cloud";
+import { registerCloud, type CloudEndpoint, type CloudGatewayRef } from "./cloud";
+import { cloudConfirmFor } from "./cloud-confirm";
 import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, privateInstance, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
 import { Brain, type FastRunState } from "./brain";
 import { createCloudBrain } from "./cloud-brain";
@@ -499,7 +500,18 @@ function registerCloudHead(eng: Engine, lic: License) {
   // failed or exited, cloud.* answer cloud_unavailable (cloud-local.ts preferLocal) — never a silent switch to
   // the paid gateway with the licence JWT. A start it refused (a packaged stable build): Gargona's gateway.
   const endpoint = local ? () => local.preferLocal(remoteEndpoint) : remoteEndpoint;
-  registerCloud(eng, { endpoint, refreshToken: () => lic.refresh(true), lang: uiLang });
+  // A job is polled, cancelled and downloaded only on the gateway that made it (cloud.ts JobFacts.gateway):
+  // the local one while it is still that same process, Gargona's own with a fresh licence JWT. Anything else:
+  // null, so cloud.ts answers gateway_changed and sends nothing elsewhere.
+  const sameUrl = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+  const endpointFor = async (g: CloudGatewayRef): Promise<CloudEndpoint | null> => {
+    if (g.local) {
+      const ep = local ? local.localGatewayEndpoint() : null;
+      return ep && sameUrl(ep.url, g.url) ? { ...ep, local: true } : null;
+    }
+    return remote && sameUrl(remote, g.url) ? remoteEndpoint() : null;
+  };
+  registerCloud(eng, { endpoint, endpointFor, refreshToken: () => lic.refresh(true), lang: uiLang });
 }
 
 /** GARGONA_LOCAL_GEN=1: generation through the owner's local gateway (stream 5's cloud-local.ts). */
@@ -782,6 +794,10 @@ async function start() {
   eng.on("saved", (s) => send("saved", s));
   eng.on("research", (e) => send("research", e));
   eng.on("stt-progress", (p) => send("stt", p));
+  // E6.2: an outside client's generation waits for the creator's yes (cloud-confirm.ts) — the question and its
+  // end reach the window's dialog (CloudConfirm.tsx) on the "cloud" channel.
+  eng.on("cloud.confirm", (r) => send("cloud", { type: "confirm", request: r }));
+  eng.on("cloud.confirmDone", (d) => send("cloud", { type: "confirmDone", id: d?.id }));
 
   protocol.handle("gargona", (req) => {
     const url = new URL(req.url);
@@ -986,6 +1002,9 @@ async function start() {
           log: (m) => console.log(`[cloud-brain] ${m}`),
         }),
     });
+    // The creator's yes on a cloud_generate_* card is cloud-confirm's one-time ticket for the Brain's own
+    // client (that model, that price): one question, not a second one in the E6.2 dialog.
+    if (eng.listCommands().includes("cloud.generate")) brain.setCloudTickets((t) => cloudConfirmFor(eng).approveOnce(t));
     // «Остановлено вами / Claude» in the Brain panel: the open project's Fast run (FastRun.stoppedBy).
     brain.setFastProbe((): FastRunState | null => {
       const r = eng.project.fast;

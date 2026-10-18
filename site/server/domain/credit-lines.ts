@@ -133,8 +133,8 @@ export function accrualOf(kind: CreditLineKind, bucket: CreditBucket, source: st
   if (kind !== "renew" && kind !== "grant") return null;
   const s = (source ?? "").replace(/^site:/, "");
   // a subscription norm or a pack is bought, unless the line says the owner gave it: a gifted key, his own grant, an
-  // admin action (contract v1 §4 carries `source` on renew and non-bonus grant lines only once stream 6 adds it —
-  // until then such a line reads «Оплата»; deploy/README §18)
+  // admin action (contract v1 §4: the gateway sends `source` on grant and renew lines; a line without it — an older
+  // gateway, a renewal called without a source — reads «Оплата»; deploy/README §18)
   if (kind === "renew" || bucket !== "bonus") return OWNER_SOURCE.test(s) ? "owner" : "payment";
   if (s.startsWith("founders:") || s.startsWith("payment:")) return "payment";
   if (s.startsWith("invite:")) return "invite";

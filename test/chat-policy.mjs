@@ -18,7 +18,7 @@ process.env.USERPROFILE = path.join(tmp, "profile");
 process.env.HOME = path.join(tmp, "profile");
 process.env.APPDATA = path.join(tmp, "profile", "AppData", "Roaming");
 fs.mkdirSync(path.join(tmp, "profile"), { recursive: true });
-const { decideTool, parseEnvelope, urlsIn, pathsIn, cloudPricesFrom, cloudMediaRefs } = require(path.join(root, "dist/main/main/brain.js"));
+const { decideTool, parseEnvelope, urlsIn, pathsIn, cloudPricesFrom, cloudMediaRefs, cloudTicketOf } = require(path.join(root, "dist/main/main/brain.js"));
 
 let fails = 0;
 const ok = (c, msg) => {
@@ -215,6 +215,10 @@ const finalScope = { roots: [], urls: new Set(), hosts: new Set(), final: true }
   ok(!imOut.allow && imOut.ask?.kind === "outside" && imOut.ask.keys[0].startsWith("import:"), "media_import from another folder asks (remembered per folder, apart from reading it)");
   ok(!S("mcp__gargona__media_import", { paths: [creds] }, scope).allow && !S("mcp__gargona__media_import", { paths: [creds] }, scope).ask && !F("mcp__gargona__media_import", { paths: [creds] }, scope).allow, "media_import never imports secrets (Studio and Full access)");
   ok(!F("mcp__gargona__media_import", { paths: [path.join(process.env.GARGONA_HOME, "bridge.json")] }, scope).allow, "...nor Gargona's own data");
+  // channel_report's Studio CSV paths follow the same rule (the engine refuses them again for every client).
+  ok(S("mcp__gargona__channel_report", { paths: [path.join(media, "views.csv")] }, scope).allow && S("mcp__gargona__channel_report", {}, scope).allow, "channel_report with a CSV in the project, or with no paths, runs");
+  ok(S("mcp__gargona__channel_report", { paths: [outside] }, scope).ask?.kind === "outside", "channel_report from another folder asks in Studio");
+  ok(!S("mcp__gargona__channel_report", { paths: [creds] }, scope).allow && !S("mcp__gargona__channel_report", { paths: [creds] }, scope).ask && !F("mcp__gargona__channel_report", { paths: [path.join(process.env.GARGONA_HOME, "bridge.json")] }, scope).allow, "channel_report never reads secrets or Gargona's own data (Studio and Full access)");
   const fu = S("mcp__gargona__media_import_url", { urls: [`file:///${creds.replace(/\\/g, "/")}`] }, scope);
   const fu2 = S("mcp__gargona__media_import_url", { urls: [`file:${creds.replace(/\\/g, "/")}`] }, scope);
   ok(!fu.allow && !fu.ask && !fu2.allow && !fu2.ask, "media_import_url with a file: URL to the credentials is refused (both spellings)");
@@ -299,6 +303,14 @@ const finalScope = { roots: [], urls: new Set(), hosts: new Set(), final: true }
   const prices = cloudPricesFrom(answer);
   ok(prices.get("kling-3")?.price === PRICE && prices.get("m")?.price === "у нас 5 кр. (≈ $0.050)" && prices.get("voice-1")?.price === "оптом $0.015 · у нас 2 кр. (≈ $0.020)" && !prices.has("gone"), `cloudPricesFrom: the gateway's display line, or one composed from its fields; unavailable models left out (${JSON.stringify([...prices])})`);
   ok(cloudPricesFrom(JSON.stringify([{ id: "x", price: "у нас 1 кр." }])).get("x")?.price === "у нас 1 кр." && cloudPricesFrom("not json").size === 0, "cloudPricesFrom: a bare list too; text that is not JSON gives nothing");
+  // The creator's yes on a cloud card becomes cloud-confirm's one-time ticket: that model, the card's credits.
+  {
+    const scope = { roots: [], writeRoots: [], cloudPrices: { asked: true, models: prices } };
+    const t = (tool, inp, sc = scope) => JSON.stringify(cloudTicketOf(tool, inp, sc));
+    ok(prices.get("kling-3")?.credits === 60 && !cloudPricesFrom(JSON.stringify([{ id: "x", price: "у нас 1 кр." }])).get("x")?.credits, "cloudPricesFrom keeps the credits figure when the answer gives one");
+    ok(t("mcp__gargona__cloud_generate_video", { model: "kling-3" }) === '{"model":"kling-3","credits":60}' && t("mcp__gargona__cloud_generate_voice", {}) === '{"model":"voice-1","credits":2}', "cloudTicketOf: the named model, or the one model of that kind, at its credits");
+    ok(t("mcp__gargona__cloud_generate_music", {}) === "null" && t("mcp__gargona__cloud_generate_video", { model: "other" }) === "null" && t("mcp__gargona__cloud_generate_video", { model: "kling-3" }, { roots: [], writeRoots: [] }) === "null" && t("mcp__gargona__media_import", { model: "kling-3" }) === "null", "cloudTicketOf: no ticket when the model cannot be told, has no price here, or the tool is not a generation");
+  }
   const scope = { roots: [proj, media], writeRoots: [proj], urls: new Set(), hosts: new Set(), session: "s", cloudPrices: { asked: true, models: prices } };
   const elsewhere = path.join(tmp, "elsewhere-cloud", "c.png");
   fs.mkdirSync(path.dirname(elsewhere), { recursive: true });

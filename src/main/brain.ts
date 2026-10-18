@@ -983,8 +983,8 @@ export function cloudMediaRefs(inp: any): { field: string; value: string }[] {
  * {model, kind, credits, ourUsd, wholesaleUsd, display: «оптом $X · у нас N кр. (≈ $Y)», available}).
  * Reads a list at the top or under models/items/list/data; models the creator cannot use now are left out.
  */
-export function cloudPricesFrom(text: string): Map<string, { kind?: string; price: string }> {
-  const out = new Map<string, { kind?: string; price: string }>();
+export function cloudPricesFrom(text: string): Map<string, { kind?: string; price: string; credits?: number }> {
+  const out = new Map<string, { kind?: string; price: string; credits?: number }>();
   let j: any;
   try {
     j = JSON.parse(String(text || ""));
@@ -1002,9 +1002,39 @@ export function cloudPricesFrom(text: string): Map<string, { kind?: string; pric
     const given = [m.display, m.price].find((v) => typeof v === "string" && v.trim());
     const price = String(given ?? composed ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
     if (!price) continue;
-    out.set(String(id).trim().slice(0, 120), { kind: typeof m.kind === "string" ? m.kind : undefined, price });
+    out.set(String(id).trim().slice(0, 120), { kind: typeof m.kind === "string" ? m.kind : undefined, price, ...(credits !== null && credits > 0 ? { credits } : {}) });
   }
   return out;
+}
+
+/** The Brain's own MCP client name (its bridge calls reach the engine as ctx.client). */
+export const BRAIN_CLIENT = "Gargona Brain";
+
+/**
+ * The model and credits of a cloud_generate_* call the creator has just allowed on its card (the price this
+ * conversation's cloud_models gave, resolved as gargonaToolDecision does). The engine's cloud-confirm takes
+ * them as a one-time ticket (approveOnce), so the same generation is not asked about a second time. Null when
+ * the price has no credits figure or the model cannot be told: cloud-confirm then asks once more (two
+ * questions, never none).
+ */
+export function cloudTicketOf(tool: string, inp: any, scope?: ToolScope): { model: string; credits: number } | null {
+  const m = /^mcp__gargona__cloud_generate_([a-z0-9_]+)$/.exec(tool);
+  const prices = scope?.cloudPrices;
+  if (!m || !prices?.models.size) return null;
+  const kind = m[1];
+  const named = typeof inp?.model === "string" ? inp.model.trim().slice(0, 120) : "";
+  let pick: [string, { kind?: string; credits?: number }] | undefined;
+  if (named) {
+    const hit = prices.models.get(named);
+    pick = hit ? [named, hit] : undefined;
+  } else {
+    const all = [...prices.models.entries()];
+    const exact = all.filter(([, v]) => v.kind === kind);
+    const untyped = all.filter(([, v]) => !v.kind);
+    pick = exact.length === 1 ? exact[0] : !exact.length && untyped.length === 1 ? untyped[0] : undefined;
+  }
+  const credits = pick?.[1].credits;
+  return pick && typeof credits === "number" && Number.isFinite(credits) && credits > 0 ? { model: pick[0], credits } : null;
 }
 
 /**
@@ -1016,6 +1046,10 @@ export function cloudPricesFrom(text: string): Map<string, { kind?: string; pric
  */
 function gargonaToolDecision(tool: string, full: boolean, inp: any, scope?: ToolScope): Decision {
   if (tool === "media_import") return importPathsDecision(Array.isArray(inp.paths) ? inp.paths.filter((p: any) => typeof p === "string") : typeof inp.path === "string" ? [inp.path] : [], scope, full);
+  // channel_report reads the creator's YouTube Studio CSV exports: the import rule too (the engine's
+  // readStudioCsv refuses closed, relative and non-CSV paths for every client; here a secret path never even
+  // reaches the tool, in every tier, and a folder outside the project asks in Studio).
+  if (tool === "channel_report") return importPathsDecision(Array.isArray(inp.paths) ? inp.paths.filter((p: any) => typeof p === "string") : [], scope, full);
   if (tool === "media_import_url") {
     const list: string[] = (Array.isArray(inp.urls) ? inp.urls : [inp.urls]).filter((u: any): u is string => typeof u === "string");
     const files = list
@@ -1717,8 +1751,8 @@ export class Brain extends EventEmitter {
   private cloudRunner: CloudRunner | null = null;
   /** The running cloud brain turn (the CLI's is `turn`; never both). */
   private cloudTurn: CloudTurn | null = null;
-  /** Cloud tasks whose client run has not returned yet (a stopped one can outlive its turn by its grace). */
-  private cloudRunning = new Set<CloudTurn>();
+  /** cloud-confirm's approveOnce (index.ts setCloudTickets): the creator's yes on a cloud_generate_* card. */
+  private cloudTickets: ((t: { client: string; model: string; credits: number }) => void) | null = null;
   /** The creator's yes or no to a Cloud generation above a cloud task's allowance (approval cards). */
   private cloudAsks = new Map<string, { req: ApprovalRequest; resolve: (yes: boolean) => void; timer: NodeJS.Timeout }>();
   /** The open project's Fast run (index.ts setFastProbe). */
@@ -2071,7 +2105,7 @@ export class Brain extends EventEmitter {
    * Gargona's tokens or the creator's other variables.
    */
   private writeMcpConfig(access: BrainAccess): void {
-    const entry = serverEntry(this.appRoot, "Gargona Brain");
+    const entry = serverEntry(this.appRoot, BRAIN_CLIENT);
     const runtime = { command: entry.command, env: entry.env };
     const script = shimScript(this.appRoot);
     const servers: Record<string, any> = {};
@@ -2647,6 +2681,14 @@ export class Brain extends EventEmitter {
   }
 
   /**
+   * Where a yes on a cloud_generate_* card goes (index.ts: cloud-confirm's approveOnce): a one-time ticket
+   * for the Brain's MCP client, that model and that price. Without it cloud.confirm asks the creator again.
+   */
+  setCloudTickets(fn: ((t: { client: string; model: string; credits: number }) => void) | null) {
+    this.cloudTickets = fn;
+  }
+
+  /**
    * The creator's choice of brain, kept across restarts: "auto" (Claude Code when it is installed, else the
    * cloud brain), "claude" or "cloud". Any time, also mid-conversation (the thread stays one).
    */
@@ -2678,7 +2720,9 @@ export class Brain extends EventEmitter {
   private runner(): CloudRunner {
     if (!this.cloudRunner) {
       if (!this.cloudHost) throw new Error("Gargona's cloud brain is not available in this build.");
-      this.cloudRunner = this.cloudHost.create({ approveSpend: (q) => this.askSpend(q) });
+      // Every task carries its own question (CloudRunTask.approveSpend, bound to its turn); a question that
+      // names no task is a no, so a yes on one turn can never fund another task's generation.
+      this.cloudRunner = this.cloudHost.create({ approveSpend: async () => false });
     }
     return this.cloudRunner;
   }
@@ -2743,12 +2787,11 @@ export class Brain extends EventEmitter {
       ...(o.urls?.length ? { urls: o.urls } : {}),
       signal: turn.abort.signal,
       onEvent: (e) => this.onCloudEvent(turn, e),
+      approveSpend: (q) => this.askSpend(q, turn),
     };
     const failed = (e: unknown): ClientOutcome => ({ ok: false, restarted: false, error: { code: "network", status: 0, gatewayCode: "network", text: e instanceof Error ? e.message : String(e), offerLocal: true } });
-    this.cloudRunning.add(turn);
     Promise.resolve()
       .then(() => this.runner().run(task))
-      .finally(() => this.cloudRunning.delete(turn))
       .then(
         (out) => this.finishCloud(turn, out),
         (e) => this.finishCloud(turn, failed(e)),
@@ -2871,13 +2914,14 @@ export class Brain extends EventEmitter {
     }
   }
 
-  /** The cloud client asks for a Cloud generation above the task's allowance: an approval card with the price. */
-  private askSpend(q: SpendQuestion): Promise<boolean> {
+  /**
+   * The cloud client asks for a Cloud generation above the task's allowance: an approval card with the price,
+   * on the turn whose task asks (CloudRunTask.approveSpend). A task that is no longer the running turn (stopped,
+   * past its grace, replaced by a newer one) gets a no without a card.
+   */
+  private askSpend(q: SpendQuestion, owner: CloudTurn): Promise<boolean> {
     const turn = this.cloudTurn;
-    if (!turn || turn.stopping || turn.abort.signal.aborted || !this.approvalsOn) return Promise.resolve(false);
-    // A SpendQuestion names no task: while an older task (stopped, past its grace) is still running on the
-    // client, the question may be its own — a no, so a yes on this turn never funds a stopped task's generation.
-    if ([...this.cloudRunning].some((t) => t !== turn)) return Promise.resolve(false);
+    if (!turn || turn !== owner || turn.stopping || turn.abort.signal.aborted || !this.approvalsOn) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       const id = crypto.randomBytes(6).toString("hex");
       const req: ApprovalRequest = { id, turnId: turn.id, projectId: turn.thread.projectId, tool: `mcp__gargona__${q.tool}`, input: { model: q.model, credits: q.credits, left: q.left }, kind: "spend", title: q.text, price: q.price, remember: "never", at: Date.now() };
@@ -3384,6 +3428,18 @@ export class Brain extends EventEmitter {
    * file a Write or Edit changes, and the existing project files a command writes over (`backup`).
    */
   private allowTool(proc: Proc, requestId: string, name: string, input: any, scope?: ToolScope, backup?: string[]) {
+    // A Cloud generation runs only after the creator's yes on its card (gargonaToolDecision asks in every
+    // access level): that yes becomes cloud-confirm's one-time ticket for this model at this price, issued
+    // before the call can reach the engine, so the creator is not asked a second time in cloud.confirm.
+    if (this.cloudTickets && /^mcp__gargona__cloud_generate_/.test(name)) {
+      const t = cloudTicketOf(name, input, scope);
+      if (t)
+        try {
+          this.cloudTickets({ client: BRAIN_CLIENT, model: t.model, credits: t.credits });
+        } catch {
+          /* no ticket: cloud.confirm asks once more */
+        }
+    }
     if (proc.cfg.autonomy === "studio") {
       if ((name === "Write" || name === "Edit") && typeof input?.file_path === "string") backupBeforeWrite(input.file_path, scope?.trash);
       for (const f of backup || []) backupBeforeWrite(f, scope?.trash);

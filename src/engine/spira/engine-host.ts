@@ -20,10 +20,10 @@
 // options.available) minus what other parts of this host hold. The gateway still reserves and charges each
 // job itself (POST /v1/jobs); reserve parts on the gateway are the cloud runner's (E13.3).
 //
-// Idempotency. cloud.generate makes its own Idempotency-Key today (src/main/cloud.ts), so the host says
-// idempotentPaid: false unless told otherwise, and a paid instance cut off by a crash waits for the person
-// instead of being sent again. Once cloud.generate takes `idempotencyKey` (handoff to its owner), pass
-// { idempotentPaid: true }.
+// Idempotency. cloud.generate takes the instance's `idempotencyKey` (src/main/cloud.ts: only the
+// gargona-spira-<40 hex> shape), so a resend with the same key finds the same job. The host still says
+// idempotentPaid: false unless told otherwise (a paid instance cut off by a crash waits for the person);
+// main passes { idempotentPaid: true } when it wires this host (sprint 5).
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -52,7 +52,7 @@ export interface EngineHostOptions {
   importPaths?: (paths: string[], run: SpiraCallContext) => Promise<true | string>;
   choose?: (q: SpiraChoice) => Promise<number | null>;
   claude?: (q: SpiraClaudeTask) => Promise<{ text: string; usd?: number } | null>;
-  /** cloud.generate makes at most one job per idempotencyKey (false until src/main/cloud.ts takes the key). */
+  /** cloud.generate makes at most one job per idempotencyKey (src/main/cloud.ts takes the key; default false). */
   idempotentPaid?: boolean;
   /** Credits the Спира may hold now (default: cloud.balance total, 0 without the cloud). */
   available?: () => Promise<number>;

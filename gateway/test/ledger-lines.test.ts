@@ -159,6 +159,10 @@ test("every kind of transaction becomes its lines; the sums match the ledger aud
   assert.deepEqual(byJob("refund", WAN).map((l) => [l.bucket, l.credits, l.ourUsd]), [["pack", 8, 0.08]]);
   // Renewals: +100 each period; the third period's carry-over over the cap expires.
   assert.deepEqual(ofKind(lines, "renew").map((l) => [l.bucket, l.credits]), [["subscription", 100], ["subscription", 100], ["subscription", 100]]);
+  // Grant and renew lines name their source (the site tells the owner's gift from a purchase by it).
+  assert.deepEqual(ofKind(lines, "renew").map((l) => l.source), ["sub:0", "sub:1", "sub:2"]);
+  assert.equal(lines.find((l) => l.kind === "grant" && l.userId === "bob")?.source, "site:grant:9");
+  assert.ok(ofKind(lines, "charge", "refund", "expire", "revoke").every((l) => l.source === undefined), "only grant and renew lines carry a source");
   assert.deepEqual(ofKind(lines, "expire").map((l) => [l.bucket, l.credits]).sort(), [["bonus", -5], ["subscription", -100]]);
   // The brain task: what it used, under its task id.
   assert.deepEqual(byJob("charge", "brain").map((l) => [l.jobId, l.credits, l.ourUsd]), [["t1", -6, 0.06]]);

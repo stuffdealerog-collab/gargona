@@ -82,6 +82,8 @@
  *          ourUsd?       charge and refund lines: |credits| × the credit's USD price, to the cent (≥ 0); the
  *                        transaction's price is rounded once and split over its bucket lines, so the lines
  *                        of one transaction add up to its price exactly
+ *          source?       grant and renew lines: the grant's source (site:<…>, admin:<who>, the renewal's own),
+ *                        printable ASCII ≤ 200 characters; left out when the ledger's source is not that
  *        Sums: a user's lines add up to that user's available + held credits; over all users grant + renew
  *        = issued, −(charge + refund) = captured, −expire = expired, −revoke = revoked (GET /admin/audit).
  *        A hold (reserve) has no line: the cabinet shows the held credits from the balance.
@@ -148,6 +150,8 @@ export interface LedgerLine {
   model?: string;
   wholesaleUsd?: number;
   ourUsd?: number;
+  /** Grant and renew lines: the grant's source (§4). */
+  source?: string;
 }
 
 /** A hold's ref: the user and the instant the hold began (a later hold has another ref). */

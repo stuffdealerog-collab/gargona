@@ -139,7 +139,8 @@ export type JobErrorCode =
   | "defect_not_auto_refundable"
   | "moderation_cooldown"
   | "cancel_limit"
-  | "not_cancelable";
+  | "not_cancelable"
+  | "price_changed";
 
 export class JobError extends Error {
   readonly code: JobErrorCode;
@@ -229,6 +230,11 @@ export interface CreateJobInput {
   idempotencyKey: string;
   /** The substitute model the client was shown with its price and text (д) and accepted; never "any". */
   allowSubstitute?: string | null;
+  /**
+   * The most the client agreed to pay (the price it showed the creator): when the model that would serve
+   * costs more now, the job is refused with price_changed before anything is reserved.
+   */
+  maxCredits?: number | null;
   /** Internal (the check worker): the automatic regeneration of a defective job. */
   attempt?: number;
   regenerationOf?: string | null;
@@ -505,6 +511,10 @@ export class JobService {
       });
     }
     const served = plan.served;
+    // The price the client showed is a ceiling: a dearer route is refused here, before the reserve (no job row).
+    if (typeof input.maxCredits === "number" && served.credits > input.maxCredits) {
+      throw new JobError("price_changed", `${served.id} costs ${served.credits} credits now, more than the ${input.maxCredits} the client agreed to`, { price: served.credits, maxCredits: input.maxCredits, model: served.id });
+    }
     const jobId = this.ids();
     const now = this.now();
 

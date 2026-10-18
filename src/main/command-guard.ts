@@ -92,8 +92,8 @@ export interface ToolScope {
 export interface CloudPrices {
   /** cloud_models answered in this conversation (even when no price could be read from it). */
   asked: boolean;
-  /** Model id → its kind and the price line («оптом $X · у нас N кр. (≈ $Y)»). */
-  models: Map<string, { kind?: string; price: string }>;
+  /** Model id → its kind, the price line («оптом $X · у нас N кр. (≈ $Y)») and its credits when the answer gave them. */
+  models: Map<string, { kind?: string; price: string; credits?: number }>;
 }
 
 export const ALLOW: Decision = { allow: true };

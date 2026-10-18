@@ -133,6 +133,16 @@ test("routing by request location: Russian IP → no Veo, substitute offered; Cr
   const sub = await call("POST", "/v1/jobs", { as: "ivan", json: { model: "video.veo31.lite.720p", params, allowSubstitute: "video.wan22.720p.now" }, geo: ["RU", "RU-MOW"], key: "v2" });
   assert.equal(sub.status, 201);
   assert.equal(sub.body.passport.substitutedFrom, "video.veo31.lite.720p");
+  // maxCredits: the price the client showed is a ceiling — a dearer route is refused before anything is held.
+  const before = (await call("GET", "/v1/balance", { as: "ivan", geo: ["RU", "RU-MOW"] })).body.available;
+  const dear = await call("POST", "/v1/jobs", { as: "ivan", json: { model: "video.veo31.lite.720p", params, allowSubstitute: "video.wan22.720p.now", maxCredits: 11 }, geo: ["RU", "RU-MOW"], key: "v3" });
+  assert.equal(dear.status, 409);
+  assert.equal(dear.body.error, "price_changed");
+  assert.equal((await call("GET", "/v1/balance", { as: "ivan", geo: ["RU", "RU-MOW"] })).body.available, before, "nothing reserved");
+  const fits = await call("POST", "/v1/jobs", { as: "ivan", json: { model: "video.veo31.lite.720p", params, allowSubstitute: "video.wan22.720p.now", maxCredits: 12 }, geo: ["RU", "RU-MOW"], key: "v4" });
+  assert.equal(fits.status, 201, "at the agreed price it runs");
+  const badMax = await call("POST", "/v1/jobs", { as: "ivan", json: { model: "video.veo31.lite.720p", params, allowSubstitute: "video.wan22.720p.now", maxCredits: "12" }, geo: ["RU", "RU-MOW"], key: "v5" });
+  assert.equal(badMax.status, 400);
 
   const crimea = await call("POST", "/v1/jobs", { as: "alice", json: { model: "video.wan22.720p", params }, geo: ["RU", "Republic of Crimea"], key: "c1" });
   assert.equal(crimea.status, 403);

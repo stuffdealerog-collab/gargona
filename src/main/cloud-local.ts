@@ -20,7 +20,10 @@
 //     gateway (starting, failed or exited: cloud_unavailable, never a silent switch to Gargona's paid
 //     gateway); its outputs come from its own loopback origin, which the downloader trusts exactly, and
 //     only for jobs made on it (cloud.ts, trustedOrigin per job);
-//   - one gateway per data folder: a start while the previous child is still stopping waits for its exit.
+//   - one gateway per data folder: a start while the previous child is still stopping waits for its exit;
+//     a gateway of another app process still in its exit grace makes the new one exit with code 2 «another
+//     owner gateway (pid N) uses this folder» (gateway/src/owner/mode.ts): the start tries again every 2 s
+//     for up to 20 s instead of taking that as a settings error.
 //
 // Plain Node on purpose (no electron import): test/cloud-local.mjs loads it outside Electron.
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -37,6 +40,11 @@ export const MIN_NODE_VERSION = "22.18.0";
 export const READY_TIMEOUT_MS = 90_000;
 /** After stdin closes the gateway drains its server and closes the database; then it is killed. */
 export const STOP_GRACE_MS = 10_000;
+/** The gateway's own lock refusal (exit code 2): another owner gateway holds the data folder. */
+const LOCK_BUSY = /another owner gateway(?: \(pid \d+\))? (?:uses|is starting on) this folder/;
+/** How long a start keeps trying while another gateway holds the folder (the gateway's exit grace is 15 s). */
+const LOCK_WAIT_MS = 20_000;
+const LOCK_RETRY_MS = 2_000;
 const HEALTH_TIMEOUT_MS = 5_000;
 const VERSION_TIMEOUT_MS = 10_000;
 /** A line longer than this is logged in pieces (the masker keeps a secret's length back, so none is cut). */
@@ -56,6 +64,8 @@ export interface LocalGatewayOptions {
   entry?: string;
   readyTimeoutMs?: number;
   stopGraceMs?: number;
+  /** Tests: the pause between tries while another gateway holds the data folder (default 2 s, for up to 20 s). */
+  lockRetryMs?: number;
 }
 
 export interface LocalGatewayExit {
@@ -263,7 +273,7 @@ export function checkHealth(url: string, timeoutMs = HEALTH_TIMEOUT_MS): Promise
 export function startLocalGateway(o: LocalGatewayOptions): Promise<CloudEndpoint> {
   if (current?.endpoint && !current.stopping) return Promise.resolve(current.endpoint);
   if (starting) return starting;
-  starting = launch(o)
+  starting = launchWhileLocked(o)
     .catch((e: any) => {
       if (wanted && wanted.epoch === stopEpoch) wanted.down = `the local gateway did not start (${String(e?.message || e).slice(0, 200)})`;
       throw e;
@@ -272,6 +282,22 @@ export function startLocalGateway(o: LocalGatewayOptions): Promise<CloudEndpoint
       starting = null;
     });
   return starting;
+}
+
+/** launch(), tried again while another owner gateway (another app process's, in its exit grace) holds the folder. */
+async function launchWhileLocked(o: LocalGatewayOptions): Promise<CloudEndpoint> {
+  const epoch = stopEpoch;
+  const until = Date.now() + LOCK_WAIT_MS;
+  const pause = o.lockRetryMs ?? LOCK_RETRY_MS;
+  for (;;) {
+    try {
+      return await launch(o);
+    } catch (e: any) {
+      if (!e?.lockBusy || Date.now() + pause > until || epoch !== stopEpoch) throw e;
+      await new Promise((r) => setTimeout(r, pause));
+      if (epoch !== stopEpoch) throw new Error("the local gateway was stopped while it started");
+    }
+  }
 }
 
 async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
@@ -313,7 +339,9 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
 
   const child = spawn(node.path, [entry], {
     cwd: path.dirname(path.dirname(entry)),
-    env: { ...env, GATEWAY_OWNER_TOKEN: token, GATEWAY_OWNER_DATA: dataDir, GATEWAY_PORT: "0", GATEWAY_HOST: "127.0.0.1" },
+    // The gateway's test switches never come from the app (gateway/src/owner/mode.ts: a fal URL of its own
+    // only with GATEWAY_OWNER_TEST_HOOKS=1): dropped even when the owner's shell has them.
+    env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^GATEWAY_OWNER_(FAL_URL|TEST_HOOKS)$/i.test(k))), GATEWAY_OWNER_TOKEN: token, GATEWAY_OWNER_DATA: dataDir, GATEWAY_PORT: "0", GATEWAY_HOST: "127.0.0.1" },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     // Windows: libuv puts every non-detached child in a kill-on-close job object, so the gateway would
@@ -333,14 +361,20 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
   let onReady: (port: number) => void = () => undefined;
   const ready = new Promise<number>((resolve) => (onReady = resolve));
   let announced = false;
+  // the gateway's «another owner gateway … uses this folder» (exit 2): a lock, not a settings error
+  let lockBusy = false;
   const outSink = new LineSink(masker, (line) => {
     const port = announced ? null : readyPort(line);
     if (port) {
       announced = true;
       onReady(port);
-    } else if (line.trim()) log(line);
+    } else if (line.trim()) {
+      if (LOCK_BUSY.test(line)) lockBusy = true;
+      log(line);
+    }
   });
   const errSink = new LineSink(masker, (line) => {
+    if (LOCK_BUSY.test(line)) lockBusy = true;
     if (line.trim()) log(line);
   });
   // Decoded as UTF-8 across chunks (a StringDecoder): a Cyrillic or Uzbek letter split between two
@@ -351,6 +385,10 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
   child.stderr.on("data", (c: string) => errSink.push(c));
   child.stdout.on("end", () => outSink.end());
   child.stderr.on("end", () => errSink.end());
+  const errEnded = new Promise<void>((resolve) => {
+    child.stderr.once("end", () => resolve());
+    child.stderr.once("close", () => resolve());
+  });
   let spawnError: Error | null = null;
   child.once("error", (e) => {
     spawnError = e;
@@ -379,7 +417,9 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
           ? `the local gateway could not start (${masker.mask((spawnError as Error).message)})`
           : `the local gateway exited (${outcome.exit.signal ? `signal ${outcome.exit.signal}` : `exit code ${outcome.exit.code}`}) before it was ready`;
     log(why);
-    throw new Error(why);
+    // its stderr read to the end (the exit can come before its last line): then a lock refusal is known
+    if ("exit" in outcome) await Promise.race([errEnded, new Promise((r) => setTimeout(r, 1000))]);
+    throw Object.assign(new Error(why), "exit" in outcome && outcome.exit.code === 2 && lockBusy ? { lockBusy: true } : {});
   }
   if (running.stopping) throw new Error("the local gateway was stopped while it started");
   const url = `http://127.0.0.1:${outcome.port}`;

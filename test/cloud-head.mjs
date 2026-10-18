@@ -192,6 +192,19 @@ try {
   const again = await d("cloud.job", { jobId: gen.jobId }, CLAUDE);
   ok(again.mediaId === done.mediaId && S.downloads === 1 && e.project.media.filter((x) => x.gen?.job === gen.jobId).length === 1, "asking again (Claude too) returns the same media: downloaded and imported once");
 
+  // A Spira instance brings its own Idempotency-Key: its resend after a crash finds the same job (one charge).
+  {
+    const sk = `gargona-spira-${"ab".repeat(20)}`;
+    const p0 = S.posts;
+    const j0 = S.jobs.size;
+    const b0 = S.balance;
+    const k1 = await d("cloud.generate", { kind: "image", model: "flux-schnell", prompt: "spira fox", idempotencyKey: sk });
+    const k2 = await d("cloud.generate", { kind: "image", model: "flux-schnell", prompt: "spira fox", idempotencyKey: sk });
+    ok(k1.jobId && k1.jobId === k2.jobId && S.jobs.size === j0 + 1 && S.posts === p0 + 2 && S.balance === b0 - 6, `cloud.generate with a Spira key: the resend gets the same job, charged once (${k1.jobId})`);
+    const bad = await rejects(d("cloud.generate", { kind: "image", model: "flux-schnell", prompt: "x", idempotencyKey: "my-own-key" }));
+    ok(bad && /^invalid_params:.*idempotencyKey/.test(bad.message) && S.posts === p0 + 2, "any other key is refused before the network (never silently replaced)");
+  }
+
   // a timeline placement (asked by Claude Code: the creator's yes first, test/cloud-confirm.mjs)
   const yes = (c) => void d("cloud.confirmAnswer", { id: c.id, yes: true });
   e.once("cloud.confirm", yes);

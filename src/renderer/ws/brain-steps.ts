@@ -90,6 +90,7 @@ const AREA: Record<string, Area> = {
   youtube_search: "research", youtube_watch: "research", youtube_transcript: "research", channel_style: "research", telegram_channel: "research",
   link_marker_add: "edit", link_marker_update: "edit", link_marker_remove: "edit", link_marker_list: "research",
   web_research: "research", research_save: "research", style_dna: "research", media_analyze_style: "research", ideas_save: "research",
+  idea_check: "research", content_plan: "research", channel_report: "research",
   WebSearch: "research", WebFetch: "research",
   Read: "files", Write: "files", Edit: "files", Bash: "files", PowerShell: "files", tools_ffmpeg: "files",
 };
@@ -98,7 +99,7 @@ const AREA: Record<string, Area> = {
 const SERVICE = new Set([
   "ToolSearch", "editor_status", "editor_focus", "editor_recent_activity", "project_get", "project_workspace", "heads_list", "gargona_guide",
   "storyboard_get", "refs_list", "notes_list", "motion_templates", "motion_get", "export_status", "selection_set", "playback_seek", "playback_play",
-  "playback_pause", "tools_ffprobe", "research_list", "ideas_list", "research_job", "gaze_status", "TodoWrite", "Glob", "Grep", "LS",
+  "playback_pause", "tools_ffprobe", "research_list", "ideas_list", "research_job", "gaze_status", "TodoWrite", "Glob", "Grep", "LS", "content_plan",
 ]);
 
 /** Tool calls that change the project (an engine undo snapshot each). */
@@ -119,7 +120,7 @@ export const UNDOABLE_METHODS = new Set([
   "markers.remove", "research.attach", "research.save", "research.styleDnaUpdate", "research.ideasSave", "storyboard.set", "storyboard.addShot",
   "storyboard.updateShot", "storyboard.removeShot", "storyboard.moveShot", "storyboard.assemble", "refs.add", "refs.update", "refs.remove", "brand.set",
   "notes.add", "notes.resolve", "notes.remove", "motion.create", "motion.fromTemplate", "motion.update", "media.importUrl", "montage.beatSync", "captions.generate",
-  "timeline.removeRanges", "timeline.addClips",
+  "timeline.removeRanges", "timeline.addClips", "research.channelImport",
 ]);
 
 const ICON: Record<string, IconName> = {
@@ -140,7 +141,7 @@ const ICON: Record<string, IconName> = {
   youtube_search: "youtube", youtube_watch: "youtube", youtube_transcript: "youtube", channel_style: "dossier", telegram_channel: "telegram",
   link_marker_add: "link", link_marker_update: "link", link_marker_remove: "link", link_marker_list: "link",
   web_research: "globe", research_save: "research", research_list: "research", style_dna: "dossier", media_analyze_style: "dossier", ideas_save: "star",
-  ideas_list: "star", research_job: "research", gaze_status: "research",
+  ideas_list: "star", research_job: "research", gaze_status: "research", idea_check: "star", content_plan: "list", channel_report: "youtube",
   WebSearch: "search", WebFetch: "globe", Read: "file", Write: "file", Edit: "file", Glob: "search", Grep: "search", Bash: "command", PowerShell: "command",
   tools_ffmpeg: "wand", tools_ffprobe: "info", ToolSearch: "search", editor_status: "list", editor_focus: "monitor", editor_recent_activity: "list",
   heads_list: "heads", gargona_guide: "learn", selection_set: "cursor", playback_seek: "play", playback_play: "play", playback_pause: "pause", TodoWrite: "list",
@@ -165,11 +166,23 @@ function headKind(tool: string): HeadKind | null {
 
 const HEAD_ICON: Record<HeadKind, IconName> = { image: "headImage", editImage: "headImage", voice: "headVoice", music: "headMusic", sfx: "headSounds", video: "headVideo", "3d": "head3d", code: "command", look: "gaze", check: "heads" };
 
-export function areaOf(t: Pick<StepTool, "name">): Area {
+/** Research tools that read only, unless asked to save: idea_check is a service step without save. */
+function serviceByInput(n: string, input: any): boolean {
+  return n === "idea_check" && input?.save !== true;
+}
+
+/** …and change the project only then: idea_check with save, channel_report given CSV paths (research.channelImport). */
+function mutatesByInput(n: string, input: any): boolean {
+  if (n === "idea_check") return input?.save === true;
+  if (n === "channel_report") return Array.isArray(input?.paths) && input.paths.length > 0 && input?.source !== "oauth";
+  return false;
+}
+
+export function areaOf(t: Pick<StepTool, "name"> & { input?: unknown }): Area {
   const server = headServer(t.name);
   if (server) return headKind(t.name.split("__").pop() || "") === "check" ? "service" : "heads";
   const n = shortName(t.name);
-  if (SERVICE.has(n)) return "service";
+  if (SERVICE.has(n) || serviceByInput(n, t.input)) return "service";
   return AREA[n] || (n.startsWith("timeline_") ? "edit" : "files");
 }
 
@@ -180,12 +193,13 @@ export function hasStepWords(name: string): boolean {
   return [n, `${n}.ing`, `${n}.none`].some((k) => tr(sm, k) !== k);
 }
 
-export function isService(t: Pick<StepTool, "name">): boolean {
+export function isService(t: Pick<StepTool, "name"> & { input?: unknown }): boolean {
   return areaOf(t) === "service";
 }
 
-export function mutates(t: Pick<StepTool, "name">): boolean {
-  return MUTATES.has(shortName(t.name));
+export function mutates(t: Pick<StepTool, "name"> & { input?: unknown }): boolean {
+  const n = shortName(t.name);
+  return MUTATES.has(n) || mutatesByInput(n, t.input);
 }
 
 export function iconOf(t: Pick<StepTool, "name">): IconName {

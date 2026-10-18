@@ -95,6 +95,13 @@ const marks = process.env.FAKE_MARKS;
 if (marks) fs.writeFileSync(path.join(marks, "pid"), String(process.pid));
 const mode = process.env.FAKE_MODE || "ok";
 if (mode === "crash") { process.stderr.write("boom " + fal + "\\n"); process.exit(3); }
+if (mode === "locked" || mode === "exit2") {
+  const tries = path.join(marks, "tries");
+  const n = (fs.existsSync(tries) ? Number(fs.readFileSync(tries, "utf8")) : 0) + 1;
+  fs.writeFileSync(tries, String(n));
+  if (mode === "exit2") { process.stderr.write("[owner-local] GATEWAY_OWNER_DATA is not a folder\\n"); process.exit(2); }
+  if (n <= 2) { process.stderr.write("[owner-local] another owner gateway (pid 4242) uses this folder (lock): one gateway per GATEWAY_OWNER_DATA\\n"); process.exit(2); }
+}
 if (token.length < 32 || process.env.GATEWAY_PORT !== "0" || process.env.GATEWAY_HOST !== "127.0.0.1" || !path.isAbsolute(data)) { process.stderr.write("bad settings\\n"); process.exit(2); }
 fs.writeFileSync(path.join(data, "state.json"), JSON.stringify({ started: true, fal: fal ? "present" : "absent" }));
 process.stderr.write("leak fal=" + fal + " token=" + token + "\\n");
@@ -234,6 +241,19 @@ ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
   const pid = Number(fs.readFileSync(path.join(marks, "pid"), "utf8"));
   ok(await until(() => !alive(pid), 5000), "…and that child is stopped");
   ok(local.localGatewayEndpoint() === null, "no endpoint after a failed start");
+}
+{
+  // Exit 2 «another owner gateway (pid N) uses this folder» (another app process's gateway still in its exit
+  // grace): the start tries again and gets its own gateway; any other exit 2 (a settings error) is not retried.
+  logs.length = 0;
+  const marks = marksDir("locked");
+  const ep = await local.startLocalGateway({ home: path.join(tmp, "home-locked"), log, root, entry: fakeEntry, lockRetryMs: 100, env: envOf({ FAKE_MODE: "locked", FAKE_MARKS: marks }) });
+  const tries = fs.readFileSync(path.join(marks, "tries"), "utf8");
+  ok(ep && ep.local === true && tries === "3", `a folder another gateway still holds: two refusals, then the third try runs (${tries} tries)`);
+  await local.stopLocalGateway();
+  const marks2 = marksDir("exit2");
+  const bad = await rejects(local.startLocalGateway({ home: path.join(tmp, "home-exit2"), log, root, entry: fakeEntry, lockRetryMs: 100, env: envOf({ FAKE_MODE: "exit2", FAKE_MARKS: marks2 }) }));
+  ok(bad && /exit code 2/.test(bad.message) && fs.readFileSync(path.join(marks2, "tries"), "utf8") === "1", `another exit 2 (settings) fails at once, one try (${bad?.message})`);
 }
 {
   // A child that ignores stdin is killed after the grace period.

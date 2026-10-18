@@ -237,7 +237,8 @@ test("blind check: the judge's request waits (frames inside, no findings); a fal
   assert.equal((await checked(h, a.id)).check?.status, "blind_pending");
   assert.ok(h.judge.seen[0].framesDir.startsWith(TMP), "step 1 renders the strip into the private folder");
   const strip = (await (await app.request(`/v1/jobs/${a.id}/check`, as("judge"))).json()) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(strip).sort(), ["frames", "question", "request", "status"]);
+  assert.deepEqual(Object.keys(strip).sort(), ["frames", "question", "request", "since", "status"]);
+  assert.equal(strip.since, h.clock.now, "since: when the check began to wait (ms), as /v1/checks/blind lists it");
   assert.equal((strip.request as { model: string }).model, "claude-haiku-5-5");
   assert.equal(JSON.stringify(strip).includes("findings"), false, "the judge never sees what the signals found");
   assert.equal((await app.request(`/v1/jobs/${a.id}/check`, as("u1"))).status, 403);

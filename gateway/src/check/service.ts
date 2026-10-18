@@ -121,6 +121,7 @@ interface JobRowLite {
   check_status: CheckStatus | null;
   check_result: string | null;
   check_label: string | null;
+  check_at: unknown;
 }
 
 export class GenCheckService {
@@ -142,7 +143,7 @@ export class GenCheckService {
   }
 
   private async raw(jobId: string): Promise<JobRowLite | undefined> {
-    return this.d.db.get<JobRowLite>("SELECT id, user_id, status, check_status, check_result, check_label FROM jobs WHERE id = ?", [jobId]);
+    return this.d.db.get<JobRowLite>("SELECT id, user_id, status, check_status, check_result, check_label, check_at FROM jobs WHERE id = ?", [jobId]);
   }
 
   private stored(row: JobRowLite): StoredResult {
@@ -384,13 +385,14 @@ export class GenCheckService {
   }
 
   /** What the blind judge's caller needs: the Messages API body (frames inside, no findings). */
-  async blindView(jobId: string): Promise<{ status: CheckStatus | null; request?: unknown; frames?: Array<{ label: string; t: number }>; question?: string }> {
+  async blindView(jobId: string): Promise<{ status: CheckStatus | null; request?: unknown; frames?: Array<{ label: string; t: number }>; question?: string; since?: number }> {
     const row = await this.raw(jobId);
     if (!row) throw new CheckError("not_found", `job ${jobId} not found`);
     if (row.check_status !== "blind_pending") return { status: row.check_status };
     const saved = this.stored(row);
     const pending = await this.blindRow(jobId);
-    return { status: row.check_status, request: pending?.request ?? null, frames: saved.blind?.frames ?? [], question: saved.blind?.question ?? "" };
+    const since = int(row.check_at);
+    return { status: row.check_status, request: pending?.request ?? null, frames: saved.blind?.frames ?? [], question: saved.blind?.question ?? "", ...(since > 0 ? { since } : {}) };
   }
 
   /** A person's verdict on the clip of a finished check (the last one wins). Feeds the precision and the cases. */

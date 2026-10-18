@@ -142,6 +142,12 @@ export interface ClientTask {
    * CloudTaskRequest.cloudCredits in contract.ts.
    */
   cloudCredits?: number;
+  /**
+   * This task's own question for a generation above its allowance. When given it is asked instead of
+   * CloudClientOptions.approveSpend, so the app can bind the question to the task (the turn) that asks
+   * it: a yes given to a newer task never funds an older, stopped one.
+   */
+  approveSpend?: (q: SpendQuestion) => Promise<boolean>;
   /** Start a new conversation even if one is remembered. */
   newConversation?: boolean;
   signal?: AbortSignal;
@@ -808,7 +814,8 @@ export class CloudBrainClient {
     if (credits > leftNow()) {
       const left = leftNow();
       const question: SpendQuestion = { tool: name, model, credits, left, price, text: `${cloudText("overAllowance", live.lang, { credits, left })} ${cloudText("approve", live.lang, { price })}` };
-      const yes = this.o.approveSpend ? await this.o.approveSpend(question).catch(() => false) : false;
+      const ask = live.task.approveSpend ?? this.o.approveSpend;
+      const yes = ask ? await ask(question).catch(() => false) : false;
       if (yes !== true) return cloudText("overAllowance", live.lang, { credits, left });
       // The yes covers this generation: whatever is missing now, after the question.
       raised = Math.max(0, credits - leftNow());
