@@ -15,7 +15,7 @@ function q(name: string): string | null {
   return i >= 0 ? new URLSearchParams(h.slice(i + 1)).get(name) : null;
 }
 
-const SIZE: Record<ComponentId, number> = { ffmpeg: 95 * MB, speech: 820 * MB, ytdlp: 18 * MB, "speech-uz": 2970 * MB, claude: 72 * MB };
+const SIZE: Record<ComponentId, number> = { ffmpeg: 95 * MB, speech: 820 * MB, "speech-uz": 2970 * MB, claude: 72 * MB };
 const ROOT = "C:\\Users\\islam\\.gargona\\components";
 
 function base(id: ComponentId): ComponentInfo {
@@ -23,11 +23,10 @@ function base(id: ComponentId): ComponentInfo {
 }
 
 function ready(id: ComponentId): ComponentInfo {
-  const v: Record<ComponentId, string> = { ffmpeg: "8.1", speech: "1.2.1", ytdlp: "2026.09.21", "speech-uz": "v1", claude: "2.1.4" };
+  const v: Record<ComponentId, string> = { ffmpeg: "8.1", speech: "1.2.1", "speech-uz": "v1", claude: "2.1.4" };
   const path: Record<ComponentId, string> = {
     ffmpeg: `${ROOT}\\ffmpeg\\bin\\ffmpeg.exe`,
     speech: `${ROOT}\\speech\\.venv\\Scripts\\python.exe`,
-    ytdlp: `${ROOT}\\ytdlp\\yt-dlp.exe`,
     "speech-uz": `${ROOT}\\models\\uzbek_stt_v1-ct2`,
     claude: "C:\\Users\\islam\\.local\\bin\\claude.exe",
   };
@@ -35,7 +34,7 @@ function ready(id: ComponentId): ComponentInfo {
 }
 
 function scene(name: string | null): Record<ComponentId, ComponentInfo> {
-  const all = (fn: (id: ComponentId) => ComponentInfo) => Object.fromEntries((["ffmpeg", "speech", "ytdlp", "speech-uz", "claude"] as ComponentId[]).map((id) => [id, fn(id)])) as Record<ComponentId, ComponentInfo>;
+  const all = (fn: (id: ComponentId) => ComponentInfo) => Object.fromEntries((["ffmpeg", "speech", "speech-uz", "claude"] as ComponentId[]).map((id) => [id, fn(id)])) as Record<ComponentId, ComponentInfo>;
   switch (name) {
     case "ffmpeg42":
       return { ...all(base), ffmpeg: { ...base("ffmpeg"), state: "installing", stage: "download", bytes: 40 * MB, total: 95 * MB, progress: 0.42 } };
@@ -50,7 +49,7 @@ function scene(name: string | null): Record<ComponentId, ComponentInfo> {
       return {
         ...all(base),
         ffmpeg: { ...base("ffmpeg"), state: "error", errorCode: "network", error: "getaddrinfo ENOTFOUND github.com" },
-        ytdlp: ready("ytdlp"),
+        speech: ready("speech"),
         claude: { ...ready("claude"), state: "external" },
       };
     case "ready":
@@ -93,8 +92,6 @@ function plan(id: ComponentId): Step[] {
       return [{ stage: "download", ms: 4200, bytes: 95 * MB }, { stage: "verify", ms: 700 }, { stage: "extract", ms: 1100 }];
     case "speech":
       return [{ stage: "download", ms: 2200, bytes: 31 * MB }, { stage: "verify", ms: 500 }, { stage: "setup", ms: 2600 }, { stage: "model", ms: 4200, bytes: 463 * MB }];
-    case "ytdlp":
-      return [{ stage: "download", ms: 1300, bytes: 18 * MB }, { stage: "verify", ms: 400 }];
     case "speech-uz":
       return [{ stage: "model", ms: 7000, bytes: 2970 * MB }];
     default:

@@ -213,13 +213,13 @@ function ChannelBody({
   tm: Tm;
   text: string;
   setText: (s: string) => void;
-  parsed: ChannelRef | "invalid" | null;
+  parsed: ChannelRef | "invalid" | "video" | null;
   showError: boolean;
   minutes: number;
   onSubmit: () => void;
 }) {
   const t = useT();
-  const ok = parsed && parsed !== "invalid" ? parsed : null;
+  const ok = parsed && parsed !== "invalid" && parsed !== "video" ? parsed : null;
   return (
     <div className="ob-stack">
       <div className="ob-field">
@@ -250,7 +250,7 @@ function ChannelBody({
         {showError && (
           <span className="ob-error" id="ob-channel-err" role="alert">
             <Icon name="error" size={14} />
-            {tm("channel.invalid")}
+            {tm(parsed === "video" ? "channel.video" : "channel.invalid")}
           </span>
         )}
       </div>
@@ -264,9 +264,11 @@ function ChannelBody({
               <span className="ob-research-t">{tm(ok.kind === "youtube" ? "channel.yt" : "channel.tg", { handle: ok.handle })}</span>
               <span className="ob-research-d">{tm(ok.kind === "youtube" ? "channel.ytPlan" : "channel.tgPlan")}</span>
             </span>
-            <Pill tone="agent" className="ob-research-cost">
-              {tm("channel.cost", { m: minutes })}
-            </Pill>
+            {ok.kind === "telegram" && (
+              <Pill tone="agent" className="ob-research-cost">
+                {tm("channel.cost", { m: minutes })}
+              </Pill>
+            )}
           </>
         ) : (
           <span className="ob-research-empty">
@@ -837,8 +839,9 @@ export function Onboarding(props: OnboardingProps) {
   );
 
   const startStudy = useCallback(() => {
-    if (!parsed || parsed === "invalid") return;
-    setStudying(parsed);
+    if (!parsed || parsed === "invalid" || parsed === "video") return;
+    // A YouTube channel is only remembered (nothing is read from youtube.com): no «Claude is studying».
+    if (parsed.kind === "telegram") setStudying(parsed);
     void latest.current.onStudyChannel?.(parsed);
   }, [parsed]);
 
@@ -846,7 +849,7 @@ export function Onboarding(props: OnboardingProps) {
   const primary = useCallback(() => {
     switch (step) {
       case "channel":
-        if (parsed === "invalid") {
+        if (parsed === "invalid" || parsed === "video") {
           setChannelError(true);
           return;
         }
@@ -921,7 +924,7 @@ export function Onboarding(props: OnboardingProps) {
   }, [step, heads]);
 
   const nestEye: NestEye =
-    step === "claude" ? (claude?.code.state === "found" && !checking ? "open" : "closed") : step === "channel" && parsed && parsed !== "invalid" ? "scan" : "open";
+    step === "claude" ? (claude?.code.state === "found" && !checking ? "open" : "closed") : step === "channel" && parsed && parsed !== "invalid" && parsed !== "video" && parsed.kind === "telegram" ? "scan" : "open";
 
   const title = titles[index];
   const sub: ReactNode =
@@ -957,7 +960,7 @@ export function Onboarding(props: OnboardingProps) {
           setChannelError(false);
         }}
         parsed={parsed}
-        showError={channelError && parsed === "invalid"}
+        showError={channelError && (parsed === "invalid" || parsed === "video")}
         minutes={minutes}
         onSubmit={primary}
       />
@@ -1051,7 +1054,7 @@ export function Onboarding(props: OnboardingProps) {
       </Button>
     );
   } else if (step === "channel") {
-    const ready = parsed && parsed !== "invalid";
+    const ready = parsed && parsed !== "invalid" && parsed !== "video" ? parsed : null;
     actions = (
       <>
         {back}
@@ -1061,7 +1064,7 @@ export function Onboarding(props: OnboardingProps) {
           </Button>
         )}
         <Button variant="primary" size="xl" kbd="Enter" onClick={primary}>
-          {ready ? tm("channel.study") : t("nav.next")}
+          {ready ? tm(ready.kind === "telegram" ? "channel.study" : "channel.remember") : t("nav.next")}
         </Button>
       </>
     );

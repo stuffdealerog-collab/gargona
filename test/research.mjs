@@ -1,15 +1,20 @@
 // GAZE (Claude's eyes on references) tests.
-// Offline: parsers (YouTube ids/pages/subtitles, Telegram pages, web pages), colour science, the
+// Offline: parsers (YouTube links and timecodes, Telegram pages, web pages), colour science, the
 // private-address guard (every IPv4-in-IPv6 form, DNS rebinding), the measurement layer on a
 // synthetic reference with known cuts/dissolve/pan/zoom/titles/loudness, the hook loudness on a
-// constant tone, contact sheets vs the cache, the degraded (watch-page) cache, Telegram paging and
-// young channels from fixture pages, project storage (research, ideas, Style DNA, undo of a patch,
-// distinct sheet files, the genre baseline), long jobs vs the MCP server's detach, the weekly
-// yt-dlp update, and the MCP tool layer.
-// Network (opt-in, tiny: GARGONA_NET_TESTS=1): YouTube search (3 results), two small web pages,
-// one 19 s public video watched at low resolution (also after a degraded run), the first pages of
-// t.me/s/durov (paging without gaps) and its Style DNA, and a young public channel when
-// GARGONA_YOUNG_CHANNEL names one (e.g. a channel created last week; skipped otherwise).
+// constant tone, contact sheets vs the cache, Telegram paging and young channels from fixture pages,
+// project storage (research, ideas, Style DNA, undo of a patch, the genre baseline), long jobs vs the
+// MCP server's detach, and the MCP tool layer.
+// YouTube under its API terms (note 22, variant C): no request to a YouTube host from any GAZE tool
+// on 20 YouTube links (a guard on fetch/http/https counts them), metadata only through a stand-in
+// gateway (127.0.0.1), the server's switch (feature-flags.json), refusals with the lawful ways
+// (transcripts, downloads, Telegram media import, a YouTube id as a comparison target), link markers
+// (add/list/update/undo/remove, save + reopen), the cleanup of what an older build left (GAZE cache,
+// frames in a project, legacy Style DNA, «What changed»), and a source check (no yt-dlp runner, no
+// caption scraping, no YouTube hosts in the motion renderer's network allowlist).
+// Network (opt-in, tiny: GARGONA_NET_TESTS=1): two small web pages, the first pages of t.me/s/durov
+// (paging without gaps) and its Style DNA, and a young public channel when GARGONA_YOUNG_CHANNEL
+// names one (e.g. a channel created last week; skipped otherwise). Nothing ever touches YouTube.
 //   node test/research.mjs                      (offline)
 //   GARGONA_NET_TESTS=1 node test/research.mjs  (with the network part)
 import { createRequire } from "node:module";
@@ -21,8 +26,6 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-// A test never updates the creator's real yt-dlp install.
-if (process.env.GARGONA_YTDLP_AUTOUPDATE === undefined) process.env.GARGONA_YTDLP_AUTOUPDATE = "0";
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -34,6 +37,44 @@ const { z } = require("zod");
 
 const NET = process.env.GARGONA_NET_TESTS === "1";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-research-"));
+// A private home: the server's feature flags are read from <GARGONA_HOME>/feature-flags.json.
+process.env.GARGONA_HOME = path.join(tmp, "home");
+fs.mkdirSync(process.env.GARGONA_HOME, { recursive: true });
+delete process.env.GARGONA_YT_GATEWAY;
+delete process.env.GARGONA_YT_FEATURES;
+// Telegram channels are off for Claude by default (E9.5); the parser and paging tests run with the
+// launch switch on, and «— Telegram and AI» checks the default.
+process.env.GARGONA_TG_AI = "on";
+/** Forget that the server ever answered (the serverSeenAt GAZE keeps in youtube-terms.json of every test cache). */
+const forgetServer = () => {
+  for (const name of fs.readdirSync(tmp)) {
+    const f = path.join(tmp, name, "gaze", "youtube-terms.json");
+    if (!fs.existsSync(f)) continue;
+    const j = JSON.parse(fs.readFileSync(f, "utf8"));
+    delete j.serverSeenAt;
+    fs.writeFileSync(f, JSON.stringify(j));
+  }
+};
+// Every request GAZE makes passes here: none may go to a YouTube host (note 22 §7, acceptance 1).
+const ytRequests = [];
+const isYt = (u) => /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com|ytimg\.com|youtubei\.googleapis\.com|youtube\.googleapis\.com)$/i.test((() => { try { return new URL(String(u)).hostname; } catch { return ""; } })());
+{
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, init) => {
+    if (isYt(url instanceof URL ? url.href : url?.url || url)) ytRequests.push(String(url));
+    return realFetch(url, init);
+  };
+  for (const mod of [require("node:http"), require("node:https")]) {
+    for (const fn of ["request", "get"]) {
+      const real = mod[fn];
+      mod[fn] = function (u, ...rest) {
+        const href = u instanceof URL ? u.href : typeof u === "string" ? u : `https://${u?.hostname || u?.host || ""}/`;
+        if (isYt(href)) ytRequests.push(href);
+        return real.call(this, u, ...rest);
+      };
+    }
+  }
+}
 const mkEngine = (cacheDir) => {
   const e = new Engine({ cacheDir, sttPython: path.join(root, "tools/stt/.venv/Scripts/python.exe"), sttScript: path.join(root, "tools/stt/transcribe.py") });
   e.skillsDir = path.join(root, "skills");
@@ -77,53 +118,254 @@ try {
   ok(await throwsCode(() => cs("https://t.me/+AbCdEf"), "BAD_SOURCE"), "private invite links are refused with a clear code");
   ok(R.parseCount("9.73M") === 9730000 && R.parseCount("10.4K") === 10400 && R.parseCount("1,234") === 1234 && R.parseCount("—") === null, "view counts 9.73M / 10.4K / 1,234");
   ok(R.hms(75) === "1:15" && R.hms(3723.4) === "1:02:03" && R.hms(5.25, 1) === "0:05.3", "time formatting");
-  const cls = (s) => R.classifyYtError(s).code;
-  ok(cls("ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies") === "BOT_CHECK", "bot check classified");
-  ok(cls("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.") === "AGE_RESTRICTED", "age gate classified (not as a bot check)");
-  ok(cls("ERROR: unable to download video data: HTTP Error 403: Forbidden") === "PO_TOKEN" && cls("WARNING: [youtube] x: ... PO Token ...\nERROR: Requested format is not available") === "PO_TOKEN", "403 / PO token classified");
-  ok(cls("ERROR: HTTP Error 429: Too Many Requests") === "RATE_LIMIT" && cls("ERROR: [youtube] x: Private video. Sign in if you've been granted access") === "PRIVATE" && cls("ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader") === "UNAVAILABLE", "429 / private / removed classified");
-  ok(cls("ERROR: [youtube] x: No supported JavaScript runtime could be found") === "NO_JS_RUNTIME" && cls("ERROR: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>") === "NETWORK", "JS runtime / network classified");
-  ok(/\[BOT_CHECK\].*never signs in/i.test(R.classifyYtError("ERROR: Sign in to confirm you're not a bot").message), "error messages carry the code and what to do");
+  const lk1 = R.parseYouTubeLink("https://www.youtube.com/watch?v=jNQXAC9IVRw&t=1m20s");
+  const lk2 = R.parseYouTubeLink("https://youtu.be/jNQXAC9IVRw?t=95");
+  const lk3 = R.parseYouTubeLink("youtube.com/shorts/jNQXAC9IVRw");
+  const lk4 = R.parseYouTubeLink("https://www.youtube.com/embed/jNQXAC9IVRw?start=10&end=25");
+  ok(lk1.start === 80 && lk1.url === "https://www.youtube.com/watch?v=jNQXAC9IVRw" && lk2.start === 95 && lk3.isShort && lk3.url.endsWith("/shorts/jNQXAC9IVRw") && lk4.start === 10 && lk4.end === 25 && R.parseYouTubeLink("https://vimeo.com/1") === null, "YouTube links: the moment (t=1m20s, t=95, start/end) and Shorts, nothing fetched");
+  ok(R.parseTimecode("1:20") === 80 && R.parseTimecode("1:02:03") === 3723 && R.parseTimecode("1h2m3s") === 3723 && R.parseTimecode("90s") === 90 && R.parseTimecode("x") === null, "timecodes: 1:20, 1:02:03, 1h2m3s, 90s");
+  const ytHosts = ["youtube.com/watch?v=x", "https://m.youtube.com/", "https://music.youtube.com/", "youtu.be/x", "https://www.youtube-nocookie.com/embed/x", "https://rr3---sn-abc.googlevideo.com/videoplayback", "https://i.ytimg.com/vi/x/hq.jpg", "https://youtubei.googleapis.com/x"];
+  ok(ytHosts.every((u) => R.isYouTubeUrl(u)) && !R.isYouTubeUrl("https://t.me/x") && !R.isYouTubeUrl("https://example.com/youtube.com"), `YouTube hosts recognised (${ytHosts.length} forms incl. googlevideo and ytimg), look-alike paths not`);
 
   // ------------------------------------------------------------------ subtitles and pages
-  console.log("— subtitles, watch page, heatmap");
-  const json3 = JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 2000, segs: [{ utf8: "Hello" }, { utf8: " world", tOffsetMs: 600 }] }, { tStartMs: 2000, dDurationMs: 10, segs: [{ utf8: "\n" }] }, { tStartMs: 2500, dDurationMs: 1500, segs: [{ utf8: "second &amp; last" }] }] });
-  const j3 = R.parseJson3(json3);
-  ok(j3.length === 2 && j3[0].words?.length === 2 && j3[0].words[1].start === 0.6 && j3[1].text === "second & last", "json3 subtitles: segments, word timings, entities, empty appends skipped");
-  const vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500 align:start\nfirst <c>line</c>\n\n00:00:02.500 --> 00:00:04.000\nfirst line\nsecond line\n";
-  const vt = R.parseVtt(vtt);
-  ok(vt.length === 2 && vt[0].text === "first line" && vt[1].text === "second line" && vt[1].start === 2.5, "VTT: tags stripped, rolling ASR duplicates removed");
+  console.log("— transcript stats");
   const ts = R.transcriptStats({ source: "subs", lang: "en", segments: [{ start: 0.5, end: 3.5, text: "One two three four five six." }, { start: 4, end: 7, text: "Seven eight nine ten eleven twelve." }] }, 60);
   ok(ts.words === 12 && ts.speechStartsAt === 0.5 && ts.wpm === 120 && ts.wpmOverall === 12, `transcript stats (12 words, ${ts.wpm} wpm while speaking, ${ts.wpmOverall} overall)`);
-  const pr = { videoDetails: { videoId: "abcdefghijk", title: 'A "quoted" } title', lengthSeconds: "625", viewCount: "241994", author: "Chan", channelId: "UC123", keywords: ["motion"], shortDescription: "desc }{" }, microformat: { playerMicroformatRenderer: { publishDate: "2024-06-12", category: "Education" } }, storyboards: { playerStoryboardSpecRenderer: { spec: "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg?sqp=x|48#27#100#10#10#0#default#rs$A|160#90#126#5#5#5000#M$M#rs$B" } }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "en", kind: "asr" }, { languageCode: "en" }] } } };
-  const yd = { contents: { heat: [{ heatMarkerRenderer: {} }], markers: [{ startMillis: "0", durationMillis: "6250", intensityScoreNormalized: 0.2 }, { startMillis: "6250", durationMillis: "6250", intensityScoreNormalized: 1 }, { startMillis: "12500", durationMillis: "6250", intensityScoreNormalized: 0.4 }], chapters: [{ chapterRenderer: { title: { simpleText: "Intro" }, timeRangeStartMillis: 0 } }, { chapterRenderer: { title: { simpleText: "Part \"two\"" }, timeRangeStartMillis: 20000 } }] } };
-  const page = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify(pr)};var meta = 1;</script><script>var ytInitialData = ${JSON.stringify(yd)};</script></html>`;
-  const info = R.parseWatchPage(page, "abcdefghijk");
-  ok(info.title === 'A "quoted" } title' && info.duration === 625 && info.view_count === 241994 && info.upload_date === "20240612" && info.description === "desc }{", "watch page: player JSON extracted string-aware (braces and quotes inside strings)");
-  ok(info.heatmap.length === 3 && info.chapters.length === 2 && info.chapters[1].title === 'Part "two"' && info.autoCaptionLangs[0] === "en", "watch page: heatmap, chapters, caption languages");
-  const sb = info.formats;
-  ok(sb.length === 2 && sb[0].format_id === "sb1" && sb[1].format_id === "sb0" && sb[1].fragments.length === 6 && sb[1].fragments[2].url.includes("storyboard3_L1/M2.jpg") && sb[1].fragments[2].url.endsWith("&sigh=rs$B") && near(sb[1].fps, 0.2, 1e-9), "storyboard spec → sprite sheets with $L/$N/$M and sigh");
-  const hm = R.heatmapSummary(Array.from({ length: 100 }, (_, i) => ({ start_time: i * 6, end_time: i * 6 + 6, value: i === 0 ? 1 : i === 70 ? 0.9 : i === 30 ? 0.6 : 0.1 })), 600);
-  ok(hm.peaks[0].t === 423 && hm.peaks[1].t === 183 && hm.peaks.every((p) => p.t > 18) && hm.curve10.length === 10, `heatmap peaks skip the always-replayed opening (${hm.peaks.map((p) => p.t).join(", ")})`);
 
-  // ------------------------------------------------------------------ degraded results never poison the cache
-  console.log("— degraded (watch-page) results: kept apart, never served for a deeper request");
-  process.env.GARGONA_YTDLP = "none";
-  const liteEngine = mkEngine(path.join(tmp, "cache-lite"));
-  others.push(liteEngine);
-  const liteDir = path.join(liteEngine.cacheDir, "gaze", "youtube", "abcdefghijk");
-  fs.mkdirSync(liteDir, { recursive: true });
-  // The watch page is already cached (as after an earlier fallback): no network needed.
-  fs.writeFileSync(path.join(liteDir, "info.page.json"), JSON.stringify({ ...info, formats: [], _fetchedAt: Date.now() }));
-  const lw1 = await liteEngine.dispatch("research.youtubeWatch", { url: "abcdefghijk", depth: "study", wait: 60 }, claude);
-  ok(lw1.depth === "glance" && lw1.requestedDepth === "study" && lw1.degraded === true && lw1.degradedBy === "NO_YTDLP" && lw1.source.via === "watch-page" && lw1.chapters.length === 2, `study without yt-dlp → glance from the watch page, marked degraded (${lw1.degradedBy})`);
-  ok(fs.existsSync(path.join(liteDir, "lite-study.json")) && !fs.existsSync(path.join(liteDir, "analysis-study.json")), "the degraded result is stored as lite-study.json, never as analysis-study.json (the 14-day study cache)");
-  const lw2 = await liteEngine.dispatch("research.youtubeWatch", { url: "abcdefghijk", depth: "study", wait: 60 }, claude);
-  ok(lw2.cached === true && lw2.degraded === true, "while yt-dlp is still missing the 30-minute lite cache answers");
-  ok(/need depth study/.test(lw1.summary) && /NO_YTDLP/.test(lw1.summary), "the summary says rhythm/look/sound need a real study and why it was not done");
-  delete process.env.GARGONA_YTDLP;
+  // ------------------------------------------------------------------ YouTube under its terms
+  console.log("— YouTube: metadata only, never a download (note 22, variant C)");
+  const links20 = [
+    "https://www.youtube.com/watch?v=jNQXAC9IVRw", "https://youtu.be/jNQXAC9IVRw?t=12", "https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=1m", "https://www.youtube.com/shorts/aqz-KE-bpKQ",
+    "youtube.com/watch?v=9bZkp7q19f0", "https://www.youtube.com/embed/kJQP7kiw5Fk", "https://www.youtube-nocookie.com/embed/OPf0YbXqDm0", "https://www.youtube.com/live/5qap5aO4i9A",
+    "https://music.youtube.com/watch?v=fJ9rUzIMcZQ", "https://www.youtube.com/watch?v=hT_nvWreIhg&list=PL1", "https://youtu.be/YQHsXMglC9A", "https://www.youtube.com/shorts/tPEE9ZwTmy0",
+    "https://www.youtube.com/watch?v=JGwWNGJdvx8&t=95s", "https://www.youtube.com/v/RgKAFK5djSk", "https://youtu.be/09R8_2nJtjg?si=x", "https://www.youtube.com/watch?v=60ItHLz5WEA",
+    "https://www.youtube.com/watch?v=CevxZvSJLk8", "https://www.youtube.com/shorts/2Vv-BfVoq4g", "https://www.youtube.com/watch?v=pRpeEdMmmQ0", "e-ORhEE9VVg",
+  ];
+  const watched = [];
+  for (const u of links20) watched.push(await d("research.youtubeWatch", { url: u, depth: "study", transcribe: "auto", maxSheets: 2, wait: 30 }));
+  ok(watched.every((w) => w.kind === "watch" && w.depth === "metadata" && w.source.via === "link" && !w.sheets?.length && !w.rhythm), "youtube_watch on 20 links: metadata from the link only (no gateway in this build), no sheets, no measurements");
+  ok(watched.every((w) => /does not download YouTube videos/.test(w.summary) && /link_marker_add/.test(w.summary)) && watched[0].warnings.some((x) => /depth study.*does not download/.test(x)), "every answer says Gargona does not download, offers link_marker_add, and answers depth/transcribe/maxSheets with the lawful ways");
+  ok(watched[1].marker.in === 12 && watched[3].source.isShort && /Remix/.test(watched[3].summary), "the link's moment becomes the marker's in point; a Short gets the YouTube Remix hint");
+  const sr0 = await d("research.youtubeSearch", { query: "motion design", limit: 3 }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_GATEWAY\]/.test(sr0) && /own web search/.test(sr0) && !/site:youtube/.test(sr0), "youtube_search without the gateway: NO_GATEWAY and the web-search route (no site:youtube.com advice), not a scraper");
+  const tr0 = await d("research.youtubeTranscript", { url: links20[0] }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_TRANSCRIPT\]/.test(tr0) && /ask the author/.test(tr0) && /YouTube Studio/.test(tr0), "youtube_transcript: refused with the lawful ways (the author; your own video from YouTube Studio)");
+  const cs0 = await d("research.channelStyle", { source: "https://www.youtube.com/@mkbhd", wait: 20 }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_GATEWAY\]/.test(cs0), "channel_style on a YouTube channel without the gateway: NO_GATEWAY (no listing of youtube.com)");
+  const imp0 = await d("research.telegramChannel", { channel: "gzpages", media: "import", wait: 10 }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_IMPORT\]/.test(imp0), "telegram_channel media=import is refused: no media of other people's channels is downloaded");
+  const upd0 = await d("research.status", { updateYtDlp: true }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_YTDLP\]/.test(upd0) && /not part of Gargona/.test(upd0), "gaze_status updateYtDlp from older guides: yt-dlp is not part of Gargona");
+  // The gateway (a stand-in on this machine): metadata, search, a channel list; the switch stops it.
+  const gwHits = [];
+  let gwMode = "ok";
+  const gw = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://x");
+    gwHits.push({ path: u.pathname, q: Object.fromEntries(u.searchParams), version: req.headers["x-app-version"] });
+    const vid = (id, extra = {}) => ({ id, title: `Video ${id}`, channelTitle: "Chan", channelId: "UCchan", duration: "PT1M35S", publishedAt: "2026-09-01T10:00:00Z", viewCount: "12345", license: id === "jNQXAC9IVRw" ? "creativeCommon" : "youtube", embeddable: true, embedWidth: 480, embedHeight: 270, chapters: [{ t: 0, title: "Intro" }, { t: 60, title: "Main" }], ...extra });
+    res.setHeader("content-type", "application/json");
+    if (gwMode === "quota" && u.pathname === "/v1/search") return res.writeHead(429).end(JSON.stringify({ error: "quota" }));
+    if (gwMode === "off") return res.writeHead(403).end(JSON.stringify({ error: "disabled" }));
+    if (u.pathname === "/v1/videos") return res.end(JSON.stringify({ items: (u.searchParams.get("ids") || "").split(",").filter(Boolean).map((id) => vid(id)) }));
+    if (u.pathname === "/v1/search") return res.end(JSON.stringify({ items: [vid("aaaaaaaaaaa"), vid("bbbbbbbbbbb", { duration: "PT45S", embedWidth: 270, embedHeight: 480 })], quotaLeft: 2 }));
+    if (u.pathname === "/v1/channel") return res.end(JSON.stringify({ channel: { id: "UCchan", title: "Chan", handle: "@chan", subscribers: 5000 }, items: [vid("ccccccccccc"), vid("ddddddddddd")] }));
+    // commentThreads.list: the gateway's flat shape, and a thread resource as the Data API returns it
+    if (u.pathname === "/v1/comments") return res.end(JSON.stringify({ items: [{ text: "Great cut at 0:42", likeCount: 12, totalReplyCount: 1, publishedAt: "2026-09-02T00:00:00Z", author: "Someone" }, { snippet: { totalReplyCount: 0, topLevelComment: { snippet: { textOriginal: "Музыка огонь", likeCount: "3", publishedAt: "2026-09-03T00:00:00Z", authorDisplayName: "X" } } } }] }));
+    res.writeHead(404).end("{}");
+  });
+  await new Promise((r) => gw.listen(0, "127.0.0.1", r));
+  process.env.GARGONA_YT_GATEWAY = `http://127.0.0.1:${gw.address().port}`;
+  const gwEngine = mkEngine(path.join(tmp, "cache-gateway"));
+  others.push(gwEngine);
+  const wm = await gwEngine.dispatch("research.youtubeWatch", { url: "https://youtu.be/jNQXAC9IVRw?t=20", wait: 30 }, claude);
+  ok(wm.source.via === "youtube-api" && wm.source.title === "Video jNQXAC9IVRw" && wm.source.duration === 95 && wm.source.aspect === "16:9" && wm.chapters.length === 2 && /CC BY/.test(wm.summary) && /Source: YouTube/.test(wm.summary), "with the gateway: title, channel, duration (ISO 8601), proportions, chapters, CC BY hint, «Source: YouTube»");
+  ok(gwHits.length === 1 && gwHits[0].path === "/v1/videos" && gwHits[0].q.ids === "jNQXAC9IVRw" && !!gwHits[0].version, "one videos call through the gateway, with x-app-version");
+  await gwEngine.dispatch("research.youtubeWatch", { url: "jNQXAC9IVRw", wait: 30 }, claude);
+  ok(gwHits.length === 1, "metadata is cached (24 h, never past 30 days): the second read asks nobody");
+  const wc = await gwEngine.dispatch("research.youtubeWatch", { url: "jNQXAC9IVRw", comments: true, wait: 30 }, claude);
+  const cHit = gwHits.find((h) => h.path === "/v1/comments");
+  const cFile = path.join(gwEngine.cacheDir, "gaze", "ytcomments", "jNQXAC9IVRw.json");
+  ok(wc.comments?.length === 2 && wc.comments[0].text === "Great cut at 0:42" && wc.comments[1].likes === 3 && wc.comments.every((c) => !("author" in c)) && !/Someone|authorDisplayName/.test(fs.readFileSync(cFile, "utf8")) && /Top comments \(2/.test(wc.summary) && cHit?.q.videoId === "jNQXAC9IVRw", "youtube_watch comments: top threads through the gateway (commentThreads.list), shown in the summary; authors are not kept");
+  const srch = await gwEngine.dispatch("research.youtubeSearch", { query: "kinetic type", kind: "any", outliers: true, wait: 30 }, claude);
+  ok(srch.provider === "youtube-api" && srch.results.length === 2 && srch.results[1].isShort && srch.quotaLeft === 2 && srch.warnings.some((x) => /outliers is off/.test(x)) && gwHits.some((h) => h.path === "/v1/search" && h.q.q === "kinetic type"), "youtube_search through the gateway: metadata results, Shorts by proportions, quota left; outliers stay off");
+  gwMode = "quota";
+  const q429 = await gwEngine.dispatch("research.youtubeSearch", { query: "another query", wait: 30 }, claude).then(() => "", (e) => String(e.message));
+  ok(/\[QUOTA\]/.test(q429) && /own web search/.test(q429), "an exhausted quota (HTTP 429) says the search is over for today and points to the web search");
+  gwMode = "ok";
+  const chl = await gwEngine.dispatch("research.channelStyle", { source: "https://www.youtube.com/@chan", wait: 30 }, claude);
+  ok(chl.kind === "channel_list" && chl.videos.length === 2 && !chl.dna && !chl.saved && /not available/.test(chl.summary) && !(gwEngine.project.brand?.styleDna || []).length, "channel_style on someone's YouTube channel: the list of videos with metadata, no aggregated numbers, no DNA saved");
+  // The server's switch: feature-flags.json (written by the licence client) or GARGONA_YT_FEATURES=off.
+  fs.writeFileSync(path.join(process.env.GARGONA_HOME, "feature-flags.json"), JSON.stringify({ youtube: false, reason: "test switch" }));
+  const hitsBefore = gwHits.length;
+  const offW = await gwEngine.dispatch("research.youtubeWatch", { url: "kJQP7kiw5Fk", wait: 30 }, claude);
+  const offS = await gwEngine.dispatch("research.youtubeSearch", { query: "x", wait: 30 }, claude).then(() => "", (e) => String(e.message));
+  // The same search as before the switch is a finished job (10 min) and in the cache (a day): not answered either.
+  const offCached = await gwEngine.dispatch("research.youtubeSearch", { query: "kinetic type", kind: "any", outliers: true, wait: 30 }, claude).then(() => "", (e) => String(e.message));
+  const offP = await gwEngine.dispatch("research.youtubePolicy", {}, claude);
+  ok(offW.source.via === "link" && offW.warnings.some((x) => /switched off \(test switch\)/.test(x)) && /\[YOUTUBE_OFF\]/.test(offS) && offP.enabled === false && gwHits.length === hitsBefore, "the server's switch: no gateway calls, watch keeps what the link says, search refused, policy says off");
+  ok(/\[YOUTUBE_OFF\]/.test(offCached), "a search cached before the switch is refused too (the switch is checked before the cache)");
+  const flagsFile = path.join(process.env.GARGONA_HOME, "feature-flags.json");
+  fs.writeFileSync(flagsFile, JSON.stringify({ minVersion: "99.0.0", checkedAt: new Date().toISOString() }));
+  const minV = R.youtubeFeatures();
+  fs.writeFileSync(flagsFile, JSON.stringify({ checkedAt: new Date(Date.now() - 8 * 86400_000).toISOString() }));
+  const stale = R.youtubeFeatures();
+  fs.writeFileSync(flagsFile, JSON.stringify({ minVersion: "0.0.1", checkedAt: new Date(Date.now() - 2 * 86400_000).toISOString() }));
+  const fine = R.youtubeFeatures();
+  ok(!minV.enabled && /update Gargona/.test(minV.reason) && !stale.enabled && /7 days/.test(stale.reason) && fine.enabled && R.versionBelow("0.2.0", "0.10.0") && !R.versionBelow("0.10.0", "0.9.9"), "the server's minimum version and 7 days without a check switch YouTube off; a recent check with a lower minimum keeps it on");
+  const gwTerms = path.join(gwEngine.cacheDir, "gaze", "youtube-terms.json");
+  const seenAt = JSON.parse(fs.readFileSync(gwTerms, "utf8")).serverSeenAt;
+  fs.rmSync(flagsFile, { force: true });
+  const gone = R.youtubeFeatures();
+  ok(typeof seenAt === "number" && !gone.enabled && /record of checks/.test(gone.reason), "the server's first answer is remembered (youtube-terms.json): deleting feature-flags.json afterwards switches YouTube off, not on");
+  forgetServer();
+  ok(R.youtubeFeatures().enabled, "no flags file and no answer ever (no licence server yet): YouTube functions stay on");
+  gwMode = "off";
+  const off403 = await gwEngine.dispatch("research.youtubeSearch", { query: "server says off", wait: 30 }, claude).then(() => "", (e) => String(e.message));
+  ok(/\[YOUTUBE_OFF\]/.test(off403), "the gateway's own 403 { error: disabled } switches YouTube off too");
+  gwMode = "ok";
 
-  // ------------------------------------------------------------------ Telegram page
+  // Link markers (§3.1, §4.2): notes on the Links lane, undoable, saved with the project.
+  console.log("— link markers");
+  await gwEngine.dispatch("project.new", { name: "Links" }, claude);
+  const mk = await gwEngine.dispatch("research.linkMarkerAdd", { url: "https://www.youtube.com/watch?v=jNQXAC9IVRw&t=1:20", timelineStart: 4, note: "the moment about prices" }, claude);
+  ok(mk.videoId === "jNQXAC9IVRw" && mk.in === 80 && mk.out === 95 && mk.timelineStart === 4 && mk.notes[0].text === "the moment about prices" && mk.origin === "web" && mk.meta?.title === "Video jNQXAC9IVRw", `link_marker_add: in from t= (${mk.in}), out clamped to the video's 95 s, at 4 s on the timeline, a note, API metadata`);
+  const pj = await gwEngine.dispatch("project.get", {}, claude);
+  ok(pj.tracks.every((t) => !t.clips.length) && pj.media.length === 0 && pj.references.filter((r) => r.role === "link-marker").length === 1, "a marker is a reference on the Links lane: no clip, no media, nothing to render");
+  const sh = await gwEngine.dispatch("research.linkMarkerAdd", { url: "https://www.youtube.com/shorts/bbbbbbbbbbb", in: "0:05", out: 12, caption: "реакция" }, { source: "ui" });
+  ok(sh.isShort && sh.layout === "crop916" && sh.in === 5 && sh.out === 12 && sh.caption === "реакция" && sh.origin === "user_pasted", "a Short: vertical layout by default; times as 0:05; the creator's caption; origin user_pasted from the UI");
+  const ls = await gwEngine.dispatch("research.linkMarkerList", {}, claude);
+  ok(ls.items.length === 2 && /Links lane/.test(ls.text) && /lawful source/.test(ls.text) && /never downloads/i.test(ls.text), "link_marker_list: both markers, with the lawful-source line");
+  const up = await gwEngine.dispatch("research.linkMarkerUpdate", { markerId: mk.id, in: 60, out: 70, layout: "pip", note: "second note", noteAt: 65 }, claude);
+  ok(up.in === 60 && up.out === 70 && up.layout === "pip" && up.notes.length === 2 && up.notes[1].t === 65, "link_marker_update: in/out, layout, another note");
+  await gwEngine.dispatch("history.undo", {}, claude);
+  const afterU = (await gwEngine.dispatch("research.linkMarkerList", {}, claude)).items.find((x) => x.id === mk.id);
+  ok(afterU.in === 80 && afterU.layout === "full" && afterU.notes.length === 1, "undo brings the marker back as it was");
+  const lp = path.join(tmp, "links.gargona");
+  await gwEngine.dispatch("project.save", { path: lp }, claude);
+  await gwEngine.dispatch("project.new", { name: "Other" }, claude);
+  await gwEngine.dispatch("project.open", { path: lp }, claude);
+  const reLs = await gwEngine.dispatch("research.linkMarkerList", {}, claude);
+  const reMk = reLs.items.find((x) => x.id === mk.id);
+  ok(reLs.items.length === 2 && reMk?.videoId === "jNQXAC9IVRw" && reMk.notes[0].text === "the moment about prices" && reLs.items[0].timelineStart <= reLs.items[1].timelineStart, "markers survive save and reopen (listed in timeline order)");
+  await gwEngine.dispatch("research.linkMarkerRemove", { markerId: sh.id }, claude);
+  ok((await gwEngine.dispatch("research.linkMarkerList", {}, claude)).items.length === 1, "link_marker_remove");
+  const bad = await gwEngine.dispatch("research.linkMarkerAdd", { url: "https://vimeo.com/123" }, claude).then(() => "", (e) => String(e.message));
+  ok(/\[BAD_URL\]/.test(bad), "a marker needs a YouTube video link");
+  // At most 40 notes: a new one pushes the oldest out.
+  const forty = Array.from({ length: 40 }, (_, i) => ({ t: 80 + i * 0.1, text: `n${i}` }));
+  await gwEngine.dispatch("research.linkMarkerUpdate", { markerId: mk.id, notes: forty }, claude);
+  const n41 = await gwEngine.dispatch("research.linkMarkerUpdate", { markerId: mk.id, note: "the newest" }, claude);
+  ok(n41.notes.length === 40 && n41.notes[39].text === "the newest" && n41.notes[0].text === "n1", "notes stay at 40: a note added to 40 pushes the oldest out");
+  // Metadata (§4.2): never shown past 30 days; refreshed through the gateway once a week old.
+  const mkRef = () => gwEngine.project.references.find((r) => r.linkMarker?.id === mk.id);
+  mkRef().linkMarker.meta.fetchedAt = Date.now() - 8 * 86400_000;
+  const rf = await gwEngine.dispatch("research.linkMarkerRefresh", {}, claude);
+  ok(rf.refreshed === 1 && Date.now() - mkRef().linkMarker.meta.fetchedAt < 86400_000 && mkRef().linkMarker.meta.title === "Video jNQXAC9IVRw", "metadata a week old is refreshed through the gateway when the markers are shown");
+  delete process.env.GARGONA_YT_GATEWAY;
+  const noGwMk = await gwEngine.dispatch("research.linkMarkerAdd", { url: "https://youtu.be/kJQP7kiw5Fk?t=30" }, claude);
+  ok(noGwMk.meta === null && noGwMk.in === 30 && noGwMk.out === 45 && /No metadata/.test(noGwMk.hint), "without the gateway a marker keeps the link and the times (in + 15 s)");
+  const noGwC = await gwEngine.dispatch("research.youtubeWatch", { url: "kJQP7kiw5Fk", comments: true, wait: 30 }, claude);
+  ok(!noGwC.comments && noGwC.warnings.some((x) => /comments come only through/.test(x)) && !noGwC.warnings.some((x) => /does not download/.test(x)), "youtube_watch comments without the gateway: a plain warning, not the no-download answer");
+  mkRef().linkMarker.meta.fetchedAt = Date.now() - 31 * 86400_000;
+  const oldLs = await gwEngine.dispatch("research.linkMarkerList", {}, claude);
+  const oldMk = oldLs.items.find((x) => x.id === mk.id);
+  ok(oldMk.meta === null && !/Video jNQXAC9IVRw/.test(oldLs.text) && oldMk.title !== "Video jNQXAC9IVRw", "metadata past 30 days is not shown (list, title)");
+  let purged = false;
+  for (let k = 0; k < 40 && !purged; k++) {
+    await new Promise((r) => setTimeout(r, 25));
+    purged = mkRef().linkMarker.meta === null;
+  }
+  ok(purged && !/Video jNQXAC9IVRw/.test(mkRef().title) && mkRef().linkMarker.notes.length === 40, "…and, with no gateway to refresh it, dropped from the project (the reference title too); the creator's notes stay");
+  gw.close();
+
+  // What an older build left (§4.9): the GAZE cache, frames in a project, legacy Style DNA, «What changed».
+  console.log("— cleanup of an older build");
+  const oldCache = path.join(tmp, "cache-old");
+  for (const d0 of ["gaze/youtube/abcdefghijk", "gaze/yt-dlp-cache/youtube-nsig"]) fs.mkdirSync(path.join(oldCache, d0), { recursive: true });
+  fs.writeFileSync(path.join(oldCache, "gaze/youtube/abcdefghijk/v360.mp4"), "video");
+  fs.writeFileSync(path.join(oldCache, "gaze/state.json"), "{}");
+  const oldEngine = mkEngine(oldCache);
+  others.push(oldEngine);
+  const wn = await oldEngine.dispatch("research.whatsNew", {}, claude);
+  ok(!fs.existsSync(path.join(oldCache, "gaze/youtube")) && !fs.existsSync(path.join(oldCache, "gaze/yt-dlp-cache")) && !fs.existsSync(path.join(oldCache, "gaze/state.json")) && wn.show === true, "the YouTube part of an older GAZE cache is deleted at start, and «What changed» is due");
+  await oldEngine.dispatch("research.whatsNew", { seen: true }, claude);
+  const wn2 = await mkEngine(oldCache).dispatch("research.whatsNew", {}, claude);
+  ok(wn2.show === false && wn2.legacy === true, "«What changed» is shown once (remembered across starts)");
+  ok((await d("research.whatsNew", {})).show === false, "a clean install never sees «What changed»");
+  // A project made by an older build: frames of a downloaded video and a YouTube Style DNA with sheets,
+  // copied where that build put them (<name>.assets/references/<slug>/, projectRefsDir).
+  const lpDir = path.join(tmp, "legacy-project");
+  const refsDir = path.join(lpDir, "Legacy.assets", "references");
+  for (const sub of ["youtube-abcdefghijk", "youtube-old"]) fs.mkdirSync(path.join(refsDir, sub), { recursive: true });
+  const frame = path.join(refsDir, "youtube-abcdefghijk", "abc-shots-study_01.jpg");
+  const anaCopy = path.join(refsDir, "youtube-abcdefghijk", "analysis.json");
+  const ownNotes = path.join(refsDir, "youtube-abcdefghijk", "notes.json");
+  const dnaSheet = path.join(refsDir, "youtube-old", "dna-shots_01.jpg");
+  const dnaPath = path.join(refsDir, "youtube-old", "style-dna.json");
+  for (const f of [frame, dnaSheet]) fs.writeFileSync(f, "jpg");
+  fs.writeFileSync(anaCopy, JSON.stringify({ schema: "gargona.watch/1", source: { platform: "youtube", id: "abcdefghijk" }, transcriptExcerpt: "someone else's words" }));
+  fs.writeFileSync(ownNotes, JSON.stringify({ mine: "not something an older build wrote" }));
+  fs.writeFileSync(dnaPath, JSON.stringify({ schema: "gargona.style-dna/1", id: "youtube-@old", source: { platform: "youtube", handle: "@old" }, rhythm: { asl: { median: 2.1 }, cutsPerMin: { median: 28, iqr: [20, 31] } }, sheets: [dnaSheet], summary: "old" }));
+  // The same project file can name any file on disk (a project someone sent): those must survive.
+  const victimDir = path.join(tmp, "victim");
+  fs.mkdirSync(victimDir, { recursive: true });
+  const victims = { thesis: path.join(victimDir, "thesis.docx"), taxes: path.join(victimDir, "taxes.xlsx"), photo: path.join(victimDir, "holiday.jpg"), photo2: path.join(victimDir, "family.png"), dna: path.join(victimDir, "style-dna.json") };
+  for (const [k, f] of Object.entries(victims)) fs.writeFileSync(f, k === "dna" ? JSON.stringify({ schema: "gargona.style-dna/1", id: "youtube-@far", source: { platform: "youtube", handle: "@far" }, rhythm: { asl: { median: 3 } }, sheets: [victims.photo2], summary: "far" }) : `the creator's ${k}`);
+  const victimBytes = Object.fromEntries(Object.entries(victims).map(([k, f]) => [k, fs.readFileSync(f, "utf8")]));
+  const traversal = path.join(refsDir, "..", "..", "..", "victim", "taxes.xlsx");
+  const legacyProject = { id: "legacy1", name: "Legacy", width: 1920, height: 1080, fps: 30, media: [], tracks: [], markers: [], modifiedAt: Date.now(), references: [
+    { id: "r1", kind: "link", role: "reference", platform: "youtube", externalId: "abcdefghijk", url: "https://www.youtube.com/watch?v=abcdefghijk", title: "YouTube · old", note: "old", path: anaCopy, analysisPath: anaCopy, sheets: [frame], addedBy: "claude", addedAt: 1 },
+    { id: "r2", kind: "link", role: "style-dna", platform: "youtube", externalId: "@old", styleDnaId: "youtube-@old", path: dnaPath, analysisPath: dnaPath, sheets: [dnaSheet], addedBy: "claude", addedAt: 1 },
+    { id: "r3", kind: "link", role: "reference", platform: "youtube", externalId: "zzzzzzzzzzz", url: "https://www.youtube.com/watch?v=zzzzzzzzzzz", title: "YouTube · bait", path: victims.thesis, analysisPath: victims.thesis, sheets: [victims.photo, traversal], addedBy: "claude", addedAt: 1 },
+    { id: "r4", kind: "link", role: "reference", platform: "youtube", externalId: "yyyyyyyyyyy", url: "https://www.youtube.com/watch?v=yyyyyyyyyyy", title: "YouTube · notes", analysisPath: ownNotes, sheets: [], addedBy: "claude", addedAt: 1 },
+  ], brand: { styleDna: [{ id: "youtube-@old", source: "youtube:@old", path: dnaPath, updatedAt: 1 }, { id: "youtube-@far", source: "youtube:@far", path: victims.dna, updatedAt: 1 }] } };
+  const lpFile = path.join(lpDir, "Legacy.gargona");
+  fs.writeFileSync(lpFile, JSON.stringify(legacyProject));
+  await oldEngine.dispatch("project.open", { path: lpFile }, { source: "ui" });
+  let cleaned = null;
+  for (let k = 0; k < 40 && !cleaned; k++) {
+    await new Promise((r) => setTimeout(r, 50));
+    const p = await oldEngine.dispatch("project.get", {}, claude);
+    if (p.references.every((r) => !r.sheets?.length)) cleaned = p;
+  }
+  const r1 = cleaned?.references.find((r) => r.id === "r1");
+  const r3 = cleaned?.references.find((r) => r.id === "r3");
+  const r4 = cleaned?.references.find((r) => r.id === "r4");
+  const dnaNow = JSON.parse(fs.readFileSync(dnaPath, "utf8"));
+  ok(!!cleaned && !fs.existsSync(frame) && !fs.existsSync(anaCopy) && !fs.existsSync(dnaSheet) && r1.legacy === true && !r1.analysisPath && r1.url.includes("abcdefghijk"), "opening it removes the frames and the copied analysis (transcript lines) in its references folder; the reference stays as a link");
+  ok(dnaNow.source.rights === "legacy_download" && !dnaNow.sheets.length && dnaNow.rhythm.asl.median === 2.1, "the old YouTube Style DNA is marked legacy_download, without frames, numbers kept");
+  const survivors = Object.entries(victims).filter(([k, f]) => fs.existsSync(f) && fs.readFileSync(f, "utf8") === victimBytes[k]).map(([k]) => k);
+  ok(survivors.length === 5 && r3?.legacy === true && r3?.analysisPath === victims.thesis, `files outside the project's references folder that a project names are never removed or rewritten (${survivors.join(", ")} intact: a document, a spreadsheet via ../.., photos, a profile JSON)`);
+  ok(fs.existsSync(ownNotes) && r4?.analysisPath === ownNotes && r4?.legacy === true, "inside the references folder only what an older build wrote goes: a JSON that is not a YouTube analysis stays");
+  const bases = [refsDir];
+  ok(R.insideAny(frame, bases) && !R.insideAny(traversal, bases) && !R.insideAny(refsDir, bases) && !R.insideAny(`${refsDir}-evil${path.sep}x.jpg`, bases) && (process.platform !== "win32" || R.insideAny(frame.toUpperCase(), bases)) && !R.insideAny("", bases), "insideAny: inside only below the folder (not ../.., not the folder itself, not a look-alike sibling; case-insensitive on Windows)");
+  const ro = await oldEngine.dispatch("research.styleDnaUpdate", { id: "youtube-@old", patch: { "rhythm.asl.median": 9 } }, claude).then(() => "", (e) => String(e.message));
+  const judged = await oldEngine.dispatch("research.styleDnaUpdate", { id: "youtube-@old", patch: { principles: ["Cut on the beat"], summary: "Old channel, judged" } }, claude);
+  ok(/\[LEGACY_READ_ONLY\]/.test(ro) && judged.dna.principles[0] === "Cut on the beat" && judged.dna.rhythm.asl.median === 2.1, "its numbers are read-only; judgement can still be added");
+  const bypass = [];
+  for (const patch of [{ rhythm: null }, { rhythm: "x" }, { "rhythm.asl.median.x": 5 }, { "rhythm.cutsPerMin.iqr": [20] }, { "rhythm.cutsPerMin": { iqr: "none" } }]) bypass.push(await oldEngine.dispatch("research.styleDnaUpdate", { id: "youtube-@old", patch }, claude).then(() => "applied", (e) => (/\[LEGACY_READ_ONLY\]/.test(String(e.message)) ? "refused" : String(e.message))));
+  ok(bypass.every((x) => x === "refused") && JSON.parse(fs.readFileSync(judged.file, "utf8")).rhythm.cutsPerMin.median === 28, `no patch shape gets round it: null or a string over a subtree, an object over a number, a shorter array (${bypass.join(", ")})`);
+  const cmpYt = await d("research.analyzeStyle", { path: path.join(tmp, "nope.mp4"), compareTo: "jNQXAC9IVRw" }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_YOUTUBE_COMPARE\]/.test(cmpYt), "media_analyze_style refuses a YouTube id as the comparison target (it is never measured)");
+  const oldWatch = path.join(tmp, "old-youtube-analysis.json");
+  fs.writeFileSync(oldWatch, JSON.stringify({ schema: "gargona.watch/1", source: { platform: "youtube", id: "abcdefghijk", title: "old" }, rhythm: { asl: 2 } }));
+  const cmpOld = await d("research.analyzeStyle", { path: path.join(tmp, "nope.mp4"), compareTo: oldWatch }).then(() => "", (e) => String(e.message));
+  ok(/\[NO_YOUTUBE_COMPARE\]/.test(cmpOld), "…and an older build's analysis JSON of a downloaded YouTube video passed as a path");
+  ok(ytRequests.length === 0, `no request to a YouTube host from any GAZE tool (${ytRequests.length}: ${ytRequests.slice(0, 3).join(", ")})`);
+
+  // Source check (acceptance 2): no yt-dlp runner, no caption scraping, no cookies or user API key,
+  // and the motion renderer's network allowlist and CSP never name a YouTube host.
+  console.log("— source check");
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : /\.(ts|tsx|mjs|js)$/.test(e.name) ? [path.join(dir, e.name)] : []));
+  const banned = [/\bytdlp\(/, /--flat-playlist/, /timedtext/, /GARGONA_YT_COOKIES_FROM_BROWSER/, /GARGONA_YOUTUBE_API_KEY/, /--cookies-from-browser/, /--download-sections/];
+  const offenders = walk(path.join(root, "src")).flatMap((f) => banned.filter((re) => re.test(fs.readFileSync(f, "utf8"))).map((re) => `${path.relative(root, f)} ${re}`));
+  ok(!offenders.length, `src has no yt-dlp runner, flat-playlist listing, caption scraping, cookies or user API key${offenders.length ? `: ${offenders.join("; ")}` : ""}`);
+  const mh = fs.readFileSync(path.join(root, "src/main/motion-host.ts"), "utf8");
+  // The motion renderer's whole network allowlist and the composition CSP sit in this block.
+  const hostBlock = mh.slice(mh.indexOf("const FONT_CSS_HOSTS"), mh.indexOf('].join("; ")', mh.indexOf("COMPOSITION_CSP")));
+  ok(hostBlock.includes("NET_HOSTS") && hostBlock.includes("default-src") && !/youtube|googlevideo|ytimg|youtu\.be/i.test(hostBlock), "motion-host: NET_HOSTS and the composition CSP name no youtube.com, youtube-nocookie.com, googlevideo.com or ytimg.com");
+
+    // ------------------------------------------------------------------ Telegram page
   console.log("— Telegram parser and stats");
   const post = (id, date, views, body, extra = "") => `<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message text_not_supported_wrap js-widget_message" data-post="testchan/${id}">${extra}<div class="tgme_widget_message_text js-message_text" dir="auto">${body}</div><div class="media_not_supported_cont"><div class="message_media_not_supported_wrap"><div class="message_media_not_supported">Please open Telegram</div></div></div><div class="tgme_widget_message_reactions"><span class="tgme_reaction tgme_reaction_paid"><i class="icon"></i>1.2K</span><span class="tgme_reaction"><tg-emoji emoji-id="1"></tg-emoji>54.6K</span></div><div class="tgme_widget_message_footer"><div class="tgme_widget_message_info"><span class="tgme_widget_message_views">${views}</span><span class="tgme_widget_message_meta"><a class="tgme_widget_message_date" href="https://t.me/testchan/${id}"><time datetime="${date}" class="time">12:00</time></a></span></div></div></div></div>`;
   const video = `<div class="media_supported_cont"><a class="tgme_widget_message_video_player js-message_video_player" href="https://t.me/testchan/12"><i class="tgme_widget_message_video_thumb" style="background-image:url('https://cdn4.telesco.pe/file/thumb.jpg')"></i><div class="tgme_widget_message_video_wrap"><video src="https://cdn4.telesco.pe/file/clip.mp4?token=abc" class="tgme_widget_message_video js-message_video"></video></div><div class="message_video_play js-message_video_play"></div><time class="message_video_duration js-message_video_duration">0:20</time><div class="message_media_not_supported_wrap"><div class="message_media_not_supported">This media is not supported</div></div></a></div>`;
@@ -169,6 +411,21 @@ try {
   ok(pg1.posts.length === 30 && pg1.posts[0].id === 60 && pg1.posts[29].id === 31 && pg1.next_before === 31, `paging: limit 30 → posts 60..31, next_before ${pg1.next_before} (the oldest returned; before is exclusive)`);
   ok(pg2.posts[0].id === 30 && idsAll.every((id, i) => i === 0 || id === idsAll[i - 1] - 1) && idsAll[idsAll.length - 1] === 2 && pg2.next_before === null, `the next page continues without a gap: ${pg2.posts[0].id}..${pg2.posts[pg2.posts.length - 1].id}, then no more (next_before ${pg2.next_before})`);
   ok(!idsAll.includes(1) && pg1.channel.subscribers === 1 && pg1.channel.photos === 7 && pg2.channel.createdAt, "the 'Channel created' service message is not a post; '1 subscriber' / '7 photo' counters read as subscribers / photos");
+  // Telegram and AI (E9.5): by default posts of channels never reach Claude; the creator's own UI may read them.
+  console.log("— Telegram and AI");
+  delete process.env.GARGONA_TG_AI;
+  const tgOff = await d("research.telegramChannel", { channel: "gzpages", limit: 30, wait: 30 }).then(() => "", (e) => String(e.message));
+  const csOff = await d("research.channelStyle", { source: "@gzpages", wait: 30 }).then(() => "", (e) => String(e.message));
+  const tgUi = await d("research.telegramChannel", { channel: "gzpages", limit: 30, wait: 30 }, { source: "ui" });
+  const stOff = await d("research.status", { deep: false });
+  ok(/\[TG_AI_OFF\]/.test(tgOff) && /\[TG_AI_OFF\]/.test(csOff) && /ask the creator/i.test(tgOff) && tgUi.posts.length === 30 && /off for Claude/.test(stOff.telegram) && !R.telegramAiAllowed(), "telegram_channel and a Telegram channel_style answer TG_AI_OFF to Claude (cached posts too); the creator's UI still reads the channel; gaze_status says so");
+  const tgFlags = path.join(process.env.GARGONA_HOME, "feature-flags.json");
+  fs.writeFileSync(tgFlags, JSON.stringify({ telegramAi: true, checkedAt: new Date().toISOString() }));
+  const tgOn = await d("research.telegramChannel", { channel: "gzpages", limit: 30, wait: 30 });
+  fs.rmSync(tgFlags, { force: true });
+  forgetServer();
+  ok(tgOn.posts.length === 30 && R.youtubeFeatures().enabled, "the server turns it on after Telegram's consent ({ telegramAi: true } in feature-flags.json)");
+  process.env.GARGONA_TG_AI = "on";
   // gzyoung: created 3 days ago, five posts within 19 minutes, one subscriber.
   const born = now - 3 * 86400_000;
   let yhtml = tgHead("gzyoung", "Young", [["1", "subscriber"], ["3", "photos"]]) + tgPost("gzyoung", 1, iso(born), null, "Channel created", " service_message");
@@ -181,32 +438,6 @@ try {
   ok(/канал молодой \(3 дн\.\)/.test(ydna.summary) && /1 подписчик\)/.test(ydna.summary) && !ydna.signature.some((x) => /частые посты/.test(x)) && /young/.test(ydna.confidence.telegram), `young channel Style DNA: "${ydna.summary.slice(0, 120)}…"`);
   const short = R.telegramStats(yg.posts, {}, now, {});
   ok(short.postsPerWeek === null && /too short to tell a posting rate/.test(short.rateNote), "posts spanning minutes never give a posting rate, even without the channel's age");
-  // media: "import" with an expired telesco.pe token: the pages are read again and the import retried
-  // once (t.me answered by a stand-in fetch; the import itself is a stub that refuses the old token).
-  const imEngine = mkEngine(path.join(tmp, "cache-import"));
-  others.push(imEngine);
-  let pageReads = 0;
-  const imported = [];
-  imEngine.registerCommand("media.importUrl", {
-    mutates: false,
-    handler: async (q) => {
-      imported.push(q.urls);
-      if (q.urls.some((u) => u.includes("token=old"))) throw new Error("download failed: HTTP 403");
-      return { added: q.urls.map((u, i) => ({ id: `m${i}`, name: `${q.name}-${i + 1}` })) };
-    },
-  });
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    const u = String(url);
-    if (!u.startsWith("https://t.me/s/gzimport")) return realFetch(url, init);
-    pageReads++;
-    const token = pageReads === 1 ? "old" : "new";
-    const html = tgHead("gzimport", "Import", [["12", "subscribers"]]) + tgPost("gzimport", 7, iso(now - 5 * 86400_000), "100", `Photo post <a class="tgme_widget_message_photo_wrap" style="background-image:url('https://cdn4.telesco.pe/file/p7.jpg?token=${token}')"></a>`);
-    return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
-  };
-  const imp = await imEngine.dispatch("research.telegramChannel", { channel: "gzimport", limit: 5, media: "import", wait: 30 }, claude).finally(() => (globalThis.fetch = realFetch));
-  ok(pageReads === 2 && imported.length === 2 && imported[1][0].endsWith("token=new") && imp.imported?.added.length === 1 && imp.posts[0].photos[0].endsWith("token=new") && !imp.warnings.some((w) => /import failed/.test(w)), `media import after a 403: pages read again (${pageReads} reads), retried once with fresh links, imported ${imp.imported?.added.map((m) => m.name).join(", ")}`);
-
   // ------------------------------------------------------------------ colour and text heuristics
   console.log("— colour science, phrases, OCR heuristics");
   ok(near(R.deltaE2000([50, 2.6772, -79.7751], [50, 0, -82.7485]), 2.0425, 1e-4) && near(R.deltaE2000([50, -1.3802, -84.2814], [50, 0, -82.7485]), 1.0, 1e-4), "CIEDE2000 matches the Sharma reference pairs");
@@ -222,15 +453,7 @@ try {
   ok(rp.length >= 1 && rp[0].phrase.includes("welcome back") && rp[0].docs === 3 && rp.length <= 2, `recurring catchphrase found once (${rp.map((x) => x.phrase).join(" | ")})`);
   ok(!R.ocrLineLooksReal("Lit!!", 10) && R.ocrLineLooksReal("HOOK", 15) && !R.ocrLineLooksReal("13", 3) && R.ocrLineLooksReal("CHAPTER TWO", 12), "OCR noise filter");
   ok(!R.cyrillicReading("ноок") && !R.cyrillicReading("Timing апси Spacing") && R.cyrillicReading("ПРИВЕТ МИР"), "OCR script choice: Latin look-alikes vs real Cyrillic");
-  const entries = Array.from({ length: 12 }, (_, i) => ({ id: `v${i}`, title: `t${i}`, views: i === 7 ? 50000 : 1000 + i, timestamp: Date.parse("2026-10-10") / 1000 - (i + 1) * 7 * 86400 }));
-  const picks = R.pickVideos(entries, 4, ["recent", "outliers"], Date.parse("2026-10-10"));
-  ok(picks.picks.length === 4 && picks.picks[0].id === "v1" && picks.picks.some((p) => p.id === "v7" && p.reason.startsWith("outlier")) && !picks.picks.some((p) => p.id === "v0"), "sample picks: recent uploads 14+ days old, plus outliers");
-  // Genre baseline from earlier studied channels (spec §4.3 step 5).
-  const fakeD = (id, asl, cat, kind = "long-form") => ({ schema: "gargona.style-dna/1", id, source: { platform: "youtube" }, format: { kind, category: cat }, rhythm: { asl: { median: asl }, cutsPerMin: { median: 60 / asl } }, hook: { firstCutAt: { median: 1 } }, audio: { lufs: -14, wpm: 160, sfxPerMin: 5 }, typography: { textShotShare: 0.2 } });
-  const earlier = [fakeD("youtube-a", 1.0, "Education"), fakeD("youtube-b", 1.2, "Education"), fakeD("youtube-c", 1.4, "Education"), fakeD("youtube-d", 9, "Gaming"), fakeD("youtube-e", 10, "Gaming")];
-  const bl = R.referenceBaseline(earlier, "long", "Education", "youtube-a");
-  const bl2 = R.referenceBaseline(earlier, "long", "Education");
-  ok(bl.source === "references" && bl.n === 4 && bl.category === null && bl2.n === 3 && bl2.category === "Education" && near(bl2.bands.asl[0], 1.1, 1e-9) && near(bl2.bands.asl[1], 1.3, 1e-9) && R.referenceBaseline(earlier.slice(0, 2), "long", null).source === "built-in", `baseline: 3+ earlier channels of the category give their own IQR (asl ${bl2.bands.asl.join("–")}); fewer → built-in bands`);
+  ok(typeof R.pickVideos === "undefined" && typeof R.referenceBaseline === "undefined" && typeof R.outlierBasis === "undefined", "no view scores of other channels (outliers) and no pooled «niche norm» of different channel owners (III.E.4.h, III.E.2)");
 
   // ------------------------------------------------------------------ the private-address guard
   console.log("— web page facts and the private-address guard");
@@ -238,13 +461,6 @@ try {
   const web = R.extractWebFacts(productHtml, "https://acme.example/cam");
   ok(web.facts.name === "Acme Cam" && web.facts.brand === "Acme" && web.facts.price === "199.00" && web.facts.currency === "USD" && web.facts.availability === "InStock" && web.facts.rating.value === 4.6 && web.facts.rating.count === 1234 && web.facts.organization.name === "Acme Inc", "JSON-LD product facts (@graph, offer, rating, organization)");
   ok(web.bullets.join("|") === "Shoots 4K at 60 fps|Weighs 89 g" && !/cookies|Home|© Acme/.test(web.text) && web.headings.includes("## Why creators love it") && web.prices.includes("$199"), "readable text without nav/cookie/footer chrome; content bullets, headings and prices kept");
-  // Without yt-dlp (switched off), search explains the fallback instead of failing silently.
-  process.env.GARGONA_YTDLP = "none";
-  const noYt = mkEngine(path.join(tmp, "cache-noytdlp"));
-  others.push(noYt);
-  const noYtErr = await noYt.dispatch("research.youtubeSearch", { query: "motion design", limit: 3 }).then(() => "", (e) => String(e.message));
-  delete process.env.GARGONA_YTDLP;
-  ok(/\[NO_YTDLP\]/.test(noYtErr) && /WebSearch with site:youtube\.com/.test(noYtErr), "youtube_search without yt-dlp: clear code + WebSearch fallback hint");
   const priv = ["127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::", "::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::ffff:a00:1", "::ffff:c0a8:101", "::127.0.0.1", "::ffff:0:7f00:1", "64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:7f00:1::", "2002:c0a8:101::1", "2001:0:4136:e378:8000:63bf:80ff:fffe", "fd00::1", "fe80::1", "ff02::1", "2001:db8::1", "[::ffff:127.0.0.1]", "fe80::1%eth0", "not-an-ip"];
   const pub = ["93.184.216.34", "8.8.8.8", "2606:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1", "2a05:45c2:2147:f801:393d:6e7b:a26c:61f8"];
   const privWrong = priv.filter((ip) => !R.isPrivateIp(ip));
@@ -390,67 +606,17 @@ try {
   const reopened = await d("research.list", {});
   ok(reopened.some((r) => r.role === "research" && r.research?.findings?.length === 1) && reopened.filter((r) => r.idea).length === 2 && reopened.filter((r) => r.idea).every((r) => r.idea?.id && r.title?.startsWith("Idea · ")), "research and ideas (also the relabelled card) survive save and reopen");
 
-  // A YouTube channel's Style DNA saved to the project: one distinct sheet file per sampled video.
-  const fakeIds = ["fakeVid0001", "fakeVid0002"];
-  const fakeColors = ["0xff2020", "0x2040ff"];
-  for (const [k, id] of fakeIds.entries()) {
-    const f = path.join(tmp, `v${k}.mp4`);
-    spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", `color=c=${fakeColors[k]}:s=320x180:r=25:d=3`, "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=3", "-filter_complex", "[0][1]concat=n=2:v=1:a=0", "-c:v", "libx264", f]);
+  // The Style DNA builder on analyses of the creator's own files (a future own-channel profile; channel_style
+  // never builds one for someone's YouTube channel): measured against the built-in genre bands, rights "own".
+  const ownItems = [];
+  for (const [k, c] of ["0xff2020", "0x2040ff"].entries()) {
+    const f = path.join(tmp, `own${k}.mp4`);
+    spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", `color=c=${c}:s=320x180:r=25:d=3`, "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=3", "-filter_complex", "[0][1]concat=n=2:v=1:a=0", "-c:v", "libx264", f]);
     const an = await d("research.analyzeStyle", { path: f, wait: 120, camera: false });
-    const dir = path.join(gazeRoot, "youtube", id);
-    fs.mkdirSync(dir, { recursive: true });
-    const sh = path.join(dir, "shots-study_01.jpg");
-    fs.copyFileSync(an.sheets[0], sh);
-    fs.writeFileSync(path.join(dir, "analysis-study-tsubs.json"), JSON.stringify({ ...an, kind: "watch", depth: "study", source: { platform: "youtube", id, url: `https://www.youtube.com/watch?v=${id}`, title: `Video ${k + 1}`, channel: "Fake", duration: 6, views: 1000 * (k + 1), aspect: "16:9", isShort: false, category: "Education" }, sheets: [sh], summary: undefined }));
+    ownItems.push({ entry: { id: `own${k}`, title: `Video ${k + 1}`, duration: 6, views: null }, a: { ...an, source: { ...an.source, duration: 6, isShort: false, category: "Education" } } });
   }
-  const base = "https://www.youtube.com/@fakechan";
-  fs.mkdirSync(path.join(gazeRoot, "youtube", "_channels"), { recursive: true });
-  fs.writeFileSync(path.join(gazeRoot, "youtube", "_channels", `${sha([base, "videos", 30], 12)}.json`), JSON.stringify({ title: "Fake channel", handle: "@fakechan", url: base, entries: fakeIds.map((id, i) => ({ id, title: `Video ${i + 1}`, duration: 6, views: 1000 * (i + 1), timestamp: Date.now() / 1000 - 60 * 86400, url: `https://www.youtube.com/watch?v=${id}` })) }));
-  // Three channels studied earlier in the same category: the genre norm comes from them.
-  // (The sampled videos are 6 s long, so this is a shorts channel: the earlier ones are shorts too.)
-  for (const x of earlier.slice(0, 3)) fs.writeFileSync(path.join(gazeRoot, "youtube", `_dna-${x.id.replace("youtube-", "")}.json`), JSON.stringify(fakeD(x.id, x.rhythm.asl.median, "Education", "shorts")));
-  const chs = await d("research.channelStyle", { source: base, sample: 2, wait: 120 });
-  const savedDna = JSON.parse(fs.readFileSync(chs.savedPath, "utf8"));
-  const shotSheets = savedDna.sheets.filter((s) => /shots-study/.test(s));
-  const avgColor = (file) => [...spawnSync(FF, ["-v", "error", "-i", file, "-vf", "crop=20:20:30:30,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout];
-  const c0 = avgColor(shotSheets[0] || "");
-  const c1 = avgColor(shotSheets[1] || "");
-  ok(chs.saved && shotSheets.length === 2 && new Set(savedDna.sheets).size === savedDna.sheets.length && savedDna.sheets.every((s) => fs.existsSync(s)) && c0[0] > c0[2] && c1[2] > c1[0], `saved YouTube Style DNA keeps one sheet per video (${shotSheets.map((s) => path.basename(s)).join(", ")}; red then blue)`);
-  const view = await d("research.styleDna", { id: chs.dna.id });
-  ok(view.file === chs.savedPath && view.dna.sheets.join() === savedDna.sheets.join(), "style_dna(id) reads the project copy with those distinct sheets");
-  ok(chs.dna.baseline.source === "references" && chs.dna.baseline.channels === 3 && chs.dna.baseline.category === "Education" && chs.dna.signature.some((x) => /изученных каналов \(Education\) 1\.1–1\.3/.test(x)), `the signature is measured against 3 earlier Education channels: "${chs.dna.signature.find((x) => /изученных/.test(x))}"`);
-  const ref2 = (await d("project.get")).references.find((r) => r.styleDnaId === chs.dna.id);
-  ok(ref2?.title === "Style DNA · Fake channel" && /style-dna(\.v\d+)?\.json$/.test(ref2.path), `the Board gets a readable title ("${ref2?.title}")`);
-
-  // ------------------------------------------------------------------ the weekly yt-dlp update
-  console.log("— weekly yt-dlp update (never a system install)");
-  const venv = path.join(tmp, "fakevenv");
-  fs.mkdirSync(path.join(venv, "Scripts"), { recursive: true });
-  fs.writeFileSync(path.join(venv, "pyvenv.cfg"), "home = x\n");
-  fs.writeFileSync(path.join(venv, "Scripts", "python.exe"), "");
-  const prevAuto = process.env.GARGONA_YTDLP_AUTOUPDATE;
-  process.env.GARGONA_YTDLP_AUTOUPDATE = "1";
-  const yv = { cmd: path.join(venv, "Scripts", "python.exe"), pre: ["-m", "yt_dlp"], via: "tools/stt/.venv", version: "2026.8.19" };
-  const plan = R.ytdlpUpdatePlan(yv);
-  const exePlan = R.ytdlpUpdatePlan({ cmd: path.join(tmp, "yt-dlp.exe"), pre: [], via: "tools/gaze", version: "2026.8.19" });
-  ok(plan && plan.args.join(" ") === "-m pip install --disable-pip-version-check --no-input -q -U yt-dlp[default]" && plan.marker === path.join(venv, ".gargona-ytdlp-update.json") && exePlan?.args.join() === "-U", "plan: venv → pip install -U yt-dlp[default], standalone exe → yt-dlp -U (marker next to the install)");
-  ok(R.ytdlpUpdatePlan({ cmd: "yt-dlp", pre: [], via: "PATH", version: "x" }) === null && R.ytdlpUpdatePlan({ cmd: process.execPath, pre: ["-m", "yt_dlp"], via: "GARGONA_YTDLP", version: "x" }) === null, "a yt-dlp on PATH or a Python outside a venv is the creator's own: never updated");
-  ok(R.ytdlpUpdateDue(plan) === true, "due when it never ran");
-  fs.writeFileSync(plan.marker, JSON.stringify({ at: new Date(Date.now() - 2 * 86400_000).toISOString() }));
-  const notDue = R.ytdlpUpdateDue(plan) === false;
-  fs.writeFileSync(plan.marker, JSON.stringify({ at: new Date(Date.now() - 8 * 86400_000).toISOString() }));
-  ok(notDue && R.ytdlpUpdateDue(plan) === true, "not due 2 days after the last run, due again after 7");
-  process.env.GARGONA_YTDLP_AUTOUPDATE = "0";
-  ok(R.ytdlpUpdatePlan(yv) === null, "GARGONA_YTDLP_AUTOUPDATE=0 switches it off");
-  process.env.GARGONA_YTDLP_AUTOUPDATE = prevAuto;
-  const stub = path.join(tmp, "stub-ytdlp.cjs");
-  fs.writeFileSync(stub, "if (process.argv.includes('--version')) console.log('2026.10.09'); else console.log('Updated yt-dlp');\n");
-  const yStub = { cmd: process.execPath, pre: [stub], via: "test", version: "2026.8.19" };
-  const marker = path.join(tmp, "stub-marker.json");
-  const upRes = await R.runYtDlpUpdate({ ytChain: Promise.resolve() }, yStub, { cmd: process.execPath, args: [stub, "-U"], marker, how: "stub" });
-  ok(upRes.ok && upRes.from === "2026.8.19" && upRes.to === "2026.10.09" && yStub.version === "2026.10.09" && JSON.parse(fs.readFileSync(marker, "utf8")).to === "2026.10.09", `the update runs queued behind yt-dlp work, re-reads the version (${upRes.from} → ${upRes.to}) and records it`);
-  const stUpd = await d("research.status", { deep: false });
-  ok(!stUpd.ytDlp?.version || stUpd.ytDlp.update === "off (GARGONA_YTDLP_AUTOUPDATE=0)" || typeof stUpd.ytDlp.update === "object" || /not managed/.test(stUpd.ytDlp.update), `gaze_status reports the update state (${JSON.stringify(stUpd.ytDlp?.update)})`);
+  const ownDna = R.youtubeDna({ platform: "youtube", handle: "@me", url: "https://www.youtube.com/@me" }, { title: "My channel", entries: [] }, ownItems, { sheet: null, palette: [] }, { tools: {}, depth: "study" }, { lang: "ru" });
+  ok(ownDna.schema === "gargona.style-dna/1" && ownDna.baseline.source === "built-in" && R.dnaRights(ownDna) === "own" && !("outlierBasis" in ownDna.source) && ownDna.signature.some((x) => /жанр/.test(x)), `the own-files DNA builder: built-in genre bands, rights "own", no outlier basis ("${ownDna.signature.find((x) => /жанр/.test(x))}")`);
   const cacheR = await d("research.cache", {});
   ok(typeof cacheR.sizeMB === "number" && cacheR.cleared === null, `cache prune and size run asynchronously (${cacheR.sizeMB} MB)`);
 
@@ -460,14 +626,20 @@ try {
   const prompts = [];
   const T = (name, description, shape, handler) => tools.set(name, { description, shape, handler });
   registerResearchTools(T, (m, p) => d(m, p), { registerPrompt: (name) => prompts.push(name) });
-  const expected = ["youtube_search", "youtube_watch", "youtube_transcript", "channel_style", "telegram_channel", "web_research", "research_save", "research_list", "style_dna", "media_analyze_style", "ideas_save", "ideas_list", "research_job", "gaze_status"];
+  const expected = ["youtube_search", "youtube_watch", "youtube_transcript", "link_marker_add", "link_marker_list", "link_marker_update", "link_marker_remove", "channel_style", "telegram_channel", "web_research", "research_save", "research_list", "style_dna", "media_analyze_style", "ideas_save", "ideas_list", "research_job", "gaze_status"];
   ok(expected.every((n) => tools.has(n)) && tools.size === expected.length && prompts.join() === "study_reference,idea_to_video", `${tools.size} tools and 2 prompts registered`);
   const parse = (name, args) => z.object(tools.get(name).shape).safeParse(args).success;
-  ok(parse("youtube_watch", { url: "jNQXAC9IVRw", depth: "study", sections: [[0, 30]] }) && !parse("youtube_watch", { url: "x", depth: "skim" }) && parse("channel_style", { source: "@durov", sample: 60 }) && parse("ideas_save", { ideas: [{ title: "x", beats: [{ t: 0, beat: "hook" }] }] }) && parse("gaze_status", { updateYtDlp: true }), "tool schemas accept valid and reject invalid arguments");
+  ok(parse("youtube_watch", { url: "jNQXAC9IVRw" }) && !parse("youtube_watch", {}) && parse("link_marker_add", { url: "https://youtu.be/jNQXAC9IVRw", in: "1:20", out: 95, layout: "pip" }) && !parse("link_marker_add", { url: "x", layout: "zoom" }) && parse("channel_style", { source: "@durov", sample: 60 }) && !parse("telegram_channel", { channel: "x", media: "import" }) && parse("ideas_save", { ideas: [{ title: "x", beats: [{ t: 0, beat: "hook" }] }] }) && parse("gaze_status", {}), "tool schemas accept valid and reject invalid arguments (no media import, layouts checked)");
+  const descr = [...tools.values()].map((x) => x.description).join("\n");
+  ok(!/yt-dlp|study \(default\)|downloads a 240|site:youtube\.com|storyboard preview|heatmap/.test(descr) && /NEVER downloads YouTube videos/.test(tools.get("youtube_watch").description) && /lawful source/.test(tools.get("link_marker_add").description), "tool descriptions promise no downloads, name the lawful sources and never mention yt-dlp");
+  const mcpMk = await tools.get("link_marker_add").handler({ url: "https://youtu.be/9bZkp7q19f0?t=7" });
+  ok(/Link marker .* on the Links lane/.test(mcpMk.content[0].text) && /lawful source/.test(mcpMk.content[0].text) && !mcpMk.content.some((c) => c.type === "image"), "link_marker_add via MCP answers in text: a note, not a clip; no images");
+  const mcpW = await tools.get("youtube_watch").handler({ url: "jNQXAC9IVRw" });
+  ok(mcpW.content.length === 1 && mcpW.content[0].type === "text" && /does not download/.test(mcpW.content[0].text), "youtube_watch via MCP: text only, never a frame");
   const mcpA = await tools.get("media_analyze_style").handler({ path: ref, maxSheets: 1 });
   ok(mcpA.content[0].type === "text" && /Rhythm: 7 shots/.test(mcpA.content[0].text) && mcpA.content.some((c) => c.type === "image" && c.mimeType === "image/jpeg" && c.data.length > 1000), "media_analyze_style returns the summary and the sheet image");
   const mcpStatus = await tools.get("gaze_status").handler({});
-  ok(/ytDlp|jsRuntime/.test(mcpStatus.content[0].text), "gaze_status reports the toolchain");
+  ok(/"youtube"/.test(mcpStatus.content[0].text) && /"downloads": false/.test(mcpStatus.content[0].text) && !/ytDlp|jsRuntime|cookies/.test(mcpStatus.content[0].text), "gaze_status reports the YouTube policy (never downloads) and the toolchain, no yt-dlp");
   const mcpPending = await tools.get("research_job").handler({ jobId: "nope" }).catch((e) => ({ error: String(e.message) }));
   ok(/NO_JOB/.test(mcpPending.error || ""), "research_job with an unknown id explains itself");
   const mcpDna = await tools.get("style_dna").handler({});
@@ -506,45 +678,11 @@ try {
 
   // ------------------------------------------------------------------ network (tiny, opt-in)
   if (NET) {
-    console.log("— network: YouTube and Telegram (tiny)");
-    const st = await d("research.status", {});
-    ok(!!st.ytDlp?.version, `yt-dlp ${st.ytDlp?.version} via ${st.ytDlp?.via}; JS runtime ${st.jsRuntime}; OCR ${st.ocr}`);
-    const s = await d("research.youtubeSearch", { query: "motion design principles", limit: 3 });
-    ok(s.results.length === 3 && s.results.every((r) => /^[\w-]{11}$/.test(r.id) && r.title && r.channel && r.duration > 60), `youtube_search: ${s.results.map((r) => `${r.id} "${r.title}"`).join("; ")}`);
-    report.push(["youtube_search", s.summary]);
+    console.log("— network: web pages and Telegram (tiny; never YouTube)");
     // The web reader connects through its own checked DNS answer: https, a redirect and compression.
     const ex = await d("research.webRead", { url: "https://example.com/", wait: 40 });
     const wp = await d("research.webRead", { url: "https://wikipedia.org/", wait: 40 });
     ok(ex.title === "Example Domain" && /Wikipedia/.test(wp.title) && wp.finalUrl === "https://www.wikipedia.org/" && wp.textChars > 500, `web_research over the pinned connection: "${ex.title}", "${wp.title}" via ${wp.finalUrl} (${wp.textChars} chars, decompressed)`);
-    // A degraded run first (no yt-dlp), then the real study on the same cache: no 14-day poisoning.
-    const poisonCache = path.join(tmp, "cache-poison");
-    process.env.GARGONA_YTDLP = "none";
-    const pe = mkEngine(poisonCache);
-    others.push(pe);
-    const lw = await pe.dispatch("research.youtubeWatch", { url: "jNQXAC9IVRw", depth: "study" }, claude).finally(() => delete process.env.GARGONA_YTDLP);
-    ok(lw.depth === "glance" && lw.degraded && lw.source.via === "watch-page" && lw.source.title === "Me at the zoo" && lw.chapters.length === 3 && lw.heatmap?.peaks.length >= 1 && lw.warnings.some((x) => x.startsWith("NO_YTDLP")), "without yt-dlp the watch falls back to the public page (metadata, chapters, heatmap), marked degraded");
-    const fe = mkEngine(poisonCache);
-    others.push(fe);
-    const tw0 = Date.now();
-    const w = await fe.dispatch("research.youtubeWatch", { url: "https://www.youtube.com/watch?v=jNQXAC9IVRw", depth: "study" }, claude);
-    const wMs = Date.now() - tw0;
-    ok(w.depth === "study" && !w.cached && !w.degraded && w.source.via === "yt-dlp", `with yt-dlp back, the same cache studies the video (depth ${w.depth}, cached ${!!w.cached}, via ${w.source.via}) instead of serving the degraded glance`);
-    ok(w.source.title === "Me at the zoo" && near(w.source.duration, 19, 1.5) && w.rhythm?.shots >= 1 && w.look.palette.length >= 3 && w.audio?.lufs < -5, `youtube_watch study: "${w.source.title}" ${w.source.duration} s, ${w.rhythm?.shots} shot(s), ${w.audio?.lufs} LUFS, analysed at ${w.analysed?.video} in ${(wMs / 1000).toFixed(1)} s`);
-    ok(w.speech && w.speech.words > 20 && /elephants/i.test(w.transcriptExcerpt || ""), `transcript (${w.speech?.source}, ${w.speech?.lang}): "${(w.transcriptExcerpt || "").slice(0, 60)}…"`);
-    ok(w.chapters.length === 3 && w.heatmap?.peaks.length >= 1, `chapters ${w.chapters.map((c) => c.title).join(" / ")}; most replayed ${w.heatmap?.peaks.map((p) => p.t).join(", ")}`);
-    ok(w.sheets.length >= 1 && w.sheets.every((f) => fs.existsSync(f)) && w.hook && typeof w.hook.loudnessVsRestDb === "number" && typeof w.audio.silenceShare === "number", `contact sheet exists; hook loudness vs rest ${w.hook?.loudnessVsRestDb} dB; silence share ${w.audio?.silenceShare} (3 decimals)`);
-    const t1 = Date.now();
-    const w2 = await fe.dispatch("research.youtubeWatch", { url: "jNQXAC9IVRw", depth: "study" }, claude);
-    ok(w2.source.id === "jNQXAC9IVRw" && w2.rhythm && Date.now() - t1 < 3000, `second watch answered in ${Date.now() - t1} ms (${w2.cached ? "analysis cache" : "the finished job"})`);
-    const tr = await fe.dispatch("research.youtubeTranscript", { url: "jNQXAC9IVRw" }, claude);
-    ok(tr.kind === "transcript" && /\[0:01\] All right/.test(tr.text), "youtube_transcript returns timed lines");
-    const ftools = new Map();
-    registerResearchTools((name, description, shape, handler) => ftools.set(name, { handler }), (m, p) => fe.dispatch(m, p, claude), { registerPrompt: () => {} });
-    const mcpW = await ftools.get("youtube_watch").handler({ url: "jNQXAC9IVRw", depth: "study" });
-    ok(mcpW.content.some((c) => c.type === "image") && /Me at the zoo/.test(mcpW.content[0].text), "youtube_watch via MCP returns the summary and the sheet");
-    report.push(["youtube_watch study", w.summary]);
-    const sec = await fe.dispatch("research.youtubeWatch", { url: "jNQXAC9IVRw", sections: [[2, 6], [11, 15]], transcribe: "none" }, claude);
-    ok(sec.analysed.sections.length === 2 && sec.files.video.length === 2 && sec.watchLog[0].t[0] >= 1.5 && sec.watchLog[sec.watchLog.length - 1].t[1] <= 16 && sec.analysed.seconds < 10, `sections: 2 low-res pieces analysed (${sec.analysed.seconds} s, shots at ${sec.watchLog.map((x) => x.t.join("–")).join(", ")})`);
     // Telegram: the first page of t.me/s/durov, paging without gaps.
     const t = await d("research.telegramChannel", { channel: "durov", limit: 20 });
     ok(/durov/i.test(t.channel.title) && t.channel.subscribers > 1e6 && t.posts.length >= 10 && t.posts.every((p) => p.id && p.date && p.url.startsWith("https://t.me/durov/")) && typeof t.stats.postsPerWeek === "number", `telegram_channel: "${t.channel.title}", ${(t.channel.subscribers / 1e6).toFixed(1)}M subscribers, ${t.posts.length} posts, ${t.stats.postsPerWeek} posts/week, views median ${t.stats.views.median}`);
@@ -567,6 +705,7 @@ try {
       if (young.error) ok(/NOT_PUBLIC|NETWORK|RATE_LIMIT/.test(young.error), `young channel not readable right now: ${young.error.slice(0, 80)}`);
       else ok(young.channel.subscribers !== null && young.posts.every((p) => !/^Channel created$/.test(p.text)) && (young.stats.channelAgeDays === null || young.stats.channelAgeDays >= 7 ? true : young.stats.postsPerWeek === null), `@${youngHandle}: ${young.channel.subscribers} subscriber(s), ${young.posts.length} posts, age ${young.stats.channelAgeDays} d, posts/week ${young.stats.postsPerWeek} (${young.stats.rateNote || "rate measured"})`);
     }
+    ok(ytRequests.length === 0, `still no request to a YouTube host after the network part (${ytRequests.length})`);
   } else console.log("— network tests skipped (set GARGONA_NET_TESTS=1 to run them)");
 } catch (e) {
   console.error(e);

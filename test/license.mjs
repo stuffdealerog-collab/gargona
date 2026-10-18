@@ -42,6 +42,7 @@ const site = {
   tier: "pro",
   limit: false,
   forge: false,
+  flags: { youtube: true, reason: null, minVersion: "0.2.0", telegramAi: false },
 };
 function issue(deviceId) {
   const t = crypto.randomBytes(16).toString("hex");
@@ -84,8 +85,10 @@ async function fakeFetch(url, init = {}) {
       if (!dev) return res(401, { error: "invalid_token" });
       if (!site.entitled) return res(403, { error: "no_entitlement" });
       site.refresh.delete(auth); // rotation: the used token dies
-      return res(200, { token: licence(dev), tier: site.tier, plan: site.plan, state: "active", refreshToken: issue(dev), deviceId: dev });
+      return res(200, { token: licence(dev), tier: site.tier, plan: site.plan, state: "active", refreshToken: issue(dev), deviceId: dev, flags: site.flags });
     }
+    case "/api/app/flags":
+      return res(200, { flags: site.flags });
     case "/api/device/release":
       site.refresh.delete(auth);
       return res(200, { ok: true });
@@ -235,7 +238,41 @@ assert.equal(st.kind, "device_limit");
 assert.equal(st.devices.limit, 3);
 ok("device limit while linking → kind device_limit, keeps polling");
 
-// 12. network failure is reported as such
+// 12. the server's feature flags (note 22 §4.9): next to the licence file, from every licence check, and
+// from /api/app/flags for an app without a licence; a network error leaves them as they were
+site.limit = false;
+const homeFlags = JSON.parse(fs.readFileSync(path.join(home, "feature-flags.json"), "utf8"));
+assert.equal(homeFlags.youtube, true);
+assert.equal(homeFlags.minVersion, "0.2.0");
+assert.ok(!("reason" in homeFlags), "a null reason is left out");
+ok("licence check: the server's flags are written to feature-flags.json");
+const flagsDir = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-flags-"));
+const flagsFile = path.join(flagsDir, "feature-flags.json");
+const fl = mk({ file: path.join(flagsDir, "license.json") });
+await fl.checkFlags(true);
+const f1 = JSON.parse(fs.readFileSync(flagsFile, "utf8"));
+assert.equal(f1.youtube, true);
+assert.equal(f1.telegramAi, false);
+assert.ok(Date.parse(f1.checkedAt) > 0);
+assert.ok(!fs.existsSync(path.join(flagsDir, "license.json")), "asking for flags creates no licence file");
+assert.ok(!fs.readdirSync(flagsDir).some((f) => f.endsWith(".tmp")), "written atomically");
+ok("no licence: /api/app/flags written to feature-flags.json");
+site.flags = { youtube: false, reason: "switched off for the test" };
+site.down = true;
+await fl.checkFlags(true);
+assert.equal(JSON.parse(fs.readFileSync(flagsFile, "utf8")).checkedAt, f1.checkedAt, "a network error changes nothing");
+site.down = false;
+const asked = site.calls.filter((c) => c === "GET /api/app/flags").length;
+await fl.checkFlags();
+assert.equal(site.calls.filter((c) => c === "GET /api/app/flags").length, asked, "asked at most once a day");
+await fl.checkFlags(true);
+const f2 = JSON.parse(fs.readFileSync(flagsFile, "utf8"));
+assert.equal(f2.youtube, false);
+assert.equal(f2.reason, "switched off for the test");
+ok("flags: a network error keeps the last answer, a day passes between checks, the switch arrives");
+fs.rmSync(flagsDir, { recursive: true, force: true });
+
+// 13. network failure is reported as such
 site.down = true;
 await rejects(lic.deviceStart(), "network", "no connection → network");
 

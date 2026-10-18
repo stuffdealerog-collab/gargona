@@ -15,6 +15,7 @@ import * as X from "../ws/export-model";
 import { openSettings } from "./SettingsDialog";
 import { mediaName, useTemplates } from "../ws/side-templates";
 import "../ws/dialogs.css";
+import { LinkExportGate, linkMarkersOf } from "../ws/link-markers";
 
 X.installExportWatch();
 
@@ -87,6 +88,7 @@ export default function ExportDialog() {
   const [focus, setFocus] = useState<Focus>(initialFocus);
   /** The click is being handled (save dialog, Claude, encoder start): one click, one export (CB-11). */
   const [starting, setStarting] = useState(false);
+  const [linkGate, setLinkGate] = useState<{ skipCheck: boolean } | null>(null);
   const startingRef = useRef(false);
   const [, tick] = useState(0);
   const detailsId = useId();
@@ -203,9 +205,14 @@ export default function ExportDialog() {
 
   const close = () => setState({ showExport: false });
 
-  const start = async (skipCheck = false) => {
+  const start = async (skipCheck = false, linksConfirmed = false) => {
     if (startingRef.current) return;
     if (nothing) return;
+    // Link markers are notes, never rendered (note 22 §3.6): say so once before the export starts.
+    if (!linksConfirmed && card !== "alpha" && linkMarkersOf(getState().project).length) {
+      setLinkGate({ skipCheck });
+      return;
+    }
     startingRef.current = true;
     setStarting(true);
     try {
@@ -317,8 +324,20 @@ export default function ExportDialog() {
   // ------------------------------------------------------------ body by state
   let body: React.ReactNode;
   let footer: React.ReactNode;
-
-  if (focus?.kind === "job" && job) {
+  if (linkGate) {
+    body = (
+      <LinkExportGate
+        count={linkMarkersOf(project).length}
+        onCancel={() => setLinkGate(null)}
+        onExport={() => {
+          const g = linkGate;
+          setLinkGate(null);
+          void start(g.skipCheck, true);
+        }}
+      />
+    );
+    footer = null;
+  } else if (focus?.kind === "job" && job) {
     const r = renderJob(job);
     body = r.body;
     footer = r.footer;

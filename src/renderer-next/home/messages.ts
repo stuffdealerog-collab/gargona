@@ -41,7 +41,7 @@ const ru = {
   "prompt.why.name": "в названии",
   "prompt.why.brief": "нашлось в брифе: «{s}»",
   "prompt.studyRow": "Изучить стиль и создать проект",
-  "prompt.studyRow.sub": "Claude посмотрит ролики в фоне — досье появится в Референсах",
+  "prompt.studyRow.sub": "Telegram-каналы Claude изучит в фоне, ролики YouTube станут метками-ссылками — без скачивания",
 
   // suggestions under the prompt
   "sugg.shorts": "Шортс из интервью",
@@ -162,7 +162,7 @@ const ru = {
   "np.refs.ph": "Ссылка на YouTube или Telegram-канал",
   "np.refs.add": "Ещё ссылка",
   "np.refs.bad": "Это не похоже на ссылку YouTube или Telegram",
-  "np.est.videos": "Посмотрю {videos} — кадры и речь · ~{m} мин · бесплатно",
+  "np.est.videos": "{videos}: метки-ссылки и данные YouTube, без скачивания · бесплатно",
   "np.est.posts": "Прочитаю {posts} · ~{m} мин · бесплатно",
   "np.est.none": "Вставьте ссылку — я оценю, сколько займёт изучение",
   "np.study": "Изучить",
@@ -224,7 +224,7 @@ export const hm = defineMessages("home", ru, {
   "prompt.why.name": "nomida",
   "prompt.why.brief": "brifda topildi: «{s}»",
   "prompt.studyRow": "Uslubni oʻrganib, loyiha yaratish",
-  "prompt.studyRow.sub": "Claude videolarni fonda koʻradi — dosye Referenslarda paydo boʻladi",
+  "prompt.studyRow.sub": "Telegram kanallarni Claude fonda oʻrganadi, YouTube videolari havola-belgilarga aylanadi — yuklab olinmaydi",
 
   "sugg.shorts": "Intervyudan shorts",
   "sugg.shorts.p": "Intervyuyimdan 30 soniyalik 3 ta vertikal shorts qil: kuchli xuk va soʻzma-soʻz subtitrlar",
@@ -331,7 +331,7 @@ export const hm = defineMessages("home", ru, {
   "np.refs.ph": "YouTube yoki Telegram kanal havolasi",
   "np.refs.add": "Yana havola",
   "np.refs.bad": "Bu YouTube yoki Telegram havolasiga oʻxshamaydi",
-  "np.est.videos": "{videos}ni koʻraman — kadrlar va nutq · ~{m} daq · bepul",
+  "np.est.videos": "{videos}: havola-belgilar va YouTube maʼlumotlari, yuklab olinmaydi · bepul",
   "np.est.posts": "{posts}ni oʻqiyman · ~{m} daq · bepul",
   "np.est.none": "Havolani qoʻying — oʻrganish qancha vaqt olishini aytaman",
   "np.study": "Oʻrganish",
@@ -390,7 +390,7 @@ export const hm = defineMessages("home", ru, {
   "prompt.why.name": "in the name",
   "prompt.why.brief": "found in the brief: “{s}”",
   "prompt.studyRow": "Study the style and create a project",
-  "prompt.studyRow.sub": "Claude watches the videos in the background; the dossier appears in References",
+  "prompt.studyRow.sub": "Claude studies Telegram channels in the background; YouTube videos become link markers, never downloaded",
 
   "sugg.shorts": "Shorts from an interview",
   "sugg.shorts.p": "Make three 30-second vertical shorts from my interview: a strong hook and word-by-word captions",
@@ -497,7 +497,7 @@ export const hm = defineMessages("home", ru, {
   "np.refs.ph": "A YouTube or Telegram channel link",
   "np.refs.add": "Another link",
   "np.refs.bad": "That doesn't look like a YouTube or Telegram link",
-  "np.est.videos": "I'll watch {videos}, frames and speech · ~{m} min · free",
+  "np.est.videos": "{videos}: link markers and YouTube data, never downloaded · free",
   "np.est.posts": "I'll read {posts} · ~{m} min · free",
   "np.est.none": "Paste a link and I'll estimate how long the study takes",
   "np.study": "Study",

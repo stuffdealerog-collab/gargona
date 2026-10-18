@@ -1,7 +1,7 @@
 // Contract shapes shared with the main process (src/main/components.ts, src/main/updater.ts and the
 // preload). Kept as local mirrors so the renderer compiles before (and without) the main side.
 
-export type ComponentId = "ffmpeg" | "speech" | "speech-uz" | "ytdlp" | "claude";
+export type ComponentId = "ffmpeg" | "speech" | "speech-uz" | "claude";
 
 export type ComponentState = "missing" | "installing" | "ready" | "external" | "error";
 export type ComponentStage = "download" | "verify" | "extract" | "setup" | "model";

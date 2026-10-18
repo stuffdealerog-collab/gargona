@@ -18,7 +18,6 @@ const MB = 1024 * 1024;
 export const CATALOG: readonly ComponentMeta[] = [
   { id: "ffmpeg", group: "need", glyph: "film", size: 95 * MB },
   { id: "speech", group: "need", glyph: "headEars", size: 820 * MB },
-  { id: "ytdlp", group: "need", glyph: "link", size: 18 * MB },
   { id: "speech-uz", group: "optional", glyph: { letters: "UZ" }, size: 2970 * MB },
   { id: "claude", group: "optional", glyph: "coil", size: 72 * MB },
 ];

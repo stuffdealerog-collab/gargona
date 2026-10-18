@@ -14,9 +14,7 @@
 //    reaches customers without a new Gargona build.
 //  - Whisper "small" (Systran/faster-whisper-small) and the Uzbek model from huggingface.co, each at a
 //    pinned commit (revision).
-//  - yt-dlp.exe from a pinned yt-dlp/yt-dlp GitHub release, its SHA-256 pinned here and cross-checked
-//    with the release's SHA2-256SUMS (yt-dlp then updates itself weekly, research.ts: its own updater
-//    checks the release's SHA2-256SUMS over https).
+// No video downloader: Gargona does not download YouTube videos (note 22, variant C).
 import fs from "node:fs";
 import path from "node:path";
 import { ComponentError, cancelled, downloadFile, fetchText, pickChecksum, proxyEnvFor, type ComponentErrorCode } from "./components-net";
@@ -80,7 +78,6 @@ export interface RecipeResult {
 
 export interface Verifiers {
   ffmpeg?: (ffmpeg: string, ffprobe: string, ctx: Ctx) => Promise<string>;
-  ytdlp?: (exe: string, ctx: Ctx) => Promise<string>;
   /** Tests: an extra check at the final path (a failure must roll the swap back). */
   final?: (id: ComponentId, final: string) => Promise<void>;
 }
@@ -88,8 +85,6 @@ export interface Verifiers {
 export interface Sources {
   ffmpeg: { version: string; file: string; urls: string[]; sha256: string | null; sha256Url: string | null; size: number };
   uv: { version: string; file: string; url: string; sha256: string | null; sha256Url: string | null; size: number };
-  /** `pinned`: install exactly this release (tag + SHA-256 of yt-dlp.exe); without it the latest release (tests). */
-  ytdlp: { api: string | null; base: string; latest: string; asset: string; sums: string; size: number; pinned?: { tag: string; sha256: string } | null };
   python: string;
   /** Hash-pinned requirement lists (uv pip compile --generate-hashes): without / with the NVIDIA libraries. */
   speechLocks: { cpu: string; cuda: string };
@@ -118,15 +113,6 @@ export const SOURCES: Sources = {
     sha256: "7c38608c8a18ee137d748a1773053b07ec8f3a30fab49aebaa6f4e4efeceb019",
     sha256Url: "https://github.com/astral-sh/uv/releases/download/0.12.24/uv-x86_64-pc-windows-msvc.zip.sha256",
     size: 15_685_515,
-  },
-  ytdlp: {
-    api: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
-    base: "https://github.com/yt-dlp/yt-dlp/releases/download",
-    latest: "https://github.com/yt-dlp/yt-dlp/releases/latest/download",
-    asset: "yt-dlp.exe",
-    sums: "SHA2-256SUMS",
-    size: 17_840_399,
-    pinned: { tag: "2026.08.19", sha256: "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a" },
   },
   python: "3.12",
   // tools/stt is unpacked next to app.asar (uv reads real files)
@@ -158,7 +144,6 @@ export const THIRD_PARTY: Partial<Record<ComponentId, string>> = {
     "NVIDIA cuBLAS / cuDNN wheels (only on PCs with an NVIDIA GPU) — NVIDIA software licence (https://docs.nvidia.com/cuda/eula/).",
   ].join("\n"),
   "speech-uz": "Uzbek speech model yuldashev222/uzbek_stt_v1-ct2 (CTranslate2 build of Kotib/uzbek_stt_v1, Whisper medium fine-tuned on Uzbek) — Apache-2.0: https://huggingface.co/yuldashev222/uzbek_stt_v1-ct2",
-  ytdlp: "yt-dlp (https://github.com/yt-dlp/yt-dlp) — The Unlicense (public domain); the Windows executable bundles Python and libraries under their own licences (see the project's THIRD_PARTY_LICENSES.txt).",
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -330,55 +315,6 @@ export async function installFfmpeg(ctx: Ctx): Promise<RecipeResult> {
       await runOk(ctx, "ffmpeg -version", path.join(final, "bin", "ffmpeg.exe"), ["-hide_banner", "-version"], { timeoutMs: 60_000 });
     },
   };
-}
-
-// ---------------------------------------------------------------------------------------------
-// yt-dlp
-
-async function verifyYtDlp(exe: string, ctx: Ctx): Promise<string> {
-  const r = await runOk(ctx, "yt-dlp --version", exe, ["--version"], { timeoutMs: 180_000, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
-  const v = r.stdout.trim().split(/\r?\n/).pop() || "";
-  if (!/^\d{4}\.\d{1,2}\.\d{1,2}/.test(v)) throw new ComponentError("failed", `yt-dlp did not report its version (${lastLines(r.out)})`);
-  return v;
-}
-
-export async function installYtDlp(ctx: Ctx): Promise<RecipeResult> {
-  windowsOnly("yt-dlp");
-  const S = ctx.sources.ytdlp;
-  // One release for both files: the pinned tag, or the tag from the API (a release published between two
-  // requests to ".../latest/download/..." would pair a new exe with old checksums).
-  let base = S.latest;
-  let tag = "latest";
-  if (S.pinned) {
-    tag = S.pinned.tag;
-    base = `${S.base}/${tag}`;
-  } else if (S.api) {
-    try {
-      const j = JSON.parse(await fetchText(S.api, { signal: ctx.signal, headers: { accept: "application/vnd.github+json" } }));
-      if (typeof j?.tag_name === "string" && /^[\w.-]+$/.test(j.tag_name)) {
-        tag = j.tag_name;
-        base = `${S.base}/${tag}`;
-      }
-    } catch (e: any) {
-      if (e?.code === "cancelled") throw e;
-      /* API limit or offline: fall back to the latest/download redirect */
-    }
-  }
-  const sums = await fetchText(`${base}/${S.sums}`, { signal: ctx.signal });
-  const published = pickChecksum(sums, S.asset);
-  if (!published) throw new ComponentError("checksum", `${S.sums} lists no ${S.asset}`);
-  if (S.pinned && published !== S.pinned.sha256.toLowerCase()) throw new ComponentError("checksum", `the published checksum of ${S.asset} ${tag} differs from the one Gargona expects`);
-  const expected = S.pinned ? S.pinned.sha256.toLowerCase() : published;
-  const file = path.join(ctx.tmp, S.asset);
-  const got = await downloadFirst(ctx, [`${base}/${S.asset}`], file, 0, 0.9, S.size);
-  ctx.report("verify", 0.9);
-  checkHash(got, expected, S.asset);
-  const exe = path.join(ctx.stage, S.asset);
-  fs.renameSync(file, exe);
-  ctx.report("setup", 0.93);
-  const version = await (ctx.verifiers.ytdlp || verifyYtDlp)(exe, ctx);
-  writeThirdParty(ctx, `Version: ${version}\nDownloaded: ${got.url}\nSHA-256: ${got.sha256}\nGargona lets it update itself weekly (yt-dlp -U checks the release's SHA2-256SUMS).`);
-  return { version, files: [S.asset], archives: [got], extra: { tag } };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -33,6 +33,9 @@ export async function launch(opts = {}) {
   else env.GARGONA_START = opts.start || "workspace";
   if (opts.lang) env.GARGONA_LANG = opts.lang;
   if (opts.rendererDir) env.GARGONA_RENDERER_DIR = path.resolve(opts.rendererDir);
+  // Test instances render offscreen by default, so runs never cover or steal the owner's screen
+  // (src/main/index.ts, GARGONA_OFFSCREEN). GARGONA_VISIBLE=1 or opts.visible shows the window.
+  if (!opts.visible && process.env.GARGONA_VISIBLE !== "1" && env.GARGONA_OFFSCREEN === undefined) env.GARGONA_OFFSCREEN = "1";
   if (opts.env) Object.assign(env, opts.env);
   // A reused home keeps the previous run's bridge.json: without this the harness would talk to its dead port.
   // Never for the creator's own ~/.gargona, whose running app owns that file.

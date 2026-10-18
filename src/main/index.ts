@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, protocol, safeStorage, shell } from "electron";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { initUpdater, registerUpdaterIpc, scheduleUpdateChecks, stopUpdater } fr
 import { applyToEngine, initComponents, registerComponentsIpc, removeAllComponents, shutdownComponents } from "./components";
 import { WindowRecorder } from "./recorder";
 import { findBinaries } from "../engine/ffmpeg";
+import { youtubeFeatures } from "../engine/research";
 
 // resources/app.asar in a packaged build. Files other programs must read (Python reads
 // tools/stt/transcribe.py) come from its real-file twin, app.asar.unpacked (see electron-builder.yml).
@@ -165,6 +166,151 @@ function serveFile(filePath: string, req: Request): Response {
   return new Response(stream(), { status: 200, headers });
 }
 
+// ---------------------------------------------------------------------------------------------
+// The official YouTube player (note 22 §4.3): one at a time, in its own WebContentsView beside the
+// link marker card. It loads with the Referer YouTube's required minimum functionality asks for
+// (https://<appId>: com.artificium.gargona, the QA build .qa), is cued at the marker's in point and
+// is never started, paused, muted or seeked by Gargona: the creator starts it with a click inside the
+// player. When its panel is hidden, less than half visible or under a dialog, when the window is
+// minimised or hidden, or the page under it crashes or reloads, the view is closed, so nothing plays
+// unseen. The view is its own surface: window captures (editor.screenshot, the
+// recorder) never hold its pixels, and the renderer draws «YouTube player hidden in captures» on the
+// slot underneath anyway (§4.4). The server's switch (feature-flags.json) closes it.
+
+interface YtPlayer {
+  view: WebContentsView;
+  videoId: string;
+  start: number;
+  end: number | null;
+  url: string;
+  playing: boolean;
+  /** Times the player started playing (each one after the creator's click inside it). */
+  plays: number;
+}
+let ytPlayer: YtPlayer | null = null;
+let ytSessionReady = false;
+
+/**
+ * Development only (GARGONA_NET_LOG=1, never in a packaged build): every http(s)/ws request of the
+ * editor window and of the player's session, by host. Tests read it with editor.netlog to prove that
+ * nothing in the app reaches a YouTube host and that the player loads only its embed.
+ */
+const NET_LOG = !app.isPackaged && process.env.GARGONA_NET_LOG === "1";
+const netLog: { session: "main" | "player"; host: string; url: string }[] = [];
+function watchNet(ses: Electron.Session, name: "main" | "player") {
+  if (!NET_LOG) return;
+  ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, (d, cb) => {
+    try {
+      if (netLog.length < 5000) netLog.push({ session: name, host: new URL(d.url).hostname, url: d.url.slice(0, 200) });
+    } catch {}
+    cb({});
+  });
+}
+/** The embed address (tests point it at a local page; never in a packaged build). */
+const ytEmbedBase = () => ((!app.isPackaged && process.env.GARGONA_YT_EMBED) || "https://www.youtube.com/embed/").replace(/\/?$/, "/");
+const ytReferrer = () => `https://${appId()}`;
+
+function ytEmbedUrl(videoId: string, start: number, end: number | null): string {
+  const u = new URL(`${ytEmbedBase()}${videoId}`);
+  // Parameters of the documented embed: no autoplay, related videos from the same channel, inline.
+  u.searchParams.set("autoplay", "0");
+  u.searchParams.set("rel", "0");
+  u.searchParams.set("playsinline", "1");
+  if (start > 0) u.searchParams.set("start", String(Math.floor(start)));
+  if (end && end > start) u.searchParams.set("end", String(Math.ceil(end)));
+  return u.toString();
+}
+
+type Bounds = { x: number; y: number; width: number; height: number };
+function ytBounds(b: any): Bounds | null {
+  const n = (v: any) => (typeof v === "number" && isFinite(v) ? v : NaN);
+  const z = win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
+  const r = { x: Math.round(n(b?.x) * z), y: Math.round(n(b?.y) * z), width: Math.round(n(b?.width) * z), height: Math.round(n(b?.height) * z) };
+  if (![r.x, r.y, r.width, r.height].every(isFinite)) return null;
+  // The player is never smaller than 200×200 (YouTube's minimum for the embedded player).
+  return r.width >= 200 && r.height >= 200 ? r : null;
+}
+
+function ytState(extra: Record<string, unknown> = {}) {
+  const p = ytPlayer;
+  send("ytplayer", { open: !!p, videoId: p?.videoId || null, playing: !!p?.playing, ...extra });
+}
+
+function ytClose(reason = "closed") {
+  const p = ytPlayer;
+  if (!p) return;
+  ytPlayer = null;
+  try {
+    win?.contentView.removeChildView(p.view);
+  } catch {}
+  try {
+    p.view.webContents.close();
+  } catch {}
+  ytState({ reason });
+}
+
+function ytLoad(p: YtPlayer) {
+  p.playing = false;
+  p.url = ytEmbedUrl(p.videoId, p.start, p.end);
+  // Policy "origin": the app id goes out as the Referer origin on every request of the embed.
+  p.view.webContents.loadURL(p.url, { httpReferrer: { url: ytReferrer(), policy: "origin" } }).catch(() => {});
+}
+
+function ytOpen(q: any): { ok: boolean; error?: string } {
+  if (!win || win.isDestroyed()) return { ok: false, error: "no window" };
+  const f = youtubeFeatures();
+  if (!f.enabled) return { ok: false, error: `YouTube functions are switched off (${f.reason})` };
+  const videoId = String(q?.videoId || "");
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return { ok: false, error: "not a YouTube video id" };
+  const bounds = ytBounds(q?.bounds);
+  if (!bounds) return { ok: false, error: "the player needs at least 200×200 visible" };
+  const start = Math.max(0, Number(q?.start) || 0);
+  const end = Number(q?.end) > start ? Number(q.end) : null;
+  // One player on screen: a new one replaces the old.
+  ytClose("replaced");
+  const view = new WebContentsView({ webPreferences: { partition: "yt-player", sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true } });
+  const p: YtPlayer = { view, videoId, start, end, url: "", playing: false, plays: 0 };
+  ytPlayer = p;
+  const wc = view.webContents;
+  // Its own session (nothing persists): no camera, microphone, notifications or the like; fullscreen only.
+  if (!ytSessionReady) {
+    wc.session.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "fullscreen"));
+    wc.session.setPermissionCheckHandler((_wc, permission) => permission === "fullscreen");
+    watchNet(wc.session, "player");
+    ytSessionReady = true;
+  }
+  wc.setWindowOpenHandler(({ url }) => {
+    // «Watch on YouTube» and the logo open the creator's browser.
+    if (/^https:/i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  wc.on("will-navigate", (e, url) => {
+    if (url.startsWith(ytEmbedBase())) return;
+    e.preventDefault();
+    if (/^https:/i.test(url)) shell.openExternal(url);
+  });
+  wc.on("media-started-playing", () => {
+    if (ytPlayer !== p) return;
+    p.playing = true;
+    p.plays++;
+    ytState();
+  });
+  wc.on("media-paused", () => {
+    if (ytPlayer !== p) return;
+    p.playing = false;
+    ytState();
+  });
+  wc.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
+    if (ytPlayer === p && isMainFrame && code !== -3) ytState({ error: `${desc || "load failed"} (${code})`, url });
+  });
+  wc.on("render-process-gone", () => ytPlayer === p && ytState({ error: "the player stopped" }));
+  win.contentView.addChildView(view);
+  view.setBounds(bounds);
+  ytLoad(p);
+  ytState();
+  return { ok: true };
+}
+
 function showWindow() {
   if (!win || win.isDestroyed() || OFFSCREEN) return;
   if (win.isMinimized()) win.restore();
@@ -215,7 +361,19 @@ async function createWindow() {
       additionalArguments: [`--gargona-media-key=${MEDIA_KEY}`, `--gargona-app=${Buffer.from(JSON.stringify(APP_INFO), "utf8").toString("base64url")}`],
     },
   });
-  win.on("closed", () => (win = null));
+  win.on("closed", () => {
+    ytPlayer = null;
+    win = null;
+  });
+  watchNet(win.webContents.session, "main");
+  // The player never plays unseen (§4.3): a minimised or hidden window closes it, and so does a main
+  // page that crashed or navigated (its card is gone, the view would sit orphaned over the window).
+  win.on("minimize", () => ytClose("minimized"));
+  win.on("hide", () => ytClose("hidden"));
+  win.webContents.on("render-process-gone", () => ytClose("renderer-gone"));
+  win.webContents.on("did-start-navigation", (e: any, _url: string, isInPlace?: boolean, isMainFrame?: boolean) => {
+    if ((e?.isMainFrame ?? isMainFrame) && !(e?.isSameDocument ?? isInPlace)) ytClose("navigation");
+  });
   if (FROM_INSTALLER) {
     const w = win;
     const reveal = () => {
@@ -251,7 +409,8 @@ async function createWindow() {
 
 async function start() {
   // Managed tools first (Settings › Components, components.ts): initComponents() points GARGONA_FFMPEG /
-  // _FFPROBE / _STT_PYTHON / _YTDLP at installed components (or system ones) before the engine looks.
+  // _FFPROBE / _STT_PYTHON at installed components (or system ones) before the engine looks; the yt-dlp
+  // an older build installed is deleted there (Gargona does not download YouTube videos).
   try {
     initComponents();
   } catch (e: any) {
@@ -261,8 +420,8 @@ async function start() {
   const eng = new Engine({ cacheDir: cacheDir(), sttPython, sttScript: shippedFile("tools", "stt", "transcribe.py") });
   engine = eng;
   try {
-    // Remembers the engine: a later install or removal re-points eng.sttPython (FFmpeg and yt-dlp are
-    // looked up again on their next use).
+    // Remembers the engine: a later install or removal re-points eng.sttPython (FFmpeg is
+    // looked up again on its next use).
     applyToEngine(eng);
   } catch (e: any) {
     console.error(`[gargona] components could not configure the engine: ${e?.message || e}`);
@@ -379,6 +538,7 @@ async function start() {
     return { width: cw, height: ch };
   };
   ctl.extra["editor.reload"] = async () => {
+    ytClose("reload");
     if (win && !win.isDestroyed()) win.webContents.reloadIgnoringCache();
     return { ok: true };
   };
@@ -400,6 +560,45 @@ async function start() {
     ctl.extra["editor.record.mark"] = async (q: any) => recorder.mark(String(q?.label || ""), Number(q?.at) || undefined);
     ctl.extra["editor.record.stop"] = async () => recorder.stop();
     ctl.extra["editor.record.status"] = async () => recorder.status();
+    // Development only: what the YouTube player is doing (tests check the cue, the Referer and that
+    // nothing played without a click), and a stand-in for the creator's click inside it.
+    ctl.extra["editor.ytplayer.state"] = async () => (ytPlayer ? { open: true, videoId: ytPlayer.videoId, url: ytPlayer.url, referrer: ytReferrer(), playing: ytPlayer.playing, plays: ytPlayer.plays, bounds: ytPlayer.view.getBounds() } : { open: false, referrer: ytReferrer() });
+    ctl.extra["editor.ytplayer.eval"] = async (q: any) => {
+      if (!ytPlayer) throw new Error("no YouTube player is open");
+      const r = await ytPlayer.view.webContents.executeJavaScript(String(q?.code || ""), true);
+      return r === undefined ? null : r;
+    };
+    // Development only: the player's own pixels (tests compare them with a window capture, which never
+    // holds them). `out` is an absolute PNG path.
+    ctl.extra["editor.ytplayer.capture"] = async (q: any) => {
+      if (!ytPlayer) throw new Error("no YouTube player is open");
+      const out = String(q?.out || "");
+      if (!path.isAbsolute(out) || !/\.png$/i.test(out)) throw new Error("out must be an absolute .png path");
+      const img = await ytPlayer.view.webContents.capturePage();
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, img.toPNG());
+      return { path: out, width: img.getSize().width, height: img.getSize().height };
+    };
+    // Development only: the requests seen with GARGONA_NET_LOG=1 (see watchNet).
+    ctl.extra["editor.netlog"] = async (q: any) => {
+      const out = { enabled: NET_LOG, entries: netLog.slice() };
+      if (q?.clear) netLog.length = 0;
+      return out;
+    };
+    // Development only: minimise / hide / restore the window as the creator would. An offscreen test
+    // window is never on screen (minimising it would put it on the taskbar), so there the window's own
+    // event is raised instead: the handlers under test are the same.
+    ctl.extra["editor.window"] = async (q: any) => {
+      if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
+      const action = String(q?.action || "");
+      if (action !== "minimize" && action !== "hide" && action !== "restore") throw new Error("action: minimize | hide | restore");
+      if (OFFSCREEN) {
+        if (action !== "restore") win.emit(action);
+      } else if (action === "minimize") win.minimize();
+      else if (action === "hide") win.hide();
+      else showWindow();
+      return { ok: true, offscreen: OFFSCREEN };
+    };
     ctl.extra["editor.zoom"] = async (q: any) => {
       if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
       const factor = Math.max(0.5, Math.min(3, Number(q?.factor) || 1));
@@ -517,6 +716,32 @@ async function start() {
     if (!st.isDirectory() && !OPENABLE.test(p)) return "only media files and folders can be opened from Gargona";
     return shell.openPath(p);
   });
+  // The YouTube player (see ytOpen): the renderer reports where its slot is and whether it is seen.
+  ipcMain.handle("ytplayer.open", (_e, q) => ytOpen(q));
+  ipcMain.handle("ytplayer.bounds", (_e, q) => {
+    if (!ytPlayer) return { ok: false };
+    const b = q?.visible === false ? null : ytBounds(q?.bounds);
+    // Sent every second and on each scroll: youtubeFeatures re-reads its files only when they change.
+    const on = youtubeFeatures().enabled;
+    if (!b || !on) {
+      ytClose(on ? "hidden" : "switched-off");
+      return { ok: true, closed: true };
+    }
+    ytPlayer.view.setBounds(b);
+    return { ok: true };
+  });
+  // «На вход»: cue the player at the in point again (it stays paused until the creator clicks play).
+  ipcMain.handle("ytplayer.cue", (_e, q) => {
+    if (!ytPlayer) return { ok: false };
+    if (q && typeof q.start === "number" && isFinite(q.start)) ytPlayer.start = Math.max(0, q.start);
+    ytLoad(ytPlayer);
+    ytState();
+    return { ok: true };
+  });
+  ipcMain.handle("ytplayer.close", () => {
+    ytClose();
+    return { ok: true };
+  });
   // Settings › Components: components.list | install | cancel | remove; pushes "components".
   registerComponentsIpc(ipcMain, (channel, payload) => {
     send(channel, payload);
@@ -540,7 +765,10 @@ async function start() {
   // editor still opens and the Brain panel reports why.
   let brainError = "";
   try {
-    brain = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads);
+    // approvals: the Brain panel shows approval cards (BrainEvent "approval", answered through
+    // brain.answerApproval), so an «ask» (files outside the project, the network, programs, spending) waits
+    // for the creator instead of being refused.
+    brain = new Brain(appRoot, path.join(gargonaHome(), "brain"), heads, { approvals: true });
     brain.on("event", (e) => send("brain", e));
   } catch (e: any) {
     brainError = e?.message || String(e);
@@ -555,8 +783,13 @@ async function start() {
       return { ok: false, message: e?.message || String(e) };
     }
   };
-  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy }) => brainCall((b) => b.send(String(prompt || ""), { model, effort, autonomy })));
-  ipcMain.handle("brain.warm", (_e, o) => brainCall((b) => b.warm(o || {})));
+  ipcMain.handle("brain.send", (_e, { prompt, model, effort, autonomy, skills }) => brainCall((b) => b.send(String(prompt || ""), { model, effort, autonomy, skills: skills === true })));
+  ipcMain.handle("brain.warm", (_e, o) => brainCall((b) => b.warm({ ...(o || {}), skills: o?.skills === true })));
+  ipcMain.handle("brain.answerApproval", (_e, a) => brainCall((b) => b.answerApproval(String(a?.id || ""), { allow: a?.allow === true, remember: a?.remember === true })));
+  // Settings › Claude › Расход: the usage journal of the in-app Brain.
+  ipcMain.handle("brain.usage", (_e, o) =>
+    brainCall((b) => b.usage({ projectId: typeof o?.projectId === "string" ? o.projectId : undefined, since: Number(o?.since) || undefined, until: Number(o?.until) || undefined, limit: Number(o?.limit) || undefined })),
+  );
   ipcMain.handle("brain.stop", () =>
     brainCall((b) => {
       b.stop();

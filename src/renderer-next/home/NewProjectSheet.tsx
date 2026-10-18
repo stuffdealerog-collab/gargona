@@ -104,11 +104,12 @@ export function NewProjectSheet({ open, onClose, initial, root, existingNames = 
     const channels = goodRefs.filter((r) => r.kind === "youtube-channel").length;
     const videosN = channels * 10 + goodRefs.filter((r) => r.kind === "youtube-video").length;
     const postsN = goodRefs.filter((r) => r.kind === "telegram").length * 50;
-    const m = Math.max(1, Math.round(videosN * 0.35 + postsN * 0.01));
+    // Only Telegram posts are read; YouTube videos become link markers (nothing is downloaded, note 22).
+    const m = Math.max(1, Math.round(postsN * 0.01));
     const videos = channels ? t("count.lastVideos", { n: videosN }) : t("count.videos", { n: videosN });
     const posts = t("count.posts", { n: postsN });
     if (videosN && postsN) return t("ref.estimate", { videos, posts, m });
-    if (videosN) return tm("np.est.videos", { videos, m });
+    if (videosN) return tm("np.est.videos", { videos });
     return tm("np.est.posts", { posts, m });
   }, [goodRefs.map((r) => r.url).join("|"), lang]); // eslint-disable-line react-hooks/exhaustive-deps
 

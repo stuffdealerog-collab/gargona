@@ -4,13 +4,15 @@
 // (ranges after a dropped connection, mirrors, retries, cancel), the state machine and its pushes
 // (≤5/s), the atomic swap with rollback, checksum mismatches, cancel cleanup, disk-space refusal,
 // external detection (PATH, the user's env, the developer checkout), env precedence, the
-// GARGONA_STT_MODELS composition, remove, the speech-uz dependency, the mock Claude installer and
-// ffmpeg.ts's `ffmpeg_missing` / re-resolution. Plain Node, no Electron, the user's tools untouched.
+// GARGONA_STT_MODELS composition, remove, the speech-uz dependency, the mock Claude installer,
+// ffmpeg.ts's `ffmpeg_missing` / re-resolution, and the move to the YouTube terms (note 22, variant C):
+// no yt-dlp component, a yt-dlp on PATH is never used, and the copy an older build installed is deleted
+// at start. Plain Node, no Electron, the user's tools untouched.
 //
 // GARGONA_NET_TESTS=1: real installs from the official sources into a temporary GARGONA_HOME whose path
-// has Cyrillic letters and a space (customers' user folders): FFmpeg (encoders checked), yt-dlp, the CPU
-// speech engine (GARGONA_NET_SPEECH=0 skips it) with a real transcription through tools/stt/transcribe.py,
-// plus a download through Electron's net module and yt-dlp seeing Gargona's executable as its Node.
+// has Cyrillic letters and a space (customers' user folders): FFmpeg (encoders checked), the CPU speech
+// engine (GARGONA_NET_SPEECH=0 skips it) with a real transcription through tools/stt/transcribe.py, plus
+// a download through Electron's net module.
 // Prints timings and sizes. Never runs Anthropic's installer (only a mock).
 //
 // GARGONA_DIST_MAIN=<dir> tests a main-process build elsewhere (default dist/main).
@@ -33,7 +35,7 @@ const isWin = process.platform === "win32";
 // ---- isolation: a private home, no user tool settings, nothing found on this PC's PATH ----
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-components-"));
 // Offline runs load a copy of the build from outside the checkout: a developer tree's own tools
-// (tools/stt/.venv with yt-dlp in it, tools/gaze) would count as external and turn installs into no-ops.
+// (tools/stt/.venv) would count as external and turn installs into no-ops.
 let distMain = path.resolve(process.env.GARGONA_DIST_MAIN || path.join(repo, "dist/main"));
 if (!NET && !process.env.GARGONA_DIST_MAIN) {
   const copy = path.join(scratch, "app", "dist", "main");
@@ -217,13 +219,8 @@ files.set("/busy.zip", { body: ffZip, status: 503 });
 files.set("/moved.zip", { redirect: "/ffmpeg.zip" });
 // a redirect to plain http on another host (TEST-NET-3: never reached, the address is refused first)
 files.set("/to-http.zip", { redirect: "http://203.0.113.7/ffmpeg.zip" });
-const ytBin = fakeExe("yt-dlp");
-files.set("/yt/api", { body: Buffer.from(JSON.stringify({ tag_name: "2026.08.19" })) });
-files.set("/yt/dl/2026.08.19/yt-dlp.exe", { body: ytBin });
-files.set("/yt/dl/2026.08.19/SHA2-256SUMS", { body: Buffer.from(`${sha(Buffer.from("other"))}  yt-dlp_linux\n${sha(ytBin)}  yt-dlp.exe\n`) });
 
 const ffSources = (o = {}) => ({ ffmpeg: { version: "8.1.2", file: "ffmpeg-8.1.2-essentials_build.zip", urls: [`${base}/ffmpeg.zip`], sha256: sha(ffZip), sha256Url: `${base}/ffmpeg.zip.sha256`, size: ffZip.length, ...o } });
-const ytSources = (o = {}) => ({ ytdlp: { api: `${base}/yt/api`, base: `${base}/yt/dl`, latest: `${base}/yt/latest`, asset: "yt-dlp.exe", sums: "SHA2-256SUMS", size: ytBin.length, ...o } });
 const verifierCalls = [];
 const verifiers = {
   ffmpeg: async (f, p) => {
@@ -231,17 +228,12 @@ const verifiers = {
     assert.ok(fs.readFileSync(f).equals(ffmpegBin) && fs.readFileSync(p).equals(ffprobeBin), "extracted binaries match");
     return "8.1.2-essentials_build-fake";
   },
-  ytdlp: async (exe) => {
-    verifierCalls.push(["ytdlp", exe]);
-    assert.ok(fs.readFileSync(exe).equals(ytBin));
-    return "2026.08.19";
-  },
 };
 let fakeClaude = path.join(scratch, "claude-home", ".local", "bin", "claude.exe");
 const pushes = [];
 function fresh(extraSources = {}) {
   C._test.reset();
-  C._test.setSources({ ...ffSources(), ...ytSources(), ...extraSources });
+  C._test.setSources({ ...ffSources(), ...extraSources });
   C._test.setVerifiers(verifiers);
   C._test.setHooks({ findClaude: () => (fs.existsSync(fakeClaude) ? fakeClaude : null), nvidia: false });
   C._test.setSend((ch, p) => pushes.push({ ch, at: Date.now(), ...p }));
@@ -310,19 +302,16 @@ async function offline() {
   C.initComponents();
   let list = await C.listComponents();
   const byId = (id) => list.find((c) => c.id === id);
-  eq(list.map((c) => c.id), ["ffmpeg", "speech", "speech-uz", "ytdlp", "claude"], "five components in a stable order");
+  eq(list.map((c) => c.id), ["ffmpeg", "speech", "speech-uz", "claude"], "four components in a stable order (no video downloader)");
   ok(byId("ffmpeg").state === "missing" && byId("ffmpeg").required && byId("ffmpeg").sizeHint === ffZip.length, "FFmpeg: missing, required, size hint");
   const devPy = path.join(appRoot, "tools", "stt", ".venv", isWin ? "Scripts/python.exe" : "bin/python");
   ok(fs.existsSync(devPy) ? byId("speech").state === "external" && byId("speech").source === "dev" : byId("speech").state === "missing", `speech: ${fs.existsSync(devPy) ? "the developer venv counts as external" : "missing"}`);
   ok(byId("claude").state === "missing" && byId("speech-uz").state === "missing", "Claude Code, Uzbek model: missing");
-  // A developer checkout may have yt-dlp in one of its venvs (research.ts uses it): external, from the dev tree.
-  const devYt = ["gaze", "stt"].some((v) => fs.existsSync(path.join(appRoot, "tools", v, ".venv", isWin ? "Lib/site-packages/yt_dlp" : "lib"))) || fs.existsSync(path.join(appRoot, "tools", "gaze", isWin ? "yt-dlp.exe" : "yt-dlp"));
-  ok(devYt ? byId("ytdlp").state === "external" && byId("ytdlp").source === "dev" : byId("ytdlp").state === "missing", `yt-dlp: ${devYt ? "the developer tree's copy counts as external" : "missing"}`);
   ff.invalidateBinaries();
   assert.throws(() => ff.findBinaries(), (e) => e.code === "ffmpeg_missing" && /^\[ffmpeg_missing\]/.test(e.message));
   ok(true, "ffmpeg.ts: a stable `ffmpeg_missing` code when FFmpeg is nowhere");
 
-  // A system FFmpeg on PATH and a yt-dlp on PATH: external, used, not removable.
+  // A system FFmpeg on PATH: external, used, not removable. A yt-dlp on PATH is never looked at.
   const sysBin = path.join(scratch, "sysbin");
   fs.mkdirSync(sysBin);
   fs.copyFileSync(process.execPath, path.join(sysBin, "ffmpeg.exe"));
@@ -333,7 +322,7 @@ async function offline() {
   list = await C.listComponents();
   ok(byId("ffmpeg").state === "external" && byId("ffmpeg").source === "system" && byId("ffmpeg").path.toLowerCase() === path.join(sysBin, "ffmpeg.exe").toLowerCase(), "FFmpeg on PATH: external (system)");
   ok(process.env.GARGONA_FFMPEG?.toLowerCase() === path.join(sysBin, "ffmpeg.exe").toLowerCase(), "…and GARGONA_FFMPEG points at it (transcribe.py and children find it)");
-  ok(byId("ytdlp").state === "external" && byId("ytdlp").source === (devYt ? "dev" : "system"), `yt-dlp on PATH: external (${devYt ? "the developer tree's copy comes first" : "system"})`);
+  ok(!byId("ytdlp") && !process.env.GARGONA_YTDLP && !list.some((c) => /yt-?dlp/i.test(c.path || "")), "a yt-dlp on PATH is not a component and never used (no GARGONA_YTDLP)");
   ff.invalidateBinaries();
   ok(ff.findBinaries().ffmpeg.toLowerCase() === path.join(sysBin, "ffmpeg.exe").toLowerCase(), "ffmpeg.ts re-resolves after invalidateBinaries()");
   const ext = await C.removeComponent("ffmpeg");
@@ -459,20 +448,33 @@ async function offline() {
     await until(() => !fs.readdirSync(croot()).some((d) => d.startsWith(".old-")), 10_000, "old cleanup");
   }
 
-  console.log("yt-dlp (a pinned release)");
+  console.log("the yt-dlp an older build installed (note 22 §4.9)");
   {
-    fresh(ytSources({ pinned: { tag: "2026.08.19", sha256: sha(ytBin) } }));
-    files.delete("/yt/api");
-    const apiHits = hits.length;
-    C.installComponent("ytdlp");
-    info = last = await C.waitForComponent("ytdlp");
-    ok(info.state === "ready" && info.version === "2026.08.19" && !hits.slice(apiHits).some((h) => h.path === "/yt/api"), "a pinned tag installs that release (no «latest» lookup)");
-    await C.removeComponent("ytdlp");
-    fresh(ytSources({ pinned: { tag: "2026.08.19", sha256: "1".repeat(64) } }));
-    C.installComponent("ytdlp");
-    info = last = await C.waitForComponent("ytdlp");
-    ok(info.state === "error" && info.errorCode === "checksum", "the release's SHA2-256SUMS must match the pinned SHA-256");
-    files.set("/yt/api", { body: Buffer.from(JSON.stringify({ tag_name: "2026.08.19" })) });
+    fresh();
+    // What 0.2.0 left: Gargona's yt-dlp with its weekly-update marker, a copy in .trash, and the env it set.
+    const yd = path.join(croot(), "ytdlp");
+    fs.mkdirSync(yd, { recursive: true });
+    fs.writeFileSync(path.join(yd, "yt-dlp.exe"), "MZ fake");
+    fs.writeFileSync(path.join(yd, "manifest.json"), JSON.stringify({ id: "ytdlp", version: "2026.08.19" }));
+    fs.writeFileSync(path.join(yd, ".gargona-ytdlp-update.json"), JSON.stringify({ ok: true, to: "2026.09.30" }));
+    fs.mkdirSync(path.join(croot(), ".trash", "ytdlp-0a1b2c3d"), { recursive: true });
+    fs.writeFileSync(path.join(croot(), ".trash", "ytdlp-0a1b2c3d", "manifest.json"), "{}");
+    process.env.GARGONA_YTDLP = path.join(yd, "yt-dlp.exe");
+    delete process.env.GARGONA_LEGACY_YTDLP;
+    C.initComponents();
+    ok(!fs.existsSync(yd) && !fs.existsSync(path.join(croot(), ".trash", "ytdlp-0a1b2c3d")), "initComponents() deletes Gargona's old yt-dlp, its update marker and its .trash copy (never restored)");
+    ok(process.env.GARGONA_LEGACY_YTDLP === "1" && !process.env.GARGONA_YTDLP, "…tells the engine (GARGONA_LEGACY_YTDLP=1 → «What changed» once) and forgets the GARGONA_YTDLP it had set");
+    list = await C.listComponents();
+    ok(!list.some((c) => c.id === "ytdlp"), "…and Settings › Components lists no yt-dlp");
+    delete process.env.GARGONA_LEGACY_YTDLP;
+    ok(C.removeLegacyYtDlp(croot()) === false, "a clean install has nothing to remove");
+    const userYt = "C:\\Users\\someone\\bin\\yt-dlp.exe";
+    process.env.GARGONA_YTDLP = userYt;
+    C.removeLegacyYtDlp(croot());
+    ok(process.env.GARGONA_YTDLP === userYt, "a GARGONA_YTDLP the user set elsewhere is not Gargona's to delete (left as is, and nothing reads it)");
+    delete process.env.GARGONA_YTDLP;
+    assert.throws(() => C.installComponent("ytdlp"), /unknown component/);
+    ok(true, "installComponent(\"ytdlp\") is refused: there is no such component");
   }
 
   console.log("speech: hash-pinned requirements");
@@ -484,42 +486,17 @@ async function offline() {
       ok(pins.length >= 20 && pins.some((l) => /^faster-whisper==/.test(l)) && pins.every((l) => /\\$/.test(l.trimEnd()) || /--hash=sha256:/.test(l)) && (lock.match(/--hash=sha256:[0-9a-f]{64}/g) || []).length >= pins.length, `tools/stt/speech-${k}.lock.txt pins ${pins.length} packages, each with SHA-256 hashes`);
     }
     ok(/speech-cpu\.lock\.txt$/.test(S.speechLocks.cpu) && /speech-cuda\.lock\.txt$/.test(S.speechLocks.cuda), "installSpeech reads the lock files shipped with the app (tools/stt)");
-    ok(/^[0-9a-f]{40}$/.test(S.whisperRevision) && /^[0-9a-f]{40}$/.test(S.uzRevision) && S.ytdlp.pinned && /^[0-9a-f]{64}$/.test(S.ytdlp.pinned.sha256), "models at pinned commits, yt-dlp at a pinned release + SHA-256");
+    ok(/^[0-9a-f]{40}$/.test(S.whisperRevision) && /^[0-9a-f]{40}$/.test(S.uzRevision) && !("ytdlp" in S) && !("ytdlp" in RC.THIRD_PARTY), "models at pinned commits; no yt-dlp source or licence entry");
   }
 
-  console.log("yt-dlp");
-  fresh();
-  C.initComponents();
-  C.installComponent("ytdlp");
-  info = last = await C.waitForComponent("ytdlp");
-  const ydir = path.join(croot(), "ytdlp");
-  ok(info.state === "ready" && info.version === "2026.08.19" && fs.readFileSync(path.join(ydir, "yt-dlp.exe")).equals(ytBin), "installed from the release named by the API, checked against SHA2-256SUMS");
-  ok(hits.some((h) => h.path === "/yt/dl/2026.08.19/SHA2-256SUMS"), "checksums and exe from the same release tag");
-  ok(process.env.GARGONA_YTDLP === path.join(ydir, "yt-dlp.exe") && R.managedYtDlpPath() === path.join(ydir, "yt-dlp.exe"), "GARGONA_YTDLP and research.ts agree on Gargona's copy");
-  fs.writeFileSync(path.join(ydir, ".gargona-ytdlp-update.json"), JSON.stringify({ at: new Date().toISOString(), ok: true, from: "2026.08.19", to: "2026.09.30", how: "yt-dlp -U" }));
-  ok(C.componentInfo("ytdlp").version === "2026.09.30", "the weekly self-update (research.ts) is reflected in the version");
-  files.set("/yt/dl/2026.08.19/SHA2-256SUMS", { body: Buffer.from(`${"9".repeat(64)}  yt-dlp.exe\n`) });
-  await C.removeComponent("ytdlp");
-  C.installComponent("ytdlp");
-  info = last = await C.waitForComponent("ytdlp");
-  ok(info.state === "error" && info.errorCode === "checksum" && !fs.existsSync(ydir), "a yt-dlp.exe that does not match SHA2-256SUMS is refused");
-  files.set("/yt/dl/2026.08.19/SHA2-256SUMS", { body: Buffer.from(`${sha(ytBin)}  yt-dlp.exe\n`) });
-  files.delete("/yt/api");
-  files.set("/yt/latest/SHA2-256SUMS", files.get("/yt/dl/2026.08.19/SHA2-256SUMS"));
-  files.set("/yt/latest/yt-dlp.exe", { body: ytBin });
-  fresh();
-  C.installComponent("ytdlp");
-  info = last = await C.waitForComponent("ytdlp");
-  ok(info.state === "ready", "the latest/download fallback works when the API is unavailable");
-
   console.log("parallel installs (the first-run screen installs everything at once)");
-  fresh(ffSources({ urls: [`${base}/flaky.zip`] }));
+  fresh({ ...ffSources({ urls: [`${base}/flaky.zip`] }), uv: { version: "0", file: "uv.zip", url: `${base}/no-uv.zip`, sha256: null, sha256Url: null, size: 1000 } });
   files.get("/flaky.zip").flaky.left = 1;
-  await C.removeComponent("ytdlp");
+  await C.removeComponent("ffmpeg");
   C.installComponent("ffmpeg");
-  C.installComponent("ytdlp");
-  const [pf, py] = await Promise.all([C.waitForComponent("ffmpeg"), C.waitForComponent("ytdlp")]);
-  ok(pf.state === "ready" && py.state === "ready" && pf.source === "components" && py.source === "components", "FFmpeg and yt-dlp installed side by side (one through a dropped connection)");
+  C.installComponent("speech");
+  const [pf, ps] = await Promise.all([C.waitForComponent("ffmpeg"), C.waitForComponent("speech")]);
+  ok(pf.state === "ready" && pf.source === "components" && ps.state === "error", "FFmpeg (through a dropped connection) and the speech engine (a refused download) install side by side, each with its own result");
   ok(tmpLeft().length === 0 && !fs.existsSync(path.join(croot(), ".tmp")), "…and the bookkeeping folders are gone afterwards");
 
   console.log("environment precedence and model folders");
@@ -533,16 +510,14 @@ async function offline() {
   fresh(); // a new app start: the user set these before Gargona started
   process.env.GARGONA_FFMPEG = path.join(userFf, "ffmpeg.exe");
   process.env.GARGONA_FFPROBE = path.join(userFf, "ffprobe.exe");
-  process.env.GARGONA_YTDLP = "C:\\custom\\yt-dlp.exe";
   C.initComponents();
   list = await C.listComponents();
-  ok(process.env.GARGONA_FFMPEG === path.join(userFf, "ffmpeg.exe") && process.env.GARGONA_YTDLP === "C:\\custom\\yt-dlp.exe", "values the user set are never overridden (even with Gargona's copies installed)");
-  ok(byId("ffmpeg").state === "external" && byId("ffmpeg").source === "system" && byId("ytdlp").state === "external", "…and the user's tools are what the list shows");
+  ok(process.env.GARGONA_FFMPEG === path.join(userFf, "ffmpeg.exe"), "values the user set are never overridden (even with Gargona's copies installed)");
+  ok(byId("ffmpeg").state === "external" && byId("ffmpeg").source === "system", "…and the user's tools are what the list shows");
   ff.invalidateBinaries();
   ok(ff.findBinaries().ffmpeg === path.join(userFf, "ffmpeg.exe") && ff.findBinaries().source === "env", "ffmpeg.ts: GARGONA_FFMPEG first");
   delete process.env.GARGONA_FFMPEG;
   delete process.env.GARGONA_FFPROBE;
-  delete process.env.GARGONA_YTDLP;
   fresh();
   C.initComponents();
   ff.invalidateBinaries();
@@ -627,7 +602,7 @@ console.log("Installation complete");
   C.registerComponentsIpc({ handle: (ch, fn) => handlers.set(ch, fn) }, (ch, p) => pushes.push({ ch, at: Date.now(), ...p }));
   eq([...handlers.keys()].sort(), ["components.cancel", "components.install", "components.list", "components.remove"], "handles list / install / cancel / remove");
   const l = await handlers.get("components.list")({});
-  ok(Array.isArray(l) && l.length === 5, "components.list over IPC");
+  ok(Array.isArray(l) && l.length === 4 && !l.some((c) => c.id === "ytdlp"), "components.list over IPC (four components, no yt-dlp)");
   assert.throws(() => handlers.get("components.install")({}, "rm -rf"), /unknown component/);
   ok(true, "unknown ids are refused");
   pushes.length = 0;
@@ -672,7 +647,7 @@ async function network() {
   C.initComponents();
   // Gargona's copies only: the PC's own tools must not satisfy the checks.
   // GARGONA_NET_ONLY=id,id picks components; GARGONA_NET_UZ=1 adds the 2.9 GB Uzbek model.
-  const want = process.env.GARGONA_NET_ONLY ? process.env.GARGONA_NET_ONLY.split(",") : ["ffmpeg", "ytdlp", ...(process.env.GARGONA_NET_SPEECH === "0" ? [] : ["speech"]), ...(process.env.GARGONA_NET_UZ === "1" ? ["speech-uz"] : [])];
+  const want = process.env.GARGONA_NET_ONLY ? process.env.GARGONA_NET_ONLY.split(",") : ["ffmpeg", ...(process.env.GARGONA_NET_SPEECH === "0" ? [] : ["speech"]), ...(process.env.GARGONA_NET_UZ === "1" ? ["speech-uz"] : [])];
   const report = [];
   await C.listComponents();
   for (const id of want) {
@@ -701,17 +676,6 @@ async function network() {
     const out = path.join(netHome, "probe.mp4");
     const r = spawnSync(ff.findBinaries().ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=1", "-f", "lavfi", "-i", "sine=d=1", "-vf", "drawtext=text='Гаргона':fontcolor=white:fontsize=24:fontfile='C\\:/Windows/Fonts/arial.ttf'", "-c:v", "libx264", "-c:a", "aac", "-shortest", out], { encoding: "utf8" });
     ok(r.status === 0 && fs.statSync(out).size > 1000, "renders H.264 + AAC with drawtext through ffmpeg.ts's resolution");
-  }
-  if (want.includes("ytdlp")) {
-    const exe = path.join(comp, "ytdlp", "yt-dlp.exe");
-    const v = spawnSync(exe, ["--version"], { encoding: "utf8" });
-    ok(/^\d{4}\.\d{2}\.\d{2}/.test(v.stdout.trim()), `yt-dlp --version: ${v.stdout.trim()}`);
-    const electron = path.join(repo, "node_modules", "electron", "dist", "electron.exe");
-    if (fs.existsSync(electron)) {
-      const r = spawnSync(exe, ["-v", "--ignore-config", "--js-runtimes", `node:${electron}`, "--simulate", "https://example.invalid/x"], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 120_000 });
-      const line = `${r.stdout}${r.stderr}`.split(/\r?\n/).find((l) => /JS runtimes/i.test(l)) || "";
-      ok(/node-?\s?2\d\./i.test(line), `yt-dlp accepts Gargona's executable as its Node runtime (${line.trim()})`);
-    }
   }
   if (want.includes("speech")) {
     const py = path.join(comp, "speech", "venv", "Scripts", "python.exe");

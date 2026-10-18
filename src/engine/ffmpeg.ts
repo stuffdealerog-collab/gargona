@@ -43,7 +43,7 @@ export function invalidateBinaries(): void {
   generation++;
 }
 
-/** Bumped by invalidateBinaries(): other tool caches (GAZE's yt-dlp lookup) compare it to know they are stale. */
+/** Bumped by invalidateBinaries(): other tool caches (GAZE's ffmpeg filter list) compare it to know they are stale. */
 export function toolsGeneration(): number {
   return generation;
 }

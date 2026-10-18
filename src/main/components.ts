@@ -1,7 +1,9 @@
 // Settings › Components: the first-run download manager for the tools Gargona runs as separate
 // programs — FFmpeg (required), the speech engine (uv + CPython + faster-whisper + Whisper small), the
-// Uzbek speech model, yt-dlp and the Claude Code CLI. A customer's PC has none of them; a developer's
-// checkout may have them all (PATH, tools/stt/.venv, the user's environment).
+// Uzbek speech model and the Claude Code CLI. A customer's PC has none of them; a developer's checkout
+// may have them all (PATH, tools/stt/.venv, the user's environment). There is no video downloader:
+// Gargona does not download YouTube videos (note 22, variant C), and the yt-dlp an older build
+// installed is deleted on the first start (removeLegacyYtDlp).
 //
 // Layout: componentsRoot() = <GARGONA_HOME>/components (never %APPDATA%/%LOCALAPPDATA%: the Store build of
 // Claude Desktop virtualizes them, see shared/paths.ts). Each component lives in componentsRoot()/<id>
@@ -15,8 +17,8 @@
 // failed and nothing usable is there; errorCode "network" is worth a retry).
 //
 // Environment: initComponents() points GARGONA_FFMPEG / GARGONA_FFPROBE / GARGONA_STT_PYTHON /
-// GARGONA_STT_MODELS / GARGONA_YTDLP at managed (or system) installs before the Engine starts. Values the
-// user set before Gargona started are never overridden.
+// GARGONA_STT_MODELS at managed (or system) installs before the Engine starts. Values the user set
+// before Gargona started are never overridden.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,11 +30,11 @@ import { UZBEK_STT_MODEL } from "../shared/stt";
 import * as ff from "../engine/ffmpeg";
 import { findClaudeCli } from "./install";
 import { ComponentError, cancelled, classify, type ComponentErrorCode } from "./components-net";
-import { SOURCES, classifyOutput, hfFolder, shortFfmpegVersion, installFfmpeg, installSpeech, installSpeechUz, installYtDlp, venvPython, type Ctx, type RecipeResult, type RunOptions, type RunResult, type Sources, type Stage, type Verifiers } from "./components-recipes";
+import { SOURCES, classifyOutput, hfFolder, shortFfmpegVersion, installFfmpeg, installSpeech, installSpeechUz, venvPython, type Ctx, type RecipeResult, type RunOptions, type RunResult, type Sources, type Stage, type Verifiers } from "./components-recipes";
 import { sysExe } from "../shared/sysexe";
 
-export type ComponentId = "ffmpeg" | "speech" | "speech-uz" | "ytdlp" | "claude";
-export const COMPONENT_IDS: readonly ComponentId[] = ["ffmpeg", "speech", "speech-uz", "ytdlp", "claude"];
+export type ComponentId = "ffmpeg" | "speech" | "speech-uz" | "claude";
+export const COMPONENT_IDS: readonly ComponentId[] = ["ffmpeg", "speech", "speech-uz", "claude"];
 
 export interface ComponentInfo {
   id: ComponentId;
@@ -87,7 +89,6 @@ const manifestOf = (id: ComponentId) => path.join(dirOf(id), "manifest.json");
 const managedFfmpeg = () => ({ ffmpeg: path.join(dirOf("ffmpeg"), "bin", `ffmpeg${EXE}`), ffprobe: path.join(dirOf("ffmpeg"), "bin", `ffprobe${EXE}`) });
 const managedSpeechPython = () => venvPython(path.join(dirOf("speech"), "venv"));
 const managedSpeechModels = () => path.join(dirOf("speech"), "models");
-const managedYtDlp = () => path.join(dirOf("ytdlp"), `yt-dlp${EXE}`);
 const devSpeechPython = () => venvPython(path.join(TOOLS_ROOT, "stt", ".venv"));
 
 /** Hugging Face's default model cache (where a developer's transcribe.py downloads went). */
@@ -131,7 +132,7 @@ export function hfSnapshot(cache: string, repo: string): string | null {
 // ---------------------------------------------------------------------------------------------
 // environment the rest of Gargona reads
 
-const ENV_KEYS = ["GARGONA_FFMPEG", "GARGONA_FFPROBE", "GARGONA_STT_PYTHON", "GARGONA_STT_MODELS", "GARGONA_YTDLP"] as const;
+const ENV_KEYS = ["GARGONA_FFMPEG", "GARGONA_FFPROBE", "GARGONA_STT_PYTHON", "GARGONA_STT_MODELS"] as const;
 type EnvKey = (typeof ENV_KEYS)[number];
 /** Values the user set before Gargona started (never overridden). */
 let userEnv: Partial<Record<EnvKey, string>> | null = null;
@@ -189,9 +190,7 @@ function applyEnv() {
   setOwned("GARGONA_STT_PYTHON", sp.state === "missing" || sp.source === "system" ? null : sp.path);
   const dirs = modelDirs();
   if (!userSet("GARGONA_STT_MODELS")) setOwned("GARGONA_STT_MODELS", dirs.length ? dirs.join(path.delimiter) : null);
-  const y = managedYtDlp();
-  const ytChanged = setOwned("GARGONA_YTDLP", exists(y) && exists(manifestOf("ytdlp")) ? y : null);
-  if (ffChanged || ytChanged) ff.invalidateBinaries();
+  if (ffChanged) ff.invalidateBinaries();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -200,12 +199,11 @@ function applyEnv() {
 interface Scan {
   at: number;
   ffmpeg: ff.LocatedBinaries | null;
-  ytdlp: string | null;
   claude: string | null;
   nvidia: boolean;
   versions: Map<string, string | null>;
 }
-const scan: Scan = { at: 0, ffmpeg: null, ytdlp: null, claude: null, nvidia: false, versions: new Map() };
+const scan: Scan = { at: 0, ffmpeg: null, claude: null, nvidia: false, versions: new Map() };
 let scanning: Promise<void> | null = null;
 const SCAN_TTL = 30_000;
 
@@ -299,7 +297,6 @@ export function rescan(force = false): Promise<void> {
     } catch {
       scan.ffmpeg = null;
     }
-    scan.ytdlp = await whereAsync("yt-dlp");
     await new Promise((r) => setImmediate(r));
     scan.claude = findClaudePath();
     scan.nvidia = await hasNvidia();
@@ -312,7 +309,6 @@ export function rescan(force = false): Promise<void> {
     const later = snapshotInfos();
     const jobs: Promise<unknown>[] = [];
     if (scan.ffmpeg) jobs.push(versionOf(scan.ffmpeg.ffmpeg, ["-hide_banner", "-version"], /ffmpeg version (\S+)/));
-    if (scan.ytdlp) jobs.push(versionOf(scan.ytdlp, ["--version"], /^(\d{4}\.\d{1,2}\.\d{1,2}\S*)/m));
     if (scan.claude) jobs.push(versionOf(scan.claude, ["--version"], /^\s*(\d+\.\d+\.\d+\S*)/m));
     const u = snapshotUserEnv().GARGONA_FFMPEG;
     if (u && exists(u)) jobs.push(versionOf(u, ["-hide_banner", "-version"], /ffmpeg version (\S+)/));
@@ -377,34 +373,6 @@ function speechUzDetect(): Detected {
   return { state: "missing" };
 }
 
-function hasYtDlpModule(venvPy: string): boolean {
-  const venv = path.dirname(path.dirname(venvPy));
-  return exists(path.join(venv, isWin ? "Lib/site-packages/yt_dlp" : "lib")) && (isWin || fs.readdirSync(path.join(venv, "lib")).some((d) => exists(path.join(venv, "lib", d, "site-packages", "yt_dlp"))));
-}
-
-function ytdlpDetect(): Detected {
-  const u = snapshotUserEnv().GARGONA_YTDLP;
-  if (u && !/^(none|off|0|false)$/i.test(u.trim())) return { state: "external", source: "system", path: u };
-  const y = managedYtDlp();
-  const man = readManifest("ytdlp");
-  if (man && exists(y)) {
-    // yt-dlp updates itself weekly (research.ts): its marker knows the current version.
-    const upd = readJson<{ to?: string | null; ok?: boolean }>(path.join(dirOf("ytdlp"), ".gargona-ytdlp-update.json"));
-    return { state: "ready", source: "components", path: y, version: (upd?.ok && upd.to) || man.version };
-  }
-  const gaze = path.join(TOOLS_ROOT, "gaze", `yt-dlp${EXE}`);
-  if (exists(gaze)) return { state: "external", source: "dev", path: gaze };
-  for (const py of [venvPython(path.join(TOOLS_ROOT, "gaze", ".venv")), devSpeechPython()]) {
-    try {
-      if (exists(py) && hasYtDlpModule(py)) return { state: "external", source: "dev", path: py };
-    } catch {
-      /* unreadable venv */
-    }
-  }
-  if (scan.ytdlp) return { state: "external", source: "system", path: scan.ytdlp, version: cachedVersion(scan.ytdlp, ["--version"]) };
-  return { state: "missing" };
-}
-
 function claudeDetect(): Detected {
   // The CLI belongs to the user's system even when Gargona ran Anthropic's installer: never removed.
   if (scan.claude && exists(scan.claude)) return { state: "external", source: "system", path: scan.claude, version: cachedVersion(scan.claude, ["--version"]) };
@@ -425,8 +393,6 @@ function detectRaw(id: ComponentId): Detected {
       return speechDetect();
     case "speech-uz":
       return speechUzDetect();
-    case "ytdlp":
-      return ytdlpDetect();
     case "claude":
       return claudeDetect();
   }
@@ -442,8 +408,6 @@ function sizeHint(id: ComponentId): number {
       return sources.uv.size + 22_000_000 + 110_000_000 + 484_000_000 + (scan.nvidia ? 1_300_000_000 : 0);
     case "speech-uz":
       return 3_061_000_000;
-    case "ytdlp":
-      return sources.ytdlp.size;
     case "claude":
       return 250_000_000;
   }
@@ -458,8 +422,6 @@ function diskNeed(id: ComponentId): number {
       return scan.nvidia ? 5_000_000_000 : 1_800_000_000;
     case "speech-uz":
       return 3_400_000_000;
-    case "ytdlp":
-      return 100_000_000;
     case "claude":
       return 600_000_000;
   }
@@ -783,7 +745,7 @@ async function runRecipe(id: ComponentId, job: Job) {
     run: (cmd, args, o) => runChild(job, cmd, args, o),
   };
   try {
-    const recipe = id === "ffmpeg" ? installFfmpeg : id === "speech" ? installSpeech : id === "speech-uz" ? installSpeechUz : installYtDlp;
+    const recipe = id === "ffmpeg" ? installFfmpeg : id === "speech" ? installSpeech : installSpeechUz;
     const result = await recipe(ctx);
     if (job.abort.signal.aborted) throw cancelled();
     writeManifest(stage, id, result);
@@ -915,10 +877,10 @@ export async function removeComponent(id: ComponentId): Promise<ComponentInfo> {
   const targets = [dirOf(id)];
   if (id === "speech-uz") targets.push(path.join(managedSpeechModels(), hfFolder(uzRepo())));
   try {
-    if (id === "ffmpeg" || id === "ytdlp") {
-      // Forget them first: nothing should start the files being removed.
-      setOwned(id === "ffmpeg" ? "GARGONA_FFMPEG" : "GARGONA_YTDLP", null);
-      if (id === "ffmpeg") setOwned("GARGONA_FFPROBE", null);
+    if (id === "ffmpeg") {
+      // Forget it first: nothing should start the files being removed.
+      setOwned("GARGONA_FFMPEG", null);
+      setOwned("GARGONA_FFPROBE", null);
       ff.invalidateBinaries();
     }
     for (const t of targets) {
@@ -961,13 +923,45 @@ export async function waitForComponent(id: ComponentId): Promise<ComponentInfo> 
 // contract entry points
 
 /**
+ * The yt-dlp an older build installed (componentsRoot()/ytdlp, with its weekly-update marker) and its
+ * copies waiting in .trash: deleted, because Gargona no longer downloads videos (note 22 §4.9). Tells
+ * the engine in this process (GARGONA_LEGACY_YTDLP=1), so the creator sees «What changed» once.
+ * Returns whether anything was there.
+ */
+export function removeLegacyYtDlp(root: string = componentsRoot()): boolean {
+  const targets = [path.join(root, "ytdlp")];
+  try {
+    for (const n of fs.readdirSync(path.join(root, ".trash"))) if (/^ytdlp-/.test(n)) targets.push(path.join(root, ".trash", n));
+  } catch {
+    /* no .trash */
+  }
+  let found = false;
+  for (const t of targets) {
+    if (!fs.existsSync(t)) continue;
+    found = true;
+    try {
+      fs.rmSync(t, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    } catch {
+      /* in use: the next start tries again */
+    }
+  }
+  if (found) process.env.GARGONA_LEGACY_YTDLP = "1";
+  // GARGONA_YTDLP pointed at the deleted copy (set by an older build for its children): forget it.
+  const y = process.env.GARGONA_YTDLP;
+  if (y && path.resolve(y).toLowerCase().startsWith(path.resolve(root).toLowerCase() + path.sep)) delete process.env.GARGONA_YTDLP;
+  return found;
+}
+
+/**
  * Call before `new Engine()`: points GARGONA_FFMPEG / GARGONA_FFPROBE / GARGONA_STT_PYTHON /
- * GARGONA_STT_MODELS / GARGONA_YTDLP at Gargona's own (or system) tools, without overriding values the
- * user set, clears leftovers of interrupted installs and starts the background system lookup.
+ * GARGONA_STT_MODELS at Gargona's own (or system) tools, without overriding values the user set,
+ * removes the yt-dlp of an older build, clears leftovers of interrupted installs and starts the
+ * background system lookup.
  */
 export function initComponents(): void {
   snapshotUserEnv();
   const root = componentsRoot();
+  removeLegacyYtDlp(root);
   // A swap interrupted between «old copy → .trash» and «new copy → place» (crash, forced quit, power):
   // the working copy is still in .trash — put it back before the leftovers below are deleted.
   restoreInterruptedSwaps(root);
@@ -1015,7 +1009,7 @@ export function registerComponentsIpc(ipcMain: IpcMain, send: (channel: string, 
 
 /**
  * Point the running engine at the tools installed (or removed) after it started: the speech Python
- * now; FFmpeg and yt-dlp are re-resolved on their next use (ff.invalidateBinaries()).
+ * now; FFmpeg is re-resolved on its next use (ff.invalidateBinaries()).
  */
 export function applyToEngine(engine: unknown): void {
   if (engine && typeof engine === "object") engineRef = engine;
@@ -1054,7 +1048,6 @@ export const _test = {
     userEnv = null;
     scan.at = 0;
     scan.ffmpeg = null;
-    scan.ytdlp = null;
     scan.claude = null;
     scan.versions.clear();
     sources = SOURCES;

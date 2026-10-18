@@ -78,7 +78,7 @@ namespace Gargona.Setup
             ["picker.title"] = new[] { "Куда установить Gargona", "Gargona qayerga oʻrnatilsin", "Where to install Gargona" },
             ["picker.ok"] = new[] { "Выбрать папку", "Papkani tanlash", "Select folder" },
 
-            // + the tools the studio fetches on first launch (FFmpeg, speech, yt-dlp): ≈0.9 GB, ≈2.2 GB with an NVIDIA GPU
+            // + the tools the studio fetches on first launch (FFmpeg, speech): ≈0.9 GB, ≈2.2 GB with an NVIDIA GPU
             ["footer.version"] = new[] { "Версия {v} · {size} + 1–2 ГБ при первом запуске", "Versiya {v} · {size} + birinchi ishga tushirishda 1–2 GB", "Version {v} · {size} + 1–2 GB on first launch" },
             ["footer.brand"] = new[] { "ARTIFICIUM", "ARTIFICIUM", "ARTIFICIUM" },
             ["footer.terms"] = new[] { "Условия", "Shartlar", "Terms" },

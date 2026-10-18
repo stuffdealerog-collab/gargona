@@ -25,6 +25,7 @@ import { BP_CLAUDE, playFlip, setLayout, solve, toggleClaude, toggleSide, toggle
 import { ClaudeIsland, SideIsland, Splitters, StageBar, openTab } from "./ws/shell-islands";
 import { fmtClock, timeMode } from "./ws/time";
 import { m } from "./ws/shell.messages";
+import { LinkMarkersHost } from "./ws/link-markers";
 import "./ws/shell.css";
 
 function isEditable(el: EventTarget | null): boolean {
@@ -642,6 +643,7 @@ export default function App() {
       {stage && <StageBar />}
       <InkLayer />
       <PresenceHost />
+      <LinkMarkersHost />
       {strip && <CommandStrip onClose={() => setStrip(false)} />}
       {showActivity && <ActivityPopover />}
       {showExport && <ExportDialog />}

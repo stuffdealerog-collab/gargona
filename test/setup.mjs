@@ -23,7 +23,9 @@ const opt = (n) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 const KEEP = argv.includes("--keep");
-const NO_UI = argv.includes("--no-ui");
+// The autopilot section opens the real Setup window on the desktop: it runs only on request
+// (GARGONA_TEST_VISIBLE=1), so background runs never cover the owner's screen.
+const NO_UI = argv.includes("--no-ui") || process.env.GARGONA_TEST_VISIBLE !== "1";
 if (process.platform !== "win32") {
   console.log("setup: Windows only — skipped");
   process.exit(0);
@@ -38,6 +40,15 @@ const ok = (cond, name, extra = "") => {
   console.log(`${cond ? "  ok  " : "  FAIL"} ${name}${extra ? " — " + extra : ""}`);
 };
 const section = (s) => console.log(`\n${s}`);
+
+// ---------------- texts: no video downloader is promised (note 22, variant C) ----------------
+section("texts");
+{
+  const strings = readFileSync(join(root, "installer", "src", "Strings.cs"), "utf8");
+  const values = strings.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  ok(!/yt-?dlp|YouTube|видео по ссылке|video by link|havola orqali video/i.test(strings), "the Setup's strings name no yt-dlp, YouTube or «video by link» (comments included)");
+  ok(/FFmpeg|1–2/.test(values) || /done\.sub/.test(values), "the first-launch tools line is still there (FFmpeg and speech, 1–2 GB)");
+}
 
 // ---------------- shortcuts the owner may have (must stay untouched) ----------------
 function shortcutState() {

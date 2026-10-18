@@ -1,0 +1,125 @@
+/* Link markers (note 22 §3.1): the Links lane, the card with the YouTube player slot, the viewer plate,
+   the export question, the rights line. Neutral colours only: lilac belongs to Claude (DESIGN §3.4).
+   Static: no animation here (anti-chaos rules Х1–Х5, note 27). */
+
+/* ── the Links lane: notes, not clips — hatched, outlined, never filled like media ── */
+.tl-track[data-kind="links"], .tl-trackhead[data-kind="links"] { --tc: var(--text-3); }
+.tl .tl-links-lane { background-image: none; background-color: var(--lane-alt, var(--lane)); }
+/* The list item sits on the lane at the marker's place; the button fills it. */
+.tl-link-item {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  z-index: 2;
+  min-width: 28px;
+}
+.tl-link {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 28px;
+  padding: 0 7px;
+  overflow: hidden;
+  border: 1px dashed var(--line-3);
+  border-radius: var(--r-xs);
+  background: var(--hatch-remove), var(--bg-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--t-micro, 11px);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tl-link:hover { border-color: var(--text-3); color: var(--text-1); }
+.tl-link:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.tl-link[data-open] { border-style: solid; border-color: var(--text-2); color: var(--text-1); }
+.tl-link-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tl-link-tc { color: var(--text-3); flex: none; }
+
+/* ── the viewer plate while the playhead is inside a marker ── */
+.v-link-plate {
+  position: absolute;
+  left: 50%;
+  bottom: 12%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 86%;
+  padding: 7px 12px;
+  border: 1px dashed var(--line-3);
+  border-radius: var(--r-xs);
+  background: var(--bg-1);
+  color: var(--text-1);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* ── the card ── */
+.lm-card {
+  position: fixed;
+  top: calc(var(--toolbar-h, 44px) + 12px);
+  right: 16px;
+  z-index: var(--z-popover, 50);
+  /* 514 = the player slot 480 (§4.3: 480×270 by default) + padding 2×16 + border 2×1. */
+  width: min(514px, calc(100vw - 32px));
+  max-height: calc(100vh - var(--toolbar-h, 44px) - 28px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: var(--e-3);
+  color: var(--text-1);
+}
+.lm-head { display: flex; align-items: flex-start; gap: 10px; }
+.lm-yt { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--bg-3); color: var(--text-1); }
+.lm-titles { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.lm-kicker { color: var(--text-3); font-size: 12px; }
+.lm-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.lm-channel { color: var(--text-2); font-size: 12px; }
+.lm-body, .lm-note, .lm-hint { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
+.lm-note { padding: 7px 9px; border-radius: 8px; background: var(--bg-2); }
+.lm-quiet { color: var(--text-3); }
+.lm-hint { color: var(--text-3); font-size: 12px; }
+
+/* The player's slot: the WebContentsView of the main process covers it exactly. What lies under
+   it is what a window capture shows instead of YouTube's frames. 16:9, at least 200×200. */
+.lm-player { position: relative; width: 100%; aspect-ratio: 16 / 9; min-height: 200px; border-radius: 8px; overflow: hidden; background: var(--bg-3); }
+.lm-player-tall { aspect-ratio: auto; height: 340px; }
+.lm-player-plate {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  background: var(--hatch-remove), var(--bg-3);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.lm-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.lm-row > .g-field, .lm-row > .g-input { flex: 1; min-width: 0; }
+.lm-time { display: flex; flex-direction: column; gap: 3px; width: 86px; color: var(--text-3); font-size: 11px; }
+.lm-field { display: flex; flex-direction: column; gap: 4px; color: var(--text-3); font-size: 11px; }
+.lm-notes { display: flex; flex-direction: column; gap: 4px; }
+.lm-notes-t { color: var(--text-3); font-size: 11px; }
+.lm-notes-row { margin: 0; color: var(--text-1); font-size: 12.5px; }
+.lm-notes-row .g-num { color: var(--text-3); margin-right: 6px; }
+.lm-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; border-top: 1px solid var(--line-1); }
+
+/* ── export with markers ── */
+.lm-gate { display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
+.lm-gate h3 { margin: 0; font-size: 15px; }
+.lm-gate p { margin: 0; color: var(--text-2); line-height: 1.5; }
+.lm-gate-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
+.lm-dialog-text { margin: 0; line-height: 1.55; color: var(--text-2); }

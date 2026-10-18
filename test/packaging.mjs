@@ -372,7 +372,11 @@ section("Preload: window.gargona.app / updates / components (dev build, --from-i
   ok(inst2.ok === false, "updates.install() refuses without a ready update (nothing restarts)");
   const comps = JSON.parse(await evalJs("window.gargona.components.list().then((s) => JSON.stringify(s))"));
   const ids = (Array.isArray(comps) ? comps : comps?.components || []).map((c) => c.id);
-  ok(["ffmpeg", "speech", "ytdlp", "claude"].every((id) => ids.includes(id)), `components.list() answers through the preload (${ids.join(", ")})`);
+  ok(["ffmpeg", "speech", "claude"].every((id) => ids.includes(id)) && !ids.includes("ytdlp"), `components.list() answers through the preload (${ids.join(", ")}; no video downloader)`);
+  // The YouTube player bridge (note 22 §4.3): only placing and cueing, never play/pause/mute.
+  const ytApi = JSON.parse(await evalJs("JSON.stringify(Object.keys(window.gargona.ytPlayer || {}).sort())"));
+  ok(ytApi.join() === "bounds,close,cue,open", `window.gargona.ytPlayer offers open / bounds / cue / close only (${ytApi.join(", ")})`);
+  ok(await evalJs("(() => { try { const off = window.gargona.on('ytplayer', () => {}); off(); return true; } catch (e) { return String(e); } })()") === true, "channel «ytplayer» is allowed in on()");
   ok(await evalJs("(() => { try { const off = window.gargona.on('update', () => {}); const off2 = window.gargona.on('components', () => {}); off(); off2(); return true; } catch (e) { return String(e); } })()") === true, "channels «update» and «components» are allowed in on()");
   killTree(app.pid);
 }
@@ -525,6 +529,17 @@ if (runBuilt) {
     return b / 1048576;
   })();
   ok(sizeMb > 100 && sizeMb < 600, `unpacked app size ${sizeMb.toFixed(1)} MB`);
+  // No video downloader ships with Gargona (note 22, variant C): no yt-dlp anywhere in the app.
+  const ytFiles = [];
+  const scanYt = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (/yt[-_]?dlp/i.test(e.name)) ytFiles.push(path.relative(unpacked, p));
+      if (e.isDirectory()) scanYt(p);
+    }
+  };
+  scanYt(unpacked);
+  ok(ytFiles.length === 0, `no yt-dlp file in the packaged app${ytFiles.length ? `: ${ytFiles.slice(0, 5).join(", ")}` : ""}`);
 
   // node mode reads app.asar: product.json as the bridge would see it
   const pj = spawnSync(exe, ["-e", "process.stdout.write(require('fs').readFileSync(require('path').join(process.resourcesPath,'app.asar','product.json'),'utf8'))"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
@@ -552,9 +567,9 @@ if (runBuilt) {
     fs.writeFileSync(evil, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")`);
     const r = spawnSync(exe, ["-e", "process.stdout.write('ok')"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: `--require "${evil}"` }, encoding: "utf8", timeout: 30_000 });
     ok(r.stdout === "ok" && !fs.existsSync(marker), "NODE_OPTIONS is ignored: no code reaches Gargona.exe through the environment");
-    // yt-dlp runs YouTube's JavaScript with `node --permission` (Gargona.exe as its Node when there is no deno/node)
+    // A child that runs Gargona.exe as Node can be confined with `node --permission` (no file system access)
     const pr = spawnSync(exe, ["--permission", "-e", "try{require('fs').readFileSync(process.execPath);console.log('READ')}catch(e){console.log(e.code)}"], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
-    ok(/ERR_ACCESS_DENIED/.test(pr.stdout || ""), "node mode honours --permission (yt-dlp's JS challenge solver has no file system access)");
+    ok(/ERR_ACCESS_DENIED/.test(pr.stdout || ""), "node mode honours --permission (a confined child has no file system access)");
   }
 
   await cliChecks(`built-${flavor}`, exe, [], asarRoot, (client) => inst.bridgeEntry(asarRoot, client, { packaged: true, execPath: exe }));

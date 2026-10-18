@@ -80,7 +80,7 @@ function electronNet(): any | null {
 
 /**
  * Downloads go over https only, on every redirect hop too (a tool's integrity must never rest on a
- * plain-http hop; yt-dlp's checksums come from the same server as the exe). Plain http is accepted for
+ * plain-http hop; published checksums come from the same server as the archive). Plain http is accepted for
  * this machine only (tests serve archives from 127.0.0.1).
  */
 export function allowedUrl(u: URL): boolean {

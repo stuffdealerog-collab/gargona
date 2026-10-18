@@ -1,11 +1,14 @@
-// «Покажите ваш канал»: recognise a YouTube or Telegram link (or a bare @handle) without a network call.
+// «Покажите ваш канал»: recognise a YouTube or Telegram channel link (or a bare @handle) without a network
+// call. The step is about the creator's own channel (note 22 §4.8): a link to one video ("video") is not
+// accepted, and a YouTube channel is only remembered (Gargona reads nothing from youtube.com; the
+// channel will be connected through Google sign-in).
 import type { ChannelRef } from "./types";
 
 const TG_NAME = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
 const YT_HANDLE = /^[A-Za-z0-9._-]{3,30}$/;
 
-/** null = empty input; "invalid" = text that is not a channel link; otherwise the parsed reference. */
-export function parseChannel(raw: string): ChannelRef | "invalid" | null {
+/** null = empty input; "invalid" = text that is not a channel link; "video" = a link to one YouTube video; otherwise the parsed reference. */
+export function parseChannel(raw: string): ChannelRef | "invalid" | "video" | null {
   const s = raw.trim();
   if (!s) return null;
   // bare @name: Telegram is the creators' home channel here; YouTube links carry their host
@@ -38,12 +41,9 @@ export function parseChannel(raw: string): ChannelRef | "invalid" | null {
       return { kind: "youtube", handle, url: `https://www.youtube.com/${first}/${id}` };
     }
     const v = u.searchParams.get("v");
-    if ((first === "watch" && v) || first === "shorts" || first === "live") {
-      const id = v ?? parts[1] ?? "";
-      return id ? { kind: "youtube", handle: id.length > 12 ? `${id.slice(0, 11)}…` : id, url: u.href, video: true } : "invalid";
-    }
+    if ((first === "watch" && v) || first === "shorts" || first === "live" || first === "embed") return "video";
     return "invalid";
   }
-  if (host === "youtu.be" && parts[0]) return { kind: "youtube", handle: parts[0], url: `https://youtu.be/${parts[0]}`, video: true };
+  if (host === "youtu.be" && parts[0]) return "video";
   return "invalid";
 }

@@ -28,6 +28,13 @@ type LabKey = Extract<TlKey, `lab.${string}`>;
 type PlainLab = Exclude<LabKey, "lab.gen">;
 
 const EXACT: Record<string, PlainLab> = {
+  // link markers (someone's YouTube video on the Links lane) are markers, not research
+  link_marker_add: "lab.marker",
+  link_marker_update: "lab.marker",
+  link_marker_remove: "lab.marker",
+  research_link_marker_add: "lab.marker",
+  research_link_marker_update: "lab.marker",
+  research_link_marker_remove: "lab.marker",
   timeline_split_clip: "lab.cut",
   timeline_split_all: "lab.cut",
   timeline_auto_cut_silence: "lab.pauses",

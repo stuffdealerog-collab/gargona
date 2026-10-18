@@ -158,7 +158,7 @@ export const uz: Dict = {
 
   // references, dossier
   "ref.study": "Uslubni oʻrganish",
-  "ref.estimate": "Oxirgi {videos}ni koʻraman va {posts}ni oʻqiyman · ~{m} daq · bepul",
+  "ref.estimate": "{posts}ni oʻqiyman · ~{m} daq; {videos} — havola-belgilar va YouTube maʼlumotlari, yuklab olinmaydi · bepul",
   "dossier.title": "Uslub dosyesi",
   "dossier.approaches": "Uchta oʻz yondashuv — nusxa emas",
   "dossier.use": "Yoʻnalish sifatida olish",
@@ -255,7 +255,7 @@ export const uz: Dict = {
   "onb.later": "Keyinroq",
   "onb.what": "Nimani suratga olasiz?",
   "onb.channel": "Kanalingizni koʻrsating",
-  "onb.channel.sub": "Claude uslubni fonda oʻrganadi — dosye Referenslarda paydo boʻladi",
+  "onb.channel.sub": "Telegram kanalni Claude fonda oʻrganadi — dosye Referenslarda paydo boʻladi",
   "onb.ask": "Tanlang va soʻrang",
   "onb.note": "Kadrdagi eslatma",
   "onb.done": "Siz studiyadasiz",

@@ -75,7 +75,7 @@ files:
 
 # Electron fuses (flipped in the exe before signing): Gargona.exe is not a general-purpose Node host.
 #  runAsNode stays ON: Claude's MCP bridge runs `Gargona.exe …\app.asar\dist\main\mcp\server.js` with
-#    ELECTRON_RUN_AS_NODE=1 (and yt-dlp may use it as its JavaScript runtime);
+#    ELECTRON_RUN_AS_NODE=1;
 #  NODE_OPTIONS / --inspect are ignored (no code injection through the environment or a debug port);
 #  app.asar is the only app it loads, and its integrity is checked against the hash built into the exe;
 #  cookies are encrypted with the OS key. grantFileProtocolExtraPrivileges stays ON: the UI is loaded with

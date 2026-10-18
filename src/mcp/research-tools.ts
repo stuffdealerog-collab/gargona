@@ -1,6 +1,8 @@
-// MCP tools for GAZE, Gargona's eyes on references: YouTube search and watching, a channel's Style
-// DNA (YouTube or Telegram), public Telegram channels, web pages with product facts, research and
-// idea storage, and the same measurements on the creator's own files with a distance check.
+// MCP tools for GAZE, Gargona's eyes on references: measurements of the creator's own files with a
+// distance check, a channel's Style DNA (Telegram; a YouTube channel as a list of videos), public
+// Telegram channels, web pages with product facts, research and idea storage, and YouTube under its
+// API terms (note 22, variant C): metadata only, never a download; someone else's video becomes a
+// link marker on the timeline that the creator watches in the official player.
 // Long work runs as a job in the editor. A GAZE tool always answers before the server's own detach
 // (server.ts answers "call job_result" after ~45 s for most clients, 10 min for Claude Code): it
 // waits until a deadline a few seconds earlier and otherwise returns a GAZE jobId for research_job.
@@ -77,15 +79,23 @@ function render(r: any, maxSheets = 4): { content: Content[] } {
   if (r.pending) return pendingOut(r);
   switch (r.kind) {
     case "watch":
+      if (r.depth === "metadata") return textOut(`${r.summary}${r.saved ? "\nSaved to the project references (a link with metadata)" : ""}`);
+    // falls through: older cached analyses
     case "analyze": {
       const files = [r.files?.analysis && `analysis: ${r.files.analysis}`, r.files?.transcript && `transcript: ${r.files.transcript}`, r.saved && "saved to the project references"].filter(Boolean).join(" · ");
-      const label = r.depth === "glance" ? "storyboard previews" : r.timeGrid ? "evenly spaced frames" : "one frame per shot (#n = shot)";
+      const label = r.timeGrid ? "evenly spaced frames" : "one frame per shot (#n = shot)";
       return { content: [{ type: "text", text: `${r.summary}${files ? `\n${files}` : ""}` }, ...imagesOf(r.sheets || [], maxSheets, (i) => `sheet ${i + 1}: ${label}`)] };
     }
     case "channel_style": {
       const head = `${r.text || r.summary}${r.saved ? `\nSaved: ${r.savedPath} (reference role style-dna, brand.styleDna)` : ""}${r.warnings?.length && !r.text ? `\nNotes: ${r.warnings.join(" | ")}` : ""}`;
       return { content: [{ type: "text", text: head }, ...imagesOf(r.dna?.sheets || [], 3, (i) => (i === 0 && r.dna?.source?.platform === "youtube" ? "thumbnails of the sampled videos" : `shot sheet of sampled video ${i}`))] };
     }
+    case "channel_list":
+      return textOut(r.summary);
+    case "link_marker":
+      return textOut(r.text || JSON.stringify(r, null, 2));
+    case "link_markers":
+      return textOut(r.text);
     case "style_dna":
       return { content: [{ type: "text", text: r.text }, ...imagesOf(r.dna?.sheets || [], 2, (i) => `reference sheet ${i + 1}`)] };
     case "style_dna_list":
@@ -113,16 +123,15 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "youtube_search",
-    "Search YouTube for references and demand signals: titles, channels, durations, views, dates. outliers=true adds views ÷ the channel's median of recent uploads (a demand signal; 3–10× is the working band; costs one channel listing per channel, max 5). Search 3–5 phrasings for research. Uses the creator's YouTube Data API key when GARGONA_YOUTUBE_API_KEY is set, otherwise yt-dlp. If it fails, use your own WebSearch with site:youtube.com.",
+    "Find YouTube videos through Gargona's YouTube API gateway: titles, channels, durations, views, dates, licence (metadata only; a small daily quota). A build without the gateway answers NO_GATEWAY: then, and for general research, use your own web search. outliers is off (no view scores of other channels). Gargona never downloads the videos it finds.",
     {
       query: z.string().min(1),
-      limit: z.number().int().min(1).max(50).optional().describe("Default 10"),
+      limit: z.number().int().min(1).max(25).optional().describe("Default 10"),
       sort: z.enum(["relevance", "date"]).optional(),
       kind: z.enum(["video", "short", "any"]).optional().describe("Default video (no Shorts)"),
       channel: z.string().optional().describe("Search inside one channel: youtube.com/@handle or UC… id"),
       minDuration: z.number().optional().describe("Seconds"),
       maxDuration: z.number().optional().describe("Seconds"),
-      outliers: z.boolean().optional(),
       wait,
     },
     async (a) => render(await rpc("research.youtubeSearch", withWait(a))),
@@ -130,41 +139,79 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "youtube_watch",
-    "WATCH a YouTube video the way an editor studies a reference. All depths: metadata, chapters, the most-replayed heatmap, transcript (subtitles; study/deep fall back to local whisper). glance: + storyboard preview sheet, no download (fast triage of many candidates). study (default): downloads a 240–360p copy for analysis only and MEASURES the edit — every hard cut and dissolve, shot-length stats and pacing by tenths, the hook (first 3 s: first cut, text, first line, loudness), palette, brightness/saturation/warmth, camera moves, loudness (LUFS), speech rate, on-screen text (OCR) — with a per-shot watch log and contact sheets you SEE. deep: whole video + top comments. Cached per video. Long videos are sampled (opening, replay peaks, ending). Quote the numbers, name the principles, never copy the surfaces (see the references guide).",
+    "What Gargona may know about a YouTube video, under YouTube's terms: metadata from the YouTube API (title, channel, duration, date, views, licence, chapters; when the build has its gateway) and what the link says (id, the moment t=, Shorts). Gargona NEVER downloads YouTube videos: no frames, sound, transcript or measurements of someone else's video, and you never ask the creator to fetch such a file. To use a moment of the video, put a link marker on the timeline (link_marker_add): the creator watches it in the official player, the export leaves it out, and the file of the fragment comes from a lawful source (the author, an agency or stock licence, or the creator's own video downloaded in YouTube Studio).",
     {
       url: z.string().describe("youtube.com/watch?v=…, youtu.be/…, /shorts/… or the 11-character id"),
-      depth: z.enum(["glance", "study", "deep"]).optional(),
-      lang: z.string().optional().describe("Transcript language, e.g. ru, uz, en (uz uses Gargona's Uzbek model)"),
-      maxSheets: z.number().int().min(1).max(4).optional().describe("Contact sheets to return (default 2)"),
-      sections: z.array(z.tuple([z.number(), z.number()])).optional().describe("Analyse only these [start, end] seconds"),
-      comments: z.number().int().min(0).max(500).optional().describe("deep: top comments to read (default 100)"),
-      transcribe: z.enum(["auto", "subs", "whisper", "none"]).optional().describe("auto: subtitles, else local whisper"),
-      save: z.boolean().optional().describe("Attach the analysis and sheets to the project as a reference"),
-      role: z.string().optional().describe("Reference role when saving (default reference): pacing, style, hook, motion..."),
+      save: z.boolean().optional().describe("Attach the video to the project references (a link with metadata)"),
+      role: z.string().optional().describe("Reference role when saving (default reference)"),
+      comments: z.boolean().optional().describe("Top comment threads through the gateway (commentThreads.list): kept at most 30 days, no derived metrics"),
       refresh: z.boolean().optional(),
       wait,
     },
-    async (a) => render(await rpc("research.youtubeWatch", withWait(a)), a.maxSheets || 2),
+    async (a) => render(await rpc("research.youtubeWatch", withWait(a))),
   );
 
   T(
     "youtube_transcript",
-    "The full timed transcript of a YouTube video (from the cache after youtube_watch; otherwise it reads the subtitles). Use from/to to read a part.",
+    "Transcripts of YouTube videos are not available in Gargona (no downloads, no caption reading): it answers with the lawful ways. Someone else's video: ask the author for the text. The creator's own video: they download it in YouTube Studio, then media_import + media_transcribe (local, free).",
     { url: z.string(), from: z.number().optional(), to: z.number().optional(), maxChars: z.number().int().optional() },
     async (a) => render(await rpc("research.youtubeTranscript", withWait(a))),
   );
 
   T(
+    "link_marker_add",
+    "Put someone's YouTube video on the timeline's Links lane as a link marker: a note for the edit with the video, its in/out (from the link's t= when not given), where it goes on the timeline, the planned layout and a note. Not a clip: no frames, no sound, never exported. The creator watches it in the official YouTube player (it starts only on their click). Use it whenever the creator wants a fragment of a YouTube video, instead of any download. Then tell the creator the file must come from a lawful source: the author (ask them), an agency or stock licence, or their own video from YouTube Studio.",
+    {
+      url: z.string().describe("youtube.com/watch?v=…&t=80, youtu.be/…, /shorts/…"),
+      in: z.union([z.number(), z.string()]).optional().describe("Start in the video: seconds or 1:20 (default: the link's t=, else 0)"),
+      out: z.union([z.number(), z.string()]).optional().describe("End in the video (default in + 15 s)"),
+      timelineStart: z.number().optional().describe("Where on the timeline (seconds; default the playhead)"),
+      caption: z.string().optional().describe("The creator's caption for the placeholder (not YouTube's title)"),
+      layout: z.enum(["full", "pip", "crop916"]).optional().describe("Planned layout of the future clip (Shorts default crop916)"),
+      note: z.string().optional().describe("A note at the in point, e.g. the moment he talks about prices"),
+      origin: z.enum(["user_pasted", "web", "api_search"]).optional().describe("Where the link came from: the creator, your web search, or youtube_search"),
+    },
+    async (a) => {
+      const r = await rpc("research.linkMarkerAdd", a);
+      return textOut(`Link marker ${r.id} on the Links lane at ${r.timelineStart} s: YouTube ${r.videoId} ${r.in}–${r.out} s (${r.title}). ${r.url}\nNot a clip: no frames or sound, not exported; the creator watches it in the official player. The file of the fragment must come from a lawful source (the author, a licence, or the creator's own YouTube Studio).${r.hint ? `\n${r.hint}` : ""}`);
+    },
+  );
+
+  T(
+    "link_marker_list",
+    "The project's link markers (someone's YouTube videos on the Links lane): id, video, in/out, timeline position, layout, caption, the creator's notes and metadata. No frames: Gargona never downloads these videos.",
+    {},
+    async () => render(await rpc("research.linkMarkerList", {})),
+  );
+
+  T(
+    "link_marker_update",
+    "Change a link marker: in/out in the video, timelineStart, caption, layout (full | pip | crop916), or add a note (note, noteAt).",
+    {
+      markerId: z.string(),
+      in: z.union([z.number(), z.string()]).optional(),
+      out: z.union([z.number(), z.string()]).optional(),
+      timelineStart: z.number().optional(),
+      caption: z.string().optional(),
+      layout: z.enum(["full", "pip", "crop916"]).optional(),
+      note: z.string().optional(),
+      noteAt: z.union([z.number(), z.string()]).optional(),
+    },
+    async (a) => {
+      const r = await rpc("research.linkMarkerUpdate", a);
+      return textOut(`Link marker ${r.id}: YouTube ${r.videoId} ${r.in}–${r.out} s at ${r.timelineStart} s, layout ${r.layout}${r.caption ? `, caption "${r.caption}"` : ""} (${r.notes.length} note${r.notes.length === 1 ? "" : "s"})`);
+    },
+  );
+
+  T("link_marker_remove", "Remove a link marker from the Links lane (undoable).", { markerId: z.string() }, async (a) => textOut(await rpc("research.linkMarkerRemove", a)));
+
+  T(
     "channel_style",
-    "Style DNA of a whole channel — YouTube or a public Telegram channel. YouTube: lists the channel, samples recent and outlier videos (default 8), studies each and aggregates median/IQR of rhythm, hook, pacing, packaging (title patterns, thumbnails), look, sound, voice and structure. Telegram: posting rhythm, text length, formatting, emoji, media mix, ERR, best hours, outlier posts. Returns gargona.style-dna/1, a human summary (Russian by default), the channel's signature, transferable principles and a doNotCopy list; saved to the project (reference role style-dna, brand.styleDna) unless save=false. A bare @name means Telegram; for YouTube pass a youtube.com/@handle link or platform=youtube. A YouTube study takes minutes: poll research_job. Then look at the sheets and fill the judgement fields with style_dna.",
+    "Style DNA of a public Telegram channel: posting rhythm, text length, formatting, emoji, media mix, ERR, best hours, outlier posts → gargona.style-dna/1 with a human summary (Russian by default), the channel's signature, transferable principles and a doNotCopy list; saved to the project (reference role style-dna, brand.styleDna) unless save=false. A YouTube channel (youtube.com/@handle or platform=youtube) gives only the list of its videos with API metadata through Gargona's gateway: no rhythm, hook, look or sound of other people's channels (that would need their videos) and no DNA. The creator's own style comes from their own files (media_analyze_style). A bare @name means Telegram. Telegram channels are off for Claude until Telegram answers Gargona's request (its terms keep channel posts away from AI tools): the call answers TG_AI_OFF; ask the creator what they noticed instead.",
     {
       source: z.string().describe("youtube.com/@handle | UC… | t.me/<channel> | @tgchannel"),
       platform: z.enum(["youtube", "telegram"]).optional(),
-      sample: z.number().int().min(1).max(300).optional().describe("YouTube videos (default 8, max 20) or Telegram posts (default 60, max 300)"),
-      pick: z.array(z.enum(["recent", "outliers", "top"])).optional().describe('Default ["recent","outliers"] (recent uploads 14+ days old, and the biggest outliers)'),
-      format: z.enum(["long", "shorts", "auto"]).optional(),
-      depth: z.enum(["glance", "study"]).optional().describe("glance: packaging/heatmap only, seconds instead of minutes"),
-      transcribe: z.enum(["subs", "auto", "none"]).optional().describe("Default subs (auto also runs local whisper: slower)"),
+      sample: z.number().int().min(1).max(300).optional().describe("Telegram posts (default 60, max 300); YouTube: videos listed (default 30, max 50)"),
       lang: z.enum(["ru", "en"]).optional().describe("Language of the human summary (default ru)"),
       save: z.boolean().optional(),
       refresh: z.boolean().optional(),
@@ -175,13 +222,13 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "telegram_channel",
-    "Read a public Telegram channel through its web preview (t.me/s, no login): posts with text, date, views, formatting, reactions, link previews and photo/video links (tokenised, they expire within hours), plus stats — posts per week, text length, emoji density, formatting share, media mix, ERR (views ÷ subscribers), outlier posts, best hours. Paginate with before (from next_before); query searches inside the channel. media=import downloads up to 10 files into the project: only when the creator wants that media.",
+    "Read a public Telegram channel through its web preview (t.me/s, no login): posts with text, date, views, formatting, reactions, link previews and photo/video links (tokenised, they expire within hours), plus stats — posts per week, text length, emoji density, formatting share, media mix, ERR (views ÷ subscribers), outlier posts, best hours. Paginate with before (from next_before); query searches inside the channel. Gargona does not download the channel's media into projects: the author can send the files. Off for Claude until Telegram answers Gargona's request (its terms keep channel posts away from AI tools): the call answers TG_AI_OFF; then ask the creator what they noticed (formats, length, posting times).",
     {
       channel: z.string().describe("@name | t.me/name | t.me/s/name"),
       limit: z.number().int().min(1).max(300).optional().describe("Default 50"),
       before: z.number().int().optional(),
       query: z.string().optional(),
-      media: z.enum(["none", "urls", "import"]).optional(),
+      media: z.enum(["none", "urls"]).optional(),
       refresh: z.boolean().optional(),
       wait,
     },
@@ -223,7 +270,7 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "media_analyze_style",
-    "Measure a video in the project (mediaId) or any video file (path) with the same eyes as youtube_watch: cuts, shot lengths, pacing, palette, loudness, camera, on-screen text, contact sheet. compareTo adds the distance check against a reference — a Style DNA id, a watched YouTube id, or an analysis/style-dna JSON path: palette ΔE2000 (≥ 15 reads as your own palette), rhythm against the target IQR (matching rhythm is fine), loudness. Run it on your export before saying the piece is done.",
+    "Measure a video in the project (mediaId) or any of the creator's video files (path): cuts, shot lengths, pacing, palette, loudness, camera, on-screen text, contact sheet. compareTo adds the distance check against a reference — a Style DNA id or an analysis/style-dna JSON path (never a YouTube video: those are not downloaded or measured): palette ΔE2000 (≥ 15 reads as your own palette), rhythm against the target IQR (matching rhythm is fine), loudness. Run it on your export before saying the piece is done.",
     { mediaId: z.string().optional(), path: z.string().optional(), compareTo: z.string().optional(), maxSheets: z.number().int().min(1).max(4).optional(), camera: z.boolean().optional(), refresh: z.boolean().optional(), wait },
     async (a) => render(await rpc("research.analyzeStyle", withWait(a)), a.maxSheets || 1),
   );
@@ -247,7 +294,7 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
   });
   T(
     "ideas_save",
-    "Save or update idea cards from the ideas pipeline (idea → research → angle → hook → script → shot list → storyboard_set). Each card: title, angle, format, audience, promise, package (title ≤ 60 chars, thumbnail with ≤ 3 elements), 3 hooks (visual, first line, on-screen text), beats with re-hooks, evidence (outliers, comments, research), the target Style DNA, scores 1–5 (demand, gap, fit, novelty, cost) and status.",
+    "Save or update idea cards from the ideas pipeline (idea → research → angle → hook → script → shot list → storyboard_set). Each card: title, angle, format, audience, promise, package (title ≤ 60 chars, thumbnail with ≤ 3 elements: starting points when the brief and references give nothing), 3 hooks (visual, first line, on-screen text), beats with re-hooks, evidence (outliers, comments, research), the target Style DNA, scores 1–5 (demand, gap, fit, novelty, cost) and status.",
     { ideas: z.array(ideaShape).min(1).max(40) },
     async (a) => textOut(await rpc("research.ideasSave", a)),
   );
@@ -255,7 +302,7 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "research_job",
-    "Pick up a long GAZE job (youtube_watch study/deep, channel_style, media_analyze_style...): waits up to `wait` seconds (default and maximum: as long as this client allows) and returns the finished result, or the current stage; call again while it says still working. cancel=true stops it. Without jobId: lists jobs.",
+    "Pick up a long GAZE job (media_analyze_style, channel_style, telegram_channel...): waits up to `wait` seconds (default and maximum: as long as this client allows) and returns the finished result, or the current stage; call again while it says still working. cancel=true stops it. Without jobId: lists jobs.",
     { jobId: z.string().optional(), wait: z.number().min(0).max(600).optional(), cancel: z.boolean().optional() },
     async (a) => {
       const r = await rpc("research.job", withWait(a));
@@ -265,19 +312,19 @@ export function registerResearchTools(T: Tool, rpc: Rpc, server: McpServer) {
 
   T(
     "gaze_status",
-    "What Gargona's eyes can do on this machine: yt-dlp version and its weekly self-update, JavaScript runtime for YouTube, ffmpeg filters, local whisper, OCR languages, a YouTube back-off after a bot check or 429, cache size and running jobs. clearCache: youtube | telegram | files | web | all. updateYtDlp=true updates Gargona's own yt-dlp now (in the background; it also happens weekly by itself) when YouTube keeps refusing.",
-    { clearCache: z.enum(["youtube", "telegram", "files", "web", "all"]).optional(), updateYtDlp: z.boolean().optional() },
+    "What Gargona's eyes can do on this machine: the YouTube part (metadata gateway, player, switched on or off by the server; never downloads), ffmpeg filters, local whisper, OCR languages, cache size and running jobs. clearCache: youtube | telegram | files | web | all.",
+    { clearCache: z.enum(["youtube", "telegram", "files", "web", "all"]).optional() },
     async (a) => {
       if (a.clearCache) await rpc("research.cache", { clear: a.clearCache });
-      return textOut(await rpc("research.status", { deep: true, updateYtDlp: !!a.updateYtDlp }));
+      return textOut(await rpc("research.status", { deep: true }));
     },
   );
 
   // ---------- prompts (Claude Desktop "+" menu) ----------
   const prompt = (name: string, title: string, description: string, args: Record<string, z.ZodTypeAny>, body: (a: any) => string) =>
     server.registerPrompt(name, { title, description, argsSchema: args as any }, (a: any) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: body(a) } }] }));
-  prompt("study_reference", "Gargona: study a reference and make our own", "Watch a video, a channel or a Telegram channel, extract the principles and make something new from them.", { link: z.string().describe("YouTube video or channel, or a Telegram channel"), goal: z.string().optional().describe("What we are making") }, (a) =>
-    `Study this reference in Gargona and make our own piece from its principles, not its surfaces: ${a.link}${a.goal ? `\nGoal: ${a.goal}` : ""}\n1) gargona_guide(references) once. 2) A single video: youtube_watch depth study (look at every sheet; read the watch log at the heatmap peaks). A channel: channel_style, then look at its sheets and record your judgement with style_dna (opening types, font category, captions, thumbnail composition, tone, beats, principles, doNotCopy). A Telegram channel: telegram_channel, then channel_style. 3) Tell the creator, in their language, what makes it work: numbers + the principle behind each, and what we will NOT copy. 4) Transform at least 3 of 6 surfaces (palette hue family, typeface category, framing, transitions, music, title formula) and combine with at least one other reference. 5) Plan with storyboard_set (shot durations inside the reference's IQR), produce through the heads, then media_analyze_style on the export with compareTo the reference: palette ΔE2000 ≥ 15, rhythm on target.`);
+  prompt("study_reference", "Gargona: study a reference and make our own", "Study a reference (your own video file, a Telegram channel, or what a YouTube video's metadata says), extract the principles and make something new from them.", { link: z.string().describe("A video file in the project, a Telegram channel, or a YouTube link"), goal: z.string().optional().describe("What we are making") }, (a) =>
+    `Study this reference in Gargona and make our own piece from its principles, not its surfaces: ${a.link}${a.goal ? `\nGoal: ${a.goal}` : ""}\n1) gargona_guide(references) once. 2) A video file of the creator's: media_analyze_style (look at every sheet). A Telegram channel: telegram_channel, then channel_style, and record your judgement with style_dna (both answer TG_AI_OFF while Telegram's AI terms keep them off: then ask the creator what they noticed). A YouTube link: youtube_watch gives metadata only (Gargona never downloads YouTube videos); if the creator wants a moment of it, link_marker_add, and ask them what they noticed (pace, hook, look) — never ask them to fetch the file. 3) Tell the creator, in their language, what makes it work: numbers + the principle behind each, and what we will NOT copy. 4) Transform at least 3 of 6 surfaces (palette hue family, typeface category, framing, transitions, music, title formula) and combine with at least one other reference (starting points when the brief and references give nothing). 5) Plan with storyboard_set, produce through the heads, then media_analyze_style on the export with compareTo a Style DNA: palette ΔE2000 ≥ 15, rhythm on target.`);
   prompt("idea_to_video", "Gargona: from an idea to a storyboard", "Research a topic or product, generate and score ideas, package them, write hooks and a script, and plan the storyboard.", { topic: z.string().describe("Topic, product or niche"), platform: z.string().optional().describe("YouTube, Shorts, Reels, Telegram...") }, (a) =>
-    `Run the Gargona ideas pipeline for: ${a.topic}${a.platform ? ` (platform: ${a.platform})` : ""}.\n1) gargona_guide(references) once; research_list for what the project already knows. 2) Brief: audience, platform, goal, language, length, available heads. 3) Research: youtube_search with 3–5 phrasings and outliers=true; youtube_watch glance on the top candidates, study on the best 1–2; telegram_channel on niche channels (RU/UZ audiences live there); web_research on the product page; record facts with sources via research_save (pains and praises in the customers' own words). 4) Angle matrix → 10–20 ideas, score demand/gap/fit/novelty/cost 1–5, keep the top 3, ideas_save. 5) Package first (title ≤ 60 chars, thumbnail ≤ 3 elements); drop ideas without a clickable package. 6) Three hooks each (visual, first line, on-screen text), beats with re-hooks (Shorts: a looping ending), script. 7) For the chosen idea: storyboard_set with shot durations from the target Style DNA rhythm, each shot with its head; ideas_save status storyboarded. 8) Show the creator the top 3 with evidence before producing.`);
+    `Run the Gargona ideas pipeline for: ${a.topic}${a.platform ? ` (platform: ${a.platform})` : ""}.\n1) gargona_guide(references) once; research_list for what the project already knows. 2) Brief: audience, platform, goal, language, length, available heads. 3) Research: your own web search with 3–5 phrasings (a starting point) (youtube_search when the build has the gateway; it gives metadata only); youtube_watch for a video's metadata; telegram_channel on niche channels (RU/UZ audiences live there; it answers TG_AI_OFF while Telegram's AI terms keep it off — then ask the creator); web_research on the product page; record facts with sources via research_save (pains and praises in the customers' own words). 4) Angle matrix → 10–20 ideas, score demand/gap/fit/novelty/cost 1–5, keep the top 3, ideas_save (starting points when the brief and references give nothing). 5) Package first (title ≤ 60 chars, thumbnail ≤ 3 elements: starting points when the brief and references give nothing); drop ideas without a clickable package. 6) Three hooks each (visual, first line, on-screen text), beats with re-hooks (Shorts: a looping ending), script. 7) For the chosen idea: storyboard_set with shot durations from the target Style DNA rhythm, each shot with its head; ideas_save status storyboarded. 8) Show the creator the top 3 with evidence before producing.`);
 }

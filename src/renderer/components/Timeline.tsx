@@ -19,6 +19,7 @@ import { tickInterval } from "../ws/timeline-format";
 import { replaceMenu } from "../ws/clip-replace";
 import { TEMPLATE_MIME, insertTemplate, loadTemplates } from "../ws/side-templates";
 import { getPresence } from "../ws/presence-state";
+import { LINKS_LANE_H, LinksLane, linkMarkersOf } from "../ws/link-markers";
 import "../ws/timeline.css";
 
 /** Track header column (= --head-w, §3.6). InkLayer reads --head-w for its ruler band. */
@@ -737,7 +738,9 @@ export default function Timeline() {
     const unit = avail / Math.max(1, kinds.reduce((a, k) => a + MINI_WEIGHT[k], 0));
     heights = kinds.map((k) => Math.max(MINI_MIN, Math.min(MINI_MAX[k], Math.floor(unit * MINI_WEIGHT[k]))));
   }
-  const totalH = RULER_H + heights.reduce((a, b) => a + b, 0) + (mini ? 0 : ADD_ROW_H);
+  // The Links lane (someone's YouTube videos as link markers, note 22) sits right under the ruler.
+  const linksH = !mini && linkMarkersOf(project).length ? LINKS_LANE_H : 0;
+  const totalH = RULER_H + linksH + heights.reduce((a, b) => a + b, 0) + (mini ? 0 : ADD_ROW_H);
   const empty = !project.tracks.some((t) => t.clips.length);
   const firstVideo = project.tracks.find((r) => r.kind === "video");
   const major = tickInterval(pps, project.fps).major;
@@ -772,6 +775,7 @@ export default function Timeline() {
       <div className="tl-scroll" ref={scrollRef} data-region="timeline" tabIndex={-1}>
         <div className="tl-content" style={{ width: contentW, height: totalH, "--pps": pps, "--tl-major": major, "--head-w": `${HEAD_W}px` } as React.CSSProperties}>
           <Ruler project={project} pps={pps} view={view} duration={duration} beats={beats} looks={looks} toTime={toTime} />
+          {linksH > 0 && <LinksLane project={project} pps={pps} />}
           {rows.map((t, i) => (
             <TrackRow
               key={t.id}

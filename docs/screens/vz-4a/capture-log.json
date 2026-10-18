@@ -1,0 +1,21 @@
+{
+ "capturedAt": "2026-10-18T02:13:52.407Z",
+ "lang": "ru",
+ "fps": 30,
+ "verbs": [
+  "import",
+  "move",
+  "strike",
+  "remove",
+  "read",
+  "ink",
+  "look",
+  "fork"
+ ],
+ "summary": [
+  "strike: 40 frames (every 2. of 30 fps) from 5.50 s to 8.10 s → strike-sheet.jpg, strike.mp4, key frame at 6.83 s",
+  "gaze: 41 frames (every 2. of 30 fps) from 12.83 s to 15.50 s → gaze-sheet.jpg, gaze.mp4, key frame at 14.17 s",
+  "forks: 45 frames (every 4. of 30 fps) from 15.50 s to 21.37 s → forks-sheet.jpg, forks.mp4, key frame at 18.43 s"
+ ],
+ "frames": 810
+}

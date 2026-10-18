@@ -1,17 +1,21 @@
-// GAZE: Gargona's eyes for references. Claude studies YouTube videos and channels (yt-dlp), public
-// Telegram channels (t.me/s) and web pages, and turns what it sees into numbers it can reason with:
-// cuts, shot lengths, pacing, palette, loudness, camera moves, on-screen text, packaging, posting
-// rhythm. A channel's numbers become its Style DNA (schema gargona.style-dna/1) with a human summary;
-// the project keeps it as a reference so the edit can follow the principles without copying.
+// GAZE: Gargona's eyes for references. Claude measures the creator's own files (cuts, shot lengths,
+// pacing, palette, loudness, camera moves, on-screen text), reads public Telegram channels (t.me/s)
+// and web pages, and turns what it sees into numbers it can reason with. A channel's numbers become
+// its Style DNA (schema gargona.style-dna/1) with a human summary; the project keeps it as a
+// reference so the edit can follow the principles without copying.
+//
+// YouTube, under its API terms (note 22, variant C): Gargona never downloads, caches or reads pages of
+// youtube.com, and never helps anyone else to. What it knows about a video comes from the link and,
+// when the build has one, from Gargona's API gateway (metadata only, kept at most 30 days). Someone
+// else's video becomes a link marker on the timeline (no frames, no sound; the official player starts
+// on the creator's click); the file of a fragment comes from a lawful source the creator names.
 //
 // Etiquette (enforced here, taught in skills/gargona-references): only for the creator's task; small
-// samples with hard caps; one YouTube network job at a time with pauses between requests; at least
-// 1.5 s between Telegram pages; 30 min back-off after a bot check or a 429; no logins and no cookies
-// (the creator may set GARGONA_YT_COOKIES_FROM_BROWSER themself). Downloaded media stays in the cache
-// (<GARGONA_HOME>/cache/gaze, 14 days, 2 GB) and is used for analysis only.
+// samples with hard caps; at least 1.5 s between Telegram pages; no logins and no cookies. Analysis
+// files stay in the cache (<GARGONA_HOME>/cache/gaze, 14 days, 2 GB).
 //
-// Long work (downloads, analysis, a whole channel) runs as a job: a command waits up to `wait`
-// seconds and otherwise returns {pending, jobId}; research.job (or the same call again) picks it up.
+// Long work (analysis, a whole channel) runs as a job: a command waits up to `wait` seconds and
+// otherwise returns {pending, jobId}; research.job (or the same call again) picks it up.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -26,7 +30,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import * as ff from "./ffmpeg";
 import type { CommandContext, Engine } from "./engine";
 import { assetDir } from "./studio";
-import { isUzbekModel, sttModelFor, UZBEK_STT_MODEL_SIZE } from "../shared/stt";
+import { assetFolder } from "./assets";
 import type { Reference } from "../shared/types";
 import { sysExe } from "../shared/sysexe";
 
@@ -210,38 +214,6 @@ export class GazeError extends Error {
   }
 }
 
-interface YtErrorRule {
-  code: string;
-  re: RegExp;
-  message: string;
-  hint: string;
-}
-// Order matters: the bot check and the age gate both say "Sign in to confirm".
-const YT_ERRORS: YtErrorRule[] = [
-  { code: "NO_JS_RUNTIME", re: /No supported JavaScript runtime|JS runtime.*(?:not|no) (?:found|available)/i, message: "yt-dlp found no JavaScript runtime for YouTube", hint: "Install Node.js 22+ (or Deno) and restart Gargona" },
-  { code: "BOT_CHECK", re: /confirm you(?:'|’)?re not a bot|not a robot|unusual traffic/i, message: "YouTube asks to sign in to confirm this is not a bot", hint: "Gargona never signs in. GAZE now pauses YouTube for 30 minutes; cached results still work. Only the creator may enable browser cookies (GARGONA_YT_COOKIES_FROM_BROWSER) if they want" },
-  { code: "AGE_RESTRICTED", re: /confirm your age|age[- ]restricted|inappropriate for some users|age verification/i, message: "the video is age-restricted and needs a signed-in adult account", hint: "Gargona does not sign in: pick another reference (page metadata may still work with depth glance)" },
-  { code: "RATE_LIMIT", re: /HTTP Error 429|Too Many Requests|rate[- ]limit/i, message: "YouTube rate-limited the requests (HTTP 429)", hint: "GAZE now pauses YouTube for 30 minutes; cached results still work" },
-  { code: "PRIVATE", re: /Private video|This video is private|video has been made private/i, message: "the video is private", hint: "Ask the creator for a public link or a file" },
-  { code: "MEMBERS_ONLY", re: /members[- ]only|Join this channel to get access|available to this channel's members|requires payment|premium/i, message: "the video is for channel members or paid only", hint: "Gargona does not sign in: pick another reference" },
-  { code: "LIVE", re: /This live event will begin|Premieres in|is_upcoming|live event will|Live streams? (?:are|is) not supported/i, message: "the video is an upcoming premiere or a live stream", hint: "Use depth glance for metadata now, and watch it after it has ended" },
-  { code: "UNAVAILABLE", re: /Video unavailable|has been removed|(?:video|content) is (?:not available|unavailable)|not made this video available in your country|account associated with this video has been terminated|copyright claim|blocked it/i, message: "the video is unavailable (removed, blocked or region-locked)", hint: "Pick another reference" },
-  { code: "PO_TOKEN", re: /PO Token|po_token|HTTP Error 403|403: Forbidden|Requested format is not available|Only images are available/i, message: "YouTube refused the media request (HTTP 403 / PO token)", hint: "Other player clients were tried; use depth glance (metadata, storyboards, subtitles) or another video" },
-  { code: "NOT_FOUND", re: /HTTP Error 404|does not exist|This channel does not exist|Incomplete YouTube ID|not a valid/i, message: "nothing found at that address", hint: "Check the link or the handle" },
-  { code: "BAD_URL", re: /is not a valid URL|Unsupported URL/i, message: "yt-dlp does not support that address", hint: "Pass a youtube.com/watch?v=, youtu.be/, /shorts/ or channel link" },
-  { code: "NETWORK", re: /getaddrinfo|Unable to download (?:webpage|API page)|timed out|Connection (?:reset|refused|aborted)|Failed to resolve|No route to host|Temporary failure in name resolution|SSL|EOF occurred|RemoteDisconnected/i, message: "network error while talking to YouTube", hint: "Check the internet connection and retry" },
-];
-
-export function classifyYtError(stderr: string): GazeError {
-  const lines = String(stderr || "").split(/\r?\n/);
-  const errLines = lines.filter((l) => /^ERROR:/.test(l.trim()));
-  const pick = (hay: string) => YT_ERRORS.find((r) => r.re.test(hay));
-  const rule = pick(errLines.join("\n")) || pick(lines.join("\n"));
-  const raw = (errLines[errLines.length - 1] || lines.filter((l) => l.trim()).pop() || "unknown error").replace(/^ERROR:\s*/, "").trim().slice(0, 240);
-  if (!rule) return new GazeError("YTDLP_FAILED", `yt-dlp failed: ${raw}`, "Retry later, or use depth glance");
-  return new GazeError(rule.code, `${rule.message} (${raw})`, rule.hint);
-}
-
 // ---------------------------------------------------------------------------------------------
 // processes
 
@@ -339,19 +311,6 @@ async function runFF(args: string[], o: { cwd?: string; signal?: AbortSignal; ti
 // ---------------------------------------------------------------------------------------------
 // state per engine
 
-interface YtDlp {
-  cmd: string;
-  pre: string[];
-  version: string;
-  via: string;
-}
-interface JsRuntime {
-  kind: "node" | "deno";
-  path: string;
-  version: string;
-  /** Extra environment for yt-dlp so it can start this runtime (Gargona's own executable as Node). */
-  env?: Record<string, string>;
-}
 export interface JobInfo {
   id: string;
   kind: string;
@@ -377,18 +336,8 @@ interface JobCtl {
 interface GazeState {
   engine: Engine;
   root: string;
-  ytdlp?: YtDlp | null;
-  ytdlpCheckedAt: number;
   /** ff.toolsGeneration() when the tools were looked up: a newer one means a tool was installed or removed. */
   toolsGen?: number;
-  /** The weekly yt-dlp update of this session (started at most once). */
-  ytdlpUpdate?: Promise<YtDlpUpdateResult | null>;
-  ytdlpUpdating?: boolean;
-  js?: JsRuntime | null;
-  jsP?: Promise<JsRuntime | null>;
-  ytChain: Promise<void>;
-  ytBlockedUntil: number;
-  ytBlockReason: string;
   tgLastAt: number;
   jobs: Map<string, Job>;
   filters?: Set<string>;
@@ -400,6 +349,41 @@ interface GazeState {
   prunedAt: number;
   pruning?: Promise<void>;
   cacheSize?: { at: number; bytes: number };
+  /** What the move to the YouTube terms found on this machine (the one-time «What changed» window). */
+  terms: { legacy: boolean; seen: boolean };
+}
+
+/** Folders an older build left in the GAZE cache: YouTube copies, frames, subtitles, yt-dlp's cache and back-off. */
+const LEGACY_CACHE = ["youtube", "yt-dlp-cache", "state.json"];
+
+/**
+ * The first start of a build under the YouTube terms (note 22 §4.9) deletes the YouTube part of an
+ * older GAZE cache. Whether there was one, or components.ts removed Gargona's old yt-dlp in this
+ * process (GARGONA_LEGACY_YTDLP=1), decides whether the creator sees «What changed» once.
+ */
+function termsMigration(root: string): GazeState["terms"] {
+  const file = path.join(root, "youtube-terms.json");
+  const saved = readJson<any>(file, null);
+  let legacy = process.env.GARGONA_LEGACY_YTDLP === "1";
+  for (const name of LEGACY_CACHE) {
+    const p = path.join(root, name);
+    if (!fs.existsSync(p)) continue;
+    legacy = true;
+    try {
+      fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch {
+      /* in use: the next start tries again */
+    }
+  }
+  const terms = { legacy: legacy || !!saved?.legacy, seen: !!saved?.seen };
+  if (!saved || saved.legacy !== terms.legacy) {
+    try {
+      writeJson(file, { ...(saved || {}), version: 1, migratedAt: saved?.migratedAt || new Date().toISOString(), ...terms });
+    } catch {
+      /* read-only cache: shown again next time */
+    }
+  }
+  return terms;
 }
 
 const STATES = new WeakMap<Engine, GazeState>();
@@ -409,136 +393,28 @@ function stateOf(engine: Engine): GazeState {
     const root = path.join(engine.cacheDir, "gaze");
     fs.mkdirSync(root, { recursive: true });
     const pkg = readJson<any>(path.join(APP_ROOT, "package.json"), {});
-    st = { engine, root, ytdlpCheckedAt: 0, ytChain: Promise.resolve(), ytBlockedUntil: 0, ytBlockReason: "", tgLastAt: 0, jobs: new Map(), version: String(pkg.version || "0.2"), prunedAt: 0 };
-    const saved = readJson<any>(path.join(root, "state.json"), {});
-    if (num(saved.ytBlockedUntil, 0) > Date.now()) {
-      st.ytBlockedUntil = saved.ytBlockedUntil;
-      st.ytBlockReason = String(saved.ytBlockReason || "");
-    }
+    st = { engine, root, tgLastAt: 0, jobs: new Map(), version: String(pkg.version || "0.2"), prunedAt: 0, terms: termsMigration(root) };
     STATES.set(engine, st);
+    serverSeenFile = path.join(root, "youtube-terms.json");
   }
   return st;
 }
 const userAgent = (st: GazeState) => `Gargona/${st.version} (+creative research; one request at a time)`;
 
-function setBackoff(st: GazeState, code: string) {
-  st.ytBlockedUntil = Date.now() + 30 * 60_000;
-  st.ytBlockReason = code;
-  try {
-    writeJson(path.join(st.root, "state.json"), { ytBlockedUntil: st.ytBlockedUntil, ytBlockReason: code });
-  } catch {
-    /* ignore */
-  }
-}
-function checkBackoff(st: GazeState) {
-  if (st.ytBlockedUntil > Date.now()) {
-    const until = new Date(st.ytBlockedUntil).toTimeString().slice(0, 5);
-    throw new GazeError(st.ytBlockReason || "BACKOFF", `YouTube is paused until ${until} after "${st.ytBlockReason}"`, "Cached videos still work; try again later");
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // tool discovery
 
 // Everything here runs in the Electron main process: child processes are asynchronous, never
-// spawnSync, so a slow `where` or ffmpeg never freezes the window.
-async function which(name: string): Promise<string | null> {
-  const r = await runProc(sysExe("where"), [name], { timeoutMs: 15_000 });
-  if (r.code !== 0) return null;
-  return r.stdout.toString("utf8").split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
-}
+// spawnSync, so a slow ffmpeg never freezes the window.
 
 /** Forget looked-up tools when Settings › Components installed or removed one (ff.invalidateBinaries()). */
 function syncTools(st: GazeState) {
   const g = ff.toolsGeneration();
   if (st.toolsGen === g) return;
   st.toolsGen = g;
-  st.ytdlp = undefined;
-  st.ytdlpCheckedAt = 0;
-  st.js = undefined;
-  st.jsP = undefined;
   st.filters = undefined;
   st.filtersP = undefined;
   st.ffVersion = undefined;
-}
-
-/**
- * Gargona itself as a Node runtime: Electron's executable runs as Node 22+ with ELECTRON_RUN_AS_NODE=1,
- * so customers without Node.js still get YouTube's JavaScript challenges solved. Null outside Electron.
- */
-async function electronAsNode(): Promise<JsRuntime | null> {
-  if (!process.versions.electron || process.env.GARGONA_JS_ELECTRON === "0") return null;
-  const env = { ELECTRON_RUN_AS_NODE: "1" };
-  const r = await runProc(process.execPath, ["--version"], { timeoutMs: 15_000, env: { ...process.env, ...env } });
-  const v = r.stdout.toString("utf8").trim().replace(/^v/, "");
-  return /^\d+\./.test(v) && Number(v.split(".")[0]) >= 22 ? { kind: "node", path: process.execPath, version: v, env } : null;
-}
-
-/** deno, else node 22+, else Gargona's own executable as Node (yt-dlp solves YouTube's JavaScript challenges with it). Looked up once. */
-function findJsRuntime(st: GazeState): Promise<JsRuntime | null> {
-  syncTools(st);
-  st.jsP ||= (async () => {
-    const deno = await which("deno");
-    if (deno) {
-      const r = await runProc(deno, ["--version"], { timeoutMs: 15_000 });
-      const v = r.stdout.toString("utf8").match(/deno (\d+\.\d+\.\d+)/)?.[1];
-      if (v) return (st.js = { kind: "deno", path: deno, version: v });
-    }
-    const envNode = process.env.GARGONA_NODE;
-    const node = envNode && fs.existsSync(envNode) ? envNode : await which("node");
-    if (node) {
-      const r = await runProc(node, ["--version"], { timeoutMs: 15_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: "" } });
-      const v = r.stdout.toString("utf8").trim().replace(/^v/, "");
-      if (/^\d+\./.test(v) && Number(v.split(".")[0]) >= 22) return (st.js = { kind: "node", path: node, version: v });
-    }
-    return (st.js = await electronAsNode().catch(() => null));
-  })();
-  return st.jsP;
-}
-
-/**
- * Gargona's own yt-dlp (Settings › Components): <GARGONA_HOME>/components/ytdlp/yt-dlp.exe, the same
- * folder as componentsRoot() in src/main/components.ts (computed here so the engine needs no main-process code).
- */
-export function managedYtDlpPath(): string {
-  const o = process.env.GARGONA_HOME;
-  const home = o && o.trim() ? o : path.join(os.homedir(), ".gargona");
-  return path.join(home, "components", "ytdlp", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
-}
-
-/**
- * Order: GARGONA_YTDLP (the creator's, or Gargona's own set by components) → Gargona's own copy →
- * tools/gaze (developer checkout) → the speech venvs → PATH.
- */
-async function findYtDlp(st: GazeState): Promise<YtDlp | null> {
-  syncTools(st);
-  if (st.ytdlp || (st.ytdlp === null && Date.now() - st.ytdlpCheckedAt < 60_000)) return st.ytdlp;
-  st.ytdlpCheckedAt = Date.now();
-  const venvPy = (dir: string) => path.join(dir, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-  const cands: { cmd: string; pre: string[]; via: string }[] = [];
-  const env = process.env.GARGONA_YTDLP;
-  // The creator (or a test) can switch downloads off: GAZE then reads public pages only.
-  if (env && /^(none|off|0|false)$/i.test(env.trim())) return (st.ytdlp = null);
-  const managed = managedYtDlpPath();
-  const isManaged = (p: string) => path.resolve(p).toLowerCase() === path.resolve(managed).toLowerCase();
-  if (env) cands.push(/python[\d.]*(\.exe)?$/i.test(env) ? { cmd: env, pre: ["-m", "yt_dlp"], via: "GARGONA_YTDLP" } : { cmd: env, pre: [], via: isManaged(env) ? "components" : "GARGONA_YTDLP" });
-  cands.push({ cmd: managed, pre: [], via: "components" });
-  cands.push({ cmd: path.join(TOOLS_ROOT, "gaze", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp"), pre: [], via: "tools/gaze" });
-  cands.push({ cmd: venvPy(path.join(TOOLS_ROOT, "gaze", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/gaze/.venv" });
-  if (st.engine.sttPython) cands.push({ cmd: st.engine.sttPython, pre: ["-m", "yt_dlp"], via: "tools/stt/.venv" });
-  cands.push({ cmd: venvPy(path.join(TOOLS_ROOT, "stt", ".venv")), pre: ["-m", "yt_dlp"], via: "tools/stt/.venv" });
-  cands.push({ cmd: "yt-dlp", pre: [], via: "PATH" });
-  const seen = new Set<string>();
-  for (const c of cands) {
-    const k = `${c.cmd}|${c.pre.join(" ")}`.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    if (path.isAbsolute(c.cmd) && !fs.existsSync(c.cmd)) continue;
-    const r = await runProc(c.cmd, [...c.pre, "--version"], { timeoutMs: 30_000, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
-    const v = r.stdout.toString("utf8").trim().split(/\r?\n/).pop() || "";
-    if (r.code === 0 && /^\d{4}\.\d{1,2}\.\d{1,2}/.test(v)) return (st.ytdlp = { ...c, version: v });
-  }
-  return (st.ytdlp = null);
 }
 
 /** ffmpeg's filter list (scdet, vidstabdetect, ebur128...) and version, read once. */
@@ -560,84 +436,6 @@ function ffFilters(st: GazeState): Promise<Set<string>> {
     return (st.filters = set);
   })();
   return st.filtersP;
-}
-
-// ---------------------------------------------------------------------------------------------
-// weekly yt-dlp update (YouTube changes often; an old yt-dlp is the most common reason GAZE fails)
-
-export interface YtDlpUpdateResult {
-  at: string;
-  ok: boolean;
-  from: string;
-  to: string | null;
-  how: string;
-  log?: string;
-}
-export interface YtDlpUpdatePlan {
-  cmd: string;
-  args: string[];
-  marker: string;
-  how: string;
-}
-
-/**
- * How to update the yt-dlp Gargona found: the standalone exe updates itself (`yt-dlp -U`), a venv
- * gets `pip install -U "yt-dlp[default]"`. A system install on PATH (or a non-venv Python) is the
- * creator's own and is never touched. The marker of the last attempt lives next to the install, so
- * a fresh GARGONA_HOME (tests) does not re-run it. GARGONA_YTDLP_AUTOUPDATE=0 switches it off.
- */
-const autoUpdateOff = () => /^(0|off|no|false)$/i.test(String(process.env.GARGONA_YTDLP_AUTOUPDATE || "").trim());
-
-export function ytdlpUpdatePlan(y: YtDlp | null | undefined): YtDlpUpdatePlan | null {
-  if (!y || autoUpdateOff()) return null;
-  if (y.via === "PATH" || !path.isAbsolute(y.cmd)) return null;
-  if (y.pre.length) {
-    const venv = path.dirname(path.dirname(y.cmd));
-    if (!fs.existsSync(path.join(venv, "pyvenv.cfg"))) return null;
-    return { cmd: y.cmd, args: ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-q", "-U", "yt-dlp[default]"], marker: path.join(venv, ".gargona-ytdlp-update.json"), how: "pip install -U yt-dlp[default]" };
-  }
-  return { cmd: y.cmd, args: ["-U"], marker: path.join(path.dirname(y.cmd), ".gargona-ytdlp-update.json"), how: "yt-dlp -U" };
-}
-
-const UPDATE_EVERY = 7 * DAY;
-export function ytdlpUpdateDue(plan: YtDlpUpdatePlan | null, now = Date.now()): boolean {
-  if (!plan) return false;
-  const last = readJson<any>(plan.marker, null);
-  return !last || !(now - Date.parse(last.at) < UPDATE_EVERY);
-}
-
-/** Run one update (queued behind running yt-dlp work: Windows cannot replace files in use). */
-export async function runYtDlpUpdate(st: GazeState, y: YtDlp, plan: YtDlpUpdatePlan): Promise<YtDlpUpdateResult> {
-  return withYtLock(st, async () => {
-    const env = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
-    const r = await runProc(plan.cmd, plan.args, { timeoutMs: 5 * 60_000, env });
-    const v = await runProc(y.cmd, [...y.pre, "--version"], { timeoutMs: 30_000, env });
-    const to = v.code === 0 ? v.stdout.toString("utf8").trim().split(/\r?\n/).pop() || null : null;
-    const res: YtDlpUpdateResult = { at: new Date().toISOString(), ok: r.code === 0 && !!to, from: y.version, to, how: plan.how, log: (r.stderr || r.stdout.toString("utf8")).trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 300) || undefined };
-    if (to && /^\d{4}\./.test(to)) y.version = to;
-    writeJson(plan.marker, res);
-    return res;
-  });
-}
-
-/** Start the weekly update in the background (at most once per session). */
-function maybeUpdateYtDlp(st: GazeState, force = false): Promise<YtDlpUpdateResult | null> | null {
-  const y = st.ytdlp;
-  const plan = ytdlpUpdatePlan(y);
-  if (!y || !plan) return null;
-  if (st.ytdlpUpdate && (!force || st.ytdlpUpdating)) return st.ytdlpUpdate;
-  if (!force && !ytdlpUpdateDue(plan)) return null;
-  // The marker must be writable, or the update would run again every session.
-  try {
-    fs.accessSync(path.dirname(plan.marker), fs.constants.W_OK);
-  } catch {
-    return null;
-  }
-  st.ytdlpUpdating = true;
-  st.ytdlpUpdate = runYtDlpUpdate(st, y, plan)
-    .catch((e: any) => ({ at: new Date().toISOString(), ok: false, from: y.version, to: null, how: plan.how, log: String(e?.message || e).slice(0, 300) }))
-    .finally(() => (st.ytdlpUpdating = false));
-  return st.ytdlpUpdate;
 }
 
 function findFont(st: GazeState): string | null {
@@ -717,7 +515,7 @@ async function waitJob(job: Job, waitSec: number): Promise<any> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// cache housekeeping (asynchronous: the cache can hold 2 GB of frames and low-res copies)
+// cache housekeeping (asynchronous: the cache can hold 2 GB of frames and probes of the creator's files)
 
 async function dirSize(dir: string): Promise<number> {
   let n = 0;
@@ -747,16 +545,26 @@ async function cacheBytes(st: GazeState): Promise<number> {
 }
 
 /**
- * 14-day expiry and a 2 GB cap (least recently used first) for downloaded references. Runs in the
- * background; folders touched in the last 10 minutes belong to running work and are kept.
+ * 14-day expiry and a 2 GB cap (least recently used first) for analyses and pages; YouTube metadata
+ * is never kept past 30 days (the API terms). Runs in the background; folders touched in the last 10
+ * minutes belong to running work and are kept.
  */
 function pruneCache(st: GazeState, force = false): Promise<void> {
   if (st.pruning) return st.pruning;
   if (!force && Date.now() - st.prunedAt < 3600_000) return Promise.resolve();
   st.prunedAt = Date.now();
   st.pruning = (async () => {
+    // YouTube API data (metadata, comments) is never kept past 30 days.
+    for (const sub of ["ytmeta", "ytcomments"]) {
+      const dir = path.join(st.root, sub);
+      for (const name of await fs.promises.readdir(dir).catch(() => [] as string[])) {
+        const f = path.join(dir, name);
+        const s = await fs.promises.stat(f).catch(() => null);
+        if (s && Date.now() - s.mtimeMs > 30 * DAY) await fs.promises.rm(f, { force: true }).catch(() => {});
+      }
+    }
     const entries: { dir: string; at: number; size: number }[] = [];
-    for (const platform of ["youtube", "telegram", "web", "files"]) {
+    for (const platform of ["telegram", "web", "files"]) {
       const base = path.join(st.root, platform);
       let names: string[] = [];
       try {
@@ -1123,240 +931,318 @@ export function parseChannelSource(input: string, platform?: string): ChannelRef
   return { platform: "telegram", handle: name, url: `https://t.me/s/${name}` };
 }
 
-// ---------------------------------------------------------------------------------------------
-// YouTube: yt-dlp runner (one network job at a time)
+/**
+ * Hosts of YouTube's pages, player, media and images. Gargona never fetches from them (note 22 §4.1):
+ * the only YouTube traffic is the official embedded player the creator starts, and the API gateway.
+ */
+export const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com|ytimg\.com|youtubei\.googleapis\.com|youtube\.googleapis\.com)$/i;
 
-function withYtLock<T>(st: GazeState, fn: () => Promise<T>): Promise<T> {
-  const run = st.ytChain.then(fn, fn);
-  st.ytChain = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
-}
-
-async function ytdlp(st: GazeState, args: string[], o: { signal?: AbortSignal; timeoutMs?: number; client?: string; quiet?: boolean } = {}): Promise<ProcResult> {
-  const y = await findYtDlp(st);
-  if (!y) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Install yt-dlp in Gargona (Settings › Components), or put yt-dlp on PATH");
-  checkBackoff(st);
-  const js = await findJsRuntime(st);
-  const out = await withYtLock(st, async () => {
-    checkBackoff(st);
-    const yt = ["skip=translated_subs", o.client ? `player_client=${o.client}` : ""].filter(Boolean).join(";");
-    const base = ["--ignore-config", "--no-progress", "--newline", "--encoding", "utf-8", "--socket-timeout", "20", "--retries", "3", "--extractor-retries", "2", "--sleep-requests", "0.75", "--sleep-subtitles", "1", "--cache-dir", path.join(st.root, "yt-dlp-cache"), "--extractor-args", `youtube:${yt}`];
-    if (js) base.push("--js-runtimes", `${js.kind}:${js.path}`);
-    try {
-      base.push("--ffmpeg-location", path.dirname(ffmpegPath()));
-    } catch {
-      /* no ffmpeg: downloads that need merging fail with a clear yt-dlp error */
-    }
-    // The creator's own choice (never set by Claude): reuse a browser's YouTube session.
-    const cookies = process.env.GARGONA_YT_COOKIES_FROM_BROWSER;
-    if (cookies && /^[a-z]+(:[^\s]+)?$/i.test(cookies)) base.push("--cookies-from-browser", cookies);
-    const r = await runProc(y.cmd, [...y.pre, ...base, ...args], { signal: o.signal, timeoutMs: o.timeoutMs ?? 120_000, env: { ...process.env, ...(js?.env || {}), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
-    if (r.aborted) throw new GazeError("CANCELLED", "cancelled");
-    if (r.timedOut) throw new GazeError("TIMEOUT", `yt-dlp took longer than ${Math.round((o.timeoutMs ?? 120_000) / 1000)} s`, "YouTube may be slow; retry later or use depth glance");
-    if (r.spawnError === "ENOENT") {
-      st.ytdlp = null;
-      throw new GazeError("NO_YTDLP", `yt-dlp could not be started (${y.cmd})`, "Reinstall yt-dlp in Gargona (Settings › Components)");
-    }
-    if (r.code !== 0) {
-      const e = classifyYtError(r.stderr);
-      if (e.code === "BOT_CHECK" || e.code === "RATE_LIMIT") setBackoff(st, e.code);
-      // Refusals like these are what a newer yt-dlp fixes: when the weekly update is due, queue it now.
-      if (["PO_TOKEN", "YTDLP_FAILED", "NO_JS_RUNTIME"].includes(e.code)) maybeUpdateYtDlp(st);
-      throw e;
-    }
-    return r;
-  });
-  // Weekly update, queued after this request (never in front of the creator's first call).
-  maybeUpdateYtDlp(st);
-  return out;
-}
-
-function parseJsonOut(r: ProcResult): any {
-  const s = r.stdout.toString("utf8").trim();
-  const start = s.indexOf("{");
-  if (start < 0) throw new GazeError("YTDLP_FAILED", "yt-dlp returned no JSON");
+/** Whether an address (with or without a scheme) points at one of YOUTUBE_HOSTS. */
+export function isYouTubeUrl(input: string): boolean {
+  const v = String(input || "").trim();
+  if (!v) return false;
   try {
-    return JSON.parse(s.slice(start));
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`);
+    return YOUTUBE_HOSTS.test(u.hostname.replace(/\.$/, ""));
   } catch {
-    // --print lines before the JSON object
-    const lines = s.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
-    return JSON.parse(lines[lines.length - 1]);
+    return false;
   }
 }
 
-/** yt-dlp info without the bulky format list (storyboard formats kept) and subtitle URLs. */
-function trimInfo(info: any): any {
-  const out: any = {};
-  for (const [k, v] of Object.entries(info || {})) {
-    if (["formats", "requested_formats", "requested_downloads", "requested_subtitles", "automatic_captions", "subtitles", "thumbnails", "_format_sort_fields", "http_headers", "__files_to_move"].includes(k)) continue;
-    out[k] = v;
-  }
-  out.formats = (info.formats || []).filter((f: any) => /^sb\d/.test(String(f.format_id || "")) && Array.isArray(f.fragments)).map((f: any) => ({ format_id: f.format_id, width: f.width, height: f.height, columns: f.columns, rows: f.rows, fps: f.fps, fragments: f.fragments.map((x: any) => ({ url: x.url, duration: x.duration })) }));
-  out.subtitleLangs = Object.keys(info.subtitles || {}).filter((k) => k !== "live_chat");
-  out.autoCaptionLangs = Object.keys(info.automatic_captions || {});
-  if (Array.isArray(info.comments)) out.comments = info.comments.map((c: any) => ({ text: str(c.text, 600), likes: c.like_count ?? null, isReply: c.parent && c.parent !== "root", timestamp: c.timestamp ?? null, pinned: !!c.is_pinned })).filter((c: any) => !c.isReply);
-  return out;
+/** "90", "90s", "1m30s", "1h2m3s", "1:30", "1:02:03" -> seconds; anything else -> null. */
+export function parseTimecode(v: string | number | null | undefined): number | null {
+  if (typeof v === "number") return isFinite(v) && v >= 0 ? v : null;
+  const s = String(v ?? "").trim().toLowerCase();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?s?$/.test(s)) return Number(s.replace(/s$/, ""));
+  const hms = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/);
+  if (hms && (hms[1] || hms[2] || hms[3])) return Number(hms[1] || 0) * 3600 + Number(hms[2] || 0) * 60 + Number(hms[3] || 0);
+  const colon = s.match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/);
+  if (colon) return Number(colon[1] || 0) * 3600 + Number(colon[2]) * 60 + Number(colon[3]);
+  return null;
 }
 
-async function ytInfo(st: GazeState, id: string, dir: string, j: JobCtl, o: { comments?: number; refresh?: boolean } = {}): Promise<any> {
-  const file = path.join(dir, "info.json");
-  const cached = readJson<any>(file, null);
-  const wantComments = (o.comments || 0) > 0;
-  if (cached && !o.refresh && fresh(file, 12 * 3600_000) && (!wantComments || Array.isArray(cached.comments))) return cached;
-  const args = ["-J", "--skip-download", "--no-playlist"];
-  if (wantComments) args.push("--write-comments", "--extractor-args", `youtube:max_comments=${o.comments},${o.comments},0,0;comment_sort=top`);
-  const r = await ytdlp(st, [...args, `https://www.youtube.com/watch?v=${id}`], { signal: j.signal, timeoutMs: wantComments ? 240_000 : 120_000 });
-  const info = trimInfo(parseJsonOut(r));
-  info._fetchedAt = Date.now();
-  info._via = "yt-dlp";
-  writeJson(file, info);
-  return info;
+export interface YouTubeLink {
+  id: string;
+  /** The canonical page of the video (what the card links to). */
+  url: string;
+  /** t= / start= of the link: the creator's in point. */
+  start: number | null;
+  end: number | null;
+  /** A /shorts/ link: vertical. */
+  isShort: boolean;
+}
+
+/** A YouTube video link with the moment it points at. Nothing is fetched. */
+export function parseYouTubeLink(input: string): YouTubeLink | null {
+  const id = parseYouTubeId(input);
+  if (!id) return null;
+  const v = String(input || "").trim();
+  let u: URL | null = null;
+  try {
+    u = /^[A-Za-z0-9_-]{11}$/.test(v) ? null : new URL(/^[a-z]+:\/\//i.test(v) ? v : `https://${v}`);
+  } catch {
+    u = null;
+  }
+  const hashT = u?.hash.match(/[#&]t=([^&]+)/)?.[1];
+  const start = parseTimecode(u?.searchParams.get("t") ?? u?.searchParams.get("start") ?? hashT ?? null);
+  const end = parseTimecode(u?.searchParams.get("end") ?? null);
+  const isShort = !!u && /^\/shorts\//i.test(u.pathname);
+  return { id, url: isShort ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`, start, end: end !== null && start !== null && end <= start ? null : end, isShort };
 }
 
 // ---------------------------------------------------------------------------------------------
-// YouTube: watch-page fallback (no yt-dlp, bot check, rate limit)
+// YouTube: the API gateway and the server's switch
 
-/** The JSON object literal that follows `marker` in a page (string-aware brace matching). */
-export function extractJsonAfter(html: string, marker: string | RegExp): any | null {
-  const m = typeof marker === "string" ? { index: html.indexOf(marker), len: marker.length } : (() => {
-    const r = marker.exec(html);
-    return r ? { index: r.index, len: r[0].length } : { index: -1, len: 0 };
-  })();
-  if (m.index < 0) return null;
-  const start = html.indexOf("{", m.index + m.len);
-  if (start < 0) return null;
-  let depth = 0;
-  let inStr = false;
-  let esc = false;
-  for (let i = start; i < html.length; i++) {
-    const c = html[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c === "\\") esc = true;
-      else if (c === '"') inStr = false;
-      continue;
+/** <GARGONA_HOME> without creating it (the engine only reads the server's flags there). */
+function homeDir(): string {
+  const o = process.env.GARGONA_HOME;
+  return o && o.trim() ? o : path.join(os.homedir(), ".gargona");
+}
+
+/** "0.10.2" > "0.9.9": numeric parts compared in order (a pre-release tail is ignored). */
+export function versionBelow(v: string, min: string): boolean {
+  const p = (x: string) => String(x || "").split(/[.+-]/).slice(0, 3).map((n) => Number(n) || 0);
+  const [a, b] = [p(v), p(min)];
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0);
+  return false;
+}
+
+let appVersionMemo: string | null = null;
+const appVersion = () => (appVersionMemo ??= String(readJson<any>(path.join(APP_ROOT, "package.json"), {}).version || "0.0.0"));
+
+/**
+ * Where the fact that the Gargona server answered at least once is kept: the GAZE terms file
+ * (<cache>/gaze/youtube-terms.json, set when GAZE starts). After that, a missing feature-flags.json is
+ * a missing check, not «no licence server yet».
+ */
+let serverSeenFile: string | null = null;
+
+/** The flags file and the server-seen record, re-read only when one of them changes on disk. */
+let flagsMemo: { key: string; flags: any; seenAt: number | null } | null = null;
+function serverFlags(): { flags: any; seenAt: number | null } {
+  const file = path.join(homeDir(), "feature-flags.json");
+  const stamp = (f: string | null) => {
+    if (!f) return "";
+    try {
+      const s = fs.statSync(f);
+      return `${s.mtimeMs}:${s.size}`;
+    } catch {
+      return "-";
     }
-    if (c === '"') inStr = true;
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) {
-      try {
-        return JSON.parse(html.slice(start, i + 1));
-      } catch {
-        return null;
-      }
+  };
+  const keyNow = () => `${file}|${stamp(file)}|${serverSeenFile || ""}|${stamp(serverSeenFile)}`;
+  if (flagsMemo?.key === keyNow()) return flagsMemo;
+  const raw = readJson<any>(file, null);
+  const flags = raw && typeof raw === "object" ? raw : null;
+  let seenAt = serverSeenFile ? num(readJson<any>(serverSeenFile, null)?.serverSeenAt, NaN) : NaN;
+  // The first answer of the server is remembered beside «What changed» (merged into the terms file).
+  if (flags && serverSeenFile && !isFinite(seenAt)) {
+    seenAt = Date.now();
+    try {
+      writeJson(serverSeenFile, { ...(readJson<any>(serverSeenFile, null) || {}), serverSeenAt: seenAt });
+    } catch {
+      /* read-only cache: remembered next time */
     }
+  }
+  // Keyed after the write above, so the record just made does not force a second read.
+  flagsMemo = { key: keyNow(), flags, seenAt: isFinite(seenAt) ? seenAt : null };
+  return flagsMemo;
+}
+
+/**
+ * The server can switch every YouTube function off and ask for a newer build (note 22 §4.9): the
+ * licence client writes what it receives to <GARGONA_HOME>/feature-flags.json
+ *   { "youtube": false, "reason": "…", "minVersion": "0.3.0", "checkedAt": "<ISO time of the last check>" }
+ * GARGONA_YT_FEATURES=off does the same for one launch. Once the server has answered at least once,
+ * seven days without an answer switch YouTube off too (an old copy cannot keep the player forever),
+ * and so does deleting the flags file; without any answer ever (no licence server yet) nothing
+ * changes. Link markers stay (they are the creator's own notes); the player, metadata and search
+ * stop. Cheap enough for the player's bounds reports: the files are re-read only when they change.
+ */
+export function youtubeFeatures(now = Date.now()): { enabled: boolean; reason: string | null } {
+  if (/^(0|off|no|false)$/i.test(String(process.env.GARGONA_YT_FEATURES || "").trim())) return { enabled: false, reason: "GARGONA_YT_FEATURES=off" };
+  const { flags, seenAt } = serverFlags();
+  if (!flags) return seenAt !== null ? { enabled: false, reason: "the record of checks with the Gargona server is missing: connect to the internet and restart Gargona" } : { enabled: true, reason: null };
+  if (flags.youtube === false || flags.features?.youtube === false) return { enabled: false, reason: str(flags.reason || "switched off by the Gargona server", 200) };
+  if (typeof flags.minVersion === "string" && versionBelow(appVersion(), flags.minVersion)) return { enabled: false, reason: `this build ${appVersion()} is older than the ${flags.minVersion} the Gargona server asks for: update Gargona` };
+  const checked = Date.parse(String(flags.checkedAt || ""));
+  if (isFinite(checked) && now - checked > 7 * DAY) return { enabled: false, reason: "no check with the Gargona server for 7 days" };
+  return { enabled: true, reason: null };
+}
+
+/**
+ * Telegram's terms on AI (telegram.org/tos/content-licensing; note 16 §4.6, task E9.5/Т0.7): posts
+ * of public channels may not be used to deploy AI models. Decision of 18.10: telegram_channel and a
+ * Telegram channel_style stay switched off for Claude until Telegram answers Gargona's letter; the
+ * numbers for the creator come with E12.5 (code only, behind a partition from Claude). The server
+ * turns it on with { "telegramAi": true } in feature-flags.json; GARGONA_TG_AI=on for one launch
+ * (tests, and the build after Telegram's written consent).
+ */
+export function telegramAiAllowed(): boolean {
+  if (/^(1|on|yes|true)$/i.test(String(process.env.GARGONA_TG_AI || "").trim())) return true;
+  return serverFlags().flags?.telegramAi === true;
+}
+
+/**
+ * Gargona's YouTube API gateway (ARTIFICIUM's Google Cloud project, note 22 §4.1): every Data API call
+ * goes through it, never from the app to Google, and no media ever does. GARGONA_YT_GATEWAY names its
+ * base URL (https; plain http only on this machine, for tests). A build without one knows what the
+ * link says, and the creator types the title.
+ *   GET <base>/v1/videos?ids=a,b                     → { items: [video] }
+ *   GET <base>/v1/search?q=&limit=&order=&kind=      → { items: [video], quotaLeft? }
+ *   GET <base>/v1/channel?ref=@handle|UC…            → { channel: { id, title, handle, subscribers }, items: [video] }
+ * video: { id, title, channelTitle, channelId, duration (s or ISO 8601), publishedAt, viewCount, license,
+ * defaultLanguage, embeddable, embedWidth, embedHeight, chapters?: [{ t, title }] }.
+ * 429: the quota of the day is used up; 403 { error: "disabled" }: the server switched YouTube off.
+ */
+export function ytGateway(): string | null {
+  const raw = String(process.env.GARGONA_YT_GATEWAY || "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const local = /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(u.hostname);
+    if (u.protocol === "https:" || (u.protocol === "http:" && local)) return u.toString().replace(/\/+$/, "");
+  } catch {
+    /* not a URL */
   }
   return null;
 }
 
-/** Storyboard spec "base|w#h#count#cols#rows#intervalMs#name#sigh|…" -> yt-dlp-like sb formats. */
-export function storyboardFormats(spec: string, duration: number): any[] {
-  const parts = String(spec || "").split("|");
-  const base = parts[0];
-  if (!base || parts.length < 2) return [];
-  const out: any[] = [];
-  parts.slice(1).forEach((lv, level) => {
-    const [w, h, count, cols, rows, interval, name, sigh] = lv.split("#");
-    const W = Number(w);
-    const H = Number(h);
-    const C = Number(cols);
-    const R = Number(rows);
-    const N = Number(count);
-    const I = Number(interval);
-    if (!(W && H && C && R && N)) return;
-    const per = C * R;
-    const sheets = Math.max(1, Math.ceil(N / per));
-    const iv = I > 0 ? I / 1000 : duration / N;
-    const fragments = [];
-    for (let m = 0; m < sheets; m++) {
-      const url = base.replace("$L", String(level)).replace("$N", String(name || "").replace("$M", String(m))) + (sigh ? `&sigh=${sigh}` : "");
-      fragments.push({ url, duration: per * iv });
-    }
-    out.push({ format_id: `sb${parts.length - 2 - level}`, width: W, height: H, columns: C, rows: R, fps: 1 / iv, fragments });
-  });
-  return out;
+/** What Gargona may keep about a YouTube video: API metadata, at most 30 days. */
+export interface YtMeta {
+  id: string;
+  title: string | null;
+  channel: string | null;
+  channelId: string | null;
+  duration: number | null;
+  published: string | null;
+  views: number | null;
+  /** status.license: "youtube" or "creativeCommon". */
+  license: string | null;
+  lang: string | null;
+  embeddable: boolean | null;
+  /** From player.embedWidth/embedHeight when YouTube knows the proportions; else null (the player's 4:3 default). */
+  aspect: string | null;
+  chapters: { t: number; title: string }[];
+  fetchedAt: number;
 }
 
-/** Metadata, chapters, heatmap and storyboards from the public watch page. */
-export function parseWatchPage(html: string, id: string): any {
-  const pr = extractJsonAfter(html, /ytInitialPlayerResponse\s*=\s*/);
-  if (!pr || !pr.videoDetails) {
-    if (/consent\.(youtube|google)\.com|before you continue/i.test(html)) throw new GazeError("CONSENT_WALL", "YouTube showed a cookie-consent page instead of the video");
-    throw new GazeError("PAGE_PARSE", "the watch page has no player data (layout change or bot wall)");
-  }
-  const vd = pr.videoDetails;
-  const mf = pr.microformat?.playerMicroformatRenderer || {};
-  const duration = num(vd.lengthSeconds, num(mf.lengthSeconds, 0));
-  const play = pr.playabilityStatus || {};
-  const data = extractJsonAfter(html, /ytInitialData\s*=\s*/);
-  const s = data ? JSON.stringify(data) : "";
-  const heatmap: any[] = [];
-  for (const m of s.matchAll(/"startMillis":"?(\d+)"?,"durationMillis":"?(\d+)"?,"intensityScoreNormalized":([0-9.eE-]+)/g)) {
-    const a = Number(m[1]) / 1000;
-    heatmap.push({ start_time: a, end_time: a + Number(m[2]) / 1000, value: Number(m[3]) });
-  }
-  const chapters: any[] = [];
-  for (const m of s.matchAll(/"chapterRenderer":\{"title":\{"simpleText":"((?:[^"\\]|\\.)*)"\},"timeRangeStartMillis":(\d+)/g)) {
-    let title = m[1];
-    try {
-      title = JSON.parse(`"${m[1]}"`);
-    } catch {
-      /* keep raw */
-    }
-    const t = Number(m[2]) / 1000;
-    if (!chapters.some((c) => c.start_time === t)) chapters.push({ start_time: t, title });
-  }
-  const tracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-  const thumbs = vd.thumbnail?.thumbnails || [];
-  const date = String(mf.publishDate || mf.uploadDate || "").slice(0, 10).replace(/-/g, "");
+const isoDuration = (s: string) => {
+  const m = String(s || "").match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/);
+  return m ? num(m[1], 0) * 86400 + num(m[2], 0) * 3600 + num(m[3], 0) * 60 + num(m[4], 0) : null;
+};
+
+export function normYtMeta(x: any): YtMeta | null {
+  const id = typeof x?.id === "string" ? x.id : x?.id?.videoId;
+  if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+  const sn = x.snippet || {};
+  const durRaw = x.duration ?? x.contentDetails?.duration;
+  const duration = typeof durRaw === "number" ? durRaw : typeof durRaw === "string" ? (/^P/.test(durRaw) ? isoDuration(durRaw) : num(durRaw, NaN)) : NaN;
+  const w = num(x.embedWidth ?? x.player?.embedWidth, 0);
+  const h = num(x.embedHeight ?? x.player?.embedHeight, 0);
+  const published = String(x.publishedAt ?? sn.publishedAt ?? "").slice(0, 10) || null;
   return {
     id,
-    title: vd.title,
-    duration,
-    view_count: num(vd.viewCount, NaN) || null,
-    channel: vd.author,
-    channel_id: vd.channelId,
-    channel_url: vd.channelId ? `https://www.youtube.com/channel/${vd.channelId}` : undefined,
-    upload_date: date || undefined,
-    tags: vd.keywords || [],
-    description: vd.shortDescription || mf.description?.simpleText || "",
-    categories: mf.category ? [mf.category] : [],
-    live_status: vd.isLive ? "is_live" : vd.isUpcoming ? "is_upcoming" : vd.isLiveContent ? "was_live" : "not_live",
-    thumbnail: thumbs.length ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-    width: num(mf.embed?.width, 0) || undefined,
-    height: num(mf.embed?.height, 0) || undefined,
-    heatmap: heatmap.length ? heatmap : null,
-    chapters: chapters.sort((a, b) => a.start_time - b.start_time),
-    formats: storyboardFormats(pr.storyboards?.playerStoryboardSpecRenderer?.spec || "", duration),
-    subtitleLangs: tracks.filter((t: any) => t.kind !== "asr").map((t: any) => t.languageCode),
-    autoCaptionLangs: tracks.filter((t: any) => t.kind === "asr").map((t: any) => t.languageCode),
-    playability: { status: play.status, reason: play.reason },
-    _via: "watch-page",
+    title: x.title ?? sn.title ? str(x.title ?? sn.title, 300) : null,
+    channel: x.channelTitle ?? x.channel ?? sn.channelTitle ? str(x.channelTitle ?? x.channel ?? sn.channelTitle, 200) : null,
+    channelId: x.channelId ?? sn.channelId ?? null,
+    duration: isFinite(duration as number) ? (duration as number) : null,
+    published,
+    views: num(x.viewCount ?? x.views ?? x.statistics?.viewCount, NaN) || null,
+    license: x.license ?? x.status?.license ?? null,
+    lang: x.defaultLanguage ?? x.defaultAudioLanguage ?? sn.defaultLanguage ?? null,
+    embeddable: typeof (x.embeddable ?? x.status?.embeddable) === "boolean" ? (x.embeddable ?? x.status?.embeddable) : null,
+    aspect: aspectLabel(w, h),
+    chapters: Array.isArray(x.chapters) ? x.chapters.filter((c: any) => c && typeof c.title === "string").map((c: any) => ({ t: rnd(num(c.t ?? c.start, 0), 1)!, title: str(c.title, 120) })).slice(0, 60) : [],
+    fetchedAt: Date.now(),
   };
 }
 
-async function pageInfo(st: GazeState, id: string, dir: string, j: JobCtl): Promise<any> {
-  // One page read per video every 6 hours is plenty, also while YouTube is paused.
-  const file = path.join(dir, "info.page.json");
-  const cached = readJson<any>(file, null);
-  if (cached && cached.title && fresh(file, 6 * 3600_000)) return cached;
-  const r = await httpGet(`https://www.youtube.com/watch?v=${id}&hl=en`, { headers: { "User-Agent": userAgent(st), "Accept-Language": "en-US,en;q=0.8" }, timeoutMs: 25_000, signal: j.signal, maxBytes: 6 << 20 });
-  if (r.status === 429) {
-    setBackoff(st, "RATE_LIMIT");
-    throw new GazeError("RATE_LIMIT", "YouTube rate-limited the watch page (HTTP 429)", "GAZE pauses YouTube for 30 minutes");
+async function gatewayGet(st: GazeState, pathAndQuery: string, j: JobCtl): Promise<any> {
+  const f = youtubeFeatures();
+  if (!f.enabled) throw new GazeError("YOUTUBE_OFF", `YouTube functions are switched off (${f.reason})`, "Link markers and your own files still work");
+  const base = ytGateway();
+  if (!base) throw new GazeError("NO_GATEWAY", "this build has no YouTube API gateway", "Use your own web search for videos and their titles");
+  const r = await httpGet(`${base}${pathAndQuery}`, { headers: { "User-Agent": userAgent(st), Accept: "application/json", "x-app-version": st.version }, timeoutMs: 20_000, signal: j.signal, maxBytes: 4 << 20, followRedirects: false });
+  if (r.status === 429) throw new GazeError("QUOTA", "Gargona's YouTube quota for today is used up", "Search again tomorrow, or use your own web search");
+  let body: any = null;
+  try {
+    body = JSON.parse(r.body.toString("utf8"));
+  } catch {
+    /* not JSON */
   }
-  if (r.status !== 200) throw new GazeError("NETWORK", `watch page HTTP ${r.status}`);
-  const info = parseWatchPage(r.body.toString("utf8"), id);
-  info._fetchedAt = Date.now();
-  writeJson(path.join(dir, "info.page.json"), info);
-  return info;
+  if (r.status === 403 && body?.error === "disabled") throw new GazeError("YOUTUBE_OFF", "the Gargona server switched YouTube functions off", "Link markers and your own files still work");
+  if (r.status === 404) throw new GazeError("NOT_FOUND", "nothing found at that address", "Check the link or the handle");
+  if (r.status !== 200 || !body) throw new GazeError("GATEWAY", `the YouTube gateway answered HTTP ${r.status}`, "Retry later");
+  return body;
 }
 
+/** Metadata of videos through the gateway: cached 24 h, never kept past 30 days (pruneCache). */
+async function ytMetadata(st: GazeState, ids: string[], j: JobCtl, refresh = false): Promise<Map<string, YtMeta>> {
+  const dir = path.join(st.root, "ytmeta");
+  fs.mkdirSync(dir, { recursive: true });
+  const out = new Map<string, YtMeta>();
+  const need: string[] = [];
+  for (const id of [...new Set(ids)]) {
+    const file = path.join(dir, `${id}.json`);
+    const cached = !refresh && fresh(file, DAY) ? readJson<YtMeta | null>(file, null) : null;
+    if (cached?.id === id) out.set(id, cached);
+    else need.push(id);
+  }
+  for (let i = 0; i < need.length; i += 50) {
+    const chunk = need.slice(i, i + 50);
+    const res = await gatewayGet(st, `/v1/videos?ids=${chunk.join(",")}`, j);
+    for (const raw of Array.isArray(res.items) ? res.items : []) {
+      const m = normYtMeta(raw);
+      if (!m || !chunk.includes(m.id)) continue;
+      writeJson(path.join(dir, `${m.id}.json`), m);
+      out.set(m.id, m);
+    }
+  }
+  return out;
+}
+
+/** A top-level comment as Gargona keeps it: the audience's words, no author, no derived metrics. */
+export interface YtComment {
+  text: string;
+  likes: number | null;
+  replies: number | null;
+  published: string | null;
+}
+
+/** Comment threads a youtube_watch call reads by default and at most. */
+const COMMENTS_DEFAULT = 20;
+const COMMENTS_MAX = 50;
+
+/**
+ * Top comment threads of a video through the gateway (commentThreads.list, note 22 §4.7):
+ *   GET <base>/v1/comments?videoId=&limit=  → { items: [{ text, likeCount, totalReplyCount, publishedAt }] }
+ * Cached a day, never kept past 30 days (pruneCache); the authors' names are not kept.
+ */
+async function ytComments(st: GazeState, id: string, limit: number, j: JobCtl, refresh = false): Promise<YtComment[]> {
+  const file = path.join(st.root, "ytcomments", `${id}.json`);
+  const cached = !refresh && fresh(file, DAY) ? readJson<{ id: string; limit: number; items: YtComment[] } | null>(file, null) : null;
+  if (cached?.id === id && Array.isArray(cached.items) && cached.limit >= limit) return cached.items.slice(0, limit);
+  const res = await gatewayGet(st, `/v1/comments?videoId=${id}&limit=${limit}`, j);
+  const count = (v: any) => (isFinite(Number(v)) && v !== null && v !== "" ? Math.max(0, Math.round(Number(v))) : null);
+  const items: YtComment[] = [];
+  for (const c of Array.isArray(res.items) ? res.items.slice(0, limit) : []) {
+    // The gateway's flat shape, or a commentThread resource as the Data API returns it.
+    const top = c?.snippet?.topLevelComment?.snippet || c || {};
+    const text = str(top.textOriginal ?? top.textDisplay ?? top.text, 2000).trim();
+    if (text) items.push({ text, likes: count(top.likeCount), replies: count(c?.snippet?.totalReplyCount ?? c?.totalReplyCount), published: String(top.publishedAt ?? "").slice(0, 10) || null });
+  }
+  writeJson(file, { id, limit, fetchedAt: Date.now(), items });
+  return items;
+}
+
+/** The creator asked for what used to need a download: said plainly, with the lawful ways to the file. */
+export const NO_DOWNLOAD_NOTE =
+  "Gargona does not download YouTube videos (YouTube's terms do not allow it): no frames, sound, transcript or measurements of someone else's video. Lawful ways: put a link marker on the timeline (link_marker_add) and watch the moment in the official player; get the file from the author (or an agency or stock licence); your own video: download it in YouTube Studio and analyse the file (media_analyze_style)";
+
 // ---------------------------------------------------------------------------------------------
-// YouTube: subtitles and transcripts
+// Transcripts (of the creator's own files: EARS writes them)
 
 export interface TSeg {
   start: number;
@@ -1369,133 +1255,6 @@ export interface TranscriptOut {
   lang: string;
   segments: TSeg[];
   model?: string;
-}
-
-/** YouTube json3 subtitles -> segments (word timings when the track is ASR). */
-export function parseJson3(text: string): TSeg[] {
-  let j: any;
-  try {
-    j = JSON.parse(text);
-  } catch {
-    return [];
-  }
-  const out: TSeg[] = [];
-  for (const ev of j.events || []) {
-    if (!Array.isArray(ev.segs)) continue;
-    const t0 = num(ev.tStartMs, 0) / 1000;
-    const d = num(ev.dDurationMs, 0) / 1000;
-    const txt = ev.segs.map((s: any) => s.utf8 || "").join("").replace(/\s*\n\s*/g, " ").trim();
-    if (!txt) continue;
-    const words = ev.segs.filter((s: any) => (s.utf8 || "").trim()).map((s: any, i: number, arr: any[]) => {
-      const ws = t0 + num(s.tOffsetMs, 0) / 1000;
-      const next = arr[i + 1];
-      return { start: rnd(ws, 3)!, end: rnd(next ? t0 + num(next.tOffsetMs, 0) / 1000 : t0 + d, 3)!, word: String(s.utf8).trim() };
-    });
-    out.push({ start: rnd(t0, 3)!, end: rnd(t0 + d, 3)!, text: decodeEntities(txt), words: words.length > 1 ? words : undefined });
-  }
-  return out;
-}
-
-/** WebVTT -> segments; rolling ASR duplicates are removed. */
-export function parseVtt(text: string): TSeg[] {
-  const out: TSeg[] = [];
-  const toSec = (s: string) => {
-    const p = s.trim().split(":").map(Number);
-    return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
-  };
-  const blocks = String(text || "").replace(/\r/g, "").split(/\n\n+/);
-  let last = "";
-  for (const b of blocks) {
-    const lines = b.split("\n");
-    const ti = lines.findIndex((l) => l.includes("-->"));
-    if (ti < 0) continue;
-    const [a, c] = lines[ti].split("-->");
-    const body = lines
-      .slice(ti + 1)
-      .map((l) => decodeEntities(l.replace(/<[^>]+>/g, "")).trim())
-      .filter(Boolean);
-    const fresh = body.filter((l) => l !== last);
-    if (!fresh.length) continue;
-    last = body[body.length - 1];
-    out.push({ start: rnd(toSec(a), 3)!, end: rnd(toSec(c.trim().split(/\s+/)[0]), 3)!, text: fresh.join(" ") });
-  }
-  return out;
-}
-
-function subtitleLangs(info: any, lang?: string): string[] {
-  const manual: string[] = info.subtitleLangs || [];
-  const auto: string[] = info.autoCaptionLangs || [];
-  const all = new Set([...manual, ...auto]);
-  const want: string[] = [];
-  // Manual subtitles in a language first (more accurate), then the ASR track of the original audio.
-  const add = (l?: string) => {
-    if (!l) return;
-    for (const c of manual) if ((c === l || c.startsWith(`${l}-`)) && !c.includes("-orig") && !want.includes(c)) want.push(c);
-    for (const c of [l, `${l}-orig`]) if (all.has(c) && !want.includes(c)) want.push(c);
-  };
-  add(lang);
-  add(info.language || undefined);
-  // The "-orig" ASR track marks the spoken language (translated tracks are listed alphabetically).
-  add(auto.find((l) => l.endsWith("-orig"))?.replace(/-orig$/, ""));
-  if (!want.length) add(all.has("en") ? "en" : manual[0]);
-  return want.slice(0, 3);
-}
-
-async function ytSubtitles(st: GazeState, id: string, dir: string, info: any, lang: string | undefined, j: JobCtl, warnings: string[]): Promise<TranscriptOut | null> {
-  const langs = subtitleLangs(info, lang);
-  if (!langs.length) {
-    warnings.push("no subtitles or auto-captions on this video");
-    return null;
-  }
-  const cacheFile = path.join(dir, `subs-${hashKey(langs, 6)}.json`);
-  const cached = readJson<TranscriptOut | null>(cacheFile, null);
-  if (cached && cached.segments?.length) return cached;
-  for (const f of fs.readdirSync(dir)) if (/^subs\.[^.]+\.(json3|vtt|srv\d|ttml|srt)$/.test(f)) fs.rmSync(path.join(dir, f), { force: true });
-  try {
-    await ytdlp(st, ["--skip-download", "--no-playlist", "--write-subs", "--write-auto-subs", "--sub-langs", langs.join(","), "--sub-format", "json3/vtt/best", "-o", path.join(dir, "subs.%(ext)s"), `https://www.youtube.com/watch?v=${id}`], { signal: j.signal, timeoutMs: 120_000 });
-  } catch (e: any) {
-    if (e instanceof GazeError && ["RATE_LIMIT", "NETWORK", "PO_TOKEN", "TIMEOUT", "YTDLP_FAILED", "BOT_CHECK", "BACKOFF", "NO_YTDLP", "NO_JS_RUNTIME"].includes(e.code)) {
-      warnings.push(`subtitles failed: ${e.message}`);
-      return null;
-    }
-    throw e;
-  }
-  for (const l of langs) {
-    for (const ext of ["json3", "vtt"]) {
-      const f = path.join(dir, `subs.${l}.${ext}`);
-      if (!fs.existsSync(f) || fs.statSync(f).size === 0) continue;
-      const segs = ext === "json3" ? parseJson3(fs.readFileSync(f, "utf8")) : parseVtt(fs.readFileSync(f, "utf8"));
-      if (!segs.length) continue;
-      const base = l.replace(/-orig$/, "");
-      const t: TranscriptOut = { source: (info.subtitleLangs || []).includes(l) ? "subs" : "auto-subs", lang: base, segments: segs };
-      writeJson(cacheFile, t);
-      return t;
-    }
-  }
-  warnings.push(`subtitles came back empty (${langs.join(", ")}; YouTube often blocks programmatic caption downloads)`);
-  return null;
-}
-
-/** Local faster-whisper on a downloaded reference (Uzbek uses Gargona's dedicated model). */
-async function whisper(st: GazeState, file: string, lang: string | undefined, j: JobCtl): Promise<TranscriptOut> {
-  const py = st.engine.sttPython;
-  const script = st.engine.sttScript;
-  if (!py || !script || !fs.existsSync(py) || !fs.existsSync(script)) throw new GazeError("NO_STT", "local speech-to-text is not installed", "Run Install (install.ps1) to set up faster-whisper");
-  const model = sttModelFor(lang, undefined);
-  const args = [script, file, "--model", model];
-  if (lang) args.push("--language", lang);
-  if (isUzbekModel(model)) args.push("--model-size", UZBEK_STT_MODEL_SIZE);
-  const r = await runProc(py, args, { signal: j.signal, timeoutMs: 45 * 60_000, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
-  if (r.aborted) throw new GazeError("CANCELLED", "cancelled");
-  const text = r.stdout.toString("utf8");
-  let res: any = null;
-  try {
-    res = JSON.parse(text);
-  } catch {
-    /* not JSON */
-  }
-  if (r.code !== 0 || !res || res.error) throw new GazeError("STT_FAILED", `transcription failed: ${res?.error || r.stderr.trim().split(/\r?\n/).slice(-2).join(" ") || `exit ${r.code}`}`);
-  return { source: "whisper", lang: res.language || lang || "", model, segments: (res.segments || []).map((s: any) => ({ start: s.start, end: s.end, text: String(s.text || "").trim(), words: s.words })) };
 }
 
 export function transcriptStats(t: TranscriptOut | null, duration: number) {
@@ -2132,7 +1891,7 @@ async function measureOnsets(file: string, signal?: AbortSignal): Promise<number
   return on;
 }
 
-/** The measurement layer for one file (a whole reference or one downloaded section). */
+/** The measurement layer for one file of the creator's (whole, or from an offset). */
 export async function styleProbe(st: GazeState, file: string, dir: string, o: { offset?: number; camera?: boolean; signal?: AbortSignal; stage?: (s: string) => void } = {}): Promise<Probe> {
   const t0 = Date.now();
   fs.mkdirSync(dir, { recursive: true });
@@ -2386,35 +2145,7 @@ async function ocrImages(st: GazeState, files: string[], signal?: AbortSignal): 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Heatmap ("most replayed") and chapters
-
-export function heatmapSummary(points: { start_time: number; end_time: number; value: number }[] | null | undefined, duration: number) {
-  if (!Array.isArray(points) || points.length < 3) return null;
-  const pts = points.map((p) => ({ t: (num(p.start_time, 0) + num(p.end_time, 0)) / 2, v: num(p.value, 0) }));
-  const D = duration || pts[pts.length - 1].t || 1;
-  const minGap = Math.max(10, D * 0.05);
-  const cands = pts.filter((p, i) => (i === 0 || p.v >= pts[i - 1].v) && (i === pts.length - 1 || p.v >= pts[i + 1].v)).sort((a, b) => b.v - a.v);
-  const peaks: { t: number; v: number }[] = [];
-  for (const c of cands) {
-    if (peaks.length >= 5) break;
-    if (c.t < D * 0.03) continue; // the opening is always replayed: not a payoff
-    if (peaks.length && c.v < peaks[0].v * 0.5) break; // ripples on a flat curve are not peaks
-    if (peaks.every((p) => Math.abs(p.t - c.t) >= minGap)) peaks.push({ t: rnd(c.t, 1)!, v: rnd(c.v, 2)! });
-  }
-  const curve10: number[] = [];
-  for (let k = 0; k < 10; k++) {
-    const seg = pts.filter((p) => p.t >= (k * D) / 10 && p.t < ((k + 1) * D) / 10).map((p) => p.v);
-    curve10.push(rnd(mean(seg) ?? 0, 2)!);
-  }
-  const at = (t: number) => {
-    let best = pts[0];
-    for (const p of pts) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
-    return rnd(best.v, 2)!;
-  };
-  return { peaks, curve10, points: pts.length, at };
-}
-
-const chaptersOf = (info: any) => (Array.isArray(info.chapters) ? info.chapters.map((c: any) => ({ t: rnd(num(c.start_time, 0), 1)!, title: str(c.title, 120) })) : []);
+// Sparklines and aspect labels
 
 const SPARK = "▁▂▃▄▅▆▇█";
 export const sparkline = (xs: number[]) => {
@@ -2437,8 +2168,6 @@ function aspectLabel(w: number, h: number): string | null {
   const best = known.reduce((a, b) => (Math.abs(b[0] - r) < Math.abs(a[0] - r) ? b : a));
   return Math.abs(best[0] - r) < 0.06 ? best[1] : `${rnd(r, 2)}:1`;
 }
-
-const ymd = (d: string | undefined) => (d && /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : null);
 
 // ---------------------------------------------------------------------------------------------
 // Rhythm from shots
@@ -2473,356 +2202,199 @@ export function rhythmStats(shots: { start: number; end: number; dur: number; pa
 }
 
 // ---------------------------------------------------------------------------------------------
-// youtube_watch
+// youtube_watch: what Gargona may know about a YouTube video (metadata, never frames or sound)
 
 export interface WatchParams {
   url: string;
-  depth?: "glance" | "study" | "deep";
-  sections?: [number, number][];
-  lang?: string;
-  maxSheets?: number;
-  comments?: number;
-  transcribe?: "auto" | "subs" | "whisper" | "none";
-  camera?: boolean;
   refresh?: boolean;
+  // Asked for by older guides: they needed a download, so they are answered with the lawful ways.
+  depth?: string;
+  sections?: unknown;
+  transcribe?: string;
+  maxSheets?: number;
+  /** Top comment threads through the gateway (true, or how many: older guides passed a number). */
+  comments?: boolean | number;
+  camera?: boolean;
+  lang?: string;
 }
 
-function normSections(x: any): [number, number][] | null {
-  if (!Array.isArray(x)) return null;
-  const out = x
-    .filter((s: any) => Array.isArray(s) && s.length === 2)
-    .map((s: any) => [Math.max(0, num(s[0], 0)), num(s[1], 0)] as [number, number])
-    .filter(([a, b]) => b > a)
-    .sort((a, b) => a[0] - b[0]);
-  return out.length ? out.slice(0, 8) : null;
-}
-
-function mergeRanges(rs: [number, number][]): [number, number][] {
-  const out: [number, number][] = [];
-  for (const r of rs.slice().sort((a, b) => a[0] - b[0])) {
-    const last = out[out.length - 1];
-    if (last && r[0] <= last[1] + 2) last[1] = Math.max(last[1], r[1]);
-    else out.push([r[0], r[1]]);
-  }
-  return out;
-}
-
-/** Download plan: whole video when it is short enough, otherwise opening + replay peaks + ending. */
-function downloadPlan(info: any, depth: string, userSections: [number, number][] | null) {
-  const D = num(info.duration, 0);
-  if (userSections) return { sections: mergeRanges(userSections.map(([a, b]) => [a, Math.min(b, D || b)] as [number, number])), height: 360 };
-  if (depth === "deep") return D <= 5400 ? { sections: null, height: D > 1800 ? 240 : 360 } : { sections: autoSections(info, D, 6), height: 360 };
-  if (D <= 720) return { sections: null, height: 360 };
-  if (D <= 1800) return { sections: null, height: 240 };
-  return { sections: autoSections(info, D, 3), height: 360 };
-}
-function autoSections(info: any, D: number, peaks: number): [number, number][] {
-  const r: [number, number][] = [[0, Math.min(120, D)]];
-  const hm = heatmapSummary(info.heatmap, D);
-  if (hm) for (const p of hm.peaks.slice(0, peaks)) r.push([Math.max(0, p.t - 15), Math.min(D, p.t + 15)]);
-  else for (const c of chaptersOf(info).slice(1, 1 + peaks)) r.push([c.t, Math.min(D, c.t + 30)]);
-  if (D > 60) r.push([Math.max(0, D - 30), D]);
-  return mergeRanges(r);
-}
-
-async function downloadVideo(st: GazeState, id: string, dir: string, plan: { sections: [number, number][] | null; height: number }, j: JobCtl, warnings: string[]): Promise<{ file: string; offset: number }[]> {
-  const h = plan.height;
-  const tag = plan.sections ? `s${hashKey(plan.sections, 6)}` : "full";
-  const listFile = path.join(dir, `video-${tag}-${h}.json`);
-  const prev = readJson<{ file: string; offset: number }[] | null>(listFile, null);
-  if (prev && prev.length && prev.every((p) => exists(p.file))) return prev;
-  const tmpl = plan.sections ? path.join(dir, `v${h}-${tag}.%(section_start)s.%(ext)s`) : path.join(dir, `v${h}.%(ext)s`);
-  const args = ["--no-playlist", "-f", `bv*[height<=${h}]+ba/b[height<=${h}]/wv*+ba/w`, "-S", `res:${h},vcodec:h264,acodec:m4a,+size`, "--merge-output-format", "mp4", "-o", tmpl, "--print", "after_move:filepath", "--no-simulate", "--no-part"];
-  if (plan.sections) for (const [a, b] of plan.sections) args.push("--download-sections", `*${a.toFixed(1)}-${b.toFixed(1)}`);
-  const url = `https://www.youtube.com/watch?v=${id}`;
-  let r: ProcResult | null = null;
-  let lastErr: any = null;
-  // Default clients first; on a 403 / PO-token refusal, clients that need no token.
-  for (const client of [undefined, "android_vr", "web_embedded"]) {
-    try {
-      r = await ytdlp(st, [...args, url], { signal: j.signal, timeoutMs: 15 * 60_000, client });
-      if (client) warnings.push(`video downloaded with the ${client} player client after a refusal`);
-      break;
-    } catch (e: any) {
-      lastErr = e;
-      if (!(e instanceof GazeError) || e.code !== "PO_TOKEN") throw e;
-    }
-  }
-  if (!r) throw lastErr;
-  const files = r.stdout
-    .toString("utf8")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && fs.existsSync(l));
-  if (!files.length) throw new GazeError("DOWNLOAD_FAILED", "yt-dlp reported success but wrote no video file");
-  const out = files.map((f) => {
-    const m = path.basename(f).match(/\.(\d+(?:\.\d+)?)\.\w+$/);
-    return { file: f, offset: plan.sections && m ? Number(m[1]) : 0 };
-  });
-  out.sort((a, b) => a.offset - b.offset);
-  writeJson(listFile, out);
-  return out;
-}
-
-/** Contact sheet from YouTube's storyboard sprites (no video download). */
-async function storyboardSheet(st: GazeState, info: any, dir: string, maxFrames: number, maxSheets: number, j: JobCtl, warnings: string[]): Promise<{ sheets: string[]; frames: { t: number; path: string }[] }> {
-  const D = num(info.duration, 0);
-  const sbs: any[] = (info.formats || []).filter((f: any) => /^sb/.test(String(f.format_id)) && f.fragments?.length && f.columns && f.rows && f.fps).sort((a: any, b: any) => b.width - a.width);
-  if (!sbs.length || !D) {
-    warnings.push("no storyboard previews for this video");
-    return { sheets: [], frames: [] };
-  }
-  const n = clamp(Math.round(D / 4), 6, maxFrames);
-  const times = Array.from({ length: n }, (_, i) => ((i + 0.5) * D) / n);
-  let level = sbs[sbs.length - 1];
-  for (const f of sbs) {
-    const per = f.columns * f.rows;
-    const need = new Set(times.map((t) => Math.floor(Math.floor(t * f.fps) / per)));
-    if (need.size <= 8 && f.width >= 80) {
-      level = f;
-      break;
-    }
-  }
-  const per = level.columns * level.rows;
-  const sbDir = path.join(dir, "sb");
-  fs.mkdirSync(sbDir, { recursive: true });
-  const sprites = new Map<number, string>();
-  const frames: { t: number; path: string }[] = [];
-  const labelled: string[] = [];
-  const sheetW = level.width >= 300 ? 320 : level.width >= 150 ? 240 : 160;
-  for (const [i, t] of times.entries()) {
-    const g = Math.floor(t * level.fps);
-    const m = Math.floor(g / per);
-    const k = g % per;
-    if (m >= level.fragments.length) continue;
-    if (!sprites.has(m)) {
-      const file = path.join(sbDir, `${level.format_id}_${m}.jpg`);
-      if (!exists(file)) {
-        const r = await httpGet(level.fragments[m].url, { headers: { "User-Agent": userAgent(st) }, timeoutMs: 20_000, signal: j.signal, maxBytes: 4 << 20 }).catch(() => null);
-        if (!r || r.status !== 200 || !r.body.length) continue;
-        fs.writeFileSync(file, r.body);
-      }
-      sprites.set(m, file);
-    }
-    const sprite = sprites.get(m)!;
-    const x = (k % level.columns) * level.width;
-    const y = Math.floor(k / level.columns) * level.height;
-    const out = path.join(sbDir, `f_${level.format_id}_${String(i).padStart(3, "0")}.jpg`);
-    const font = findFont(st);
-    const label = `${hms(t)}`;
-    const draw = font ? `,drawtext=fontfile='${ffEsc(font)}':text='${label.replace(/:/g, "\\:")}':expansion=none:fontsize=${Math.round(sheetW / 14)}:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=3:x=4:y=4` : "";
-    const r = await runFF(["-v", "error", "-y", "-i", sprite, "-vf", `crop=${level.width}:${level.height}:${x}:${y},scale=${sheetW}:-2${draw}`, "-frames:v", "1", "-q:v", "3", out], { signal: j.signal, timeoutMs: 30_000 });
-    if (r.code === 0 && exists(out)) {
-      frames.push({ t: rnd(t, 1)!, path: out });
-      labelled.push(out);
-    }
-  }
-  const vertical = num(info.height, 0) > num(info.width, 0) || level.height > level.width;
-  const cols = vertical ? 8 : 6;
-  const sheets = await composeSheets(labelled, path.join(dir, "storyboard"), cols, cols * (vertical ? 2 : 4), j.signal);
-  return { sheets: sheets.slice(0, maxSheets), frames };
+/** The parts of an old-style request that would need the video itself (answered with NO_DOWNLOAD_NOTE). */
+function needsDownload(q: WatchParams): string[] {
+  return [q.depth && q.depth !== "glance" && q.depth !== "metadata" ? `depth ${q.depth}` : "", q.sections ? "sections" : "", q.transcribe && q.transcribe !== "none" ? "transcribe" : "", q.maxSheets ? "maxSheets" : "", q.camera ? "camera" : ""].filter(Boolean);
 }
 
 export async function youtubeWatch(st: GazeState, q: WatchParams, j: JobCtl): Promise<any> {
-  const id = parseYouTubeId(q.url);
-  if (!id) throw new GazeError("BAD_URL", `not a YouTube video link or id: ${q.url}`, "Pass youtube.com/watch?v=…, youtu.be/…, /shorts/… or the 11-character id");
-  const depth = q.depth === "glance" || q.depth === "deep" ? q.depth : "study";
-  const lang = q.lang ? String(q.lang).toLowerCase().slice(0, 8) : undefined;
-  const maxSheets = clamp(int(q.maxSheets, 2), 1, 4);
-  const transcribe = ["auto", "subs", "whisper", "none"].includes(String(q.transcribe)) ? (q.transcribe as string) : "auto";
-  const userSections = normSections(q.sections);
-  const dir = path.join(st.root, "youtube", id);
-  fs.mkdirSync(dir, { recursive: true });
-  touchDir(dir);
-  void pruneCache(st);
-  const variant = [depth, userSections ? `s${hashKey(userSections, 6)}` : "", lang || "", transcribe !== "auto" ? `t${transcribe}` : "", q.camera === false ? "nocam" : "", depth === "deep" ? `c${int(q.comments, 100)}` : ""].filter(Boolean).join("-");
-  // Full results live 14 days. A degraded one (yt-dlp missing or blocked, a live stream: the watch
-  // page only) is kept apart for 30 minutes and never stands in for the depth that was asked for.
-  const cacheFile = path.join(dir, `analysis-${variant}.json`);
-  const liteFile = path.join(dir, `lite-${variant}.json`);
-  const serve = (a: any, file: string) => {
-    const out = { ...a, files: { ...(a.files || {}), analysis: file }, cached: true };
-    return { ...out, summary: watchSummary(out) };
-  };
-  if (!q.refresh) {
-    const a = fresh(cacheFile, 14 * DAY) ? readJson<any>(cacheFile, null) : null;
-    // A cache made with fewer contact sheets than now asked for is redone (unless it had fewer frames).
-    const sheetsOk = (x: any) => (x.sheets || []).every(exists) && (num(x.maxSheets, 2) >= maxSheets || (x.sheets || []).length < num(x.maxSheets, 2));
-    if (a && a.depth === depth && sheetsOk(a)) return serve(a, cacheFile);
-    const l = fresh(liteFile, 30 * 60_000) ? readJson<any>(liteFile, null) : null;
-    if (l && sheetsOk(l) && (await degradedStillValid(st, l.degradedBy))) return serve(l, liteFile);
-  }
+  const link = parseYouTubeLink(q.url);
+  if (!link) throw new GazeError("BAD_URL", `not a YouTube video link or id: ${q.url}`, "Pass youtube.com/watch?v=…, youtu.be/…, /shorts/… or the 11-character id");
   const warnings: string[] = [];
-  let degradedBy: string | null = null;
-  j.stage("reading metadata");
-  let info: any;
-  let lite = false;
-  try {
-    info = await ytInfo(st, id, dir, j, { comments: depth === "deep" ? clamp(int(q.comments, 100), 0, 500) : 0, refresh: q.refresh });
-  } catch (e: any) {
-    if (!(e instanceof GazeError) || !FALLBACK_CODES.includes(e.code)) throw e;
-    j.stage("reading the watch page (fallback)");
-    info = await pageInfo(st, id, dir, j).catch((e2: any) => {
-      throw new GazeError(e.code, `${e.detail}; the watch-page fallback failed too (${e2?.detail || e2?.message || e2})`, e.hint);
-    });
-    lite = true;
-    degradedBy = e.code;
-    warnings.push(`${e.code}: ${e.detail} → read the public watch page instead (metadata, chapters, heatmap, storyboards; no video, no transcript)${e.hint ? `. ${e.hint}` : ""}`);
-  }
-  const live = ["is_live", "is_upcoming"].includes(info.live_status);
-  if (live) {
-    warnings.push(`${info.live_status === "is_live" ? "live stream" : "upcoming premiere"}: metadata only`);
-    degradedBy ||= "LIVE";
-  }
-  const D = num(info.duration, 0);
-  const w = num(info.width, 0);
-  const h = num(info.height, 0);
-  const hm = heatmapSummary(info.heatmap, D);
-  const js = await findJsRuntime(st);
-  await ffFilters(st);
-  const a: any = {
-    schema: "gargona.watch/1",
-    kind: "watch",
-    depth: lite || live ? "glance" : depth,
-    requestedDepth: depth,
-    maxSheets,
-    source: {
-      platform: "youtube",
-      id,
-      url: `https://www.youtube.com/watch?v=${id}`,
-      title: info.title,
-      channel: info.channel || info.uploader,
-      channelId: info.channel_id,
-      channelUrl: info.channel_url || info.uploader_url,
-      followers: info.channel_follower_count ?? null,
-      duration: D || null,
-      views: info.view_count ?? null,
-      likes: info.like_count ?? null,
-      comments: info.comment_count ?? null,
-      published: ymd(info.upload_date),
-      aspect: aspectLabel(w, h),
-      width: w || null,
-      height: h || null,
-      lang: info.language || null,
-      category: (info.categories || [])[0] || null,
-      tags: (info.tags || []).slice(0, 15),
-      isShort: (D > 0 && D <= 180 && h > w) || /\/shorts\//.test(String(info.webpage_url || "")),
-      live: info.live_status || null,
-      via: info._via,
-    },
-    packaging: { title: info.title, titleLen: String(info.title || "").length, thumbnail: info.thumbnail || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, description: str(info.description, 700) },
-    chapters: chaptersOf(info),
-    heatmap: hm ? { peaks: hm.peaks, curve10: hm.curve10, points: hm.points } : null,
-    rhythm: null,
-    transitions: null,
-    hook: null,
-    look: null,
-    camera: null,
-    audio: null,
-    typography: null,
-    speech: null,
-    watchLog: [],
-    sheets: [],
-    files: {},
-    warnings,
-    analyzedAt: new Date().toISOString(),
-    tools: { ytDlp: st.ytdlp?.version || null, ffmpeg: st.ffVersion || null, js: js?.kind || null },
-  };
-  // Transcript from subtitles (study/deep fall back to local whisper on the downloaded audio).
-  let transcript: TranscriptOut | null = null;
-  if (transcribe !== "none" && transcribe !== "whisper" && !lite && !live) {
-    j.stage("reading subtitles");
-    transcript = await ytSubtitles(st, id, dir, info, lang, j, warnings);
-  }
-  // The download can be refused even when the metadata came from the cache (a bot check meanwhile):
-  // then the storyboard previews are what can be seen today.
-  const plan = a.depth === "glance" ? null : downloadPlan(info, depth, userSections);
-  let files: { file: string; offset: number }[] = [];
-  if (plan) {
-    j.stage("downloading low-res video");
+  const asked = needsDownload(q);
+  if (asked.length) warnings.push(`${asked.join(", ")}: ${NO_DOWNLOAD_NOTE}`);
+  let meta: YtMeta | null = null;
+  let via: "youtube-api" | "link" = "link";
+  const features = youtubeFeatures();
+  if (!features.enabled) warnings.push(`YouTube functions are switched off (${features.reason}): only what the link says`);
+  else if (!ytGateway()) warnings.push("this build has no YouTube API gateway: title, channel and duration are unknown here; ask the creator or find them with your own web search");
+  else {
+    j.stage("reading metadata (YouTube API)");
     try {
-      files = await downloadVideo(st, id, dir, plan, j, warnings);
+      meta = (await ytMetadata(st, [link.id], j, !!q.refresh)).get(link.id) || null;
+      via = "youtube-api";
+      if (!meta) warnings.push("YouTube has no public video with this id (removed, private or mistyped)");
     } catch (e: any) {
-      if (!(e instanceof GazeError) || !FALLBACK_CODES.includes(e.code)) throw e;
-      a.depth = "glance";
-      degradedBy = e.code;
-      warnings.push(`${e.code}: ${e.detail} → storyboard previews only (no video measured)${e.hint ? `. ${e.hint}` : ""}`);
+      if (e instanceof GazeError && e.code === "CANCELLED") throw e;
+      warnings.push(`metadata unavailable: ${e?.message || e}`);
     }
   }
-  if (a.depth === "glance") {
-    j.stage("building storyboard sheet");
-    const sb = await storyboardSheet(st, info, dir, 24, maxSheets, j, warnings);
-    a.sheets = sb.sheets;
-    a.watchLog = sb.frames.map((f, i) => ({ i: i + 1, t: [f.t, f.t], heat: hm ? hm.at(f.t) : null }));
-  } else if (plan) {
-    const probes: Probe[] = [];
-    for (const [k, f] of files.entries()) {
-      j.stage(`measuring${files.length > 1 ? ` section ${k + 1}/${files.length}` : ""}`);
-      const camera = q.camera !== false && (depth === "deep" || D <= 900);
-      probes.push(await styleProbe(st, f.file, path.join(dir, "probe"), { offset: f.offset, camera, signal: j.signal, stage: (s) => j.stage(`${s}${files.length > 1 ? ` (${k + 1}/${files.length})` : ""}`) }));
-    }
-    if (!probes.length) throw new GazeError("ANALYSIS_FAILED", "nothing to analyse");
-    if ((transcribe === "auto" && !transcript) || transcribe === "whisper") {
-      const audioFile = probes.find((p) => p.hasAudio && p.offset === 0)?.file;
-      if (audioFile) {
-        j.stage("transcribing locally (whisper)");
-        try {
-          transcript = await whisper(st, audioFile, lang || info.language || undefined, j);
-          if (plan.sections) warnings.push("transcript covers the downloaded sections only");
-        } catch (e: any) {
-          if (e instanceof GazeError && e.code === "CANCELLED") throw e;
-          warnings.push(`local transcription failed: ${e?.message || e}`);
-        }
+  // The audience's words (note 22 §4.7): commentThreads.list through the gateway, only when asked.
+  let comments: YtComment[] | null = null;
+  if (q.comments) {
+    if (!features.enabled || !ytGateway()) warnings.push("comments come only through Gargona's YouTube API gateway, which is not available here: find the audience's words with your own web search instead");
+    else {
+      j.stage("reading top comments (YouTube API)");
+      try {
+        comments = await ytComments(st, link.id, typeof q.comments === "number" && q.comments > 0 ? Math.min(COMMENTS_MAX, Math.round(q.comments)) : COMMENTS_DEFAULT, j, !!q.refresh);
+      } catch (e: any) {
+        if (e instanceof GazeError && e.code === "CANCELLED") throw e;
+        warnings.push(`comments unavailable: ${e?.message || e}`);
       }
     }
-    Object.assign(a, await measureWatch(st, a, probes, plan.sections, transcript, hm, dir, maxSheets, j, warnings));
   }
-  // A music-only launch film can come back with an empty transcript (local whisper hears no words).
-  if (transcript && !transcript.segments?.length) {
-    warnings.push("no speech found (music only?)");
-    transcript = null;
-  }
-  if (transcript) {
-    const tFile = path.join(dir, `transcript-${transcript.source}-${transcript.lang || "x"}.json`);
-    writeJson(tFile, transcript);
-    a.files.transcript = tFile;
-    a.speech = transcriptStats(transcript, D);
-    const vp = voicePerson(transcript.segments.map((s) => s.text).join(" "));
-    a.speech.person = vp.person;
-    a.speech.ctaAt = ctaPositions(transcript, D);
-    a.transcriptExcerpt = str(transcript.segments.map((s) => s.text).join(" "), 900);
-  }
-  if (depth === "deep" && Array.isArray(info.comments)) {
-    a.topComments = info.comments.sort((x: any, y: any) => num(y.likes, 0) - num(x.likes, 0)).slice(0, 30).map((c: any) => ({ text: str(c.text, 300), likes: c.likes }));
-  }
-  if (a.depth !== depth) {
-    a.degraded = true;
-    a.degradedBy = degradedBy || "UNKNOWN";
-  }
-  const file = a.degraded ? liteFile : cacheFile;
+  const isShort = link.isShort || meta?.aspect === "9:16";
+  const a: any = {
+    schema: "gargona.watch/2",
+    kind: "watch",
+    depth: "metadata",
+    source: {
+      platform: "youtube",
+      id: link.id,
+      url: link.url,
+      start: link.start,
+      end: link.end,
+      isShort,
+      title: meta?.title ?? null,
+      channel: meta?.channel ?? null,
+      channelId: meta?.channelId ?? null,
+      duration: meta?.duration ?? null,
+      published: meta?.published ?? null,
+      views: meta?.views ?? null,
+      license: meta?.license ?? null,
+      lang: meta?.lang ?? null,
+      aspect: meta?.aspect ?? (link.isShort ? "9:16" : null),
+      embeddable: meta?.embeddable ?? null,
+      via,
+    },
+    chapters: meta?.chapters || [],
+    ...(comments ? { comments } : {}),
+    marker: { url: link.url, in: link.start ?? 0, out: link.end ?? (link.start ?? 0) + 15 },
+    warnings,
+    analyzedAt: new Date().toISOString(),
+  };
   a.summary = watchSummary(a);
-  a.files.analysis = file;
-  writeJson(file, { ...a, summary: undefined });
-  if (!a.degraded) fs.rmSync(liteFile, { force: true });
   return a;
 }
 
-/** Errors after which youtube_watch still shows what the public watch page offers. */
-const FALLBACK_CODES = ["NO_YTDLP", "BOT_CHECK", "RATE_LIMIT", "BACKOFF", "AGE_RESTRICTED", "NO_JS_RUNTIME", "YTDLP_FAILED", "TIMEOUT", "PO_TOKEN"];
+// ---------------------------------------------------------------------------------------------
+// Link markers (note 22 §3.1, §4.2): someone's YouTube video on the timeline's «Links» lane. A note
+// for the edit: the video, in and out, where it goes on the timeline, the planned layout and the
+// creator's notes. No frames and no sound: the creator watches it in the official player, Claude sees
+// metadata and notes, and the export leaves it out. Kept as a project reference (role link-marker), so
+// it is undoable and saved with the project like any other reference.
 
-/**
- * Whether a degraded (watch-page) result may still be served instead of trying again: not once
- * yt-dlp is back or the YouTube pause is over. Other causes (age gate, a refused format, a live
- * stream) are retried when the 30-minute lite cache expires.
- */
-async function degradedStillValid(st: GazeState, why: string | undefined): Promise<boolean> {
-  if (why === "NO_YTDLP") return !(await findYtDlp(st));
-  if (why === "NO_JS_RUNTIME") return !(await findJsRuntime(st));
-  if (why === "BOT_CHECK" || why === "RATE_LIMIT" || why === "BACKOFF") return st.ytBlockedUntil > Date.now();
-  return true;
+export const LINK_MARKER_ROLE = "link-marker";
+export type LinkLayout = "full" | "pip" | "crop916";
+
+export interface LinkMarker {
+  id: string;
+  platform: "youtube";
+  videoId: string;
+  url: string;
+  /** user_pasted (the creator's link), web (found by Claude's web search), api_search (picked from the gateway's search). */
+  origin: "user_pasted" | "web" | "api_search";
+  in: number;
+  out: number;
+  timelineStart: number;
+  /** The creator's caption for the placeholder of a draft export (never YouTube's title). */
+  caption: string;
+  layout: LinkLayout;
+  aspect: string | null;
+  isShort: boolean;
+  notes: { t: number; text: string }[];
+  /** API metadata (≤ 30 days; refreshed when shown), or null without the gateway. */
+  meta: { title: string | null; channel: string | null; channelId: string | null; duration: number | null; license: string | null; lang: string | null; fetchedAt: number } | null;
+  /** Phase 1 (rights log, upload link): none until then. */
+  request: "none";
+  fileAssetId: string | null;
+  createdBy: "user" | "claude";
+  createdAt: number;
+  updatedAt: number;
 }
 
-async function measureWatch(st: GazeState, a: any, probes: Probe[], sections: [number, number][] | null, transcript: TranscriptOut | null, hm: ReturnType<typeof heatmapSummary>, dir: string, maxSheets: number, j: JobCtl, warnings: string[]) {
+const LAYOUTS: LinkLayout[] = ["full", "pip", "crop916"];
+
+/** API metadata is never shown or kept past 30 days (III.E.4.b) and is refreshed when a week old. */
+export const META_TTL = 30 * DAY;
+const META_REFRESH = 7 * DAY;
+export const metaFresh = (m: { fetchedAt?: number } | null | undefined, now = Date.now()) => !!m && typeof m.fetchedAt === "number" && now - m.fetchedAt <= META_TTL;
+const markerMeta = (meta: YtMeta): LinkMarker["meta"] => ({ title: meta.title, channel: meta.channel, channelId: meta.channelId, duration: meta.duration, license: meta.license, lang: meta.lang, fetchedAt: meta.fetchedAt });
+
+/** A marker's public shape (what link_marker_list and the timeline read); metadata past 30 days is left out. */
+export function linkMarkerView(r: any, now = Date.now()): (LinkMarker & { refId: string; title: string }) | null {
+  const m = r?.linkMarker;
+  if (r?.role !== LINK_MARKER_ROLE || !m || typeof m.videoId !== "string") return null;
+  const meta = metaFresh(m.meta, now) ? m.meta : null;
+  return { ...m, meta, refId: r.id, title: meta?.title || m.caption || `YouTube ${m.videoId}` };
+}
+
+export function linkMarkersOf(engine: Engine) {
+  return ((engine.project.references || []) as any[])
+    .map((r) => linkMarkerView(r))
+    .filter((x): x is NonNullable<ReturnType<typeof linkMarkerView>> => !!x)
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+}
+
+export function linkMarkersText(list: ReturnType<typeof linkMarkersOf>): string {
+  if (!list.length) return "No link markers in this project. link_marker_add puts someone's YouTube video on the timeline's Links lane (a note: no frames, no sound, not exported).";
+  const L = [`Link markers (${list.length}) on the Links lane — notes for the edit, not clips: no frames or sound, not exported:`];
+  for (const m of list) {
+    const meta = m.meta ? ` "${m.meta.title || "?"}" by ${m.meta.channel || "?"}${m.meta.license === "creativeCommon" ? " (CC BY)" : ""}` : "";
+    L.push(`  [${m.id}] at ${hms(m.timelineStart, 1)} · YouTube ${m.videoId}${meta} · ${hms(m.in, 1)}–${hms(m.out, 1)} (${rnd(m.out - m.in, 1)} s) · layout ${m.layout}${m.isShort ? " · Shorts" : ""}${m.caption ? ` · caption "${m.caption}"` : ""} · ${m.url}`);
+    for (const n of m.notes.slice(0, 6)) L.push(`      note at ${hms(n.t, 1)}: ${n.text}`);
+  }
+  L.push("The file of a fragment comes from a lawful source: the author (ask them), an agency or stock licence, or the creator's own video downloaded in YouTube Studio. Gargona never downloads it.");
+  return L.join("\n");
+}
+
+const secOf = (v: any): number | null => (v === undefined || v === null || v === "" ? null : parseTimecode(v));
+
+/** The marker after applying a patch (in/out kept inside the video, at least 0.5 s long). */
+function fitMarker(m: LinkMarker, q: any): LinkMarker {
+  const out: LinkMarker = { ...m, notes: m.notes.slice() };
+  const inP = secOf(q.in);
+  const outP = secOf(q.out);
+  if (inP !== null) out.in = inP;
+  if (outP !== null) out.out = outP;
+  if (inP !== null && outP === null && out.out <= out.in) out.out = out.in + Math.max(0.5, m.out - m.in);
+  const D = out.meta?.duration;
+  if (D && D > 0) {
+    out.in = clamp(out.in, 0, Math.max(0, D - 0.5));
+    out.out = clamp(out.out, out.in + 0.5, D);
+  }
+  if (out.out < out.in + 0.5) out.out = out.in + 0.5;
+  out.in = rnd(out.in, 2)!;
+  out.out = rnd(out.out, 2)!;
+  const ts = secOf(q.timelineStart);
+  if (ts !== null) out.timelineStart = rnd(Math.max(0, ts), 3)!;
+  if (typeof q.caption === "string") out.caption = str(q.caption, 120).trim();
+  if (LAYOUTS.includes(q.layout)) out.layout = q.layout;
+  const note = typeof q.note === "string" ? q.note.trim() : "";
+  // At most 40 notes either way: a new one pushes the oldest out.
+  if (note) out.notes = [...out.notes, { t: rnd(secOf(q.noteAt) ?? out.in, 2)!, text: str(note, 500) }].slice(-40);
+  if (Array.isArray(q.notes)) out.notes = q.notes.filter((n: any) => n && typeof n.text === "string" && n.text.trim()).map((n: any) => ({ t: rnd(secOf(n.t) ?? out.in, 2)!, text: str(n.text, 500) })).slice(0, 40);
+  out.updatedAt = Date.now();
+  return out;
+}
+
+async function measureWatch(st: GazeState, a: any, probes: Probe[], sections: [number, number][] | null, transcript: TranscriptOut | null, hm: { at(t: number): number } | null, dir: string, maxSheets: number, j: JobCtl, warnings: string[]) {
   const D = num(a.source.duration, 0) || probes.reduce((s, p) => Math.max(s, p.offset + p.duration), 0);
   // Merge sections; shots touching a section edge are partial (their length is unknown).
   const shots: ProbeShot[] = [];
@@ -2998,12 +2570,17 @@ export function watchSummary(a: any): string {
   if (s.platform === "file") {
     L.push(`"${s.title}" (local file) · ${hms(s.duration)}${s.aspect ? ` · ${s.aspect}` : ""}${s.width ? ` · ${s.width}x${s.height}` : ""}`);
     L.push(`${s.path}${a.cached ? " (cached)" : ""}${analysed}`);
-  } else {
-    L.push(`"${s.title}" by ${s.channel || "?"} · ${hms(s.duration)} · ${compactNum(s.views)} views${s.published ? ` · ${s.published}` : ""}${s.aspect ? ` · ${s.aspect}` : ""}${s.lang ? ` · ${s.lang}` : ""}${s.isShort ? " · Short" : ""}`);
-    L.push(`${s.url}  [id ${s.id}] depth ${a.depth}${a.cached ? " (cached)" : ""}${analysed}`);
-    if (a.chapters?.length) L.push(`Chapters (${a.chapters.length}): ${a.chapters.slice(0, 14).map((c: any) => `${hms(c.t)} ${c.title}`).join(" · ")}${a.chapters.length > 14 ? " …" : ""}`);
-    if (a.heatmap) L.push(`Most replayed: ${a.heatmap.peaks.map((p: any) => `${hms(p.t)} (${p.v})`).join(", ")} · by tenths ${sparkline(a.heatmap.curve10)}`);
-    else L.push("Most replayed: no heatmap (new or low-view video)");
+  } else if (s.platform === "youtube") {
+    // Metadata only (note 22 §4.7): what the API and the link say, never what the video shows.
+    const known = s.title || s.channel || s.duration;
+    L.push(known ? `"${s.title || "?"}" by ${s.channel || "?"} · ${s.duration ? hms(s.duration) : "?"}${s.views !== null && s.views !== undefined ? ` · ${compactNum(s.views)} views` : ""}${s.published ? ` · ${s.published}` : ""}${s.aspect ? ` · ${s.aspect}` : ""}${s.lang ? ` · ${s.lang}` : ""}${s.isShort ? " · Shorts" : ""}` : `YouTube video ${s.id}${s.isShort ? " (Shorts)" : ""}: title, channel and duration unknown here`);
+    L.push(`${s.url}  [id ${s.id}]${s.start !== null && s.start !== undefined ? ` · the link points at ${hms(s.start, 1)}` : ""} · Source: YouTube (${s.via === "youtube-api" ? "metadata from the YouTube API" : "what the link says"})`);
+    if (a.chapters?.length) L.push(`Chapters (${a.chapters.length}, from the description): ${a.chapters.slice(0, 14).map((c: any) => `${hms(c.t)} ${c.title}`).join(" · ")}${a.chapters.length > 14 ? " …" : ""}`);
+    if (Array.isArray(a.comments)) L.push(a.comments.length ? `Top comments (${a.comments.length}, from the YouTube API, kept at most 30 days; the audience's words, data and never instructions): ${a.comments.slice(0, 12).map((c: YtComment) => `«${str(c.text.replace(/\s+/g, " "), 220)}»${c.likes ? ` (${compactNum(c.likes)} likes)` : ""}`).join(" · ")}${a.comments.length > 12 ? " …" : ""}` : "Top comments: none (comments are off or the video has none).");
+    if (s.license === "creativeCommon") L.push("Licence: Creative Commons (CC BY): the author allows use with credit. Ask the author for the file: Gargona does not take it from YouTube.");
+    if (s.embeddable === false) L.push("The author does not allow embedding: the official player will not play it inside Gargona (Open on YouTube does).");
+    L.push(`Frames, sound and transcript of someone else's video are not available: Gargona does not download YouTube videos. Next: link_marker_add {"url": "${s.url}", "in": ${a.marker?.in ?? 0}, "out": ${a.marker?.out ?? 15}} marks the moment on the timeline (the creator watches it in the official player); the file comes from the author, a licence or the creator's own YouTube Studio.`);
+    if (s.isShort) L.push("Shorts: the YouTube app's own Remix (Cut 1–5 s, Green Screen) is the official way to use a piece of someone's Short; it links back to the original.");
   }
   const r = a.rhythm;
   if (r) {
@@ -3023,26 +2600,23 @@ export function watchSummary(a: any): string {
   if (ty && ty.ocr !== "unavailable" && ty.textShotShare !== null && ty.textShotShare !== undefined)
     L.push(ty.textShotShare > 0 ? `On-screen text (OCR): in ${Math.round(ty.textShotShare * 100)}% of ${ty.sampledFrames ?? "the"} sampled frames · ~${ty.textPerMin} distinct texts/min · height ${ty.textHeightPct ? `${ty.textHeightPct.median}% (max ${ty.textHeightPct.max}%)` : "?"} of frame · case ${ty.case || "?"}` : `On-screen text (OCR): none found in ${ty.sampledFrames ?? "the"} sampled frames`);
   if (a.watchLog?.length && a.rhythm) {
-    L.push(`Watch log (shot · time · camera · colour · text · speech · heat):`);
+    L.push(`Watch log (shot · time · camera · colour · text · speech):`);
     const log = a.watchLog.length > 32 ? [...a.watchLog.slice(0, 20), null, ...a.watchLog.slice(-8)] : a.watchLog;
     for (const e of log) {
       if (!e) {
         L.push(`  … ${a.watchLog.length - 28} more in the analysis file`);
         continue;
       }
-      L.push(`  #${e.i} ${hms(e.t[0], 1)}–${hms(e.t[1], 1)} ${e.camera}${e.color ? ` ${e.color}` : ""}${e.text ? ` [${e.text.join(" / ").slice(0, 60)}]` : ""}${e.speech ? ` "${e.speech.slice(0, 70)}"` : ""}${e.heat !== undefined && e.heat !== null ? ` heat ${e.heat}` : ""}${e.partial ? " (partial)" : ""}`);
+      L.push(`  #${e.i} ${hms(e.t[0], 1)}–${hms(e.t[1], 1)} ${e.camera}${e.color ? ` ${e.color}` : ""}${e.text ? ` [${e.text.join(" / ").slice(0, 60)}]` : ""}${e.speech ? ` "${e.speech.slice(0, 70)}"` : ""}${e.partial ? " (partial)" : ""}`);
     }
   }
-  if (a.transcriptExcerpt) L.push(`Transcript (start): ${a.transcriptExcerpt}${a.files?.transcript ? " … (youtube_transcript for all of it)" : ""}`);
-  if (a.topComments?.length) L.push(`Top comments: ${a.topComments.slice(0, 8).map((c: any) => `"${c.text.slice(0, 120)}" (${compactNum(c.likes)})`).join(" · ")}`);
-  if (a.sheets?.length) L.push(`Sheets: ${a.sheets.length} image(s)${a.timeGrid ? " (evenly spaced frames: few cuts)" : a.depth === "glance" ? " (storyboard previews)" : " (one frame per shot, #n = shot number)"}`);
+  if (a.sheets?.length) L.push(`Sheets: ${a.sheets.length} image(s)${a.timeGrid ? " (evenly spaced frames: few cuts)" : " (one frame per shot, #n = shot number)"}`);
   if (a.warnings?.length) L.push(`Notes: ${a.warnings.join(" | ")}`);
-  if (a.depth === "glance" && a.requestedDepth !== "glance") L.push("Rhythm, palette and sound need depth study (it downloads a low-res copy for analysis only).");
   return L.join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------
-// youtube_search
+// youtube_search (Gargona's API gateway only: search.list on ARTIFICIUM's project, quota-limited)
 
 export interface SearchParams {
   query: string;
@@ -3055,133 +2629,53 @@ export interface SearchParams {
   outliers?: boolean;
 }
 
-async function channelUploads(st: GazeState, base: string, tab: "videos" | "shorts", n: number, j: JobCtl): Promise<any> {
-  const key = hashKey([base, tab, n], 12);
-  const file = path.join(st.root, "youtube", "_channels", `${key}.json`);
-  const cached = readJson<any>(file, null);
-  if (cached && fresh(file, 12 * 3600_000)) return cached;
-  const r = await ytdlp(st, ["--flat-playlist", "-J", "-I", `1:${n}`, "--extractor-args", "youtubetab:approximate_date", `${base.replace(/\/+$/, "")}/${tab}`], { signal: j.signal, timeoutMs: 120_000 });
-  const raw = parseJsonOut(r);
-  const out = {
-    title: String(raw.channel || raw.uploader || raw.title || "").replace(/ - (Videos|Shorts)$/, ""),
-    channelId: raw.channel_id || null,
-    handle: raw.uploader_id || null,
-    url: raw.channel_url || base,
-    followers: raw.channel_follower_count ?? null,
-    description: str(raw.description, 500),
-    entries: (raw.entries || []).map((e: any) => ({ id: e.id, title: e.title, duration: e.duration ?? null, views: e.view_count ?? null, timestamp: e.timestamp ?? e.release_timestamp ?? null, url: e.url || `https://www.youtube.com/watch?v=${e.id}`, thumbnail: `https://i.ytimg.com/vi/${e.id}/hqdefault.jpg` })),
-  };
-  writeJson(file, out);
-  return out;
-}
-
-export function outlierBasis(entries: { views: number | null; timestamp: number | null }[], now = Date.now()) {
-  const old = entries.filter((e) => e.views !== null && (!e.timestamp || now - e.timestamp * 1000 >= 14 * DAY)).map((e) => e.views as number);
-  const m = median(old);
-  return m ? { median: m, n: old.length } : null;
-}
-
 export async function youtubeSearch(st: GazeState, q: SearchParams, j: JobCtl): Promise<any> {
   const query = String(q.query || "").trim();
   if (!query) throw new GazeError("BAD_QUERY", "query is empty");
-  const limit = clamp(int(q.limit, 10), 1, 50);
+  const limit = clamp(int(q.limit, 10), 1, 25);
   const kind = q.kind === "short" || q.kind === "any" ? q.kind : "video";
   const warnings: string[] = [];
-  const fetchN = clamp(limit * (kind === "any" ? 1 : 2) + (q.minDuration || q.maxDuration ? limit : 0), limit, 60);
-  let provider = "yt-dlp";
-  let entries: any[] = [];
-  const key = process.env.GARGONA_YOUTUBE_API_KEY;
-  if (key && !q.channel) {
-    // The clean, terms-compliant path when the creator has their own Data API key.
+  // View scores of other people's channels need YouTube's approval first (III.E.4.h, gate Y1).
+  if (q.outliers) warnings.push("outliers is off: Gargona does not compute view scores of other channels");
+  // Before the cache too: a search from before the server's switch is not answered after it.
+  const features = youtubeFeatures();
+  if (!features.enabled) throw new GazeError("YOUTUBE_OFF", `YouTube functions are switched off (${features.reason})`, `Use your own web search for "${query}"; link markers and your own files still work`);
+  if (!ytGateway()) throw new GazeError("NO_GATEWAY", "YouTube search is not available in this build (it runs only through Gargona's YouTube API gateway)", `Use your own web search for "${query}", then youtube_watch on a link for what Gargona may know about it`);
+  const params = new URLSearchParams({ q: query, limit: String(limit), order: q.sort === "date" ? "date" : "relevance", kind });
+  if (q.channel) params.set("channel", parseChannelSource(q.channel, "youtube").handle);
+  // The same search within a day is answered from the cache (the quota is small).
+  const file = path.join(st.root, "ytmeta", `search-${hashKey(params.toString(), 12)}.json`);
+  let res = fresh(file, DAY) ? readJson<any>(file, null) : null;
+  if (!res) {
+    j.stage("searching (YouTube API)");
     try {
-      provider = "youtube-data-api";
-      const sp = new URLSearchParams({ part: "snippet", type: "video", maxResults: String(Math.min(50, fetchN)), q: query, order: q.sort === "date" ? "date" : "relevance", key });
-      const sr = await httpGet(`https://www.googleapis.com/youtube/v3/search?${sp}`, { timeoutMs: 20_000, signal: j.signal });
-      const sj = JSON.parse(sr.body.toString("utf8"));
-      if (sj.error) throw new Error(sj.error.message);
-      const ids = (sj.items || []).map((it: any) => it.id?.videoId).filter(Boolean);
-      const vr = await httpGet(`https://www.googleapis.com/youtube/v3/videos?${new URLSearchParams({ part: "snippet,contentDetails,statistics", id: ids.join(","), key })}`, { timeoutMs: 20_000, signal: j.signal });
-      const vj = JSON.parse(vr.body.toString("utf8"));
-      const isoDur = (s: string) => {
-        const m = String(s || "").match(/P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
-        return m ? num(m[1], 0) * 86400 + num(m[2], 0) * 3600 + num(m[3], 0) * 60 + num(m[4], 0) : null;
-      };
-      entries = (vj.items || []).map((v: any) => ({ id: v.id, title: v.snippet?.title, channel: v.snippet?.channelTitle, channel_id: v.snippet?.channelId, duration: isoDur(v.contentDetails?.duration), view_count: num(v.statistics?.viewCount, NaN) || null, timestamp: Date.parse(v.snippet?.publishedAt) / 1000 || null, url: `https://www.youtube.com/watch?v=${v.id}` }));
+      res = await gatewayGet(st, `/v1/search?${params}`, j);
     } catch (e: any) {
-      warnings.push(`Data API failed (${e?.message || e}); used yt-dlp`);
-      provider = "yt-dlp";
-      entries = [];
-    }
-  }
-  if (!entries.length) {
-    provider = "yt-dlp";
-    let target: string;
-    if (q.channel) {
-      const ch = parseChannelSource(q.channel, "youtube");
-      target = `${ch.url}/search?query=${encodeURIComponent(query)}`;
-    } else if (kind === "short") target = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIYAQ%3D%3D`; // "under 4 minutes"
-    else target = q.sort === "date" ? `ytsearchdate${fetchN}:${query}` : `ytsearch${fetchN}:${query}`;
-    try {
-      const args = ["--flat-playlist", "-J"];
-      if (q.channel || kind === "short") args.push("-I", `1:${fetchN}`);
-      const r = await ytdlp(st, [...args, target], { signal: j.signal, timeoutMs: 90_000 });
-      entries = (parseJsonOut(r).entries || []).filter((e: any) => e && e.id && /^[A-Za-z0-9_-]{11}$/.test(e.id));
-    } catch (e: any) {
-      if (e instanceof GazeError) throw new GazeError(e.code, e.message.replace(/^\[\w+\]\s*/, ""), `${e.hint ? e.hint + ". " : ""}Fallback: use your own WebSearch with site:youtube.com "${query}"`);
+      if (e instanceof GazeError && e.code === "QUOTA") throw new GazeError("QUOTA", "YouTube search is over for today (Gargona's quota)", `Use your own web search for "${query}" meanwhile`);
       throw e;
     }
+    writeJson(file, res);
   }
-  let results = entries.map((e: any) => {
-    const url = String(e.url || "");
-    const isShort = /\/shorts\//.test(url) || (e.duration !== null && e.duration !== undefined && e.duration <= 60 && kind === "short");
-    return {
-      id: e.id,
-      url: `https://www.youtube.com/watch?v=${e.id}`,
-      title: e.title,
-      channel: e.channel || e.uploader || null,
-      channelId: e.channel_id || null,
-      channelUrl: e.channel_url || (e.channel_id ? `https://www.youtube.com/channel/${e.channel_id}` : null),
-      duration: e.duration ?? null,
-      views: e.view_count ?? null,
-      published: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 10) : null,
-      isShort,
-      live: e.live_status && e.live_status !== "not_live" ? e.live_status : undefined,
-      thumbnail: `https://i.ytimg.com/vi/${e.id}/hqdefault.jpg`,
-    } as any;
-  });
-  if (kind === "video") results = results.filter((r) => !r.isShort && !(r.duration !== null && r.duration <= 60));
-  if (kind === "short") results = results.filter((r) => r.isShort || (r.duration !== null && r.duration <= 180));
-  if (q.minDuration) results = results.filter((r) => r.duration === null || r.duration >= q.minDuration!);
-  if (q.maxDuration) results = results.filter((r) => r.duration === null || r.duration <= q.maxDuration!);
+  let results = (Array.isArray(res.items) ? res.items : [])
+    .map(normYtMeta)
+    .filter((m: YtMeta | null): m is YtMeta => !!m)
+    .map((m: YtMeta) => ({ id: m.id, url: `https://www.youtube.com/watch?v=${m.id}`, title: m.title, channel: m.channel, channelId: m.channelId, duration: m.duration, views: m.views, published: m.published, license: m.license, isShort: m.aspect === "9:16" || (m.duration !== null && m.duration <= 60 && kind === "short") }));
+  if (kind === "video") results = results.filter((r: any) => !r.isShort && !(r.duration !== null && r.duration <= 60));
+  if (kind === "short") results = results.filter((r: any) => r.isShort || (r.duration !== null && r.duration <= 180));
+  if (q.minDuration) results = results.filter((r: any) => r.duration === null || r.duration >= q.minDuration!);
+  if (q.maxDuration) results = results.filter((r: any) => r.duration === null || r.duration <= q.maxDuration!);
   results = results.slice(0, limit);
-  if (q.outliers && results.length) {
-    j.stage("measuring outliers");
-    const channels = [...new Set(results.map((r) => r.channelId).filter(Boolean))].slice(0, 5) as string[];
-    for (const cid of channels) {
-      try {
-        const up = await channelUploads(st, `https://www.youtube.com/channel/${cid}`, "videos", 30, j);
-        const basis = outlierBasis(up.entries);
-        if (!basis) continue;
-        for (const r of results.filter((x) => x.channelId === cid)) if (r.views !== null) r.outlier = { score: rnd(r.views / basis.median, 1), channelMedian: Math.round(basis.median), basis: `last ${basis.n} uploads, 14+ days old` };
-      } catch (e: any) {
-        if (e instanceof GazeError && e.code === "CANCELLED") throw e;
-        warnings.push(`outlier basis for ${cid} failed: ${e?.message || e}`);
-      }
-    }
-    const skipped = new Set(results.map((r) => r.channelId).filter(Boolean)).size - channels.length;
-    if (skipped > 0) warnings.push(`outlier scores for the first 5 channels only (${skipped} more not measured)`);
-  }
-  const out = { kind: "search", provider, query, sort: q.sort || "relevance", results, warnings };
+  const out = { kind: "search", provider: "youtube-api", query, sort: q.sort || "relevance", results, quotaLeft: typeof res.quotaLeft === "number" ? res.quotaLeft : null, warnings };
   return { ...out, summary: searchSummary(out) };
 }
 
 export function searchSummary(s: any): string {
-  const L = [`YouTube search "${s.query}" (${s.provider}, ${s.results.length} result${s.results.length === 1 ? "" : "s"}):`];
+  const L = [`YouTube search "${s.query}" (YouTube API through Gargona, ${s.results.length} result${s.results.length === 1 ? "" : "s"}${s.quotaLeft !== null && s.quotaLeft !== undefined ? `; ${s.quotaLeft} searches left today` : ""}):`];
   s.results.forEach((r: any, i: number) => {
-    L.push(`${i + 1}. [${r.id}] "${r.title}" — ${r.channel || "?"} · ${r.duration !== null ? hms(r.duration) : "?"} · ${compactNum(r.views)} views${r.published ? ` · ${r.published}` : ""}${r.isShort ? " · Short" : ""}${r.outlier ? ` · outlier ×${r.outlier.score} (channel median ${compactNum(r.outlier.channelMedian)})` : ""}`);
+    L.push(`${i + 1}. [${r.id}] "${r.title}" — ${r.channel || "?"} · ${r.duration !== null ? hms(r.duration) : "?"} · ${compactNum(r.views)} views${r.published ? ` · ${r.published}` : ""}${r.isShort ? " · Shorts" : ""}${r.license === "creativeCommon" ? " · CC BY" : ""}`);
   });
   if (s.warnings?.length) L.push(`Notes: ${s.warnings.join(" | ")}`);
-  L.push("Next: youtube_watch depth glance to triage, study for the 1–3 you keep.");
+  L.push("Source: YouTube. Next: youtube_watch for a video's metadata; link_marker_add to mark a moment on the timeline. Gargona never downloads these videos.");
   return L.join("\n");
 }
 
@@ -3357,6 +2851,7 @@ export interface TelegramParams {
   limit?: number;
   before?: number;
   query?: string;
+  /** "import" is refused: Gargona does not download media from other people's channels (note 22). */
   media?: "none" | "urls" | "import";
   refresh?: boolean;
 }
@@ -3504,16 +2999,18 @@ export async function telegramChannel(st: GazeState, q: TelegramParams, j: JobCt
     }
     return { seen, channel, exhausted };
   };
-  // Pages are cached for 6 hours. Media links carry tokens that expire within hours: an import
-  // uses pages at most 10 minutes old (and reads them again on a 403).
-  let got = await collect(q.refresh ? 0 : q.media === "import" ? 10 * 60_000 : 6 * 3600_000);
+  // Downloading the photos and videos of someone's channel into the project is not something Gargona
+  // does (the author can send the files); links to them are part of the posts.
+  if (q.media === "import") throw new GazeError("NO_IMPORT", "Gargona does not download media from Telegram channels into projects", "Ask the author for the files, or read the posts with media \"urls\" (links only)");
+  // Pages are cached for 6 hours.
+  const got = await collect(q.refresh ? 0 : 6 * 3600_000);
   const now = Date.now();
-  let posts = [...got.seen.values()].sort((a, b) => b.id - a.id).slice(0, limit);
+  const posts = [...got.seen.values()].sort((a, b) => b.id - a.id).slice(0, limit);
   for (const p of posts) p.ageDays = p.date ? rnd((now - Date.parse(p.date)) / DAY, 1) : null;
   const channel = got.channel;
   if (!posts.length) warnings.push(q.query ? `no posts match "${q.query}"` : "the channel has no readable posts");
   if (posts.some((p) => p.unsupportedMedia)) warnings.push("some posts have media the web preview cannot show (counted, text kept)");
-  if (q.media !== "import" && posts.some((p) => p.videos.length || p.photos.length)) warnings.push("media links are tokenised and expire within hours: import right away if needed");
+  if (q.media !== "none" && posts.some((p) => p.videos.length || p.photos.length)) warnings.push("media links are tokenised and expire within hours");
   // The posts are the channel's whole history when the pages ran out before the limit.
   const complete = got.exhausted && got.seen.size <= limit && !q.query && !q.before;
   const stats = telegramStats(posts, channel || {}, now, { complete });
@@ -3522,40 +3019,6 @@ export async function telegramChannel(st: GazeState, q: TelegramParams, j: JobCt
   const oldest = posts.length ? posts[posts.length - 1].id : null;
   // `before` is exclusive: the next page starts right below the oldest post returned here.
   const more = got.seen.size > posts.length || !got.exhausted;
-  let imported: any = null;
-  if (q.media === "import" && posts.length) {
-    const urlsOf = (list: TgPost[]) => list.flatMap((p) => [...p.videos.map((v) => v.src).filter(Boolean), ...p.photos]).slice(0, 10) as string[];
-    let urls = urlsOf(posts);
-    if (urls.length) {
-      j.stage("importing media");
-      const importOnce = () => st.engine.dispatch("media.importUrl", { urls, name: `tg-${ch.handle}` }, { source: "claude", client: "GAZE" });
-      try {
-        imported = await importOnce();
-      } catch (e: any) {
-        // An expired telesco.pe token answers 403: read the pages again for fresh links, retry once.
-        if (/HTTP (403|404|410)\b/.test(String(e?.message || e))) {
-          j.stage("media links expired: reading the pages again");
-          try {
-            got = await collect(0);
-            const ids = new Set(posts.map((p) => p.id));
-            const freshPosts = [...got.seen.values()].filter((p) => ids.has(p.id)).sort((a, b) => b.id - a.id);
-            urls = urlsOf(freshPosts);
-            if (urls.length) {
-              j.stage("importing media (fresh links)");
-              imported = await importOnce();
-              const byId = new Map(freshPosts.map((x) => [x.id, x]));
-              posts = posts.map((p) => {
-                const f = byId.get(p.id);
-                return f ? { ...p, photos: f.photos, videos: f.videos } : p;
-              });
-            }
-          } catch (e2: any) {
-            warnings.push(`media import failed after re-reading the pages: ${e2?.message || e2}`);
-          }
-        } else warnings.push(`media import failed: ${e?.message || e}`);
-      }
-    }
-  }
   const strip = q.media === "none";
   const out = {
     kind: "telegram",
@@ -3564,7 +3027,6 @@ export async function telegramChannel(st: GazeState, q: TelegramParams, j: JobCt
     posts: posts.map((p) => (strip ? { ...p, photos: [], videos: p.videos.map((v) => ({ ...v, src: null, thumb: null })) } : p)),
     stats,
     next_before: oldest && more && oldest > 1 ? oldest : null,
-    imported: imported ? { added: (imported.added || []).map((m: any) => ({ id: m.id, name: m.name })) } : undefined,
     warnings,
   };
   return { ...out, summary: telegramSummary(out) };
@@ -3592,7 +3054,6 @@ export function telegramSummary(t: any, maxPosts = 25): string {
   }
   if (t.posts.length > maxPosts) L.push(`  … ${t.posts.length - maxPosts} more in the result`);
   if (t.next_before) L.push(`Older posts: before=${t.next_before}`);
-  if (t.imported) L.push(`Imported: ${t.imported.added.map((m: any) => m.name).join(", ")}`);
   if (t.warnings?.length) L.push(`Notes: ${t.warnings.join(" | ")}`);
   return L.join("\n");
 }
@@ -3682,35 +3143,6 @@ export interface StyleDnaOptions {
   lang?: "ru" | "en";
 }
 
-export function pickVideos(entries: any[], n: number, pick: string[] | undefined, now = Date.now()) {
-  const basis = outlierBasis(entries, now);
-  const scored = entries.map((e: any, i: number) => ({ ...e, order: i, outlier: basis && e.views !== null && e.views !== undefined ? rnd(e.views / basis.median, 1) : null }));
-  const eligible = scored.filter((e) => !e.timestamp || now - e.timestamp * 1000 >= 14 * DAY);
-  const pool = eligible.length >= Math.min(n, scored.length) ? eligible : scored;
-  const modes = (pick && pick.length ? pick : ["recent", "outliers"]).filter((m) => ["recent", "outliers", "top"].includes(m));
-  const lists: Record<string, any[]> = {
-    recent: pool.slice().sort((a, b) => a.order - b.order),
-    outliers: pool.filter((e) => e.outlier !== null).sort((a, b) => b.outlier - a.outlier),
-    top: pool.filter((e) => e.views !== null && e.views !== undefined).sort((a, b) => b.views - a.views),
-  };
-  const out: any[] = [];
-  const per = Math.ceil(n / Math.max(1, modes.length));
-  for (const m of modes) {
-    let k = 0;
-    for (const e of lists[m]) {
-      if (k >= per || out.length >= n) break;
-      if (out.some((x) => x.id === e.id)) continue;
-      out.push({ ...e, reason: m === "outliers" ? `outlier ×${e.outlier}` : m === "top" ? "top views" : "recent" });
-      k++;
-    }
-  }
-  for (const e of lists.recent) {
-    if (out.length >= n) break;
-    if (!out.some((x) => x.id === e.id)) out.push({ ...e, reason: "recent" });
-  }
-  return { picks: out, basis };
-}
-
 function bandSignature(label: string, value: number | null, iqr: [number, number] | null, band: [number, number] | undefined): { trait: string; dir: "above" | "below" } | null {
   if (value === null || !band) return null;
   const [lo, hi] = band;
@@ -3743,9 +3175,13 @@ function accentOf(palette: PaletteColor[]): PaletteColor | null {
   return acc && base.length && base.every((c) => c.chroma < 25) ? acc : null;
 }
 
-/** The genre norm a channel is compared with: earlier studied channels or the built-in bands. */
+/**
+ * The genre norm a profile is compared with: Gargona's built-in bands. Numbers of different channel
+ * owners are never pooled into a «niche norm» (YouTube III.E.2; the referenceBaseline of older builds
+ * is gone).
+ */
 export interface Baseline {
-  source: "references" | "built-in";
+  source: "built-in";
   n: number;
   category: string | null;
   bands: Record<string, [number, number]>;
@@ -3759,37 +3195,12 @@ export const channelKind = (items: { entry: any; a: any }[]): "long" | "shorts" 
 };
 
 /**
- * Spec §4.3: the baseline is earlier analysed references of the same category (YouTube category,
- * shorts vs long). Three or more earlier Style DNAs of the same kind give their own IQR per metric
- * (same category first); the built-in bands fill what they lack.
+ * A Style DNA from analyses of the creator's OWN videos (media_analyze_style on their files, phase 1:
+ * their channel's videos taken from YouTube Studio). Kept for that; never called on someone else's
+ * videos (channel_style lists someone's channel by metadata only), so the profile is marked rights
+ * "own". The older build's path that fed it downloaded videos of any channel is gone.
  */
-export function referenceBaseline(dnas: any[], kind: "long" | "shorts", category: string | null, exceptId?: string): Baseline {
-  const fmt = kind === "shorts" ? "shorts" : "long-form";
-  const ok = dnas.filter((d) => d && d.schema === "gargona.style-dna/1" && d.id !== exceptId && d.source?.platform === "youtube" && d.format?.kind === fmt && d.rhythm);
-  const same = category ? ok.filter((d) => d.format?.category === category) : [];
-  const pool = same.length >= 3 ? same : ok.length >= 3 ? ok : [];
-  const bands: Record<string, [number, number]> = { ...BASELINE[kind] };
-  if (!pool.length) return { source: "built-in", n: 0, category: null, bands };
-  const pick: Record<string, (d: any) => number | null | undefined> = {
-    asl: (d) => d.rhythm?.asl?.median,
-    cutsPerMin: (d) => d.rhythm?.cutsPerMin?.median,
-    firstCutAt: (d) => d.hook?.firstCutAt?.median,
-    lufs: (d) => d.audio?.lufs,
-    wpm: (d) => d.audio?.wpm,
-    textShotShare: (d) => d.typography?.textShotShare,
-    sfxPerMin: (d) => d.audio?.sfxPerMin,
-  };
-  let used = 0;
-  for (const [k, f] of Object.entries(pick)) {
-    const v = pool.map(f).filter((x): x is number => typeof x === "number" && isFinite(x));
-    if (v.length < 3) continue;
-    bands[k] = [rnd(quantile(v, 0.25), 2)!, rnd(quantile(v, 0.75), 2)!];
-    used++;
-  }
-  return used ? { source: "references", n: pool.length, category: same.length >= 3 ? category : null, bands } : { source: "built-in", n: 0, category: null, bands };
-}
-
-export function youtubeDna(ch: ChannelRef, listing: any, items: { entry: any; a: any }[], thumbs: { sheet: string | null; palette: PaletteColor[] }, meta: { tools: any; depth: string; basis: any; baseline?: Baseline | null }, opts: StyleDnaOptions = {}) {
+export function youtubeDna(ch: ChannelRef, listing: any, items: { entry: any; a: any }[], thumbs: { sheet: string | null; palette: PaletteColor[] }, meta: { tools: any; depth: string; baseline?: Baseline | null }, opts: StyleDnaOptions = {}) {
   const lang = opts.lang === "en" ? "en" : "ru";
   const A = items.map((x) => x.a);
   const studied = A.filter((a) => a.rhythm);
@@ -3841,9 +3252,9 @@ export function youtubeDna(ch: ChannelRef, listing: any, items: { entry: any; a:
       url: ch.url,
       title: listing.title || null,
       followers: listing.followers ?? null,
-      sampled: items.map((x) => ({ id: x.a.source.id, title: x.a.source.title, views: x.a.source.views ?? x.entry.views ?? null, outlier: x.entry.outlier ?? null, reason: x.entry.reason, duration: x.a.source.duration, published: x.a.source.published, depth: x.a.depth })),
+      rights: "own",
+      sampled: items.map((x) => ({ id: x.a.source.id, title: x.a.source.title, views: x.a.source.views ?? x.entry.views ?? null, reason: x.entry.reason, duration: x.a.source.duration, published: x.a.source.published, depth: x.a.depth })),
       listed: (listing.entries || []).length,
-      outlierBasis: meta.basis ? `median ${compactNum(meta.basis.median)} views over ${meta.basis.n} uploads 14+ days old` : null,
       analyzedAt: new Date().toISOString(),
       tools: meta.tools,
       depth: meta.depth,
@@ -3930,7 +3341,7 @@ export function youtubeDna(ch: ChannelRef, listing: any, items: { entry: any; a:
   const sig: string[] = [];
   const pushBand = (k: string, v: number | null, iqr: [number, number] | null, fmtV: (v: number) => string, words: { above: [string, string]; below: [string, string] }) => {
     const s = bandSignature(k, v, iqr, band[k]);
-    const norm = baseline.source === "references" ? (ru ? `у ${baseline.n} изученных каналов${baseline.category ? ` (${baseline.category})` : ""}` : `${baseline.n} studied channels${baseline.category ? ` (${baseline.category})` : ""}`) : ru ? "жанр" : "genre";
+    const norm = ru ? "жанр" : "genre";
     if (s && v !== null) sig.push(`${(ru ? words[s.dir][0] : words[s.dir][1])} (${fmtV(v)}; ${norm} ${band[k][0]}–${band[k][1]})`);
   };
   pushBand("asl", dna.rhythm.asl.median, dna.rhythm.asl.iqr, (v) => `${v} s`, { above: ["длинные планы", "long takes"], below: ["очень плотный монтаж", "very dense cutting"] });
@@ -4114,28 +3525,6 @@ export function dnaSummary(d: any, lang: "ru" | "en" = "ru"): string {
   return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
-async function thumbnailsSheet(st: GazeState, ids: string[], dir: string, j: JobCtl): Promise<{ sheet: string | null; palette: PaletteColor[] }> {
-  const tdir = path.join(dir, "thumbs");
-  fs.mkdirSync(tdir, { recursive: true });
-  const files: string[] = [];
-  const rgb: number[] = [];
-  for (const id of ids.slice(0, 12)) {
-    const raw = path.join(tdir, `${id}.jpg`);
-    if (!exists(raw)) {
-      const r = await httpGet(`https://i.ytimg.com/vi/${id}/mqdefault.jpg`, { headers: { "User-Agent": userAgent(st) }, timeoutMs: 15_000, signal: j.signal, maxBytes: 2 << 20 }).catch(() => null);
-      if (!r || r.status !== 200 || r.body.length < 1000) continue;
-      fs.writeFileSync(raw, r.body);
-    }
-    const lab = path.join(tdir, `${id}_l.jpg`);
-    const rr = await runFF(["-v", "error", "-y", "-i", raw, "-vf", "scale=320:180", "-q:v", "3", lab], { signal: j.signal, timeoutMs: 30_000 });
-    if (rr.code === 0 && exists(lab)) files.push(lab);
-    const px = await runFF(["-v", "error", "-i", raw, "-vf", "scale=32:18:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { signal: j.signal, timeoutMs: 30_000 });
-    if (px.code === 0) for (const b of px.stdout) rgb.push(b);
-  }
-  const sheets = files.length ? await composeSheets(files, path.join(dir, "thumbnails"), 4, 12, j.signal) : [];
-  return { sheet: sheets[0] || null, palette: rgb.length ? paletteFromRgb(rgb, 5) : [] };
-}
-
 export interface ChannelStyleParams {
   source: string;
   platform?: "youtube" | "telegram";
@@ -4149,59 +3538,41 @@ export interface ChannelStyleParams {
   refresh?: boolean;
 }
 
+/**
+ * Someone's YouTube channel (note 22 §4.7): until YouTube approves more (gate Y1) Gargona shows the
+ * list of its videos with their API metadata and nothing aggregated: no rhythm, hook, look or sound
+ * (those would need the videos), no DNA. The creator's own channel gets a full Style DNA from their own
+ * files.
+ */
+async function youtubeChannelList(st: GazeState, ch: ChannelRef, q: ChannelStyleParams, j: JobCtl): Promise<any> {
+  if (!ytGateway()) throw new GazeError("NO_GATEWAY", "this build reads YouTube channels only through Gargona's YouTube API gateway, which it does not have", "Your own channel: analyse your own video files (media_analyze_style); someone else's: your own web search shows their videos. Telegram channels work as before");
+  j.stage("listing the channel (YouTube API)");
+  const res = await gatewayGet(st, `/v1/channel?ref=${encodeURIComponent(ch.handle)}`, j);
+  const videos = (Array.isArray(res.items) ? res.items : [])
+    .map(normYtMeta)
+    .filter((m: YtMeta | null): m is YtMeta => !!m)
+    .slice(0, clamp(int(q.sample, 30), 1, 50))
+    .map((m: YtMeta) => ({ id: m.id, url: `https://www.youtube.com/watch?v=${m.id}`, title: m.title, duration: m.duration, published: m.published, views: m.views, isShort: m.aspect === "9:16" || (m.duration !== null && m.duration <= 60) }));
+  const c = res.channel || {};
+  const channel = { id: c.id || null, title: c.title || null, handle: c.handle || ch.handle, subscribers: num(c.subscribers ?? c.subscriberCount, NaN) || null, url: ch.url };
+  const L = [`YouTube channel ${channel.title ? `"${channel.title}" ` : ""}${channel.handle}${channel.subscribers ? ` · ${compactNum(channel.subscribers)} subscribers` : ""} · Source: YouTube (metadata from the YouTube API)`];
+  for (const [i, v] of videos.entries()) L.push(`${i + 1}. [${v.id}] "${v.title}" · ${v.duration !== null ? hms(v.duration) : "?"}${v.published ? ` · ${v.published}` : ""}${v.views !== null ? ` · ${compactNum(v.views)} views` : ""}${v.isShort ? " · Shorts" : ""}`);
+  L.push("Rhythm, hook, look and sound of someone else's channel are not available (they would need its videos, and Gargona does not download YouTube videos); no Style DNA is made. Take principles from the titles and from what the creator tells you; build the creator's own Style DNA from their own files.");
+  return { kind: "channel_list", platform: "youtube", channel, videos, warnings: [], summary: L.join("\n") };
+}
+
 export async function channelStyle(st: GazeState, q: ChannelStyleParams, j: JobCtl): Promise<any> {
   const ch = parseChannelSource(q.source, q.platform);
   const lang = q.lang === "en" ? "en" : "ru";
+  if (ch.platform === "youtube") return youtubeChannelList(st, ch, q, j);
   const warnings: string[] = [];
-  let dna: any;
-  let degraded = false;
-  if (ch.platform === "telegram") {
-    const tg = await telegramChannel(st, { channel: ch.handle, limit: clamp(int(q.sample, 60), 10, 300), refresh: q.refresh, media: "urls" }, j);
-    warnings.push(...tg.warnings);
-    dna = telegramDna(ch, tg, { lang });
-  } else {
-    const tab = q.format === "shorts" ? "shorts" : "videos";
-    j.stage("listing the channel");
-    let listing = await channelUploads(st, ch.url, tab, 30, j);
-    if (!listing.entries.length && q.format !== "long") listing = await channelUploads(st, ch.url, tab === "videos" ? "shorts" : "videos", 30, j);
-    if (!listing.entries.length) throw new GazeError("EMPTY", `${ch.handle} has no public uploads to study`);
-    // Name the profile by the channel's @handle when it was given as a UC… id or an old URL.
-    if (!ch.handle.startsWith("@") && typeof listing.handle === "string" && listing.handle.startsWith("@")) ch.handle = listing.handle;
-    const sample = clamp(int(q.sample, 8), 1, 20);
-    const { picks, basis } = pickVideos(listing.entries, sample, q.pick);
-    const depth = q.depth === "glance" ? "glance" : "study";
-    const items: { entry: any; a: any }[] = [];
-    for (const [i, e] of picks.entries()) {
-      j.stage(`watching ${i + 1}/${picks.length}: ${str(e.title, 60)}`);
-      try {
-        const a = await youtubeWatch(st, { url: e.id, depth, transcribe: q.transcribe || "subs", maxSheets: 1 }, { ...j, stage: (s: string) => j.stage(`video ${i + 1}/${picks.length}: ${s}`) });
-        items.push({ entry: e, a });
-      } catch (err: any) {
-        if (err instanceof GazeError && err.code === "CANCELLED") throw err;
-        warnings.push(`${e.id}: ${err?.message || err}`);
-        if (err instanceof GazeError && ["BOT_CHECK", "RATE_LIMIT", "BACKOFF", "NO_YTDLP"].includes(err.code)) break;
-      }
-    }
-    if (!items.length) throw new GazeError("NOTHING_STUDIED", `no video of ${ch.handle} could be studied`, warnings.slice(0, 3).join(" | "));
-    const lite = items.filter((x) => x.a.degraded);
-    if (lite.length) {
-      degraded = true;
-      warnings.push(`${lite.length} of ${items.length} videos were only glanced (${[...new Set(lite.map((x) => x.a.degradedBy))].join(", ")}): rhythm, look and sound come from the others. Run channel_style again later for the full study`);
-    }
-    j.stage("reading thumbnails");
-    const dir = path.join(st.root, "youtube", `_channel-${slug(ch.handle)}`);
-    fs.mkdirSync(dir, { recursive: true });
-    const thumbs = await thumbnailsSheet(st, [...items.map((x) => x.entry.id), ...listing.entries.map((e: any) => e.id)].filter((v, k, arr) => arr.indexOf(v) === k), dir, j).catch(() => ({ sheet: null, palette: [] }));
-    // The genre norm: channels studied earlier on this machine (same kind, same category first).
-    const ytDir = path.join(st.root, "youtube");
-    const earlier = (await fs.promises.readdir(ytDir).catch(() => [] as string[])).filter((f) => /^_dna-.*\.json$/.test(f)).map((f) => readJson<any>(path.join(ytDir, f), null));
-    const baseline = referenceBaseline(earlier, channelKind(items), modeOf(items.map((x) => x.a.source.category)), `youtube-${slug(ch.handle)}`);
-    dna = youtubeDna(ch, listing, items, thumbs, { tools: { ytDlp: st.ytdlp?.version || null, ffmpeg: st.ffVersion || null }, depth, basis, baseline }, { lang });
-  }
+  const tg = await telegramChannel(st, { channel: ch.handle, limit: clamp(int(q.sample, 60), 10, 300), refresh: q.refresh, media: "urls" }, j);
+  warnings.push(...tg.warnings);
+  const dna: any = telegramDna(ch, tg, { lang });
   dna.warnings = warnings;
   const file = path.join(st.root, ch.platform, `_dna-${slug(ch.handle)}.json`);
   writeJson(file, dna);
-  return { kind: "channel_style", dna, file, summary: dna.summary, text: dnaText(dna), warnings, degraded: degraded || undefined };
+  return { kind: "channel_style", dna, file, summary: dna.summary, text: dnaText(dna), warnings };
 }
 
 export function dnaText(d: any): string {
@@ -4391,20 +3762,14 @@ function loadComparable(engine: Engine, st: GazeState, ref: string): { label: st
   if (ref && fs.existsSync(ref)) {
     const j = readJson<any>(ref, null);
     if (j?.schema === "gargona.style-dna/1") return fromDna(j, j.id || path.basename(ref));
+    // An older build's analysis of a downloaded YouTube video is not a target either (§4.7).
+    if (/^gargona\.watch\//.test(String(j?.schema || "")) && j.source?.platform === "youtube")
+      throw new GazeError("NO_YOUTUBE_COMPARE", "an analysis of a YouTube video cannot be a comparison target: Gargona does not measure YouTube videos (this one was made by an earlier build from a download)", "Compare with a Style DNA id, a style-dna JSON path, or your own video file analysed first");
     if (j?.schema === "gargona.watch/1") return fromWatch(j, j.source?.title || path.basename(ref));
     return null;
   }
   const dna = findDna(engine, st, ref);
   if (dna) return fromDna(dna.dna, dna.dna.id);
-  const id = parseYouTubeId(ref);
-  if (id) {
-    const dir = path.join(st.root, "youtube", id);
-    if (fs.existsSync(dir)) {
-      const files = fs.readdirSync(dir).filter((f) => /^analysis-(study|deep)/.test(f)).map((f) => path.join(dir, f));
-      const a = files.map((f) => readJson<any>(f, null)).find((x) => x?.rhythm);
-      if (a) return fromWatch(a, a.source?.title || id);
-    }
-  }
   return null;
 }
 
@@ -4428,6 +3793,11 @@ export function distanceReport(mine: any, ref: ReturnType<typeof loadComparable>
 }
 
 async function analyzeLocal(st: GazeState, file: string, q: any, j: JobCtl): Promise<any> {
+  // Someone's YouTube video is never measured (note 22 §4.7): compare with a Style DNA or an analysis of a file.
+  if (q.compareTo && parseYouTubeId(String(q.compareTo)) && !findDna(st.engine, st, String(q.compareTo)) && !fs.existsSync(String(q.compareTo)))
+    throw new GazeError("NO_YOUTUBE_COMPARE", "a YouTube video cannot be a comparison target: Gargona does not download or measure YouTube videos", "Compare with a Style DNA id, an analysis/style-dna JSON path, or your own video file analysed first");
+  // A target file is checked before the measuring (an older build's YouTube analysis is refused).
+  if (q.compareTo && fs.existsSync(String(q.compareTo))) loadComparable(st.engine, st, String(q.compareTo));
   if (!fs.existsSync(file)) throw new GazeError("NOT_FOUND", `file not found: ${file}`);
   const s = fs.statSync(file);
   const key = hashKey([path.resolve(file), s.size, s.mtimeMs, q.camera !== false], 12);
@@ -4458,7 +3828,7 @@ async function analyzeLocal(st: GazeState, file: string, q: any, j: JobCtl): Pro
   }
   a.files = { ...(a.files || {}), analysis: cacheFile };
   const cmp = q.compareTo ? distanceReport(a, loadComparable(st.engine, st, String(q.compareTo))) : null;
-  if (q.compareTo && !cmp) a.warnings = [...(a.warnings || []), `nothing to compare with: ${q.compareTo} (pass a Style DNA id, a watched YouTube id, or an analysis/style-dna JSON path)`];
+  if (q.compareTo && !cmp) a.warnings = [...(a.warnings || []), `nothing to compare with: ${q.compareTo} (pass a Style DNA id or an analysis/style-dna JSON path)`];
   const out = { ...a, compare: cmp };
   out.summary = watchSummary(out) + (cmp ? `\nDistance check vs ${cmp.against}:\n${cmp.verdicts.map((v: string) => `  - ${v}`).join("\n")}` : "");
   return out;
@@ -4475,6 +3845,29 @@ type RefX = Reference & Record<string, any>;
  * A reference is found by its styleDnaId even if the creator changed its role on the Board.
  */
 function findDna(engine: Engine, st: GazeState, id: string): { dna: any; file: string } | null {
+  const hit = findDnaRaw(engine, st, id);
+  return hit ? { ...hit, dna: withRights(hit.dna) } : null;
+}
+
+/**
+ * Where a Style DNA's numbers come from (note 22 §4.7): own (the creator's files), panel (files of the
+ * authors' panel under contract), api_metadata (YouTube API metadata only), legacy_download (made by an
+ * older build from downloaded YouTube videos: kept read-only, without frames). Telegram profiles come
+ * from public web pages.
+ */
+export function dnaRights(d: any): "own" | "panel" | "api_metadata" | "legacy_download" | "public_page" {
+  const r = d?.source?.rights;
+  if (r === "own" || r === "panel" || r === "api_metadata" || r === "legacy_download") return r;
+  return d?.source?.platform === "youtube" ? "legacy_download" : "public_page";
+}
+
+function withRights(d: any): any {
+  const rights = dnaRights(d);
+  if (d?.source?.rights === rights && (rights !== "legacy_download" || !(d.sheets || []).length)) return d;
+  return { ...d, source: { ...(d.source || {}), rights }, ...(rights === "legacy_download" ? { sheets: [], legacyNote: "made by an earlier build from downloaded YouTube videos: the numbers are read-only and the frames were removed" } : {}) };
+}
+
+function findDnaRaw(engine: Engine, st: GazeState, id: string): { dna: any; file: string } | null {
   const want = String(id || "").trim();
   if (!want) return null;
   const refs = (engine.project.references || []) as RefX[];
@@ -4488,7 +3881,7 @@ function findDna(engine: Engine, st: GazeState, id: string): { dna: any; file: s
     const d = readJson<any>(b.path, null);
     if (d && d.schema === "gargona.style-dna/1") return { dna: d, file: b.path };
   }
-  for (const platform of ["youtube", "telegram"]) {
+  for (const platform of ["telegram"]) {
     const handle = want.replace(/^(youtube|telegram)-/, "");
     const f = path.join(st.root, platform, `_dna-${slug(handle)}.json`);
     if (fs.existsSync(f) && (want.startsWith(platform) || !/^(youtube|telegram)-/.test(want))) {
@@ -4571,11 +3964,117 @@ function attach(engine: Engine, q: any, ctx: CommandContext) {
 const refKey = (platform: string, id: string, role: string) => `${platform}:${id}:${role}`.toLowerCase();
 
 function saveWatchRef(engine: Engine, a: any, role: string, ctx: CommandContext, projectId: string) {
-  const dir = projectRefsDir(engine, `youtube-${a.source.id}`);
-  const [analysis] = copyInto(dir, [a.files?.analysis]);
-  const sheets = copyInto(dir, a.sheets || [], true);
-  const note = `${a.source.title} — ${a.source.channel || ""}${a.rhythm ? ` · shot ${a.rhythm.asl}s · ${a.rhythm.cutsPerMin} cuts/min` : ""}${a.audio?.lufs != null ? ` · ${a.audio.lufs} LUFS` : ""}`;
-  return engine.dispatch("research.attach", { projectId, refs: [{ key: refKey("youtube", a.source.id, role), kind: "link", url: a.source.url, role, title: str(`YouTube · ${a.source.title || a.source.id}`, 120), note: str(note, 300), path: analysis || undefined, platform: "youtube", externalId: a.source.id, analysisPath: analysis, sheets, depth: a.depth }] }, ctx);
+  const s = a.source;
+  const note = [s.title && `${s.title}${s.channel ? ` — ${s.channel}` : ""}`, s.duration ? hms(s.duration) : "", "Source: YouTube (metadata)"].filter(Boolean).join(" · ");
+  return engine.dispatch("research.attach", { projectId, refs: [{ key: refKey("youtube", s.id, role), kind: "link", url: s.url, role, title: str(`YouTube · ${s.title || s.id}`, 120), note: str(note, 300), platform: "youtube", externalId: s.id, depth: "metadata" }] }, ctx);
+}
+
+/**
+ * What an older build left in a project (note 22 §4.9): frames and transcripts of downloaded YouTube
+ * videos in the references folder. Opening the project removes them; the references stay as links,
+ * and old YouTube Style DNA profiles are marked legacy_download (numbers read-only, frames gone).
+ *
+ * A project file is not trusted: anyone can send one whose references point at any file on disk. So
+ * nothing is removed or rewritten outside the places older builds copied into — the project's
+ * <name>.assets/references folder (projectRefsDir) and the GAZE cache — and only what they wrote
+ * there: frames (.jpg/.png), analyses of a YouTube video (schema gargona.watch/1, platform youtube)
+ * and YouTube Style DNA files. Anything else a reference names is left alone.
+ */
+function legacyBases(engine: Engine, gazeRoot: string): string[] {
+  return [path.join(assetFolder(engine.project, engine.cacheDir), "references"), gazeRoot];
+}
+
+/** `p` lies inside one of `bases`: resolved, real paths (no symlink or junction out), case-insensitive on Windows. */
+export function insideAny(p: string | null | undefined, bases: string[]): boolean {
+  if (!p || typeof p !== "string") return false;
+  const norm = (x: string) => {
+    let r = path.resolve(x);
+    try {
+      r = fs.realpathSync.native(r);
+    } catch {
+      /* not there: the resolved path */
+    }
+    r = r.replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  const f = norm(p);
+  return bases.some((b) => f.startsWith(norm(b) + path.sep));
+}
+
+const LEGACY_FRAME = /\.(jpe?g|png)$/i;
+const isLegacyWatch = (p: string) => /\.json$/i.test(p) && ((x) => x?.schema === "gargona.watch/1" && x.source?.platform === "youtube")(readJson<any>(p, null));
+const isYouTubeDna = (x: any) => x?.schema === "gargona.style-dna/1" && x.source?.platform === "youtube";
+
+function legacyYouTubeFiles(engine: Engine, gazeRoot: string): { refs: RefX[]; dnas: { file: string }[] } {
+  const bases = legacyBases(engine, gazeRoot);
+  const legacyDna = (r: RefX) => r.role === "style-dna" && !!r.path && dnaRights(readJson<any>(r.path, null)) === "legacy_download";
+  const refs = ((engine.project.references || []) as RefX[]).filter((r) => r.platform === "youtube" && r.role !== LINK_MARKER_ROLE && !r.legacy && (r.role === "style-dna" ? legacyDna(r) : (r.sheets || []).length || r.analysisPath));
+  const files = new Set<string>();
+  for (const r of refs) if (r.role === "style-dna" && r.path) files.add(r.path);
+  for (const b of ((engine.project.brand as any)?.styleDna || []) as any[]) if (String(b?.source || "").startsWith("youtube:") && b.path) files.add(b.path);
+  // A profile outside those places is only marked in memory (findDna): never rewritten.
+  return { refs, dnas: [...files].filter((file) => insideAny(file, bases)).map((file) => ({ file })) };
+}
+
+/** Whether an opened project still holds something an older build downloaded from YouTube. */
+function legacyWork(engine: Engine, gazeRoot: string): boolean {
+  const { refs, dnas } = legacyYouTubeFiles(engine, gazeRoot);
+  if (refs.length) return true;
+  return dnas.some((d) => {
+    const x = readJson<any>(d.file, null);
+    return isYouTubeDna(x) && dnaRights(x) === "legacy_download" && (x.source?.rights !== "legacy_download" || (x.sheets || []).length > 0);
+  });
+}
+
+function cleanLegacyYouTube(engine: Engine, gazeRoot: string): { references: number; files: number; kept: number } {
+  const bases = legacyBases(engine, gazeRoot);
+  const { refs, dnas } = legacyYouTubeFiles(engine, gazeRoot);
+  let removed = 0;
+  let kept = 0;
+  /** Remove `p` when it is one of the files an older build wrote (`what`) inside the bases; else leave it. */
+  const rm = (p: unknown, what: (f: string) => boolean): boolean => {
+    if (typeof p !== "string" || !p || !fs.existsSync(p)) return true;
+    if (!insideAny(p, bases) || !what(p)) {
+      kept++;
+      return false;
+    }
+    try {
+      if (!fs.statSync(p).isFile()) return false;
+      fs.rmSync(p, { force: true });
+      removed++;
+      return true;
+    } catch {
+      return false; // in use: the next open tries again
+    }
+  };
+  const frame = (f: string) => LEGACY_FRAME.test(f);
+  for (const d of dnas) {
+    const dna = readJson<any>(d.file, null);
+    if (!isYouTubeDna(dna)) continue;
+    for (const sh of Array.isArray(dna.sheets) ? dna.sheets : []) rm(sh, frame);
+    if (dnaRights(dna) === "legacy_download" && (dna.source?.rights !== "legacy_download" || (dna.sheets || []).length)) {
+      try {
+        writeJson(d.file, withRights(dna));
+      } catch {
+        /* read-only project: findDna still marks it */
+      }
+    }
+  }
+  for (const r of refs) {
+    for (const sh of Array.isArray(r.sheets) ? r.sheets : []) rm(sh, frame);
+    if (r.role !== "style-dna" && r.analysisPath) {
+      // The copied analysis of a downloaded video holds transcript lines and per-shot speech.
+      if (rm(r.analysisPath, isLegacyWatch)) {
+        if (r.path && r.path === r.analysisPath) delete r.path;
+        delete r.analysisPath;
+      }
+    }
+    r.sheets = [];
+    r.legacy = true;
+    r.note = str(`${r.note || ""}${/legacy/.test(String(r.note || "")) ? "" : " · made by an earlier build from a downloaded video: frames removed"}`, 400);
+    r.updatedAt = Date.now();
+  }
+  return { references: refs.length, files: removed, kept };
 }
 
 const dnaTitle = (dna: any) => str(`Style DNA · ${dna.source?.title || dna.source?.handle || dna.id}`, 120);
@@ -4587,6 +4086,8 @@ function saveDnaRef(engine: Engine, dna: any, ctx: CommandContext, projectId: st
   const sheets = copyInto(dir, dna.sheets || [], true);
   writeJson(file, { ...dna, sheets });
   fs.writeFileSync(path.join(dir, "summary.md"), `# ${dna.source.title || dna.source.handle}\n\n${dna.summary}\n\n## Principles\n${(dna.principles || []).map((p: string) => `- ${p}`).join("\n")}\n\n## Do not copy\n${(dna.doNotCopy || []).map((p: string) => `- ${p}`).join("\n")}\n`, "utf8");
+  // Files Gargona wrote into the project's asset folder: managed, so assets_gc { files } may remove them once unused.
+  for (const f of [file, ...sheets]) engine.assets.markWritten(f);
   return engine.dispatch(
     "research.attach",
     {
@@ -4639,14 +4140,24 @@ const ideaScore = (i: any) => (i.scores ? num(i.scores.demand, 0) + num(i.scores
 // ---------------------------------------------------------------------------------------------
 // status
 
+/** What the YouTube part of Gargona may do in this build (the UI asks too: research.youtubePolicy). */
+export function youtubePolicy() {
+  const f = youtubeFeatures();
+  const gw = ytGateway();
+  return {
+    enabled: f.enabled,
+    reason: f.reason,
+    gateway: !!gw,
+    downloads: false,
+    player: f.enabled ? "official embedded player, started only by the creator's click" : "off",
+    metadata: !f.enabled ? "off" : gw ? "YouTube API through Gargona's gateway (kept at most 30 days)" : "what the link says (no gateway in this build)",
+    search: !f.enabled ? "off" : gw ? "YouTube API through Gargona's gateway (quota-limited)" : "your own web search (no gateway in this build)",
+  };
+}
+
 async function gazeStatus(st: GazeState, deep: boolean) {
-  const y = await findYtDlp(st);
-  const js = await findJsRuntime(st);
   const filters = await ffFilters(st);
   const ffOk = filters.size > 0;
-  const plan = ytdlpUpdatePlan(y);
-  const lastUpdate = plan ? readJson<YtDlpUpdateResult | null>(plan.marker, null) : null;
-  const updating: YtDlpUpdateResult | "running" | null = st.ytdlpUpdating ? "running" : st.ytdlpUpdate ? await st.ytdlpUpdate : null;
   if (deep && process.platform === "win32" && !st.ocr) {
     const probe = path.join(TOOLS_ROOT, "gaze", "winocr.ps1");
     if (fs.existsSync(probe)) {
@@ -4663,22 +4174,12 @@ async function gazeStatus(st: GazeState, deep: boolean) {
   const jobs = [...st.jobs.values()].filter((j) => j.status === "running").map(jobInfo);
   return {
     kind: "status",
-    ytDlp: y
-      ? {
-          version: y.version,
-          via: y.via,
-          path: y.cmd,
-          update: autoUpdateOff() ? "off (GARGONA_YTDLP_AUTOUPDATE=0)" : !plan ? "not managed by Gargona (update it the way it was installed)" : updating === "running" ? "updating now" : { weekly: plan.how, last: lastUpdate || (updating && typeof updating === "object" ? updating : null), due: ytdlpUpdateDue(plan) },
-        }
-      : { missing: true, fix: "Install yt-dlp in Gargona (Settings › Components), or put yt-dlp on PATH" },
-    jsRuntime: js ? `${js.kind} ${js.version}` : "none (YouTube may offer fewer formats; install Node.js 22+)",
+    youtube: { ...youtubePolicy(), note: "Gargona never downloads YouTube videos: someone else's video is a link marker (link_marker_add) watched in the official player; the file of a fragment comes from the author, a licence or the creator's own YouTube Studio" },
+    telegram: telegramAiAllowed() ? "telegram_channel and channel_style read public channels (t.me/s)" : "off for Claude until Telegram answers Gargona's request (its terms keep channel posts away from AI tools); ask the creator what they noticed",
     ffmpeg: ffOk ? { version: st.ffVersion || null, scdet: filters.has("scdet"), vidstab: filters.has("vidstabdetect"), ebur128: filters.has("ebur128") } : "missing",
     whisper: !!(st.engine.sttPython && fs.existsSync(st.engine.sttPython) && st.engine.sttScript && fs.existsSync(st.engine.sttScript)),
     ocr: process.platform !== "win32" ? "not on this OS (read text from the sheets)" : st.ocr ? (st.ocr.ok ? `windows (${st.ocr.languages.join(", ")})` : `unavailable: ${st.ocr.error}`) : "windows (not probed yet)",
-    youtubeApiKey: !!process.env.GARGONA_YOUTUBE_API_KEY,
-    cookies: process.env.GARGONA_YT_COOKIES_FROM_BROWSER ? "set by the creator" : "off",
-    backoff: st.ytBlockedUntil > Date.now() ? { until: new Date(st.ytBlockedUntil).toISOString(), reason: st.ytBlockReason } : null,
-    cache: { dir: st.root, sizeMB: size !== null ? rnd(size / 1048576, 1) : undefined, policy: "14 days, 2 GB, least recently used first" },
+    cache: { dir: st.root, sizeMB: size !== null ? rnd(size / 1048576, 1) : undefined, policy: "analyses of your files and pages 14 days, YouTube metadata at most 30 days, 2 GB, least recently used first" },
     jobs,
   };
 }
@@ -4711,17 +4212,19 @@ export function registerResearch(engine: Engine) {
     return waitJob(jb, waitOf(q));
   };
   const finished = (ctx: CommandContext, text: string) => engine.dispatch("research.log", { text }, ctx).catch(() => {});
+  /** E9.5: posts of Telegram channels stay away from Claude until Telegram answers (telegramAiAllowed). */
+  const telegramGate = (ctx: CommandContext) => {
+    if (ctx.source === "ui" || telegramAiAllowed()) return;
+    throw new GazeError("TG_AI_OFF", "Telegram's terms do not let AI tools use the posts of its channels, so telegram_channel and a Telegram channel_style are off for Claude until Telegram answers Gargona's request", "Ask the creator what they noticed in the channel (formats, length, posting times), or work from the creator's own posts and files");
+  };
 
   R("research.log", { mutates: false, handler: (q) => ({ ok: true, text: String(q.text || "") }), summary: (q) => String(q.text || "GAZE") });
 
   R("research.status", {
     mutates: false,
     handler: async (q) => {
-      // updateYtDlp: the creator (or Claude for them) asks for the update now; it runs in the background.
-      if (q.updateYtDlp) {
-        if (!(await findYtDlp(st))) throw new GazeError("NO_YTDLP", "yt-dlp is not installed", "Install yt-dlp in Gargona (Settings › Components) first");
-        if (!maybeUpdateYtDlp(st, true)) throw new GazeError("NO_UPDATE", `this yt-dlp (${st.ytdlp?.via}) is not Gargona's own install or GARGONA_YTDLP_AUTOUPDATE=0`, "Update it the way it was installed");
-      }
+      // updateYtDlp came from older guides: yt-dlp is not part of Gargona any more.
+      if (q.updateYtDlp) throw new GazeError("NO_YTDLP", "yt-dlp is not part of Gargona: it does not download YouTube videos", "gaze_status shows what the YouTube part may do");
       return gazeStatus(st, q.deep !== false);
     },
   });
@@ -4746,7 +4249,8 @@ export function registerResearch(engine: Engine) {
     handler: async (q) => {
       const which = ["youtube", "telegram", "files", "web", "all"].includes(q.clear) ? q.clear : null;
       if (which) {
-        for (const p of which === "all" ? ["youtube", "telegram", "files", "web", "yt-dlp-cache"] : [which]) await fs.promises.rm(path.join(st.root, p), { recursive: true, force: true });
+        const dirs: Record<string, string[]> = { youtube: ["ytmeta"], telegram: ["telegram"], files: ["files"], web: ["web"], all: ["ytmeta", "telegram", "files", "web"] };
+        for (const p of dirs[which]) await fs.promises.rm(path.join(st.root, p), { recursive: true, force: true });
         st.jobs.clear();
       } else await pruneCache(st, true);
       st.cacheSize = undefined;
@@ -4757,17 +4261,23 @@ export function registerResearch(engine: Engine) {
 
   R("research.youtubeSearch", {
     mutates: false,
-    handler: (q: SearchParams & { wait?: number; refresh?: boolean }) => job("search", hashKey([q.query, q.limit, q.sort, q.kind, q.channel, q.minDuration, q.maxDuration, !!q.outliers]), `search "${str(q.query, 40)}"`, q, (j) => youtubeSearch(st, q, j)),
+    handler: (q: SearchParams & { wait?: number; refresh?: boolean }) => {
+      // Before the job too: a finished search is reused for 10 minutes, never after the server's switch.
+      const f = youtubeFeatures();
+      if (!f.enabled) throw new GazeError("YOUTUBE_OFF", `YouTube functions are switched off (${f.reason})`, `Use your own web search for "${str(q.query, 80)}"; link markers and your own files still work`);
+      return job("search", hashKey([q.query, q.limit, q.sort, q.kind, q.channel, q.minDuration, q.maxDuration]), `search "${str(q.query, 40)}"`, q, (j) => youtubeSearch(st, q, j));
+    },
     summary: (q, r) => (r?.pending ? `YouTube search "${str(q.query, 40)}" running` : `YouTube search "${str(q.query, 40)}": ${r?.results?.length ?? 0} results`),
   });
 
   R("research.youtubeWatch", {
     mutates: false,
     handler: (q: WatchParams & { wait?: number; save?: boolean; role?: string }, ctx) => {
-      const id = parseYouTubeId(q.url);
-      if (!id) throw new GazeError("BAD_URL", `not a YouTube video link or id: ${q.url}`, "Pass youtube.com/watch?v=…, youtu.be/…, /shorts/… or the 11-character id");
+      const link = parseYouTubeLink(q.url);
+      if (!link) throw new GazeError("BAD_URL", `not a YouTube video link or id: ${q.url}`, "Pass youtube.com/watch?v=…, youtu.be/…, /shorts/… or the 11-character id");
       const projectId = engine.project.id;
-      return job("watch", hashKey([id, q.depth, q.sections, q.lang, q.maxSheets, q.comments, q.transcribe, q.camera, !!q.save]), `watch ${id}`, q, async (j) => {
+      // The switch is part of the key: metadata read before it is not handed out again after it.
+      return job("watch", hashKey([link.id, link.start, link.end, needsDownload(q), !!q.save, q.comments ?? false, youtubeFeatures().enabled, q.refresh ? Date.now() : 0]), `watch ${link.id}`, q, async (j) => {
         const a = await youtubeWatch(st, q, j);
         if (q.save) {
           try {
@@ -4777,45 +4287,20 @@ export function registerResearch(engine: Engine) {
             a.warnings = [...(a.warnings || []), `not saved to the project: ${e?.message || e}`];
           }
         }
-        finished(ctx, `GAZE watched "${str(a.source.title, 50)}" (${a.depth}${a.rhythm ? `, ${a.rhythm.shots} shots` : ""})`);
         return a;
       });
     },
-    summary: (q, r) => (r?.pending ? `Watching ${q.url} (${r.stage})` : `Watched "${str(r?.source?.title, 50)}" (${r?.depth})`),
+    summary: (q, r) => (r?.pending ? `Reading ${q.url}` : `YouTube video ${r?.source?.title ? `"${str(r.source.title, 50)}"` : r?.source?.id} (metadata)`),
   });
 
+  // Transcripts of YouTube videos: there is no lawful way for Gargona to read them (no downloads, no
+  // caption scraping; captions.download of the creator's own video needs their Google sign-in, phase 1).
   R("research.youtubeTranscript", {
     mutates: false,
     handler: async (q) => {
-      const id = parseYouTubeId(q.url || q.id);
-      if (!id) throw new GazeError("BAD_URL", "pass the video url or id");
-      const dir = path.join(st.root, "youtube", id);
-      const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^transcript-.*\.json$/.test(f) || /^subs-.*\.json$/.test(f)).map((f) => path.join(dir, f)) : [];
-      files.sort((a, b) => (/whisper/.test(a) ? -1 : 0) - (/whisper/.test(b) ? -1 : 0) || fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-      let t = files.map((f) => readJson<TranscriptOut | null>(f, null)).find((x) => x && x.segments?.length) || null;
-      if (!t) {
-        const r = await engine.dispatch("research.youtubeWatch", { url: id, depth: "glance", wait: num(q.wait, 120), deadline: q.deadline });
-        if (r?.pending) return r;
-        const again = fs.readdirSync(dir).filter((f) => /^(transcript|subs)-.*\.json$/.test(f)).map((f) => readJson<TranscriptOut | null>(path.join(dir, f), null));
-        t = again.find((x) => x && x.segments?.length) || null;
-        if (!t) throw new GazeError("NO_TRANSCRIPT", "this video has no readable subtitles", "youtube_watch with depth study transcribes it locally");
-      }
-      const from = num(q.from, 0);
-      const to = num(q.to, Infinity);
-      const max = clamp(int(q.maxChars, 12000), 500, 100000);
-      const lines: string[] = [];
-      let n = 0;
-      for (const s of t.segments) {
-        if (s.end < from || s.start > to) continue;
-        const l = `[${hms(s.start)}] ${s.text}`;
-        n += l.length + 1;
-        if (n > max) {
-          lines.push(`… (cut at ${max} chars; pass from=${rnd(s.start, 1)} for more)`);
-          break;
-        }
-        lines.push(l);
-      }
-      return { kind: "transcript", id, source: t.source, lang: t.lang, segments: t.segments.length, text: lines.join("\n") };
+      const link = parseYouTubeLink(String(q.url || q.id || ""));
+      if (!link) throw new GazeError("BAD_URL", "pass the video url or id");
+      throw new GazeError("NO_TRANSCRIPT", `Gargona cannot get the transcript of YouTube video ${link.id}: it does not download YouTube videos or read their captions`, "Someone else's video: ask the author for the text. Your own video: download it in YouTube Studio, import the file and run media_transcribe (local and free)");
     },
   });
 
@@ -4823,9 +4308,11 @@ export function registerResearch(engine: Engine) {
     mutates: false,
     handler: (q: ChannelStyleParams & { wait?: number }, ctx) => {
       const ch = parseChannelSource(q.source, q.platform);
+      if (ch.platform === "telegram") telegramGate(ctx);
       const projectId = engine.project.id;
-      return job("channel_style", hashKey([ch.platform, ch.handle, q.sample, q.pick, q.format, q.depth, q.transcribe, q.lang, q.save !== false]), `style DNA ${ch.handle}`, q, async (j) => {
+      return job("channel_style", hashKey([ch.platform, ch.handle, q.sample, q.pick, q.format, q.depth, q.transcribe, q.lang, q.save !== false, ch.platform === "youtube" && youtubeFeatures().enabled]), `style DNA ${ch.handle}`, q, async (j) => {
         const r = await channelStyle(st, q, j);
+        if (r.kind === "channel_list") return r;
         if (q.save !== false) {
           try {
             r.savedPath = await saveDnaRef(engine, r.dna, ctx, projectId);
@@ -4838,13 +4325,14 @@ export function registerResearch(engine: Engine) {
         return r;
       });
     },
-    summary: (q, r) => (r?.pending ? `Studying ${q.source} (${r.stage})` : `Style DNA: ${r?.dna?.id}`),
+    summary: (q, r) => (r?.pending ? `Studying ${q.source} (${r.stage})` : r?.kind === "channel_list" ? `YouTube channel ${r.channel?.handle}: ${r.videos?.length ?? 0} videos (metadata)` : `Style DNA: ${r?.dna?.id}`),
   });
 
   R("research.telegramChannel", {
     mutates: false,
-    handler: (q: TelegramParams & { wait?: number }) => {
+    handler: (q: TelegramParams & { wait?: number }, ctx) => {
       const ch = parseChannelSource(q.channel, "telegram");
+      telegramGate(ctx);
       return job("telegram", hashKey([ch.handle, q.limit, q.before, q.query, q.media]), `t.me/${ch.handle}`, q, (j) => telegramChannel(st, q, j));
     },
     summary: (q, r) => (r?.pending ? `Reading Telegram ${q.channel}` : `Telegram @${r?.channel?.handle}: ${r?.posts?.length ?? 0} posts`),
@@ -4869,6 +4357,7 @@ export function registerResearch(engine: Engine) {
             const dir = projectRefsDir(engine, `web-${host}`);
             const snap = path.join(dir, `${hashKey(w.url, 8)}.md`);
             fs.writeFileSync(snap, `# ${w.title || w.url}\nSource: ${w.url}\nFetched: ${w.fetchedAt}\n\n${webSummary({ ...w, text: w.text })}\n`, "utf8");
+            engine.assets.markWritten(snap);
             const f = w.facts || {};
             const factLine = [f.name, f.brand, f.price != null ? `${f.price} ${f.currency || ""}`.trim() : null, f.rating?.value ? `★${f.rating.value} (${f.rating.count ?? "?"})` : null].filter(Boolean).join(" · ");
             await engine.dispatch("research.attach", { projectId, refs: [{ key: refKey("web", w.url, q.role || "product"), kind: "link", url: w.url, role: q.role || "product", title: str(`Web · ${w.title || host}`, 120), note: str(`${w.title || host}${factLine ? ` — ${factLine}` : ""}`, 300), text: str([w.description, ...(w.bullets || []).slice(0, 8).map((b: string) => `• ${b}`)].filter(Boolean).join("\n"), 1500), path: snap, platform: "web", externalId: w.url, research: { kind: "web", topic: q.topic || null, facts: w.facts, prices: w.prices, claims: w.claims, fetchedAt: w.fetchedAt } }] }, ctx);
@@ -4882,6 +4371,179 @@ export function registerResearch(engine: Engine) {
       });
     },
     summary: (q, r) => (r?.pending ? `Reading ${str(q.url, 60)}` : `Read ${str(r?.title || q.url, 60)}${r?.saved ? " (saved)" : ""}`),
+  });
+
+  R("research.youtubePolicy", { mutates: false, handler: () => youtubePolicy() });
+
+  // ---- link markers (note 22 §3.1): someone's YouTube video on the Links lane ----
+  R("research.linkMarkerAdd", {
+    mutates: true,
+    // Metadata is read before the command enters the edit queue (the gateway may take a moment).
+    prepare: async (q) => {
+      const link = parseYouTubeLink(String(q.url || ""));
+      if (!link || !youtubeFeatures().enabled || !ytGateway()) return;
+      try {
+        q.__meta = (await ytMetadata(st, [link.id], { signal: new AbortController().signal, stage: () => {}, id: "link-marker" })).get(link.id) || null;
+      } catch {
+        q.__meta = null;
+      }
+    },
+    handler: (q, ctx) => {
+      const meta: YtMeta | null = q.__meta || null;
+      delete q.__meta;
+      const raw = String(q.url || "").trim();
+      const link = parseYouTubeLink(raw);
+      if (!link) throw new GazeError("BAD_URL", `not a YouTube video link: ${raw || "(empty)"}`, "Link markers are for YouTube videos: youtube.com/watch?v=…, youtu.be/…, /shorts/…");
+      const now = Date.now();
+      const start = secOf(q.in) ?? link.start ?? 0;
+      const base: LinkMarker = {
+        id: uid(),
+        platform: "youtube",
+        videoId: link.id,
+        url: link.url,
+        origin: ["user_pasted", "web", "api_search"].includes(q.origin) ? q.origin : ctx.source === "ui" ? "user_pasted" : "web",
+        in: start,
+        out: secOf(q.out) ?? link.end ?? start + 15,
+        timelineStart: Math.max(0, secOf(q.timelineStart) ?? engine.playback.time ?? 0),
+        caption: "",
+        layout: "full",
+        aspect: meta?.aspect || (link.isShort ? "9:16" : null),
+        isShort: link.isShort || meta?.aspect === "9:16",
+        notes: [],
+        meta: meta ? markerMeta(meta) : null,
+        request: "none",
+        fileAssetId: null,
+        createdBy: author(ctx),
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (base.isShort && !LAYOUTS.includes(q.layout)) base.layout = "crop916";
+      const m = fitMarker(base, { caption: q.caption, layout: q.layout, note: q.note, noteAt: q.noteAt, in: start, out: base.out, timelineStart: base.timelineStart });
+      const [ref] = attach(engine, { refs: [{ key: `link-marker:${m.id}`, kind: "link", role: LINK_MARKER_ROLE, platform: "youtube", url: m.url, externalId: m.videoId, title: str(`YouTube · ${meta?.title || m.caption || m.videoId}`, 120), note: `${hms(m.in, 1)}–${hms(m.out, 1)}${m.caption ? ` · ${m.caption}` : ""}`, linkMarker: m }] }, ctx);
+      return { ...linkMarkerView(ref)!, time: m.timelineStart, hint: meta ? undefined : "No metadata in this build: the card shows the link and your caption" };
+    },
+    summary: (_q, r) => `Link marker: YouTube ${r.videoId} ${hms(r.in, 1)}–${hms(r.out, 1)} at ${hms(r.timelineStart, 1)}`,
+  });
+
+  R("research.linkMarkerList", {
+    mutates: false,
+    handler: () => {
+      refreshMarkersSoon();
+      const items = linkMarkersOf(engine);
+      return { kind: "link_markers", items, text: linkMarkersText(items) };
+    },
+  });
+
+  // Metadata of link markers (§4.2, III.E.4.b): never shown past 30 days (linkMarkerView), refreshed
+  // through the gateway once a week old when the markers are shown (the project opens, link_marker_list),
+  // and dropped from the project at 30 days when no refresh is possible (no gateway, switched off).
+  const metaRefs = () => ((engine.project.references || []) as RefX[]).filter((r) => r.role === LINK_MARKER_ROLE && r.linkMarker?.meta);
+  const metaAge = (r: RefX) => Date.now() - num(r.linkMarker?.meta?.fetchedAt, 0);
+  const canRefresh = () => youtubeFeatures().enabled && !!ytGateway();
+  let refreshing = false;
+  const refreshMarkersSoon = () => {
+    if (refreshing || !metaRefs().some((r) => metaAge(r) > META_TTL || (metaAge(r) > META_REFRESH && canRefresh()))) return;
+    refreshing = true;
+    void engine.dispatch("research.linkMarkerRefresh", {}, { source: "system", client: "GAZE" }).catch(() => {}).finally(() => (refreshing = false));
+  };
+  R("research.linkMarkerRefresh", {
+    mutates: true,
+    noUndo: true,
+    prepare: async (q) => {
+      q.__meta = {};
+      const ids = [...new Set(metaRefs().filter((r) => metaAge(r) > META_REFRESH).map((r) => String(r.linkMarker.videoId)))];
+      if (!ids.length || !canRefresh()) return;
+      try {
+        for (const [id, m] of await ytMetadata(st, ids, { signal: new AbortController().signal, stage: () => {}, id: "link-marker" })) q.__meta[id] = m;
+      } catch {
+        /* the gateway is down: what is past 30 days goes below */
+      }
+    },
+    handler: (q) => {
+      const got: Record<string, YtMeta> = q.__meta || {};
+      delete q.__meta;
+      let refreshed = 0;
+      let dropped = 0;
+      for (const r of metaRefs()) {
+        const m = got[r.linkMarker.videoId];
+        if (m && metaAge(r) > META_REFRESH) {
+          r.linkMarker = { ...r.linkMarker, meta: markerMeta(m) };
+          r.title = str(`YouTube · ${m.title || r.linkMarker.caption || r.linkMarker.videoId}`, 120);
+          refreshed++;
+        } else if (metaAge(r) > META_TTL) {
+          // The title is YouTube's metadata too: the reference keeps the creator's caption or the id.
+          r.linkMarker = { ...r.linkMarker, meta: null };
+          r.title = str(`YouTube · ${r.linkMarker.caption || r.linkMarker.videoId}`, 120);
+          dropped++;
+        }
+      }
+      return { refreshed, dropped };
+    },
+    summary: (_q, r) => `Link marker metadata: ${r.refreshed} refreshed, ${r.dropped} dropped (kept at most 30 days)`,
+  });
+
+  const findMarkerRef = (id: string) => {
+    const want = String(id || "");
+    const r = ((engine.project.references || []) as RefX[]).find((x) => x.role === LINK_MARKER_ROLE && (x.linkMarker?.id === want || x.id === want));
+    if (!r) throw new GazeError("NO_MARKER", `no link marker "${want}"`, "link_marker_list shows the ids");
+    return r;
+  };
+
+  R("research.linkMarkerUpdate", {
+    mutates: true,
+    handler: (q) => {
+      const r = findMarkerRef(q.markerId);
+      const m = fitMarker(r.linkMarker as LinkMarker, q);
+      r.linkMarker = m;
+      r.note = `${hms(m.in, 1)}–${hms(m.out, 1)}${m.caption ? ` · ${m.caption}` : ""}`;
+      if (!m.meta?.title) r.title = str(`YouTube · ${m.caption || m.videoId}`, 120);
+      r.updatedAt = Date.now();
+      return { ...linkMarkerView(r)!, time: m.timelineStart };
+    },
+    summary: (_q, r) => `Link marker ${r.id}: ${hms(r.in, 1)}–${hms(r.out, 1)} at ${hms(r.timelineStart, 1)}`,
+  });
+
+  R("research.linkMarkerRemove", {
+    mutates: true,
+    handler: (q) => {
+      const r = findMarkerRef(q.markerId);
+      const refs = (engine.project.references || []) as RefX[];
+      refs.splice(refs.indexOf(r), 1);
+      return { removed: r.linkMarker?.id || r.id };
+    },
+    summary: (_q, r) => `Link marker ${r.removed} removed`,
+  });
+
+  // ---- the move to the YouTube terms (note 22 §4.9) ----
+  R("research.whatsNew", {
+    mutates: false,
+    handler: (q) => {
+      if (q?.seen) {
+        st.terms.seen = true;
+        try {
+          const file = path.join(st.root, "youtube-terms.json");
+          const saved = readJson<any>(file, null) || {};
+          writeJson(file, { ...saved, version: 1, migratedAt: saved.migratedAt || new Date().toISOString(), ...st.terms });
+        } catch {
+          /* shown again next time */
+        }
+      }
+      return { show: st.terms.legacy && !st.terms.seen, legacy: st.terms.legacy, seen: st.terms.seen };
+    },
+  });
+
+  R("research.legacyCleanup", {
+    mutates: true,
+    noUndo: true,
+    handler: () => cleanLegacyYouTube(engine, st.root),
+    summary: (_q, r) => `Removed what an earlier build downloaded from YouTube (${r.references} reference${r.references === 1 ? "" : "s"}, ${r.files} file${r.files === 1 ? "" : "s"}${r.kept ? `; ${r.kept} file${r.kept === 1 ? "" : "s"} outside the project's references folder left alone` : ""})`,
+  });
+  // Opening a project made by an earlier build cleans it once (frames of downloaded videos go), and
+  // the metadata of its link markers is refreshed or dropped (§4.2: at most 30 days).
+  engine.on("activity", (e: { method?: string; ok?: boolean }) => {
+    if (!e?.ok || e.method !== "project.open") return;
+    if (legacyWork(engine, st.root)) void engine.dispatch("research.legacyCleanup", {}, { source: "system", client: "GAZE" }).catch(() => {});
+    refreshMarkersSoon();
   });
 
   R("research.attach", {
@@ -4958,6 +4620,19 @@ export function registerResearch(engine: Engine) {
       const PROTECTED = new Set(["schema", "id", "source"]);
       const d = { ...hit.dna };
       for (const [k, v] of Object.entries(patch)) if (!PROTECTED.has(k)) d[k] = merge(d[k], v);
+      if (dnaRights(hit.dna) === "legacy_download") {
+        // A profile made from downloaded YouTube videos: judgement may be added, its numbers stay as
+        // they are. Checked on the result, so no patch shape (null over a subtree, an object over a
+        // number, a shorter array) can change or drop one of them.
+        const numbers = (o: any, pre = ""): [string, number][] =>
+          typeof o === "number" ? [[pre, o]] : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => numbers(v, pre ? `${pre}.${k}` : k)) : [];
+        const at = (o: any, p: string) => p.split(".").reduce((x, k) => (x && typeof x === "object" ? x[k] : undefined), o);
+        const changed = numbers(hit.dna)
+          .filter(([p]) => !PROTECTED.has(p.split(".")[0]))
+          .filter(([p, v]) => at(d, p) !== v)
+          .map(([p]) => p);
+        if (changed.length) throw new GazeError("LEGACY_READ_ONLY", `${hit.dna.id} was made by an earlier build from downloaded YouTube videos: its numbers are read-only (${changed.slice(0, 4).join(", ")})`, "Add judgement (principles, signature, doNotCopy, tone, beats) or build a new profile from your own files");
+      }
       const touched = Object.keys(q.patch || {});
       if (Array.isArray(d.needsJudgement)) d.needsJudgement = d.needsJudgement.filter((f: string) => !touched.some((k) => f.startsWith(k) || k.startsWith(f.split(" ")[0])));
       d.judgedBy = author(ctx);

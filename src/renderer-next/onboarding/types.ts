@@ -15,10 +15,8 @@ export interface ChannelRef {
   /** normalised https URL */
   url: string;
   kind: "youtube" | "telegram";
-  /** «@gargona_app», «UCx…», or a short path for a single video */
+  /** «@gargona_app», «UCx…» */
   handle: string;
-  /** the link points at one video, not a channel (Claude studies that video's channel) */
-  video?: boolean;
 }
 
 export type ClaudeCodeState = "found" | "signin" | "missing";

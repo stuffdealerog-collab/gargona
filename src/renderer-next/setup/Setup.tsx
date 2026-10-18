@@ -2,7 +2,7 @@
 // intro, before onboarding), and the same screen later from Settings › Компоненты or the Home notice.
 // It continues the installer: the G-coil on the void, a crown of ticks that light up as tools arrive,
 // cards that stagger in, a lilac comet on the card that works, a check that flips in when it is done.
-// One primary action: «Установить всё нужное» (FFmpeg → speech → yt-dlp, one at a time); the Uzbek
+// One primary action: «Установить всё нужное» (FFmpeg → speech, one at a time); the Uzbek
 // model and Claude Code are opt-in on their own cards. The creator may continue while the optional
 // ones (or everything, «Продолжить в фоне») download; Home and the toolbar show a small progress.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";

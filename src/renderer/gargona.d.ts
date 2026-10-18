@@ -16,8 +16,36 @@ declare global {
     costUsd: number;
   }
 
+  /** Totals of Brain turns (main/brain.ts UsageTotals); costs are what Claude Code reports. */
+  interface BrainUsageTotals {
+    turns: number;
+    costUsd: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    /** Thinking tokens, part of output. */
+    thinking: number;
+    durationMs: number;
+  }
+
+  /** The usage journal summed up (main/brain.ts UsageSummary). */
+  interface BrainUsageSummary extends BrainUsageTotals {
+    ok: number;
+    failed: number;
+    stopped: number;
+    from?: number;
+    to?: number;
+    byModel: Record<string, BrainUsageTotals>;
+    /** Local calendar days, YYYY-MM-DD. */
+    byDay: Record<string, BrainUsageTotals>;
+    byProject: Record<string, BrainUsageTotals>;
+    /** Calls per external head (mcp__<server>). */
+    heads: Record<string, number>;
+  }
+
   /** A managed tool (main/components.ts ComponentInfo). */
-  type GargonaComponentId = "ffmpeg" | "speech" | "speech-uz" | "ytdlp" | "claude";
+  type GargonaComponentId = "ffmpeg" | "speech" | "speech-uz" | "claude";
   interface GargonaComponentInfo {
     id: GargonaComponentId;
     required: boolean;
@@ -91,12 +119,23 @@ declare global {
       check(): Promise<GargonaUpdateInfo>;
       install(): Promise<{ ok: boolean; message?: string }>;
     };
+    /** The official YouTube player beside a link marker (channel "ytplayer"): placed and cued only, never started by Gargona. */
+    ytPlayer?: {
+      open(o: { videoId: string; start?: number; end?: number | null; bounds: { x: number; y: number; width: number; height: number } }): Promise<{ ok: boolean; error?: string }>;
+      bounds(o: { bounds?: { x: number; y: number; width: number; height: number } | null; visible: boolean }): Promise<{ ok: boolean; closed?: boolean }>;
+      cue(start?: number): Promise<{ ok: boolean }>;
+      close(): Promise<{ ok: boolean }>;
+    };
     app: GargonaAppInfo;
     brain: {
-      send(prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }): Promise<{ ok: boolean; message?: string; turnId?: string }>;
+      send(prompt: string, opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }): Promise<{ ok: boolean; message?: string; turnId?: string }>;
       stop(): Promise<{ ok: boolean }>;
       status(): Promise<{ cliPath: string | null; cliVersion: string | null; running: boolean; sessionId: string | null; turns: number; authError: string | null; [k: string]: any }>;
-      warm(opts?: { model?: string; effort?: string; autonomy?: string }): Promise<any>;
+      warm(opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }): Promise<any>;
+      /** The creator's answer to an approval card (remember: for the conversation, or a few more paid calls this turn). */
+      answerApproval(id: string, answer: { allow: boolean; remember?: boolean }): Promise<{ ok: boolean; message?: string }>;
+      /** The usage journal (Settings › Claude › Расход): the newest entries and totals over the period. */
+      usage(opts?: { projectId?: string; since?: number; until?: number; limit?: number }): Promise<{ entries: any[]; summary: BrainUsageSummary } | { ok: false; message: string }>;
       login(): Promise<{ ok: boolean; message: string }>;
       reset(): Promise<{ ok: boolean }>;
       history(): Promise<{ role: "user" | "assistant"; text: string; at: number; items?: any[]; ok?: boolean }[]>;

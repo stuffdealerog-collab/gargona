@@ -287,7 +287,7 @@ export async function installMany(ids: readonly ComponentId[]): Promise<void> {
   }
 }
 
-/** «Установить всё нужное»: FFmpeg, speech, yt-dlp. */
+/** «Установить всё нужное»: FFmpeg and speech. */
 export function installRecommended(): Promise<void> {
   return installMany(RECOMMENDED);
 }

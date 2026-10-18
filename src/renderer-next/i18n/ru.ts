@@ -159,7 +159,7 @@ export const ru = {
 
   // references, dossier (§5.4)
   "ref.study": "Изучить стиль",
-  "ref.estimate": "Посмотрю {videos} и прочитаю {posts} · ~{m} мин · бесплатно",
+  "ref.estimate": "Прочитаю {posts} · ~{m} мин; {videos} — метки-ссылки и данные YouTube, без скачивания · бесплатно",
   "dossier.title": "Досье стиля",
   "dossier.approaches": "Три своих подхода — не копия",
   "dossier.use": "Использовать как направление",
@@ -256,7 +256,7 @@ export const ru = {
   "onb.later": "Позже",
   "onb.what": "Что вы снимаете?",
   "onb.channel": "Покажите ваш канал",
-  "onb.channel.sub": "Claude изучит стиль в фоне — досье появится в Референсах",
+  "onb.channel.sub": "Telegram-канал Claude изучит в фоне — досье появится в Референсах",
   "onb.ask": "Выделите — и спросите",
   "onb.note": "Заметка на кадре",
   "onb.done": "Вы в студии",

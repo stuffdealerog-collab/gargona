@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { Clip, MediaItem, Project, Track } from "../../shared/types";
 import { focusComposer, importMedia } from "../App";
 import { Button, Icon, useT } from "../../renderer-next";
-import { getState, lastFrameTime, projectDuration, rpc, setPlaying, setPrefs, setState, toast, useStore } from "../store";
+import { assetMediaUrl, getState, lastFrameTime, projectDuration, rpc, setPlaying, setPrefs, setState, toast, useStore } from "../store";
 import { ViewerHead, type Zoom } from "../ws/viewer-head";
 import { TransportHud } from "../ws/viewer-hud";
 import { NotesLayer, type FrameGeom } from "../ws/viewer-notes";
 import { InkLasso } from "../ws/viewer-ink";
 import { ZonesOverlay, PLATFORM_ZONES, type ZoneMode } from "../ws/viewer-zones";
+import { LinkMarkerPlate } from "../ws/link-markers";
 import { FrameGlow } from "../ws/viewer-glow";
 import { useToastBridge } from "../ws/viewer-toasts";
 import { onFullscreenChange, onStageModeOff, toggleFullscreen, toggleStageMode } from "../ws/viewer-actions";
@@ -684,7 +685,7 @@ class Viewer {
     if (track.kind === "audio") {
       if (!media.hasAudio || media.kind === "image" || media.kind === "motion") return null;
     } else {
-      if (media.kind === "image") return { ...base, kind: "image", key: window.gargona.mediaUrl(media.path), src: 0, k: 0, target: 0 };
+      if (media.kind === "image") return { ...base, kind: "image", key: assetMediaUrl(media), src: 0, k: 0, target: 0 };
       if (media.kind === "motion") return { ...base, kind: "motion", key: motionKey(media), src: clamp(src, 0, media.duration), k: 0, target: 0 };
       if (!media.hasVideo) return null;
     }
@@ -693,7 +694,7 @@ class Viewer {
     const tf = Math.floor(t * fps + 1e-6) / fps;
     const winS = Math.max(clip.inPoint, clip.inPoint + (tf - clip.start) * clip.speed);
     const winE = Math.min(clip.inPoint + clip.duration * clip.speed, clip.inPoint + (tf + 1 / fps - clip.start) * clip.speed);
-    return { ...base, kind: track.kind === "audio" ? "audio" : "video", key: window.gargona.mediaUrl(media.path), src, k, target: (k + 0.5) / mf, winS, winE };
+    return { ...base, kind: track.kind === "audio" ? "audio" : "video", key: assetMediaUrl(media), src, k, target: (k + 0.5) / mf, winS, winE };
   }
 
   /** What the track must show at t. */
@@ -1615,6 +1616,7 @@ export default function Preview() {
           <TextLayers vw={vw} scale={scale} />
           <div ref={setMarks} className="v-frame-ui">
             <ZonesOverlay mode={zonesShown} />
+            <LinkMarkerPlate />
             <div className="v-seen" aria-hidden="true">
               <i data-c="tl" />
               <i data-c="tr" />

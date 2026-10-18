@@ -47,7 +47,7 @@ export async function rpc<T = unknown>(method: string, params?: unknown): Promis
   }
 }
 
-const IDS = new Set(["ffmpeg", "speech", "speech-uz", "ytdlp", "claude"]);
+const IDS = new Set(["ffmpeg", "speech", "speech-uz", "claude"]);
 
 /** Accepts one ComponentInfo; anything else is null. */
 export function asComponent(v: unknown): ComponentInfo | null {

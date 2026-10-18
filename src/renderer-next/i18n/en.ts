@@ -156,7 +156,7 @@ export const en: Dict = {
 
   // references, dossier
   "ref.study": "Study the style",
-  "ref.estimate": "I'll watch {videos} and read {posts} · ~{m} min · free",
+  "ref.estimate": "I'll read {posts} · ~{m} min; {videos}: link markers and YouTube data, never downloaded · free",
   "dossier.title": "Style dossier",
   "dossier.approaches": "Three original approaches, not a copy",
   "dossier.use": "Use as direction",
@@ -253,7 +253,7 @@ export const en: Dict = {
   "onb.later": "Later",
   "onb.what": "What do you make?",
   "onb.channel": "Show us your channel",
-  "onb.channel.sub": "Claude will study the style in the background; the dossier will appear in References",
+  "onb.channel.sub": "Claude studies a Telegram channel in the background; the dossier will appear in References",
   "onb.ask": "Select, then ask",
   "onb.note": "A note on the frame",
   "onb.done": "You're in the studio",

@@ -1,5 +1,5 @@
-// «Подготовка студии» and the app's own tools: components (FFmpeg, speech, yt-dlp,
-// the Uzbek model, Claude Code), updates and the installer hand-off.
+// «Подготовка студии» and the app's own tools: components (FFmpeg, speech, the Uzbek
+// model, Claude Code), updates and the installer hand-off.
 //   import { Setup, SetupStatus, FfmpegNotice, FfmpegNeeded, useComponents } from "../renderer-next/setup";
 export { Setup, componentsFolder, type SetupProps } from "./Setup";
 export { ComponentCard, Comet, Glyph, type ComponentCardProps } from "./ComponentCard";

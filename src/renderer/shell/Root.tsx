@@ -36,6 +36,7 @@ import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProjec
 import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, type OnboardingHead, type OnboardingResult } from "../../renderer-next/onboarding";
 import { Activation, createRpcLicenseClient, deriveLicenseView, isLicensed, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
 import { FLAGS, closeSetup, flag, openSetup, setFlag, setScreen, startWorkspaceTour, useScreen, useSetupOverlay, type Screen } from "./nav";
+import { WhatsNewDialog } from "../ws/link-markers";
 import "./shell.css";
 
 const licenseClient = createRpcLicenseClient();
@@ -111,8 +112,20 @@ function whenWorkspace(fn: () => void, tries = 40) {
 /** Activity that changes something (or opens/exports): only that pulls the creator from Home into the workspace. */
 const PULLS_TO_WORKSPACE = /^(project\.(new|open|duplicate|settings)|projects\.(create|open|recover)|export\.start|motion\.|media\.(import|importUrl)|storyboard\.(set|assemble)|captions\.)/;
 
-function studyPrompt(refs: { url: string; handle: string }[]): string {
-  return refs.map((r) => `Изучи стиль ${r.handle || r.url} (${r.url}) через channel_style и сохрани Style DNA в проект: возьми принципы, не копируй.`).join("\n");
+/**
+ * The Brain's first message for references pasted on Home: a Telegram channel is studied (Style DNA); a
+ * YouTube video becomes a link marker and a YouTube channel a list of its videos — Gargona never
+ * downloads YouTube videos (note 22, variant C).
+ */
+function studyPrompt(refs: { url: string; handle: string; kind?: string }[]): string {
+  return refs
+    .map((r) => {
+      const name = r.handle || r.url;
+      if (r.kind === "youtube-video") return `Поставь метку-ссылку на ролик ${r.url} (link_marker_add) и запиши данные ролика в референсы. Ролик не скачиваем: файл фрагмента — от автора, по лицензии или из моей YouTube Studio.`;
+      if (r.kind === "youtube-channel") return `Посмотри список роликов канала ${name} (${r.url}) через channel_style — только данные YouTube, без скачивания — и подскажи, что взять из упаковки: темы, длину, заголовки.`;
+      return `Изучи стиль ${name} (${r.url}) через channel_style и сохрани Style DNA в проект: возьми принципы, не копируй.`;
+    })
+    .join("\n");
 }
 
 /** The workspace tour (DESIGN §5.2): five stops led by the snake, with the editor's own tab hooks first. */
@@ -387,8 +400,9 @@ export default function Root() {
 
   const onStudyChannel = useCallback(async (ch: ChannelRef) => {
     setFlag(FLAGS.channel, ch.url);
-    // Warm the research cache now; Claude saves the Style DNA into a project later (channel_style).
-    await call("research.channelStyle", { source: ch.url, save: false });
+    // A Telegram channel: warm the research cache now; Claude saves the Style DNA into a project later
+    // (channel_style). A YouTube channel is only remembered: nothing is read from youtube.com (note 22).
+    if (ch.kind === "telegram") await call("research.channelStyle", { source: ch.url, save: false });
   }, []);
 
   const onFinish = useCallback((r: OnboardingResult) => {
@@ -414,7 +428,7 @@ export default function Root() {
             mode="boot"
             holdEntrance={held}
             // Gargona-Setup told the customer «the studio fetches its remaining tools by itself»: right after
-            // that install the needed ones (FFmpeg, speech, yt-dlp) start at once; later visits wait for a click
+            // that install the needed ones (FFmpeg, speech) start at once; later visits wait for a click
             autoInstall={appInfo()?.fromInstaller ? RECOMMENDED : undefined}
             onDone={() => {
               setFlag(FLAGS.setupSeen, "1");
@@ -470,6 +484,8 @@ export default function Root() {
           />
         )}
         {screen === "home" && showSettings && <SettingsDialog />}
+        {/* once after a build that downloaded YouTube videos (note 22 §4.9) */}
+        {(screen === "home" || screen === "workspace") && <WhatsNewDialog />}
         {overlay && <Setup key={overlay.seq} mode="overlay" autoInstall={overlay.autoInstall} onDone={closeSetup} />}
         <FfmpegNeeded onExport={() => setState({ showExport: true })} />
       </Guard>

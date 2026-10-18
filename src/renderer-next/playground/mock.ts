@@ -196,7 +196,12 @@ export function installMockApi(): void {
       history: async () => [],
     },
   };
-  (window as unknown as { gargona: GargonaAPILike }).gargona = api;
+  try {
+    (window as unknown as { gargona: GargonaAPILike }).gargona = api;
+  } catch {
+    // Inside a private Gargona instance (GARGONA_RENDERER_DIR, for frame captures such as ВЗ.4a) the
+    // preload owns a read-only window.gargona: the playground's screens run on it instead.
+  }
 }
 
 /** Structural copy of GargonaAPI (src/renderer/gargona.d.ts) so this file does not depend on the old renderer. */

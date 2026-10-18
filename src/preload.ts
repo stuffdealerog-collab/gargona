@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "components", "update"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "components", "update", "ytplayer"];
 // Per-launch key for gargona://file (see main/index.ts); only the editor's main frame gets it.
 const mediaKey = (process.argv.find((a) => a.startsWith("--gargona-media-key=")) || "").slice("--gargona-media-key=".length);
 // App identity from the main process (packaged build, version, opened by Gargona-Setup).
@@ -51,8 +51,11 @@ contextBridge.exposeInMainWorld("gargona", {
   installClaudeDesktop: () => ipcRenderer.invoke("install.claudeDesktop"),
   restartClaudeDesktop: () => ipcRenderer.invoke("install.restartClaude"),
   brain: {
-    send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
-    warm: (opts?: { model?: string; effort?: string; autonomy?: string }) => ipcRenderer.invoke("brain.warm", opts || {}),
+    send: (prompt: string, opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }) => ipcRenderer.invoke("brain.send", { prompt, ...(opts || {}) }),
+    warm: (opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean }) => ipcRenderer.invoke("brain.warm", opts || {}),
+    // Approval cards: the creator's answer to a question Claude's call waits on.
+    answerApproval: (id: string, answer: { allow: boolean; remember?: boolean }) => ipcRenderer.invoke("brain.answerApproval", { id, ...(answer || {}) }),
+    usage: (opts?: { projectId?: string; since?: number; until?: number; limit?: number }) => ipcRenderer.invoke("brain.usage", opts || {}),
     stop: () => ipcRenderer.invoke("brain.stop"),
     status: () => ipcRenderer.invoke("brain.status"),
     login: () => ipcRenderer.invoke("brain.login"),
@@ -62,12 +65,20 @@ contextBridge.exposeInMainWorld("gargona", {
     restoreArchive: (file: string) => ipcRenderer.invoke("brain.restoreArchive", file),
   },
   installStatus: () => ipcRenderer.invoke("install.status"),
-  // Settings › Components: managed FFmpeg, speech-to-text, yt-dlp, Claude Code (push channel "components").
+  // Settings › Components: managed FFmpeg, speech-to-text, Claude Code (push channel "components").
   components: {
     list: () => ipcRenderer.invoke("components.list"),
     install: (id: string) => ipcRenderer.invoke("components.install", id),
     cancel: (id: string) => ipcRenderer.invoke("components.cancel", id),
     remove: (id: string) => ipcRenderer.invoke("components.remove", id),
+  },
+  // The official YouTube player beside a link marker (push channel "ytplayer"): Gargona only places and
+  // cues it; playback starts with the creator's click inside the player.
+  ytPlayer: {
+    open: (o: { videoId: string; start?: number; end?: number | null; bounds: { x: number; y: number; width: number; height: number } }) => ipcRenderer.invoke("ytplayer.open", o),
+    bounds: (o: { bounds?: { x: number; y: number; width: number; height: number } | null; visible: boolean }) => ipcRenderer.invoke("ytplayer.bounds", o),
+    cue: (start?: number) => ipcRenderer.invoke("ytplayer.cue", { start }),
+    close: () => ipcRenderer.invoke("ytplayer.close"),
   },
   // Auto-update (push channel "update"); install() saves, installs silently and restarts Gargona.
   updates: {

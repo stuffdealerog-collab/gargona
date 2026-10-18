@@ -91,11 +91,16 @@ function glyphFor(r: Reference): IconName {
   }
 }
 
-/** Ask Claude to study a YouTube video or channel, or a Telegram channel (research head). */
+/**
+ * Ask Claude about a reference link (research head): a Telegram channel is studied; a YouTube video
+ * becomes a link marker and a YouTube channel a list of its videos (metadata only: Gargona never
+ * downloads YouTube videos, note 22).
+ */
 export function studyPrompt(t: VoicesT, url: string): string | null {
   const k = linkKind(url);
   if (k === "youtube-video") return t("p.studyVideo", { url });
-  if (k === "youtube-channel" || k === "telegram") return t("p.studyChannel", { url });
+  if (k === "youtube-channel") return t("p.studyYtChannel", { url });
+  if (k === "telegram") return t("p.studyChannel", { url });
   return null;
 }
 

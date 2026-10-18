@@ -5,6 +5,12 @@
 //   POST /api/keys/redeem    → approved (a personal licence key or an access key, no website needed)
 //   GET  /api/license        → Ed25519 JWT + rotated refresh token (about once a day)
 //   POST /api/device/release → sign this computer out
+//   GET  /api/app/flags      → the server's feature flags for an app without a licence (once a day)
+//
+// Feature flags (note 22 §4.9): every answer of /api/license and /api/app/flags may carry
+// `flags: { youtube, reason, minVersion, telegramAi }`; they are written atomically to
+// <GARGONA_HOME>/feature-flags.json with checkedAt (src/engine/research.ts reads them). A network error
+// leaves the file as it is, so «7 days without a check» counts from the last real answer.
 //
 // The renderer never sees a token: the refresh token is encrypted with Electron safeStorage, the
 // licence JWT is verified here offline (EdDSA, iss, aud, exp and the machine binding `fph`), and the
@@ -110,6 +116,8 @@ export interface LicenseOptions {
   /** PEM of the site's licence key shipped with the build (assets/license-public.pem); pinned when present. */
   embeddedPublicKey?: PublicKeyInfo | null;
   file?: string;
+  /** Where the server's feature flags go (default: feature-flags.json next to the licence file). */
+  flagsFile?: string;
 }
 
 const DAY = 86_400_000;
@@ -118,6 +126,17 @@ const REFRESH_EVERY = 20 * 3_600_000;
 const AUDIENCE = "gargona-desktop";
 
 const sha256Hex = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+
+/** The flags of a server answer as research.ts reads them, or null when the answer carries none. */
+export function featureFlagsOf(j: any, now: number): { youtube: boolean; reason?: string; minVersion?: string; telegramAi?: boolean; checkedAt: string } | null {
+  const f = j?.flags;
+  if (!f || typeof f !== "object" || Array.isArray(f)) return null;
+  const out: { youtube: boolean; reason?: string; minVersion?: string; telegramAi?: boolean; checkedAt: string } = { youtube: f.youtube !== false, checkedAt: new Date(now).toISOString() };
+  if (typeof f.reason === "string" && f.reason.trim()) out.reason = f.reason.trim().slice(0, 300);
+  if (typeof f.minVersion === "string" && /^\d+(\.\d+){0,3}$/.test(f.minVersion.trim())) out.minVersion = f.minVersion.trim();
+  if (typeof f.telegramAi === "boolean") out.telegramAi = f.telegramAi;
+  return out;
+}
 const iso = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString() : null);
 
 /** Is a licence required to edit? Off until the owner deploys the site: product.json `licenseRequired`, GARGONA_LICENSE_REQUIRED=1|0 overrides. */
@@ -170,6 +189,7 @@ const PERIOD_DAYS: Record<string, number> = { trial: 7, pro_month: 30, pro_quart
 export class License {
   private saved: Saved;
   private file: string;
+  private flagsFile: string;
   private fp: string | null = null;
   private pending: { deviceCode: string; interval: number; expiresAt: number; nextAt: number } | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -180,6 +200,7 @@ export class License {
 
   constructor(private o: LicenseOptions) {
     this.file = o.file || path.join(gargonaHome(), "license.json");
+    this.flagsFile = o.flagsFile || path.join(path.dirname(this.file), "feature-flags.json");
     this.fetchImpl = o.fetch || fetch;
     this.now = o.now || Date.now;
     let s: Saved | null = null;
@@ -204,7 +225,8 @@ export class License {
   /** Start the daily refresh loop (the app calls this once after the window opens). */
   start(): void {
     if (this.timer) return;
-    const tick = () => void this.fingerprint().then(() => this.refreshIfDue()).catch(() => {});
+    // With a licence the daily check brings the flags; without one, /api/app/flags is asked at start and then daily.
+    const tick = () => void this.fingerprint().then(() => (this.unseal() ? this.refreshIfDue() : this.checkFlags())).catch(() => {});
     tick();
     this.timer = setInterval(tick, 3_600_000);
     this.timer.unref?.();
@@ -391,6 +413,38 @@ export class License {
     this.emit();
   }
 
+  /** Write the server's flags (atomically: tmp + rename); an answer without flags leaves the file alone. */
+  private writeFlags(j: any): void {
+    const flags = featureFlagsOf(j, this.now());
+    if (!flags) return;
+    try {
+      fs.mkdirSync(path.dirname(this.flagsFile), { recursive: true });
+      const tmp = `${this.flagsFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(flags, null, 1));
+      fs.renameSync(tmp, this.flagsFile);
+    } catch (e) {
+      console.warn("[license] could not write feature flags:", (e as Error).message);
+    }
+  }
+
+  /** GET /api/app/flags for an app without a licence: once a day; a network error changes nothing. */
+  async checkFlags(force = false): Promise<void> {
+    // The flags file says when the server last answered (no licence file is created for this).
+    let at = 0;
+    try {
+      at = Date.parse(JSON.parse(fs.readFileSync(this.flagsFile, "utf8")).checkedAt) || 0;
+    } catch {}
+    if (!force && at && this.now() - at < REFRESH_EVERY) return;
+    let r: { status: number; json: any };
+    try {
+      r = await this.http("GET", "/api/app/flags");
+    } catch {
+      return;
+    }
+    if (r.status !== 200) return;
+    this.writeFlags(r.json);
+  }
+
   private async refreshIfDue(): Promise<void> {
     if (!this.unseal()) return;
     if (this.saved.checkedAt && this.now() - this.saved.checkedAt < REFRESH_EVERY && this.saved.token) return;
@@ -416,6 +470,8 @@ export class License {
         return;
       }
       const code = r.json?.error;
+      // The server answered: its flags count whatever the licence says (also when the subscription ended).
+      this.writeFlags(r.json);
       if (r.status === 200 && r.json?.token) {
         // Store the rotated refresh token first: the old one no longer works.
         if (r.json.refreshToken) this.saved.refresh = this.seal(r.json.refreshToken);
