@@ -80,6 +80,18 @@ try {
   const recent = JSON.parse(fs.readFileSync(path.join(home, "recent.json"), "utf8"));
   ok(!recent.some((r) => r.path === p2.path), "forget removes from recent (files untouched)");
   ok(fs.existsSync(p2.path), "forgotten project file still exists");
+
+  // duplicate: the rights journal goes along marked «унаследовано — проверьте» (E2.6, revision 2.3)
+  await d("project.open", { path: p.path });
+  const [m] = await d("media.import", { paths: [path.join(here, "media/talk.mp4")] });
+  await d("rights.set", { mediaId: m.id, fileOrigin: "author_sent", basis: "author_permission" });
+  const dup = await d("project.duplicate", {});
+  const copyRights = engine.project.rights || [];
+  ok(dup.id !== p.id && engine.project.id === dup.id && copyRights.length === 1 && copyRights[0].inherited === true && copyRights[0].basis === "author_permission", "a duplicated project's rights lines are marked inherited");
+  const row = (await d("rights.list", {})).rows.find((r) => r.mediaId === m.id) ?? (await d("rights.list", { all: true })).rows.find((r) => r.mediaId === m.id);
+  ok(row?.status === "inherited", "...and the window shows them as inherited until the person sets them again");
+  await d("rights.set", { mediaId: m.id, scope: "YouTube, monetised" });
+  ok(!engine.project.rights[0].inherited, "setting the line again clears the mark");
 } catch (e) {
   console.error(e);
   fails++;

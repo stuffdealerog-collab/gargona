@@ -56,6 +56,38 @@ try {
   const dates = S.SCHEMA_CHANGES.map((c) => c.date);
   ok(dates.every((x, i) => /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= S.SCHEMA_FROZEN_AT && (i === 0 || x >= dates[i - 1])), `no revision predates the freeze, and the log is in date order (${dates.join(", ")})`);
   ok(S.SCHEMA_V2.FastRun.fields.stoppedBy === "'user'|'claude'|'system'?", "revision 2.1 says who stopped a Fast run (optional)");
+  // Each revision's description is the current one minus what later revisions say they added.
+  const rebuilt = S.SCHEMA_CHANGES.map((c) => [c.revision, S.schemaFingerprint(S.schemaAt(c.revision)), c.fingerprint]);
+  ok(rebuilt.every(([, got, want]) => got === want), `every revision can be rebuilt from the change log (${rebuilt.map(([r, g, w]) => `${r}: ${g === w ? "ok" : `${g} ≠ ${w}`}`).join(", ")})`);
+  const r22 = S.SCHEMA_CHANGES.find((c) => c.revision === "2.2");
+  ok(r22 && r22.additive && ["ReviewNote.craft", "ReviewNote.resolvedBy", "Project.craftMarks", "Brand.craftMarks", "Project.craftFeedback", "Clip.splitOf", "FastRun.references"].every((a) => r22.added.includes(a)), "revision 2.2 is additive and names the «Брак» fields, Clip.splitOf and FastRun.references");
+  ok(S.REVISION_MIGRATIONS.some((m) => m.revision === "2.2"), "revision 2.2 ships its migration (a bare marks list becomes a store)");
+  {
+    const raw = { craftMarks: [{ id: "x" }], brand: { craftMarks: [] } };
+    S.migrateRevisions(raw);
+    S.migrateRevisions(raw);
+    ok(raw.craftMarks.schema === "gargona.craft-marks/1" && raw.craftMarks.marks[0].id === "x" && raw.brand.craftMarks.schema === "gargona.craft-marks/1", "the 2.2 migration wraps a bare marks list into a store, once (idempotent)");
+  }
+  // Revision 2.3: the passport a file carried (GenPassport.embedded) and the rights journal (Project.rights).
+  const r23 = S.SCHEMA_CHANGES.find((c) => c.revision === "2.3");
+  ok(r23 && r23.additive && ["GenPassport.embedded", "FilePassport", "Project.rights", "RightsRecord"].every((a) => r23.added.includes(a)), "revision 2.3 is additive and names the file passport and the rights journal");
+  ok(S.REVISION_MIGRATIONS.some((m) => m.revision === "2.3"), "revision 2.3 ships its migration (YouTube variant C: no own mark on a YouTube download)");
+  {
+    const PF = require(path.join(root, "dist/main/engine/passport-file.js"));
+    const fp = { v: 1, kind: "gargona.passport", format: "png", at: 1, app: "Gargona", draft: false, origin: "generated", sources: [{ origin: "generated", judged: "generated", model: "flux", seconds: 1 }], license: { commercial: null, nonCommercial: [], attributions: [], obligations: [] }, rights: { external: 0, unknown: 0 }, content: `png:${"a".repeat(64)}` };
+    fp.digest = PF.passportDigest(fp);
+    const doc = { id: "p23", schema: 2, name: "x", width: 64, height: 64, fps: 25, media: [{ id: "m1", path: "a.png", name: "a.png", duration: 1, width: 64, height: 64, fps: 25, hasVideo: true, hasAudio: false, gen: { v: 1, origin: "derived", by: "user", at: 1, embedded: fp } }], tracks: [], markers: [], modifiedAt: 1, rights: [{ id: "rr_0123456789ab", mediaId: "m1", basis: "licence", declaredBy: "user", declaredAt: 1 }] };
+    const opened = JSON.parse(JSON.stringify(normalizeProject(JSON.parse(JSON.stringify(doc)))));
+    const rep = S.validateProject(opened);
+    ok(!rep.errors.length && !rep.unknown.length && opened.media[0].gen.embedded?.digest === fp.digest && opened.rights?.[0].basis === "licence", `a 2.3 file opens with its file passport and rights as written (${[...rep.errors, ...rep.unknown].join("; ")})`);
+    const old22 = S.validateProject(opened, S.schemaAt("2.2"));
+    ok(!old22.errors.length && JSON.stringify([...old22.unknown].sort()) === JSON.stringify(["GenPassport.embedded", "Project.rights"]), `a 2.3 file is a valid 2.2 file plus optional fields an older reader skips (${[...old22.unknown].sort().join(", ")})`);
+    const oldSave = JSON.parse(JSON.stringify(opened));
+    delete oldSave.rights;
+    delete oldSave.media[0].gen.embedded;
+    const back = JSON.parse(JSON.stringify(normalizeProject(oldSave)));
+    ok(!S.validateProject(back).errors.length && !back.rights && !back.media[0].gen.embedded && back.media[0].gen.origin === "derived", "what a 2.2 build saves back opens again: rights and the file passport lost, never misread");
+  }
 
   // ------------------------------------------------------------------ only additive changes without a bump
   const bumped = PROJECT_SCHEMA > 2;
@@ -118,7 +150,7 @@ try {
     }
     return out;
   };
-  const pairs = ["Project", "Asset", "MediaItem", "MotionInfo", "GenPassport", "GenCost", "PassportLicense", "Track", "Clip", "ClipSources", "Effect", "TextData", "TextStyle", "Marker", "Storyboard", "Shot", "Reference", "ReviewNote", "Region", "Brand", "FastRun", "FastStep", "FastDraft", "FastReview", "FastTimeline"];
+  const pairs = ["Project", "Asset", "MediaItem", "MotionInfo", "GenPassport", "GenCost", "PassportLicense", "Track", "Clip", "ClipSources", "Effect", "TextData", "TextStyle", "Marker", "Storyboard", "Shot", "Reference", "ReviewNote", "Region", "Brand", "FastRun", "FastStep", "FastDraft", "FastReview", "FastTimeline", "CraftNoteLink", "CraftMarkStore", "CraftMark", "CraftFeedback"];
   for (const name of pairs) {
     const m = members(name);
     const spec = S.SCHEMA_V2[name];
@@ -158,8 +190,16 @@ try {
   await d("brand.set", { name: "B", colors: ["#fff"], fonts: ["Inter"], logoPath: still, voice: "calm", notes: "n" });
   await d("markers.add", { time: 0.5, label: "m" });
   await d("project.settings", { speechLanguage: "uz" });
+  // Revision 2.2: a review's note with its craft link, resolved by the re-check; marks; feedback; a split.
+  const link = { code: "D1.black-frames", severity: "major", reportId: "cr-1", findingId: "f-1", key: "D1.black-frames@x@1.0", range: [1, 1.5], layers: [c.id] };
+  const cn = await d("notes.add", { time: 1, text: "Брак · чёрные кадры", craft: link }, { source: "system" });
+  await d("notes.resolve", { noteId: cn.id, reply: "исправлено", resolvedBy: "recheck" }, { source: "system" });
+  await d("craft.marks.set", { scope: "project", store: { schema: "gargona.craft-marks/1", marks: [{ id: "mk1", code: "D1.black-frames", scope: "project", projectId: e.project.id, layers: [c.id], time: [2, 2.5], reason: null, by: "user", createdAt: new Date().toISOString(), source: "panel" }] } });
+  await d("craft.marks.set", { scope: "brand", store: { schema: "gargona.craft-marks/1", marks: [{ id: "mk2", code: "M4", scope: "style", styleId: null, by: "user", createdAt: new Date().toISOString() }] } });
+  await d("craft.feedback.add", { code: "D1.black-frames", outcome: "accepted", severity: "major", findingId: "f-1", reportId: "cr-1" });
+  await d("timeline.splitClip", { clipId: c.id, time: 3 });
   // Revision 2.1: a Fast run with its plan, two drafts (one kept aside), a verdict and the choice.
-  await d("fast.start", { prompt: "reel", mediaIds: [talk.id], format: "16:9", length: 20, language: "uz", brain: "cloud" });
+  await d("fast.start", { prompt: "reel like https://www.youtube.com/watch?v=dQw4w9WgXcQ.", mediaIds: [talk.id], format: "16:9", length: 20, language: "uz", brain: "cloud" });
   await d("fast.step", { type: "ears.transcribe", status: "done", note: "n", estimate: { usd: 0.01 }, cost: { credits: 0 } }, { source: "claude" });
   await d("fast.draft.new", { label: "A", decisions: { hook: "q" }, why: "w" }, { source: "claude" });
   await d("fast.draft.ready", { label: "A" }, { source: "claude" });
@@ -176,9 +216,48 @@ try {
   ok(!rep.unknown.length, `...and holds no field the schema does not declare${rep.unknown.length ? `: ${rep.unknown.join(", ")}` : ""}`);
   ok(saved.schema === 2 && PROJECT_SCHEMA === 2, "files are written as schema 2");
   ok(saved.mode === "fast" && saved.fast.drafts.length === 2 && saved.fast.drafts.some((x) => Array.isArray(x.tracks)) && saved.fast.base && saved.fast.drafts[0].review, "...including revision 2.1: the mode and the Fast run (a draft kept aside, the base, a verdict)");
+  const clipsSaved = saved.tracks.flatMap((t) => t.clips);
+  const craftNote = saved.notes.find((n) => n.craft);
+  ok(craftNote?.craft.code === "D1.black-frames" && craftNote.resolvedBy === "recheck" && saved.craftMarks?.marks[0].id === "mk1" && saved.brand.craftMarks?.marks[0].id === "mk2" && saved.craftFeedback?.length === 1 && clipsSaved.some((x) => x.splitOf === c.id) && saved.fast.references?.length === 1, "...including revision 2.2: a craft note and who resolved it, both mark stores, the feedback log, a split's lineage, the request's link");
   const reopened = normalizeProject(JSON.parse(JSON.stringify(saved)));
   const rep2 = S.validateProject(JSON.parse(JSON.stringify(reopened)));
   ok(!rep2.errors.length && !rep2.unknown.length, "a file read back is still valid");
+  ok(JSON.stringify(reopened.craftMarks) === JSON.stringify(saved.craftMarks) && JSON.stringify(reopened.notes) === JSON.stringify(saved.notes) && JSON.stringify(reopened.craftFeedback) === JSON.stringify(saved.craftFeedback) && JSON.stringify(reopened.fast.references) === JSON.stringify(saved.fast.references), "...and reads back the 2.2 fields as written");
+
+  // ------------------------------------------------------------------ 2.1 -> 2.2 and back
+  // A 2.1 file (none of the 2.2 fields) opens in this build, is valid 2.2, and saves as valid 2.1 too.
+  const strip22 = (x) => {
+    const o = JSON.parse(JSON.stringify(x));
+    delete o.craftMarks;
+    delete o.craftFeedback;
+    if (o.brand) delete o.brand.craftMarks;
+    for (const n of o.notes || []) delete n.craft, delete n.resolvedBy;
+    for (const t of o.tracks) for (const k of t.clips) delete k.splitOf;
+    for (const dr of o.fast?.drafts || []) for (const t of dr.tracks || []) for (const k of t.clips) delete k.splitOf;
+    for (const t of o.fast?.base?.tracks || []) for (const k of t.clips) delete k.splitOf;
+    if (o.fast) delete o.fast.references;
+    return o;
+  };
+  const v21 = strip22(saved);
+  const r21 = S.validateProject(v21, S.schemaAt("2.1"));
+  ok(!r21.errors.length && !r21.unknown.length, `a file without the 2.2 fields is a clean 2.1 file${r21.unknown.length ? ` (${r21.unknown.join(", ")})` : ""}`);
+  const up = JSON.parse(JSON.stringify(normalizeProject(JSON.parse(JSON.stringify(v21)))));
+  const upRep = S.validateProject(up);
+  ok(!upRep.errors.length && !upRep.unknown.length && !up.craftMarks && !up.craftFeedback && up.notes.every((n) => !n.craft && !n.resolvedBy), "a 2.1 file opens in 2.2 as it was: valid 2.2, no marks, no links, no feedback");
+  ok(!S.validateProject(up, S.schemaAt("2.1")).unknown.length, "...and saved again it is still a 2.1 file (nothing added on its own)");
+  // An older (2.1) reader: errors none; the only fields it does not know are the ones 2.2 added.
+  const old = S.validateProject(saved, S.schemaAt("2.1"));
+  const want = ["Brand.craftMarks", "Clip.splitOf", "FastRun.references", "Project.craftFeedback", "Project.craftMarks", "ReviewNote.craft", "ReviewNote.resolvedBy"];
+  ok(!old.errors.length && JSON.stringify([...old.unknown].sort()) === JSON.stringify(want), `a 2.2 file is a valid 2.1 file plus optional fields an older reader skips (${[...old.unknown].sort().join(", ")})`);
+  // What a 2.1 build saves back: project-level fields dropped (normalizeProject lists its fields), the
+  // run without references (cleanFast lists its fields); notes, clips and the brand kept as written.
+  const oldSave = JSON.parse(JSON.stringify(saved));
+  delete oldSave.craftMarks;
+  delete oldSave.craftFeedback;
+  delete oldSave.fast.references;
+  const back = normalizeProject(JSON.parse(JSON.stringify(oldSave)));
+  const backRep = S.validateProject(JSON.parse(JSON.stringify(back)));
+  ok(!backRep.errors.length && !backRep.unknown.length && !back.craftMarks && back.notes.some((n) => n.craft?.code === "D1.black-frames") && back.brand.craftMarks?.marks.length === 1 && back.references.length === saved.references.length, "a file an older build saved opens again: project marks lost (asked again), never misread; links, the brand's marks and the references kept");
 
   // ------------------------------------------------------------------ the validator catches drift
   const bad = JSON.parse(JSON.stringify(saved));

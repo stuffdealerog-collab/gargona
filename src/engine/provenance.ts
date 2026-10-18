@@ -21,6 +21,7 @@ import { performance } from "node:perf_hooks";
 import type { CommandContext, Engine } from "./engine";
 import { assetFolder, assetIdsIn } from "./assets";
 import { activeLabel, currentStep } from "./fast";
+import { youtubeSigns } from "./file-meta";
 import type { Clip, ClipValueKey, GenPassport, MediaItem, MediaOrigin, PassportLicense, Project, ProvenanceEntry, ValueSource } from "../shared/types";
 
 export const JOURNAL_FILE = "provenance.jsonl";
@@ -28,7 +29,7 @@ export const MEDIA_ORIGINS: readonly MediaOrigin[] = ["live", "generated", "tts"
 export const VALUE_KEYS: readonly ClipValueKey[] = ["cut", "volume", "fade", "effects", "text"];
 
 /** Commands that change nothing in the project but write files or analysis worth a journal line. */
-const JOURNALED_READS = new Set(["project.save", "export.start", "tools.ffmpeg", "motion.export", "media.transcribe", "media.transcriptEdit"]);
+const JOURNALED_READS = new Set(["project.save", "export.start", "tools.ffmpeg", "motion.export", "media.transcribe", "media.transcriptEdit", "rights.csv"]);
 /**
  * Commands that compose many clips at once: the values they pick themselves (Ken Burns on stills, music
  * fades, caption styles) are their defaults, not a choice of whoever asked for the composition. Listed
@@ -94,7 +95,7 @@ function bag(v: unknown): Record<string, string | number | boolean> | undefined 
   return n ? out : undefined;
 }
 
-function cleanLicense(v: unknown): PassportLicense | undefined {
+export function cleanLicense(v: unknown): PassportLicense | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
   const l: PassportLicense = {};
@@ -939,6 +940,7 @@ function filesOf(method: string, r: any): string[] {
       return one(r.outputPath);
     case "motion.export":
     case "project.save":
+    case "rights.csv":
       return one(r.path);
     case "tools.ffmpeg":
       return Array.isArray(r.outputs) ? r.outputs.filter((x: unknown) => typeof x === "string").slice(0, 50) : [];
@@ -964,6 +966,9 @@ export function importPassport(given: unknown, ctx: CommandContext, file: string
     // The creator's own shooting is a statement about rights (E2.6): only the creator makes it.
     g.origin = "imported";
     notes.push(`${path.basename(file)}: only the creator can mark media as their own shooting (origin "live"); recorded as "imported".`);
+  } else if (g.origin === "live" && youtubeSigns({ names: [file], urls: [asset?.sourceUrl, g.sourceUrl], file })) {
+    g.origin = "imported";
+    notes.push(`${path.basename(file)}: ${YOUTUBE_NOT_OWN} Recorded as "imported".`);
   }
   if (asset?.sourceUrl) g.sourceUrl = asset.sourceUrl;
   g.file = path.basename(file).slice(0, 260);
@@ -1106,6 +1111,16 @@ export function intakePassport(q: any, ctx?: CommandContext): Record<string, unk
   return Object.keys(g).length ? g : undefined;
 }
 
+/** YouTube variant C (owner's decision): nothing downloaded from YouTube ever counts as the creator's own shooting. */
+export const YOUTUBE_NOT_OWN =
+  "it shows signs of a YouTube download (a YouTube address or video id in its name, address or metadata): material downloaded from YouTube never counts as the creator's own shooting. The creator's own video comes from YouTube Studio: set that source in the rights window.";
+
+/** Whether a medium's file shows signs of a YouTube download (file-meta youtubeSigns: name, addresses, metadata). */
+export function mediaYouTubeSigns(engine: Engine, m: MediaItem): boolean {
+  const asset = m.assetId ? engine.assets.get(m.assetId) : undefined;
+  return m.kind !== "motion" && youtubeSigns({ names: [m.name, m.gen?.file, asset?.name], urls: [m.gen?.sourceUrl, asset?.sourceUrl], file: m.path });
+}
+
 /** Passport facts that, once recorded, only the creator can change (Claude may only fill empty ones). */
 const FIXED_FACTS = ["origin", "head", "connector", "provider", "model", "modelVersion", "cost", "inputs", "job", "sourceUrl", "file", "license"] as const;
 
@@ -1127,6 +1142,7 @@ export function passportView(engine: Engine, m: MediaItem) {
   const lic = licenseReport(lone, undefined, (x) => engine.assets.compositionAssets(x));
   const own = g?.license;
   const inherited = lic.nonCommercial.find((x) => x.mediaId !== m.id);
+  const youtube = mediaYouTubeSigns(engine, m);
   return {
     mediaId: m.id,
     assetId: m.assetId,
@@ -1136,7 +1152,12 @@ export function passportView(engine: Engine, m: MediaItem) {
     judgeOrigin: judgeOrigin(p, m.id),
     gen: g ?? null,
     own: g?.origin === "live",
-    canMarkOwn: canBeOwn(m),
+    canMarkOwn: canBeOwn(m) && !youtube,
+    /** Signs of a YouTube download (variant C): never own footage; the rights window asks for its source. */
+    youtube,
+    /** The passport the file carried when it was imported (verified), and whether it claimed own shooting (never taken). */
+    embedded: g?.embedded ?? null,
+    ownClaim: !!g?.embedded?.sources.some((s) => s.origin === "live"),
     /** Facts recorded at creation: Claude cannot change them, the creator can correct them. */
     fixed: g ? FIXED_FACTS.filter((k) => g[k] !== undefined) : [],
     usedIn: { clips, onTimeline: clips > 0 },
@@ -1162,6 +1183,7 @@ function passportPatch(engine: Engine, m: MediaItem, patch: Record<string, unkno
   const human = ctx.source === "ui";
   if (patch.origin === "live" && !human) throw new Error('Only the creator can mark media as their own shooting (origin "live"), in the media panel.');
   const cur = m.gen;
+  if (patch.origin === "live" && cur?.origin !== "live" && mediaYouTubeSigns(engine, m)) throw new Error(`${m.name}: ${YOUTUBE_NOT_OWN}`);
   if (cur?.origin === "live" && patch.origin !== undefined && patch.origin !== "live" && !human) throw new Error(`The creator marked ${m.name} as their own shooting; only they can change that.`);
   // Recorded facts stay as they were made (17 §9.5): Claude may fill what is empty, never rewrite a fact
   // (a generation re-labelled "imported" would leave the judge's checks for generations, §4.3). A licence
@@ -1192,6 +1214,8 @@ function passportPatch(engine: Engine, m: MediaItem, patch: Record<string, unkno
   const cid = cur?.contentId ?? asset?.contentId;
   if (cid) merged.contentId = cid;
   if (cur) merged.updatedAt = Date.now();
+  // The file's own passport stays the engine's (read and verified at import): no patch changes it.
+  if (cur?.embedded) merged.embedded = cur.embedded;
   return merged;
 }
 
@@ -1217,9 +1241,16 @@ export function registerProvenance(engine: Engine) {
       if (!media.length) throw new Error("mediaId or mediaIds required");
       const skipped: string[] = [];
       const changed: string[] = [];
+      const youtube: string[] = [];
       for (const m of media) {
         if (own && !canBeOwn(m)) {
           skipped.push(m.id);
+          continue;
+        }
+        // YouTube variant C: a file with signs of a YouTube download is never own footage.
+        if (own && m.gen?.origin !== "live" && mediaYouTubeSigns(engine, m)) {
+          skipped.push(m.id);
+          youtube.push(m.id);
           continue;
         }
         const cur = m.gen;
@@ -1241,11 +1272,13 @@ export function registerProvenance(engine: Engine) {
         if (cid) merged.contentId = cid;
         if (cur) merged.updatedAt = Date.now();
         if (!cur) merged.tool = merged.tool ?? "media.import";
+        if (cur?.embedded) merged.embedded = cur.embedded;
         if (cur && JSON.stringify({ ...cur, updatedAt: 0 }) === JSON.stringify({ ...merged, updatedAt: 0 })) continue;
         m.gen = merged;
         changed.push(m.id);
       }
-      return { own, changed, skipped, passports: media.map((m) => passportView(engine, m)) };
+      if (youtube.length && !changed.length && youtube.length === media.length) throw new Error(`${media.length === 1 ? media[0].name : `${youtube.length} media`}: ${YOUTUBE_NOT_OWN}`);
+      return { own, changed, skipped, ...(youtube.length ? { youtube } : {}), passports: media.map((m) => passportView(engine, m)) };
     },
     summary: (_q, r) => `${r?.own === false ? "Unmarked" : "Marked"} ${r?.changed?.length ?? 0} medi${r?.changed?.length === 1 ? "um" : "a"} as own shooting`,
   });

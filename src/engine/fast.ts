@@ -134,6 +134,45 @@ function para(v: unknown, max: number): string | undefined {
   return s || undefined;
 }
 
+/** References one Fast request may bring. */
+export const FAST_REFERENCES_MAX = 20;
+const LINK = /\bhttps?:\/\/[^\s<>"'«»“”]+/gi;
+
+/**
+ * The references of a Fast request, as refs.add items (note 02 §2: «как у этого блогера» со ссылкой):
+ * the http(s) links in the prompt, then the request's own `references` (a link, or an item with url,
+ * path or text and an optional role and note). Each link once; never downloaded here (a YouTube link is
+ * a link reference — variant C, note 22).
+ */
+export function requestReferences(prompt: string, given: unknown): Array<{ url?: string; path?: string; text?: string; role?: string; note?: string }> {
+  const out: Array<{ url?: string; path?: string; text?: string; role?: string; note?: string }> = [];
+  const seen = new Set<string>();
+  const addUrl = (raw: string, extra: { role?: string; note?: string } = {}) => {
+    const url = raw.replace(/[.,;:!?)\]}]+$/, "");
+    if (url.length > 2000 || seen.has(url)) return;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return;
+    } catch {
+      return;
+    }
+    seen.add(url);
+    out.push({ url, ...extra });
+  };
+  for (const m of prompt.match(LINK) || []) addUrl(m);
+  for (const x of Array.isArray(given) ? given : []) {
+    if (typeof x === "string") addUrl(x.trim());
+    else if (x && typeof x === "object" && !Array.isArray(x)) {
+      const r = x as Record<string, unknown>;
+      const extra = { ...(line(r.role, 40) ? { role: line(r.role, 40) } : {}), ...(line(r.note, 300) ? { note: line(r.note, 300) } : {}) };
+      if (typeof r.url === "string") addUrl(r.url.trim(), extra);
+      else if (typeof r.path === "string" && r.path.trim()) out.push({ path: r.path.trim(), ...extra });
+      else if (typeof r.text === "string" && para(r.text, 4000)) out.push({ text: para(r.text, 4000), ...extra });
+    }
+  }
+  return out.slice(0, FAST_REFERENCES_MAX);
+}
+
 function cleanCost(v: unknown): GenCost | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const c = v as Record<string, unknown>;
@@ -314,6 +353,11 @@ export function cleanFast(raw: unknown, norm: { tracks: (v: unknown) => Track[];
   if (length !== undefined && length > 0) run.length = Math.min(3600, length);
   if (typeof r.language === "string" && /^[a-z]{2,3}(-[A-Za-z]{2})?$/.test(r.language)) run.language = r.language;
   if (r.brain === "own" || r.brain === "cloud") run.brain = r.brain;
+  // Revision 2.2: the references the request brought (ids into Project.references).
+  if (Array.isArray(r.references)) {
+    const refs = [...new Set(r.references.filter((x): x is string => typeof x === "string" && ID.test(x)))].slice(0, FAST_REFERENCES_MAX);
+    if (refs.length) run.references = refs;
+  }
   if (typeof r.active === "string" && drafts.some((d) => d.id === r.active)) run.active = r.active;
   if (typeof r.chosen === "string" && drafts.some((d) => d.id === r.chosen && d.status === "ready")) run.chosen = r.chosen;
   if (r.base && typeof r.base === "object" && !Array.isArray(r.base)) {
@@ -542,8 +586,12 @@ function settle(r: FastRun): FastRun["status"] {
 export function observeFast(p: Project, method: string, ok: boolean, params?: any): boolean {
   const r = p.fast;
   if (!ok || !r || p.mode !== "fast" || method.startsWith("fast.") || r.status === "stopped" || r.status === "failed") return false;
+  // A dry run only plans (timeline.autoCutSilence {dryRun}): no step is done by it.
+  if (params?.dryRun === true) return false;
   // An export of a range is a piece to check, not the run's video: «output.export» waits for the whole one.
   if (method === "export.start" && isRange(params?.range)) return false;
+  // A still (a .png output) is a frame, not the run's video either.
+  if (method === "export.start" && typeof params?.outputPath === "string" && /\.png$/i.test(params.outputPath.trim())) return false;
   const doneType = AUTO_DONE[method];
   const startType = AUTO_START[method];
   const type = doneType || startType;
@@ -636,6 +684,12 @@ export function carryFast(now: Project, restored: Project) {
       restored.height = now.height;
     }
   }
+  // The request's references came with the run (fast.start, not an undo step): undoing an edit made
+  // before it keeps them; one the creator removed since stays removed.
+  for (const id of cur.references || []) {
+    const ref = now.references?.find((x) => x.id === id);
+    if (ref && !restored.references?.some((x) => x.id === id)) (restored.references ||= []).push(clone(ref));
+  }
   // The choice follows undo, and its step with it (unchosen → planned again; redone → done again).
   const choose = f.steps.find((s) => s.type === "user.choose");
   if (choose && !f.chosen && choose.status === "done") {
@@ -686,13 +740,57 @@ export function buildingDraft(r: FastRun | undefined): FastDraft | undefined {
  * screen (Claude's next command would land on it, note 15 §8): refused with the same words as ←/→.
  * Claude's own undo goes through and says which draft is on screen now.
  */
-export function undoScreen(now: Project, restored: Project, human: boolean): { onScreen: string | null } | null {
+export function undoScreen(now: Project, restored: Project, human: boolean, uiLanguage?: string): { onScreen: string | null } | null {
   const before = now.fast && now.mode === "fast" ? now.fast.active : undefined;
   const after = restored.fast && restored.mode === "fast" ? restored.fast.active : undefined;
   if (before === after) return null;
   const building = now.mode === "fast" ? buildingDraft(now.fast) : undefined;
-  if (building && human) throw new Error(`Claude is building draft ${building.label} right now: undo would take it off the screen. The drafts open when it is ready (or after «Стоп»).`);
+  if (building && human) throw buildingRefusal(building.label, "undo", refusalLang(now, uiLanguage));
   return { onScreen: (after && restored.fast?.drafts.find((d) => d.id === after)?.label) || null };
+}
+
+/** Languages the creator's refusals are worded in (the interface's: ru, uz, en). */
+export type RefusalLang = "ru" | "uz" | "en";
+
+/**
+ * The language of a refusal the creator reads: the interface's when the app tells the engine
+ * (Engine.uiLanguage), else the run's, else the project's speech, else Russian. A language the
+ * interface does not have reads in English.
+ */
+export function refusalLang(p: Project, uiLanguage?: string): RefusalLang {
+  const pick = (x: unknown): RefusalLang | null => {
+    const l = typeof x === "string" ? x.trim().slice(0, 2).toLowerCase() : "";
+    if (!/^[a-z]{2}$/.test(l)) return null;
+    return l === "ru" || l === "uz" ? l : "en";
+  };
+  return pick(uiLanguage) ?? pick(p.fast?.language) ?? pick(p.speechLanguage) ?? "ru";
+}
+
+const BUILDING_TEXT: Record<RefusalLang, { undo: (l: string) => string; switch: (l: string) => string }> = {
+  ru: {
+    undo: (l) => `Claude собирает черновик ${l}: отмена сейчас убрала бы его с экрана. Черновики откроются, когда он будет готов (или после «Стоп»).`,
+    switch: (l) => `Claude собирает черновик ${l}: черновики откроются, когда он будет готов (или после «Стоп»).`,
+  },
+  uz: {
+    undo: (l) => `Claude ${l} qoralamasini yigʻmoqda: bekor qilish uni hozir ekrandan olib tashlaydi. Qoralamalar u tayyor boʻlganda (yoki «Toʻxtatish»dan keyin) ochiladi.`,
+    switch: (l) => `Claude ${l} qoralamasini yigʻmoqda: qoralamalar u tayyor boʻlganda (yoki «Toʻxtatish»dan keyin) ochiladi.`,
+  },
+  en: {
+    undo: (l) => `Claude is building draft ${l} right now: undo would take it off the screen. The drafts open when it is ready (or after Stop).`,
+    switch: (l) => `Claude is building draft ${l} right now: the drafts open when it is ready (or after Stop).`,
+  },
+};
+
+/**
+ * The refusal while Claude builds a draft (undo, ←/→, «Выбрать»): worded for the creator, with a code
+ * and the draft for the interface (`code` "fast-building", `draft`, `lang`).
+ */
+export function buildingRefusal(label: string, what: "undo" | "switch", lang: RefusalLang): Error {
+  const e = new Error(BUILDING_TEXT[lang][what](label)) as Error & { code: string; draft: string; lang: RefusalLang };
+  e.code = "fast-building";
+  e.draft = label;
+  e.lang = lang;
+  return e;
 }
 
 // ------------------------------------------------------------------------------------------ views
@@ -773,6 +871,8 @@ export function fastSummary(p: Project): string[] {
   const L: string[] = [];
   const meta = [r.format, r.length ? `${r.length} s` : "", r.language, r.brain === "cloud" ? "cloud brain" : ""].filter(Boolean).join(", ");
   L.push(`Mode: Fast («Быстрый») — run ${r.status.toUpperCase()}, scenario ${r.scenario}${meta ? ` (${meta})` : ""}: "${line(r.prompt, 200) ?? ""}"`);
+  const refs = (r.references || []).map((id) => p.references?.find((x) => x.id === id)).filter((x) => !!x);
+  if (refs.length) L.push(`  References of the request (refs_list; links are watched in place, never downloaded): ${refs.map((x) => `${x!.url || x!.title || x!.kind} [${x!.id}]`).join(", ").slice(0, 600)}`);
   if (stoppedByCreator(r)) L.push(`  Stopped by the creator («Стоп»)${r.stopReason ? `: ${r.stopReason}` : ""} — do nothing more for the plan. Only the creator resumes it («Продолжить»): never call fast_resume or fast_start yourself.`);
   else if (r.status === "stopped" || r.status === "failed") L.push(`  ${r.status === "failed" ? "Failed" : "Stopped"}${r.stoppedBy === "claude" ? " by you" : ""}${r.stopReason ? `: ${r.stopReason}` : ""} — fast_resume goes on when the creator asks for it.`);
   const cur = currentStep(p);
@@ -795,9 +895,10 @@ const human = (ctx: CommandContext) => ctx.source === "ui";
  * While Claude builds a draft every command lands on the screen: the creator's ←/→ or «Выбрать» on
  * another draft would move Claude's work onto it. Refused until the draft is ready (or after «Стоп»).
  */
-function notWhileBuilding(r: FastRun, target: FastDraft) {
+function notWhileBuilding(r: FastRun, target: FastDraft, p: Project, uiLanguage?: string) {
   const building = buildingDraft(r);
-  if (building && building.id !== target.id) throw new Error(`Claude is building draft ${building.label} right now: the drafts open when it is ready (or after «Стоп»).`);
+  // Only the creator's ←/→ and «Выбрать» are refused: worded for them.
+  if (building && building.id !== target.id) throw buildingRefusal(building.label, "switch", refusalLang(p, uiLanguage));
 }
 
 /** Who stopped a run: the creator's «Стоп» is theirs to lift (a file from before stoppedBy counts as the creator's). */
@@ -837,7 +938,7 @@ export function registerFast(engine: Engine) {
   R("fast.start", {
     mutates: true,
     noUndo: true,
-    handler: (q, ctx) => {
+    handler: async (q, ctx) => {
       const p = proj();
       // «Быстрый | Про» is the creator's choice (note 02 §0): Claude starts runs only in a Fast project.
       if (ctx.source === "claude" && p.mode !== "fast") throw new Error("This project is open in «Про»: Fast mode is the creator's choice («Быстрый | Про» on the home prompt), so Claude cannot switch to it.");
@@ -868,6 +969,16 @@ export function registerFast(engine: Engine) {
       if (length !== undefined && length > 0) run.length = Math.min(3600, Math.round(length * 10) / 10);
       if (typeof q.language === "string" && /^[a-z]{2,3}(-[A-Za-z]{2})?$/.test(q.language.trim())) run.language = q.language.trim();
       if (q.brain === "own" || q.brain === "cloud") run.brain = q.brain;
+      // References of the request (links in the prompt, `references`): stored as «Про» stores them (refs.add).
+      // A file reference only from the creator: Claude's paths go through the bridge's path rules with refs.add.
+      const refs = requestReferences(prompt || "", q.references).filter((x) => !x.path || ctx.source !== "claude");
+      if (refs.length) {
+        const known = new Map((p.references || []).filter((x) => x.url).map((x) => [x.url!, x.id]));
+        const fresh = refs.filter((x) => !(x.url && known.has(x.url)));
+        const added: { id: string; url?: string }[] = fresh.length ? await engine.invoke("refs.add", { items: fresh }, ctx) : [];
+        const ids = refs.map((x) => (x.url && known.has(x.url) ? known.get(x.url) : added[fresh.indexOf(x)]?.id)).filter((x): x is string => typeof x === "string" && ID.test(x));
+        if (ids.length) run.references = [...new Set(ids)];
+      }
       const files = run.steps.find((s) => s.type === "input.files");
       if (files) {
         files.status = "done";
@@ -1136,7 +1247,7 @@ export function registerFast(engine: Engine) {
       const r = runOf();
       if (p.mode !== "fast") throw new Error("The project is open in «Про»: drafts belong to Fast mode.");
       const d = findDraft(r, q.draftId ?? q.label, false);
-      if (human(ctx)) notWhileBuilding(r, d);
+      if (human(ctx)) notWhileBuilding(r, d, proj(), engine.uiLanguage?.());
       const changed = swapTo(p, r, d);
       if (changed) r.updatedAt = Date.now();
       return { onScreen: d.label, changed, draft: draftView(p, r, d) };
@@ -1184,7 +1295,7 @@ export function registerFast(engine: Engine) {
       const d = findDraft(r, q.draftId ?? q.label, false);
       if (d.status !== "ready") throw new Error(`Draft ${d.label} is not ready yet (${d.status})`);
       if (p.mode !== "fast") throw new Error("The project is open in «Про»: the choice of drafts belongs to Fast mode.");
-      if (human(ctx)) notWhileBuilding(r, d);
+      if (human(ctx)) notWhileBuilding(r, d, proj(), engine.uiLanguage?.());
       swapTo(p, r, d);
       const first = !r.chosenAt;
       r.chosen = d.id;

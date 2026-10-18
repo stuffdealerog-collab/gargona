@@ -266,6 +266,11 @@ export class ProjectStore {
     fs.mkdirSync(dir, { recursive: true });
     const copy: Project = JSON.parse(JSON.stringify(src));
     copy.id = crypto.randomBytes(6).toString("hex");
+    // «Это намеренно» marks of this project name it (revision 2.2): in the copy they name the copy.
+    for (const m of copy.craftMarks?.marks || []) if (m.projectId === src.id) m.projectId = copy.id;
+    // The rights journal goes along marked «унаследовано — проверьте» (revision 2.3, note 22 §4.2): the
+    // copy may be for another client, so the person looks at every line again (rights.set clears it).
+    for (const r of copy.rights || []) r.inherited = true;
     copy.name = name;
     copy.path = file;
     copy.modifiedAt = Date.now();

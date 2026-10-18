@@ -16,6 +16,7 @@ import {
   evenSize,
   type ActivityEntry,
   type Clip,
+  type CraftNoteLink,
   type Effect,
   type EffectType,
   type ExportCheck,
@@ -36,7 +37,10 @@ import { AssetLayer, assetFolder, legacyMotionPaths, migrateAssets, pathsInHtml,
 import { Provenance, cleanPassport, cleanSources, importPassport, intakePassport, licenseReport, registerProvenance } from "./provenance";
 import { Events, registerEvents } from "./events";
 import { activeLabel, carryFast, cleanFast, exportedFast, fastSummary, fastWatches, forgetMedia, observeFast, registerFast, tagActivity, undoScreen } from "./fast";
-import { hasMigrationsFrom, migrateRaw } from "./schema";
+import { hasMigrationsFrom, migrateRaw, migrateRevisions } from "./schema";
+import { followSplit, readCraftFields, registerCraftData, shiftCraftTimes } from "./craft-data";
+import { applyFilePassport, buildFilePassport, passportFormatOf, pictureOnly, readFilePassport, sealFile, verifyStoredPassport, type PassportRead } from "./passport-file";
+import { readRights, registerRights, rightsDraft, rightsUnknown } from "./rights";
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE, isUzbekModel, sttCacheKey, sttModelFor } from "../shared/stt";
 
 export interface MotionFrameSpec {
@@ -85,6 +89,12 @@ interface CommandDef {
   mutates: boolean;
   /** Mutation that must not create an undo entry (project switches, undo/redo themselves). */
   noUndo?: boolean;
+  /**
+   * A call of a mutating command that only plans (e.g. timeline.autoCutSilence {dryRun: true}): it runs
+   * as a read — no edit queue, no undo step, no journal line, no plan step finished, no edit counted.
+   * The handler must then leave the project as it was.
+   */
+  dry?: (params: any) => boolean;
   /** Slow read-only work (analysis) done before the command enters the edit queue. */
   prepare?: (params: any, ctx: CommandContext) => Promise<void>;
   /**
@@ -101,6 +111,19 @@ export const MIN_CLIP = 0.04;
 
 const cloneEffects = (fx: Effect[] | undefined): Effect[] => (fx || []).map((e) => ({ ...e, id: uid(), params: { ...(e.params || {}) } }));
 const cloneText = (t: Clip["text"]) => (t ? { content: t.content, style: { ...t.style } } : undefined);
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+/** Program ranges to cut: longer than 10 ms, in order, those that touch or overlap merged. */
+function mergeCuts(ranges: { start: number; end: number }[]): { start: number; end: number }[] {
+  const sorted = ranges.filter((r) => r.end - r.start > 0.01).sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last.end + 0.01) last.end = Math.max(last.end, r.end);
+    else merged.push({ ...r });
+  }
+  return merged;
+}
 
 const uid = () => crypto.randomBytes(6).toString("hex");
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -138,6 +161,8 @@ interface ExportWhere {
   fastExported: boolean;
   /** The whole program, not a range: only that is the run's video (E10.1 «output.export», fastMinutes). */
   full: boolean;
+  /** Outside media without a rights basis when it started (E2.6: «основание не указано» in the journal line). */
+  rightsUnknown?: string[];
 }
 
 export interface Displaced {
@@ -203,6 +228,16 @@ export class Engine extends EventEmitter {
   skillsDir?: string;
   /** Folder with motion templates (*.html with a gargona-template JSON block). */
   templatesDir?: string;
+  /**
+   * Set by the host that runs craft reviews (src/main/craft-commands.ts): why a craft link is not one of
+   * its own reviews' findings, or null when it is. Without it Claude's notes.add never carries a craft link.
+   */
+  vouchCraftLink?: (link: CraftNoteLink) => string | null;
+  /**
+   * The interface language ("ru", "uz", "en"), set by the app: refusals the creator reads (an undo
+   * refused while Claude builds a draft) are worded in it. Unset: the project's language, else Russian.
+   */
+  uiLanguage?: () => string | undefined;
 
   /**
    * `dataDir`: where the engine keeps its own files (product events); default <home>/data next to the
@@ -224,6 +259,8 @@ export class Engine extends EventEmitter {
     registerProvenance(this);
     registerEvents(this);
     registerFast(this);
+    registerCraftData(this);
+    registerRights(this);
   }
 
   /** The motion head; it serves gargona://asset/<id> from the open project's assets. */
@@ -258,6 +295,7 @@ export class Engine extends EventEmitter {
     if (!def) throw new Error(`Unknown command: ${method}`);
     const q = params && typeof params === "object" ? params : {};
     if (!def.mutates) return this.finish(def, method, q, await this.run(def, method, q, ctx), ctx, -1);
+    if (def.dry?.(q)) return this.finish(def, method, q, await this.run(def, method, q, ctx, true), ctx, -1);
     if (def.prepare) {
       try {
         await def.prepare(q, ctx);
@@ -313,11 +351,12 @@ export class Engine extends EventEmitter {
     return extra && !Array.isArray(out) ? { ...out, ...extra } : out;
   }
 
-  private async run(def: CommandDef, method: string, params: any, ctx: CommandContext): Promise<any> {
-    const snapshot = def.mutates ? JSON.stringify(this.project) : null;
+  private async run(def: CommandDef, method: string, params: any, ctx: CommandContext, dry = false): Promise<any> {
+    const snapshot = def.mutates && !dry ? JSON.stringify(this.project) : null;
     // Provenance (E2.2, E2.3): what the command starts from, for its journal line and value sources.
-    // Bookkeeping never fails a command: a fault in it is a warning, never an undone edit.
-    const pre = this.quietly("provenance", () => this.provenance.before(method, params, ctx, def)) ?? null;
+    // Bookkeeping never fails a command: a fault in it is a warning, never an undone edit. A dry run
+    // (CommandDef.dry) changes nothing: no journal line, no event, no plan step.
+    const pre = dry ? null : (this.quietly("provenance", () => this.provenance.before(method, params, ctx, def)) ?? null);
     let result: any;
     let pushed = false;
     try {
@@ -347,10 +386,11 @@ export class Engine extends EventEmitter {
       }
       this.log(ctx, method, `${method} failed: ${e?.message || e}`, false, params);
       if (pre) this.quietly("provenance", () => this.provenance.record(pre, { ok: false, error: String(e?.message || e) }));
-      this.quietly("events", () => this.events.observe(this, method, ctx, false));
+      if (!dry) this.quietly("events", () => this.events.observe(this, method, ctx, false));
       throw e;
     }
     if (pre) this.quietly("provenance", () => this.provenance.record(pre, { ok: true, result, undoable: pushed }));
+    if (dry) return result;
     this.quietly("events", () => this.events.observe(this, method, ctx, true, result));
     // A planned Fast step the command finishes (E10.1). Outside the command's undo step: an edit runs it
     // here, inside the edit queue; a read (transcription) between edits, never in the middle of one.
@@ -469,13 +509,7 @@ export class Engine extends EventEmitter {
    * other track keeps its times (listed in `untouched`).
    */
   private async applyCuts(trackIds: Iterable<string>, ranges: { start: number; end: number }[], mode: "all" | "speech" = "all"): Promise<{ cuts: number; removedSeconds: number; rippled: string[]; beds: string[]; untouched: string[] }> {
-    const sorted = ranges.filter((r) => r.end - r.start > 0.01).sort((a, b) => a.start - b.start);
-    const merged: { start: number; end: number }[] = [];
-    for (const r of sorted) {
-      const last = merged[merged.length - 1];
-      if (last && r.start <= last.end + 0.01) last.end = Math.max(last.end, r.end);
-      else merged.push({ ...r });
-    }
+    const merged = mergeCuts(ranges);
     const speech = new Set(trackIds);
     const cutTracks: Track[] = [];
     const beds: Track[] = [];
@@ -511,6 +545,8 @@ export class Engine extends EventEmitter {
     };
     for (const m of this.project.markers) move(m);
     for (const n of this.project.notes || []) move(n);
+    // ...and so do the stretches of the notes' craft links and of «Это намеренно» marks (revision 2.2).
+    shiftCraftTimes(this.project, cs, ce);
   }
 
   /** A program cut on a music bed: shift what follows, shorten what plays across it at the tail. */
@@ -612,7 +648,7 @@ export class Engine extends EventEmitter {
   }
 
   /** Extension point used by studio modules (storyboard, references, motion...). */
-  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; prepare?: (params: any, ctx: CommandContext) => Promise<void>; after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any; summary?: (params: any, result: any) => string }) {
+  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; dry?: (params: any) => boolean; prepare?: (params: any, ctx: CommandContext) => Promise<void>; after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any; summary?: (params: any, result: any) => string }) {
     this.commands.set(name, def);
   }
 
@@ -1070,7 +1106,8 @@ export class Engine extends EventEmitter {
         let raw = fs.readFileSync(q.path, "utf8");
         if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
         const json = JSON.parse(raw);
-        const p = normalizeProject(json);
+        const readWarnings: string[] = [];
+        const p = normalizeProject(json, readWarnings);
         p.path = q.path;
         this.project = p;
         this.undoStack = [];
@@ -1080,6 +1117,11 @@ export class Engine extends EventEmitter {
         const fromSchema = typeof json?.schema === "number" ? json.schema : 1;
         const opened = await this.assets.afterOpen({ fromSchema });
         if (opened.moved || opened.missing.length || opened.migrated.length || opened.check.length) this.report(p, { assetReport: { fromSchema, ...opened } });
+        // Parts of the file that could not be read and were left out (the project itself opened).
+        if (readWarnings.length) {
+          this.report(p, { readWarnings });
+          for (const w of readWarnings) this.emit("warn", w);
+        }
         if (fromSchema > PROJECT_SCHEMA) {
           const warning = `This project was saved by a newer Gargona (file format ${fromSchema}, this version writes ${PROJECT_SCHEMA}): what that version added may be lost when it is saved here.`;
           this.report(p, { warning });
@@ -1138,7 +1180,8 @@ export class Engine extends EventEmitter {
         const callGen = intakePassport(q, ctx);
         const givenFor = (file: string) => passports.get(path.resolve(file).toLowerCase()) ?? callGen;
         const notes: string[] = [];
-        type Probed = { item: MediaItem; found: Identified } | { existing: MediaItem; copy?: { found: Identified; file: string } };
+        // fileP: the Gargona passport the file itself carries (an export brought back in), read with the probe.
+        type Probed = { item: MediaItem; found: Identified; fileP?: PassportRead | null } | { existing: MediaItem; copy?: { found: Identified; file: string } };
         const probed: Probed[] = [];
         const errors: string[] = [];
         const batch = new Map<string, MediaItem>(); // content id -> media made by this import
@@ -1188,7 +1231,7 @@ export class Engine extends EventEmitter {
               } else item = { id: uid(), ...info, kind: "av" };
             }
             batch.set(found.content.contentId, item);
-            probed.push({ item, found });
+            probed.push({ item, found, fileP: item.kind === "motion" ? null : readFilePassport(pth) });
           } catch (e: any) {
             errors.push(`${path.basename(pth)}: ${e?.message || e}`);
           }
@@ -1215,6 +1258,10 @@ export class Engine extends EventEmitter {
           it.item.assetId = asset.id;
           if (asset.path) it.item.path = asset.path;
           it.item.gen = importPassport(givenFor(original), ctx, original, asset, notes);
+          // A passport Gargona wrote into the file (E2.2): verified, it gives the medium its facts; anything
+          // else it carries is ignored with a warning. Never own shooting (applyFilePassport).
+          if (it.fileP?.passport) applyFilePassport(it.item.gen, it.fileP.passport, this.project, givenFor(original), original);
+          else if (it.fileP?.problem) notes.push(`${path.basename(original)}: its Gargona passport was ignored (${it.fileP.problem}): nothing it says was taken.`);
           this.project.media.push(it.item);
           if (it.item.kind === "motion" && !legacyMotionPaths()) {
             // An older composition file naming files by absolute path: its migrated version goes into the
@@ -1238,6 +1285,11 @@ export class Engine extends EventEmitter {
       mutates: true,
       handler: (q) => {
         this.project.media = this.project.media.filter((m) => m.id !== q.mediaId);
+        // Its rights line goes with it (the same undo step brings both back).
+        if (this.project.rights) {
+          this.project.rights = this.project.rights.filter((r) => r.mediaId !== q.mediaId);
+          if (!this.project.rights.length) delete this.project.rights;
+        }
         const gone = new Set<string>();
         for (const t of this.project.tracks) {
           for (const c of t.clips) if (c.mediaId === q.mediaId) gone.add(c.id);
@@ -1424,7 +1476,9 @@ export class Engine extends EventEmitter {
         const time = num(q.time, this.playback.time);
         if (time <= clip.start + 0.01 || time >= clip.start + clip.duration - 0.01) throw new Error("Split time is outside the clip");
         const leftDur = time - clip.start;
-        const right: Clip = { ...clip, id: uid(), start: time, duration: clip.duration - leftDur, inPoint: clip.inPoint + leftDur * clip.speed, fadeIn: 0, effects: cloneEffects(clip.effects), text: cloneText(clip.text) };
+        // The right part is a new clip cut from this one (splitOf): what was pinned to it there follows.
+        const right: Clip = { ...clip, id: uid(), splitOf: clip.id, start: time, duration: clip.duration - leftDur, inPoint: clip.inPoint + leftDur * clip.speed, fadeIn: 0, effects: cloneEffects(clip.effects), text: cloneText(clip.text) };
+        followSplit(this.project, clip.id, right.id, { start: time, end: time });
         clip.duration = leftDur;
         clip.fadeOut = 0;
         track.clips.push(right);
@@ -1489,7 +1543,14 @@ export class Engine extends EventEmitter {
             if (ce > end) {
               const skipped = end - cs;
               const split = cs < start;
-              next.push({ ...c, id: split ? uid() : c.id, start: end, duration: ce - end, inPoint: c.inPoint + skipped * c.speed, fadeIn: 0, effects: split ? cloneEffects(c.effects) : c.effects, text: split ? cloneText(c.text) : c.text });
+              // A cut through the middle: the right part is a new clip cut from this one (splitOf), and
+              // what was pinned to the clip right of the cut follows it (followSplit, before any shift).
+              const right: Clip = { ...c, id: split ? uid() : c.id, start: end, duration: ce - end, inPoint: c.inPoint + skipped * c.speed, fadeIn: 0, effects: split ? cloneEffects(c.effects) : c.effects, text: split ? cloneText(c.text) : c.text };
+              if (split) {
+                right.splitOf = c.id;
+                followSplit(this.project, c.id, right.id, { start, end });
+              }
+              next.push(right);
             }
           }
           if (ripple) for (const c of next) if (c.start >= end - 0.001) c.start -= end - start;
@@ -1655,6 +1716,8 @@ export class Engine extends EventEmitter {
     });
     R("timeline.autoCutSilence", {
       mutates: true,
+      // dryRun: the ranges it would cut (program time, merged, in order) and nothing changes (ВЗ.36).
+      dry: (q) => q?.dryRun === true,
       prepare: async (q) => {
         // Detection can take a while on long media: do it before entering the edit queue.
         for (const m of this.silenceTargets(q).media) await this.silencesFor(m, num(q.noiseDb, -30), num(q.minDuration, 0.6));
@@ -1682,10 +1745,16 @@ export class Engine extends EventEmitter {
             if (tr && tr.end - tr.start >= 0.1) cuts.push(tr);
           }
         }
+        if (q.dryRun === true) {
+          const ranges = mergeCuts(cuts).map((r) => ({ start: r3(r.start), end: r3(r.end) }));
+          const removedSeconds = r3(ranges.reduce((s, r) => s + r.end - r.start, 0));
+          const duration = projectDuration(this.project);
+          return { dryRun: true, ranges, cuts: ranges.length, removedSeconds, duration: r3(duration), durationAfter: r3(Math.max(0, duration - removedSeconds)), ...(natural ? { pauses: "natural" } : {}) };
+        }
         const res = await this.applyCuts(trackIds, cuts, q.rippleTracks === "speech" ? "speech" : "all");
         return natural ? { ...res, pauses: "natural" } : res;
       },
-      summary: (_q, r) => `Auto-cut silence: ${r.cuts} cuts, removed ${fmt(r.removedSeconds)}`,
+      summary: (_q, r) => (r?.dryRun ? `Auto-cut silence (dry run): ${r.cuts} cuts planned, ${fmt(r.removedSeconds)}` : `Auto-cut silence: ${r.cuts} cuts, removed ${fmt(r.removedSeconds)}`),
     });
 
     // --- speech to text ---
@@ -1995,7 +2064,8 @@ export class Engine extends EventEmitter {
     // --- history ---
     // The Fast plan is a log: timelines come back, finished steps and verdicts stay (fast.ts carryFast).
     // While Claude builds a draft the creator's undo may not take it off the screen (fast.ts undoScreen):
-    // checked before either stack moves, so a refusal leaves history as it was.
+    // checked before either stack moves, so a refusal leaves history as it was. The «Брак» feedback log
+    // is a log too (craft.feedback.add is never an undo step): it stays as it is now.
     const travel = (from: string[], to: string[], ctx: CommandContext) => {
       const s = from[from.length - 1];
       if (!s) return null;
@@ -2003,7 +2073,9 @@ export class Engine extends EventEmitter {
       const next: Project = JSON.parse(s);
       next.path = leaving.path;
       carryFast(leaving, next);
-      const screen = undoScreen(leaving, next, ctx.source === "ui");
+      if (leaving.craftFeedback) next.craftFeedback = leaving.craftFeedback;
+      else delete next.craftFeedback;
+      const screen = undoScreen(leaving, next, ctx.source === "ui", this.uiLanguage?.());
       from.pop();
       to.push(JSON.stringify(leaving));
       this.project = next;
@@ -2196,6 +2268,10 @@ export class Engine extends EventEmitter {
     if (unknown.length) checks.push({ code: "unknown_origin", level: "info", text: `${unknown.length} medium${unknown.length === 1 ? " has" : "s have"} no passport (added before E2.2): their origin counts as imported.`, media: named(unknown), count: unknown.length });
     const links = (project.references || []).map((r) => linkMarkerView(r)).filter((m): m is NonNullable<ReturnType<typeof linkMarkerView>> => !!m && (!range || (m.timelineStart < range.end && m.timelineStart + (m.out - m.in) > range.start)));
     if (links.length) checks.push({ code: "link_markers", level: "info", text: `${links.length} YouTube link marker${links.length === 1 ? " is a note" : "s are notes"} for the edit, not clips: not in the exported video.`, count: links.length });
+    // E2.6 (note 22 §3.6): outside media without a rights basis make the export a draft — never a block.
+    const noBasis = rightsUnknown(project, range);
+    if (noBasis.length)
+      checks.push({ code: "rights_unknown", level: "warn", text: `${noBasis.length} outside medi${noBasis.length === 1 ? "um has" : "a have"} no rights basis yet (${noBasis.slice(0, 5).map((m) => m.name).join(", ")}): the export is a draft (marked gargona:draft=1 in the file) until the creator says where each came from and on what basis, in the rights window.`, media: named(noBasis), count: noBasis.length });
     const run = project.fast;
     if (project.mode === "fast" && run && !run.chosen && run.drafts.filter((d) => d.status === "ready").length >= 2) {
       const on = activeLabel(project);
@@ -2220,18 +2296,33 @@ export class Engine extends EventEmitter {
     if (!q.outputPath || typeof q.outputPath !== "string") throw new Error("outputPath required");
     let outputPath = path.resolve(String(q.outputPath));
     if (!path.extname(outputPath)) outputPath += ".mp4";
-    const preset = String(q.preset || "youtube");
-    if (!EXPORT_PRESETS.find((p) => p.id === preset)) throw new Error(`Unknown preset ${preset}. Options: ${EXPORT_PRESETS.map((p) => p.id).join(", ")}`);
+    // A .png output is a still: the composed frame at `at` (timeline seconds; default the range's start or 0).
+    const still = /\.png$/i.test(outputPath);
+    const preset = still ? "still" : String(q.preset || "youtube");
+    if (!still && !EXPORT_PRESETS.find((p) => p.id === preset)) throw new Error(`Unknown preset ${preset}. Options: ${EXPORT_PRESETS.map((p) => p.id).join(", ")}`);
     const busy = [...this.jobs.values()].find((j) => j.status === "running" && path.resolve(j.outputPath).toLowerCase() === outputPath.toLowerCase());
     if (busy) throw new Error(`An export to ${outputPath} is already running (job ${busy.id}, ${Math.round(busy.progress * 100)}%). Wait for it, cancel it with export.cancel, or choose another file.`);
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    const range = q.range && isNum(q.range.start) && isNum(q.range.end) && q.range.end > q.range.start ? { start: Math.max(0, q.range.start), end: q.range.end } : undefined;
+    let range = q.range && isNum(q.range.start) && isNum(q.range.end) && q.range.end > q.range.start ? { start: Math.max(0, q.range.start), end: q.range.end } : undefined;
     const size = preset === "social" ? { width: 1080, height: 1920 } : {};
     // Export what the timeline is now; edits made while motion clips render do not leak in half-way.
     const project: Project = JSON.parse(JSON.stringify(this.project));
     const total = projectDuration(project);
+    let at: number | undefined;
+    if (still) {
+      at = clamp(isNum(q.at) ? q.at : (range?.start ?? 0), 0, Math.max(0, total - 0.001));
+      range = { start: at, end: at + Math.max(1 / Math.max(1, project.fps || 30), 0.04) };
+    }
     const loudness = typeof q.loudness === "number" && isFinite(q.loudness) ? clamp(q.loudness, -30, -5) : undefined;
-    const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", phase: "preparing", progress: 0, startedAt: Date.now(), durationSeconds: range ? range.end - range.start : total };
+    const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", phase: "preparing", progress: 0, startedAt: Date.now(), durationSeconds: still ? 0 : range ? range.end - range.start : total, ...(at !== undefined ? { at } : {}) };
+    // E2.6: a draft when asked for or when an outside medium has no rights basis (rights.ts rightsDraft).
+    const draft = rightsDraft(still ? pictureOnly(project) : project, { range, requested: q.draft === true, lang: this.uiLanguage?.() });
+    if (draft.draft) {
+      job.draft = true;
+      // A container that cannot carry the draft mark (.mkv, .webm, .avi…: no passport) carries the plate in
+      // its picture instead: a draft never passes for a clean file.
+      job.plate = draft.plate && !draft.plate.drawn && !passportFormatOf(outputPath) ? { ...draft.plate, drawn: true } : draft.plate;
+    }
     // Licences at creation (note 26 §8.5): said before rendering, never a refusal (the project may not be commercial).
     // Followed through derived files and compositions: a free-tariff voice trimmed by FFmpeg is still free-tariff.
     // The same findings with codes (export.check) go on the job for the interface.
@@ -2243,7 +2334,7 @@ export class Engine extends EventEmitter {
     // cancelled now, not when the (possibly minutes long) pre-render returns.
     // The journal line of the finished export goes to this project's journal, whatever is open by then;
     // the product event says whether it was a Fast project and how long its run had taken (E10.1).
-    const where: ExportWhere = { p: project.id, file: this.provenance.fileFor(project), mode: project.mode === "fast" ? "fast" : "pro", fastStartedAt: project.fast?.startedAt, fastExported: !!project.fast?.exportedAt, full: !range };
+    const where: ExportWhere = { p: project.id, file: this.provenance.fileFor(project), mode: project.mode === "fast" ? "fast" : "pro", fastStartedAt: project.fast?.startedAt, fastExported: !!project.fast?.exportedAt, full: !range && !still, ...(draft.plate?.unknown.length ? { rightsUnknown: draft.plate.unknown.map((m) => m.id) } : {}) };
     job.abort = () => {
       if (job.status !== "running") return;
       job.status = "cancelled";
@@ -2264,13 +2355,15 @@ export class Engine extends EventEmitter {
       this.exportNote(job, where);
     };
     this.emit("export", strip(job));
-    this.renderExport(job, project, { preset, range, size, loudness, total, where }).catch(fail);
+    this.renderExport(job, project, { preset, range, size, loudness, total, where, still }).catch(fail);
     return strip(job);
   }
 
   /** Journal line, product event and Fast plan step of an export that finished, failed or was cancelled. */
   private exportNote(job: ExportJob, where: ExportWhere) {
-    this.provenance.note({ method: "export.finished", source: "system", ok: job.status === "done", ...(job.error ? { error: job.error.slice(0, 300) } : {}), params: { jobId: job.id, preset: job.preset, status: job.status }, ...(job.status === "done" ? { out: { files: [job.outputPath] } } : {}) }, { p: where.p, file: where.file });
+    // A draft says so in its line, with the outside media that had no basis («основание не указано», E2.6).
+    const rights = job.draft ? { draft: true, ...(where.rightsUnknown?.length ? { rightsUnknown: where.rightsUnknown.slice(0, 50) } : {}) } : {};
+    this.provenance.note({ method: "export.finished", source: "system", ok: job.status === "done", ...(job.error ? { error: job.error.slice(0, 300) } : {}), params: { jobId: job.id, preset: job.preset, status: job.status, ...rights }, ...(job.status === "done" ? { out: { files: [job.outputPath] } } : {}) }, { p: where.p, file: where.file });
     // The first finished export of a Fast run is the E10.1 figure (median ≤ 15 min from the prompt): the
     // whole video only (a range is a piece to check, decision of sprint 3), once per run even when two
     // exports finish together.
@@ -2278,7 +2371,8 @@ export class Engine extends EventEmitter {
     const firstOfRun = where.mode === "fast" && !!runKey && where.full && !where.fastExported && job.status === "done" && !this.fastExportsSeen.has(runKey);
     if (firstOfRun) this.fastExportsSeen.add(runKey);
     const fastMinutes = firstOfRun ? (Date.now() - where.fastStartedAt!) / 60000 : undefined;
-    this.events.exportFinished(job, { mode: where.mode, fastMinutes });
+    // export.done says "a video was exported" (E19.8): a still is not one (the catalog stays as it is).
+    if (job.preset !== "still") this.events.exportFinished(job, { mode: where.mode, fastMinutes });
     // The run the export was started in, if it is still the one open (another project, or a restarted
     // run, is not touched): checked when the edit queue gets to it, not now.
     if (job.status === "done" && where.full && where.fastStartedAt !== undefined)
@@ -2361,15 +2455,20 @@ export class Engine extends EventEmitter {
     }
   }
 
-  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number; where: ExportWhere }) {
-    const { preset, range, size, loudness } = o;
+  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number; where: ExportWhere; still?: boolean }) {
+    const { preset, range, size, loudness, still } = o;
     const outputPath = job.outputPath;
     const prepared = await this.prepareMotion(project, range || { start: 0, end: o.total }, () => job.status !== "running");
     if (job.status !== "running") throw new Error("cancelled");
-    await this.speechReady(prepared, range, () => job.status !== "running");
+    if (!still) await this.speechReady(prepared, range, () => job.status !== "running");
     if (job.status !== "running") throw new Error("cancelled");
+    // A draft asked for carries its plate in the picture (note 22 §3.6): the watermark and the link markers' places.
+    const plate = job.plate?.drawn ? { watermark: job.plate.watermark, markers: job.plate.markers } : undefined;
     // The draft is composed at project size and scaled down at the end (titles keep their proportions).
-    const graph = buildRenderGraph(prepared, { ...size, range, loudness, activity: this.speechActivity(prepared, range), ...(preset === "fast" ? { maxShortSide: 720 } : {}) });
+    // A still is one frame in full colour (no 4:2:0 chroma), without sound.
+    const graph = still
+      ? buildRenderGraph(prepared, { range, videoOnly: true, pixelFormat: "rgb24", plate })
+      : buildRenderGraph(prepared, { ...size, range, loudness, plate, activity: this.speechActivity(prepared, range), ...(preset === "fast" ? { maxShortSide: 720 } : {}) });
     let encoders: Set<string>;
     try {
       encoders = await ff.availableEncoders();
@@ -2408,8 +2507,8 @@ export class Engine extends EventEmitter {
     // never leaves a truncated video under the requested name, and two jobs never share a side file.
     const ext = path.extname(outputPath) || ".mp4";
     const partial = path.join(path.dirname(outputPath), `${path.basename(outputPath, ext)}.gargona-partial-${job.id}${ext}`);
-    const args = [...graph.args, ...codec, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", partial];
-    job.durationSeconds = graph.duration;
+    const args = still ? [...graph.args, "-frames:v", "1", "-update", "1", "-c:v", "png", partial] : [...graph.args, ...codec, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", partial];
+    if (!still) job.durationSeconds = graph.duration;
     job.phase = "rendering";
     let proc: ReturnType<typeof ff.spawnProgress>;
     try {
@@ -2429,21 +2528,42 @@ export class Engine extends EventEmitter {
       proc.child.kill("SIGKILL");
     };
     this.emit("export", strip(job));
-    proc.done.then(({ code, stderr }) => {
+    proc.done.then(async ({ code, stderr }) => {
       graph.temp.cleanup();
-      job.finishedAt = Date.now();
       if (job.status === "cancelled") {
+        job.finishedAt = Date.now();
         fs.rmSync(partial, { force: true });
       } else if (code === 0) {
-        try {
-          fs.renameSync(partial, outputPath);
-          job.status = "done";
-          job.progress = 1;
-        } catch (e: any) {
-          job.status = "error";
-          job.error = `rendered, but could not write ${outputPath}: ${e?.message || e}`;
-        }
+        // The passport goes into the file before it takes its name (E2.2): PNG, MP4, MOV. A draft whose
+        // mark cannot be written fails (it must never pass for a clean file); a clean export keeps going
+        // with a warning.
+        const format = passportFormatOf(outputPath);
+        if (format) {
+          try {
+            const body = buildFilePassport(project, { format, draft: !!job.draft, range, compositionAssets: (m) => this.assets.compositionAssets(m) });
+            job.passport = await sealFile(partial, body);
+          } catch (e: any) {
+            if (job.draft) {
+              fs.rmSync(partial, { force: true });
+              job.status = "error";
+              job.error = `rendered, but the draft mark could not be written into the file: ${e?.message || e}`;
+            } else (job.warnings ||= []).push(`The Gargona passport could not be written into the file: ${e?.message || e}`);
+          }
+        } else (job.warnings ||= []).push(`${ext} files carry no Gargona passport${job.draft ? " and no draft mark, so the draft plate is drawn into the picture" : ""}: export to MP4, MOV or PNG to keep them.`);
+        job.finishedAt = Date.now();
+        if (job.status !== "running") {
+          fs.rmSync(partial, { force: true });
+        } else
+          try {
+            fs.renameSync(partial, outputPath);
+            job.status = "done";
+            job.progress = 1;
+          } catch (e: any) {
+            job.status = "error";
+            job.error = `rendered, but could not write ${outputPath}: ${e?.message || e}`;
+          }
       } else {
+        job.finishedAt = Date.now();
         fs.rmSync(partial, { force: true });
         job.status = "error";
         job.error = stderr.trim().split(/\r?\n/).slice(-6).join("\n") || `ffmpeg exited with ${code}`;
@@ -2524,25 +2644,28 @@ export function fmt(sec: number): string {
  * (schema 1 -> 2: the asset table, see migrateAssets; files are found and compositions migrated by
  * AssetLayer.afterOpen when the project is opened).
  */
-export function normalizeProject(raw: any): Project {
+export function normalizeProject(raw: any, warnings: string[] = []): Project {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.tracks) || !Array.isArray(raw.media)) throw new Error("Not a Gargona project");
   // Schema changes after the 01.11 freeze migrate here (src/engine/schema.ts MIGRATIONS, on the raw JSON).
   // 1 -> 2 is migrateAssets, run on the normalized project: a schema 1 file becomes schema 2 first, and
-  // the migrations from 2 then run on that, so the chain never skips a step.
+  // the migrations from 2 then run on that, so the chain never skips a step. Revisions of schema 2 that
+  // reshape an interim field (REVISION_MIGRATIONS) run on every file first. `warnings`: what could not be
+  // read and was left out (an invalid «Это намеренно» store), for the caller to tell the creator.
+  migrateRevisions(raw);
   const from = typeof raw.schema === "number" && isFinite(raw.schema) ? Math.floor(raw.schema) : 1;
   if (from >= 2) {
     migrateRaw(raw, from);
-    return normalizeOnce(raw);
+    return normalizeOnce(raw, warnings);
   }
-  const two = normalizeOnce(raw);
+  const two = normalizeOnce(raw, warnings);
   if (!hasMigrationsFrom(2)) return two;
   const raw2 = JSON.parse(JSON.stringify(two));
   raw2.schema = 2;
   migrateRaw(raw2, 2);
-  return normalizeOnce(raw2);
+  return normalizeOnce(raw2, warnings);
 }
 
-function normalizeOnce(raw: any): Project {
+function normalizeOnce(raw: any, warnings: string[]): Project {
   const n = (v: any, d: number) => (typeof v === "number" && isFinite(v) ? v : d);
   const p: Project = {
     id: typeof raw.id === "string" ? raw.id : uid(),
@@ -2559,6 +2682,10 @@ function normalizeOnce(raw: any): Project {
         const gen = m.gen !== undefined ? cleanPassport(m.gen) : null;
         if (gen) item.gen = gen;
         else delete item.gen;
+        // Revision 2.3: the passport the file carried, checked again (shape and digest); else left out.
+        const embedded = gen && m.gen?.embedded !== undefined ? verifyStoredPassport(m.gen.embedded) : null;
+        if (embedded) gen!.embedded = embedded;
+        else if (gen && m.gen?.embedded !== undefined) warnings.push(`${item.name}: the passport its file carried could not be verified and was left out.`);
         return item;
       }),
     tracks: normalizeTracks(raw.tracks),
@@ -2584,6 +2711,11 @@ function normalizeOnce(raw: any): Project {
     const fast = cleanFast(raw.fast, { tracks: normalizeTracks, markers: normalizeMarkers });
     if (fast) p.fast = fast;
   }
+  // Revision 2.2 (E1.4): notes' craft links and resolvers, «Это намеренно» stores (validateMarks: an
+  // invalid one is dropped with a warning), the feedback log.
+  readCraftFields(raw, p, warnings);
+  // Revision 2.3 (E2.6): the rights journal, lines of media the project has.
+  readRights(raw, p, warnings);
   migrateAssets(p, raw);
   return p;
 }
@@ -2604,9 +2736,11 @@ export function normalizeTracks(raw: unknown): Track[] {
       ...(t.role === "captions" ? { role: "captions" as const } : {}),
       clips: (Array.isArray(t.clips) ? t.clips : [])
         .filter((c: any) => c && typeof c.id === "string")
-        .map((c: any) => ({
+        .map(({ splitOf, ...c }: any) => ({
           ...c,
           ...(c.src !== undefined ? { src: cleanSources(c.src) } : {}),
+          // Revision 2.2: the clip a split took this part from (an id, or nothing).
+          ...(typeof splitOf === "string" && splitOf && splitOf.length <= 200 ? { splitOf } : {}),
           kind: ["video", "audio", "text"].includes(c.kind) ? c.kind : t.kind,
           name: typeof c.name === "string" ? c.name : "",
           start: Math.max(0, fnum(c.start, 0)),

@@ -11,6 +11,9 @@ import { fmt, isCaptionsTrack, type CommandContext, type Engine } from "./engine
 import { projectDuration } from "./render-graph";
 import { cloudJobRefusal, inheritedLicense, intakePassport } from "./provenance";
 import { eachStoredTimeline } from "./fast";
+import { noteCraftParam, noteResolver } from "./craft-data";
+import { buildFilePassport, passportFormatOf, sealFile } from "./passport-file";
+import type { FilePassport, Project } from "../shared/types";
 import { assetFolder, assetIdsIn, assetUrl, compositionFile, legacyMotionPaths, pathKey, pathsInHtml, pathsInParams, replacePaths, slug, type PathHit } from "./assets";
 // research.ts imports assetDir from here: the cycle is safe, both sides only call each other at run time.
 import { assertPublicUrl, isYouTubeUrl } from "./research";
@@ -761,8 +764,13 @@ export function registerStudio(engine: Engine) {
     mutates: true,
     handler: (q, ctx) => {
       if (!q.text || !String(q.text).trim()) throw new Error("text required");
+      // craft (revision 2.2): the finding of the editor's own craft review this note is about (craft-data.ts).
+      const craft = noteCraftParam(engine, q.craft, ctx);
       const reg = q.region && typeof q.region === "object" ? { x: clamp(num(q.region.x, 0), 0, 1), y: clamp(num(q.region.y, 0), 0, 1), w: clamp(num(q.region.w, 1), 0.005, 1), h: clamp(num(q.region.h, 1), 0.005, 1) } : undefined;
-      const n: ReviewNote = { id: uid(), time: Math.max(0, num(q.time, engine.playback.time)), region: reg, text: String(q.text).trim(), author: author(ctx), status: "open", createdAt: Date.now() };
+      // A review's note is Claude's purple note (27 М4) whoever pins it, unless the interface says "user".
+      const by = craft && !(ctx.source !== "claude" && q.author === "user") ? "claude" : author(ctx);
+      const n: ReviewNote = { id: uid(), time: Math.max(0, num(q.time, engine.playback.time)), region: reg, text: String(q.text).trim(), author: by, status: "open", createdAt: Date.now() };
+      if (craft) n.craft = craft;
       (engine.project.notes ||= []).push(n);
       return n;
     },
@@ -770,10 +778,14 @@ export function registerStudio(engine: Engine) {
   });
   R("notes.resolve", {
     mutates: true,
-    handler: (q) => {
+    handler: (q, ctx) => {
       const n = (engine.project.notes || []).find((x) => x.id === q.noteId);
       if (!n) throw new Error(`Note not found: ${q.noteId}`);
+      // resolvedBy (revision 2.2): Claude's resolve is Claude's whatever it passes; reopening forgets it.
+      const by = q.reopen ? undefined : noteResolver(q.resolvedBy, ctx);
       n.status = q.reopen ? "open" : "resolved";
+      if (by) n.resolvedBy = by;
+      else delete n.resolvedBy;
       if (q.reply !== undefined) n.reply = String(q.reply);
       return n;
     },
@@ -1032,7 +1044,19 @@ export function registerStudio(engine: Engine) {
       else args = ["-f", "lavfi", "-i", `color=c=${(spec.background || "#000000").replace("#", "0x")}:s=${spec.width}x${spec.height}:r=${spec.fps}`, "-i", mov, "-filter_complex", "[0][1]overlay=format=auto:shortest=1", "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart"];
       const r = await ff.run(ffmpeg, ["-y", "-v", "error", ...args, out]);
       if (r.code !== 0) throw new Error(`motion export failed: ${r.stderr.trim().slice(-400)}`);
-      return { path: out };
+      // The composition's passport in the file (E2.2): what it is and what it loads, as an export of it alone.
+      const format = passportFormatOf(out);
+      let passport: FilePassport | undefined;
+      let warning: string | undefined;
+      if (format) {
+        const lone: Project = { ...engine.project, tracks: [{ id: "_", kind: "video", name: "_", muted: false, locked: false, clips: [{ id: "_", kind: "video", name: m.name, mediaId: m.id, start: 0, duration: m.duration, inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [] }] }] };
+        try {
+          passport = await sealFile(out, buildFilePassport(lone, { format, draft: false, compositionAssets: (x) => engine.assets.compositionAssets(x) }));
+        } catch (e: any) {
+          warning = `The Gargona passport could not be written into the file: ${e?.message || e}`;
+        }
+      }
+      return { path: out, ...(passport ? { passport } : {}), ...(warning ? { warnings: [warning] } : {}) };
     },
     summary: (_q, r) => `Motion exported: ${r.path}`,
   });

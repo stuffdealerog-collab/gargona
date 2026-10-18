@@ -212,6 +212,28 @@ export interface BuildOptions {
    * (Engine.speechActivity). Without it the foreground clips themselves are used.
    */
   activity?: { start: number; end: number }[];
+  /** Pixel format of the composed picture (default yuv420p, what H.264 takes; "rgb24" for a PNG still). */
+  pixelFormat?: string;
+  /**
+   * The plate of a draft asked for (E2.6, note 22 §3.6): a dark plate with its text on each place
+   * (seconds of the output), under the titles, and the watermark over the whole picture, on top.
+   */
+  plate?: { watermark: string; markers: { start: number; end: number; text: string }[] };
+}
+
+/** Draw filters of a draft's plate: [under the titles, over everything]. */
+function plateFilters(plate: NonNullable<BuildOptions["plate"]>, tmp: TempFiles, H: number): [string[], string[]] {
+  const font = findFont(true);
+  const text = (content: string, size: number, color: string, extra: string[] = []) =>
+    "drawtext=" + [`textfile='${filterPath(tmp.write("plate", content))}'`, "expansion=none", font ? `fontfile='${filterPath(font)}'` : null, `fontsize=${size}`, `fontcolor=${color}`, "x=(w-text_w)/2", "y=(h-text_h)/2", ...extra].filter(Boolean).join(":");
+  const under: string[] = [];
+  for (const m of plate.markers) {
+    if (!(m.end > m.start)) continue;
+    const on = `enable='between(t,${f(m.start)},${f(m.end)})'`;
+    under.push(`drawbox=x=0:y=0:w=iw:h=ih:color=0x1b1d22@1:t=fill:${on}`, text(m.text, Math.max(12, Math.round(H / 24)), "0xe8e8e8", [on]));
+  }
+  const over = plate.watermark ? [text(plate.watermark, Math.max(16, Math.round(H / 6)), "white@0.28")] : [];
+  return [under, over];
 }
 
 // ------------------------------------------------------------------------------------ E4.1 splices
@@ -549,7 +571,8 @@ export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGrap
   const short = opts.maxShortSide && opts.maxShortSide > 0 ? evenSize(opts.maxShortSide, 720) : 0;
   // -2 keeps the other side even (yuv420p): 1920x1080 -> 1280x720, 1080x1920 -> 720x1280.
   const draftScale = short && Math.min(W, H) > short ? [W >= H ? `scale=-2:${short}` : `scale=${short}:-2`] : [];
-  const finalChain = [...texts, ...draftScale, "format=yuv420p", ...(opts.outputWidth ? [`scale=${Math.min(opts.outputWidth, W)}:-2`] : [])];
+  const [plateUnder, plateOver] = opts.plate ? plateFilters(opts.plate, temp, H) : [[], []];
+  const finalChain = [...plateUnder, ...texts, ...plateOver, ...draftScale, `format=${opts.pixelFormat || "yuv420p"}`, ...(opts.outputWidth ? [`scale=${Math.min(opts.outputWidth, W)}:-2`] : [])];
   filters.push(`[${last}]${finalChain.join(",")}[vout]`);
 
   let hasAudio = false;

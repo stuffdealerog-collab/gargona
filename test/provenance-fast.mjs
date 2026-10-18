@@ -116,13 +116,13 @@ try {
   ok(!textNow.length && storedA.tracks.some((t) => t.clips.some((c) => c.id === titleA.id)), "B starts from the base: A's title stays with A, kept aside");
   // While Claude builds B, the creator's ←/→ cannot pull the screen away from it.
   const pulled = await rejects(d("fast.draft.show", { label: "A" }, UI));
-  ok(pulled instanceof Error && /building draft B/.test(pulled.message), "the creator cannot switch drafts while Claude builds one (its commands land on the screen)");
+  ok(pulled instanceof Error && /^Claude B qoralamasini yigʻmoqda/.test(pulled.message) && pulled.code === "fast-building", "the creator cannot switch drafts while Claude builds one (its commands land on the screen); worded in the run's language (uz)");
   const grabbed = await rejects(d("fast.choose", { label: "A" }, UI));
-  ok(grabbed instanceof Error && /building draft B/.test(grabbed.message) && e.project.fast.active === b.draft.id, "...nor choose another draft and pull the screen away");
+  ok(grabbed instanceof Error && /^Claude B qoralamasini/.test(grabbed.message) && e.project.fast.active === b.draft.id, "...nor choose another draft and pull the screen away");
   // ...nor undo it off the screen: Ctrl+Z would bring back the snapshot of A's title, with A on screen.
   const depth0 = e.historySteps().length;
   const byUndo = await rejects(d("history.undo", {}, UI));
-  ok(byUndo instanceof Error && /building draft B/.test(byUndo.message) && e.project.fast.active === b.draft.id && e.historySteps().length === depth0, "...nor undo it off the screen: refused, the history as it was");
+  ok(byUndo instanceof Error && /^Claude B qoralamasini yigʻmoqda: bekor qilish/.test(byUndo.message) && e.project.fast.active === b.draft.id && e.historySteps().length === depth0, "...nor undo it off the screen: refused, the history as it was");
   const cu = await d("history.undo", {});
   ok(cu.ok && cu.onScreen === "A" && e.project.fast.active === a.draft.id, `Claude's own undo goes through and says which draft is on screen now (${cu.onScreen})`);
   const cr = await d("history.redo", {});

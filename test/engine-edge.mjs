@@ -173,7 +173,8 @@ const other = await d("export.start", { outputPath: path.join(tmp, "other.mp4"),
 ok(other.status === "running", "CB-11: a different output file can export in parallel");
 await new Promise((r) => setTimeout(r, 300));
 const partials = fs.readdirSync(tmp).filter((n) => n.includes(".gargona-partial"));
-ok(partials.every((n) => /\.gargona-partial-[0-9a-f]+\.mp4$/.test(n)), `CB-11: side files are unique per job (${partials.join(", ") || "none yet"})`);
+// (a finished render is sealed with its passport through a copy named after its side file: still per job)
+ok(partials.every((n) => /\.gargona-partial-[0-9a-f]+(\.gargona-seal-\d+-[0-9a-f]+)?\.mp4$/.test(n)), `CB-11: side files are unique per job (${partials.join(", ") || "none yet"})`);
 let s1 = j1;
 while (s1.status === "running") {
   await new Promise((r) => setTimeout(r, 300));
@@ -488,9 +489,12 @@ ok((await rejects(d("timeline.removeRanges", { ranges: [] })))?.message?.include
   const [genM, talkM] = await d4("media.import", { paths: [gen, path.join(here, "media/talk.mp4")] });
   await d4("timeline.addClip", { mediaId: genM.id, duration: 2 });
   await d4("refs.add", { items: [{ path: gen, role: "style" }] });
+  const markOf = (projectId) => ({ schema: "gargona.craft-marks/1", marks: [{ id: "mk", code: "D1.black-frames", scope: "project", projectId, by: "user", createdAt: new Date().toISOString() }] });
+  await d4("craft.marks.set", { scope: "project", store: markOf(e4.project.id) });
   await d4("project.save", {});
   const origJson = fs.readFileSync(orig.path, "utf8");
   const dup = await d4("project.duplicate", {});
+  ok(e4.project.craftMarks?.marks[0].projectId === dup.id && JSON.parse(origJson).craftMarks.marks[0].projectId === orig.id, "duplicate: «Это намеренно» marks of the project name the copy (revision 2.2)");
   const copyAssets = path.join(tmp, "Library", "Ролик 2", "Ролик 2.assets");
   ok(dup.name === "Ролик 2" && dup.path === path.join(tmp, "Library", "Ролик 2", "Ролик 2.gargona") && fs.existsSync(dup.path), `duplicate: «Ролик» → «Ролик 2» in the library (${dup.path})`);
   ok(dup.id !== orig.id && e4.project.id === dup.id && e4.project.path === dup.path, "duplicate: the copy has its own id and is the open project");

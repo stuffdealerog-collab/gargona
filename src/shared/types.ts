@@ -16,8 +16,11 @@ export const PROJECT_SCHEMA = 2;
  *
  * Schema 2 holds the asset layer (E2.1), the generation passport MediaItem.gen (E2.2), the value
  * sources Clip.src (E2.3); revision 2.1 adds the work mode Project.mode and the Fast run Project.fast
- * (E10.1). The provenance journal (E2.2) is not part of the document: it is an append-only file next
- * to it (<name>.assets/provenance.jsonl, see ProvenanceEntry).
+ * (E10.1); revision 2.2 adds the «Брак» panel's data (E1.4: ReviewNote.craft and resolvedBy, the
+ * «Это намеренно» marks Project.craftMarks and Brand.craftMarks, the feedback log Project.craftFeedback),
+ * Clip.splitOf (the clip a split or a cut took this part from) and FastRun.references (the links of a
+ * Fast request). The provenance journal (E2.2) is not part of the document: it is an append-only file
+ * next to it (<name>.assets/provenance.jsonl, see ProvenanceEntry).
  */
 
 /**
@@ -139,7 +142,7 @@ export interface GenCost {
 /**
  * Generation passport of a medium (E2.2 v0; note 15 §6 «паспорт медиа», note 26 §8.5). Who and what made
  * the file, with which model, prompt, seed, price and licence. Kept in the project with the medium; the
- * same facts go into exported PNG and MP4 metadata later (weeks 7–8).
+ * public part (no prompt, no price) goes into exported PNG and MP4 files as a FilePassport.
  */
 export interface GenPassport {
   v: 1;
@@ -181,6 +184,111 @@ export interface GenPassport {
   details?: Record<string, string | number | boolean>;
   /** Last change of the passport after it was written (media.setPassport). */
   updatedAt?: number;
+  /**
+   * The passport the file itself carried when it was imported (revision 2.3): one Gargona wrote into an
+   * exported PNG or MP4, verified (digest and content) when it was read. Set by the engine only, never
+   * taken from a call; it never makes the medium the creator's own shooting.
+   */
+  embedded?: FilePassport;
+}
+
+/**
+ * The passport Gargona writes into the PNG and MP4 files it exports (E2.2, «паспорт в файлах»): PNG
+ * iTXt chunk "gargona:passport", MP4/MOV metadata key "gargona:passport" (moov/udta/meta, written by
+ * FFmpeg with use_metadata_tags); a draft also carries "gargona:draft" = "1" (E2.6, note 22 §3.6). JSON,
+ * UTF-8, every field exactly as below (src/engine/passport-file.ts cleanFilePassport): anything else, a
+ * digest that does not match, or a content hash of another picture is ignored on import with a warning.
+ * No prompts, prices, file names or project names: the file may be published.
+ */
+export interface FilePassport {
+  v: 1;
+  kind: "gargona.passport";
+  format: "png" | "mp4";
+  /** When the file was exported (ms). */
+  at: number;
+  app: "Gargona";
+  /** A draft: asked for, or an outside medium in it had no rights basis (E2.6). */
+  draft: boolean;
+  /** What plays in the file in the judge's words, "mixed" when the sources differ, null when nothing is known. */
+  origin: Exclude<MediaOrigin, "derived"> | "mixed" | null;
+  /** One line per medium that plays in the file (at most 200), in order of first appearance. */
+  sources: FilePassportSource[];
+  license: FilePassportLicense;
+  /** Outside media in the file and how many had no rights basis. */
+  rights: { external: number; unknown: number };
+  /** "png:" + SHA-256 of the picture data (IDAT) / "mp4:" + SHA-256 of the sample-size tables (stsz). */
+  content: string;
+  /** SHA-256 (hex) of the canonical JSON of every other field. */
+  digest: string;
+}
+
+export interface FilePassportSource {
+  /** The medium's origin as the project recorded it ("live": the creator marked it as their own shooting). */
+  origin: MediaOrigin;
+  /** The judge's origin ("derived" followed through its inputs). */
+  judged: Exclude<MediaOrigin, "derived"> | null;
+  head?: string;
+  connector?: string;
+  tool?: string;
+  provider?: string;
+  model?: string;
+  modelVersion?: string;
+  substitutedFor?: string;
+  job?: string;
+  seed?: number | string;
+  license?: PassportLicense;
+  contentId?: string;
+  /** The rights journal's line for it (E2.6): where the file came from and on what basis. */
+  rights?: { fileOrigin?: RightsFileOrigin; basis?: RightsBasis; foreign?: boolean };
+  /** Seconds it plays in the file (overlapping clips of it each count). */
+  seconds: number;
+}
+
+export interface FilePassportLicense {
+  /** false: something in it must not be used commercially; true: every source says commercial; null: unknown. */
+  commercial: boolean | null;
+  nonCommercial: string[];
+  attributions: string[];
+  obligations: string[];
+}
+
+/** Where an outside file came from (E2.6, note 22 §3.2 `fileOrigin`): the person's statement. */
+export type RightsFileOrigin = "own_youtube_studio" | "author_upload" | "author_sent" | "licensed" | "platform_download_allowed" | "own_footage" | "other";
+/** On what basis it is used (note 22 §3.2 `basis`). */
+export type RightsBasis = "own" | "author_permission" | "licence" | "quote_review" | "public_domain" | "other";
+export const RIGHTS_FILE_ORIGINS: readonly RightsFileOrigin[] = ["own_youtube_studio", "author_upload", "author_sent", "licensed", "platform_download_allowed", "own_footage", "other"];
+export const RIGHTS_BASES: readonly RightsBasis[] = ["own", "author_permission", "licence", "quote_review", "public_domain", "other"];
+
+/**
+ * A line of the rights journal (E2.6, note 22 §4.2; revision 2.3): where an outside medium came from and
+ * on what basis it is used, one per medium (its clips share it). Only the person writes it, in the
+ * interface (rights.set, rights.markForeign); Claude may propose, never write. Media the creator marked
+ * as their own shooting («Моя съёмка») and media Gargona's heads made need none.
+ */
+export interface RightsRecord {
+  /** "rr_" + 12 hex. */
+  id: ID;
+  mediaId: ID;
+  assetId?: ID;
+  /** «Отметить как чужой материал»: the person said it is someone else's material, whatever its passport says. */
+  foreign?: boolean;
+  fileOrigin?: RightsFileOrigin;
+  /** What shows where it came from: the author's form, a licence number or address, a link, the text for "other". */
+  originEvidence?: string;
+  basis?: RightsBasis;
+  /** Documents: a letter, a contract, a licence (addresses or the person's words). */
+  evidence?: string[];
+  /** Platforms, monetisation, term, territory, in the person's words. */
+  scope?: string;
+  /** The YouTube video a fragment stands for (a link marker's), when there is one. */
+  videoId?: string;
+  /** The credit line the person confirmed or wrote. */
+  attribution?: string;
+  declaredBy: "user";
+  declaredAt: number;
+  updatedAt?: number;
+  /** Copied by project.duplicate: «унаследовано — проверьте» until the person sets it again. */
+  inherited?: boolean;
 }
 
 /**
@@ -329,6 +437,14 @@ export interface Clip {
    */
   origin?: "storyboard" | "captions";
   /**
+   * The clip this one was cut from (revision 2.2): a split (timeline.splitClip) or a cut through the
+   * middle of a clip (timeline.removeRange) keeps the id on the left part and gives the right part a
+   * new id with splitOf = the original id. What was pinned to the original clip (a note's craft link, a
+   * mark «Это намеренно») and lies on the right part is re-pinned to it by the same edit; splitOf keeps
+   * the lineage for whatever reads it later. Absent: the clip was placed as it is.
+   */
+  splitOf?: ID;
+  /**
    * Who set each key value (E2.3). Written by the engine after every edit; a clip from before E2.3 has
    * none (unknown). In a clip that has `src`, an absent key holds the default value, or (in a clip made
    * before E2.3 and edited since) a value set before the journal existed.
@@ -389,6 +505,77 @@ export interface Project {
   mode?: ProjectMode;
   /** The Fast run (E10.1): what was asked, the plan steps and the drafts. Kept after «Открыть в Про». */
   fast?: FastRun;
+  /**
+   * «Это намеренно» marks of this project (revision 2.2, E1.4; scope "project"). Only the creator sets
+   * them (craft.marks.set from the interface); a store that fails validateMarks is dropped on load with a
+   * warning, never half-read.
+   */
+  craftMarks?: CraftMarkStore;
+  /**
+   * What became of the «Брак» panel's notes (revision 2.2): accepted, intentional, useless, ignored — the
+   * usefulness gate (17 §13). A log, never an undo step; at most CRAFT_FEEDBACK_MAX, the oldest dropped.
+   */
+  craftFeedback?: CraftFeedback[];
+  /** The rights journal (revision 2.3, E2.6): one line per outside medium, written only by the person. */
+  rights?: RightsRecord[];
+}
+
+/** Feedback events a project keeps (Project.craftFeedback): the oldest go first. */
+export const CRAFT_FEEDBACK_MAX = 500;
+
+/** Severity of a craft finding (src/craft/core/codes.ts Severity). */
+export type CraftSeverity = "critical" | "major" | "minor" | "question" | "unsure";
+
+/**
+ * What ties a note on a frame to its finding (revision 2.2; src/craft/core/panel.ts CraftNoteLink):
+ * written by the editor's own craft review, never by Claude's word (notes.add takes it from the
+ * interface or the editor only).
+ */
+export interface CraftNoteLink {
+  code: string;
+  severity: CraftSeverity;
+  reportId: string;
+  findingId: string;
+  key: string;
+  /** The finding's stretch (timeline seconds; it follows ripple cuts like the note), null: the whole file. */
+  range: [number, number] | null;
+  /** Clips or motion layers of the finding (a split re-pins them to the part they lie on), null: none. */
+  layers: string[] | null;
+}
+
+/** One «Это намеренно» mark (src/craft/core/panel.ts IntentionalMark). */
+export interface CraftMark {
+  id: string;
+  code: string;
+  scope: "project" | "style";
+  layers?: string[] | null;
+  time?: [number, number] | null;
+  projectId?: string | null;
+  styleId?: string | null;
+  reason?: string | null;
+  /** Only a person marks a finding as intended. */
+  by: "user";
+  createdAt: string;
+  expiresAt?: string | null;
+  resurfacedAt?: string | null;
+  source?: "panel" | "taste";
+}
+
+/** A store of marks (src/craft/core/panel.ts MarkStore), checked by validateMarks. */
+export interface CraftMarkStore {
+  schema: "gargona.craft-marks/1";
+  marks: CraftMark[];
+}
+
+/** One outcome of a «Брак» note (src/craft/core/panel.ts FeedbackEvent, plus the finding it was about). */
+export interface CraftFeedback {
+  code: string;
+  outcome: "accepted" | "intentional" | "useless" | "ignored";
+  severity?: CraftSeverity;
+  /** ISO time. */
+  at: string;
+  findingId?: string;
+  reportId?: string;
 }
 
 /** Work mode of a project (note 02 §0). «Авто» belongs to a channel, not to a project. */
@@ -497,6 +684,11 @@ export interface FastRun {
   scenario: FastScenario;
   /** Media the creator gave. */
   inputs: ID[];
+  /**
+   * References the request brought (revision 2.2): links in the prompt and the `references` of
+   * fast.start, stored in Project.references exactly as «Про» stores them (refs.add). Ids, in order.
+   */
+  references?: ID[];
   /** "own": the creator's Claude; "cloud": Gargona's cloud brain v0. */
   brain?: "own" | "cloud";
   status: FastRunStatus;
@@ -603,6 +795,13 @@ export interface ReviewNote {
   status: "open" | "resolved";
   reply?: string;
   createdAt: number;
+  /** The finding of a craft review this note is about (revision 2.2, E1.4): the panel's purple note. */
+  craft?: CraftNoteLink;
+  /**
+   * Who resolved it (revision 2.2): "person" (the interface), "claude" (Claude's notes_resolve: always
+   * this, whatever it asks) or "recheck" (a re-check no longer finds the finding). Absent: unknown, or open.
+   */
+  resolvedBy?: "person" | "claude" | "recheck";
 }
 
 export interface Brand {
@@ -616,6 +815,8 @@ export interface Brand {
   notes?: string;
   /** Style DNA profiles studied by the research head (channel / video style the project follows). */
   styleDna?: { id: string; source: string; path: string; assetId?: ID; summary?: string; updatedAt: number }[];
+  /** «Это намеренно» marks of the style (revision 2.2, scope "style"): the taste profile of this brand kit. */
+  craftMarks?: CraftMarkStore;
 }
 
 export interface ExportPreset {
@@ -642,9 +843,33 @@ export interface ExportJob {
   warnings?: string[];
   /** The same checks with codes, for the interface (export.check). */
   checks?: ExportCheck[];
+  /** A still (a .png output path): the timeline time of the frame. */
+  at?: number;
+  /**
+   * A draft (E2.6, note 22 §3.6): asked for (export.start { draft: true }) or an outside medium in it has
+   * no rights basis. The file carries "gargona:draft" = "1" and its passport says draft.
+   */
+  draft?: boolean;
+  /** What the draft's plate is (shown by the interface; drawn into the video only for a draft asked for). */
+  plate?: ExportPlate;
+  /** The passport written into the file (PNG, MP4, MOV), once the export is done. */
+  passport?: FilePassport;
 }
 
-export type ExportCheckCode = "empty" | "missing_file" | "motion_needs_app" | "non_commercial" | "attribution" | "obligation" | "unknown_origin" | "link_markers" | "fast_unchosen";
+/** The plate of a draft export (note 22 §3.6). Texts in the interface language; nothing from YouTube but the person's caption. */
+export interface ExportPlate {
+  /** Drawn into the picture: the watermark over the whole video and a plate on every link marker's place. */
+  drawn: boolean;
+  /** Why it is a draft. */
+  reasons: ("requested" | "rights_unknown")[];
+  watermark: string;
+  /** Link markers in the export: where the plate stands (export time, seconds) and what it says. */
+  markers: { refId: string; start: number; end: number; text: string }[];
+  /** Outside media without a rights basis. */
+  unknown: { id: ID; name: string }[];
+}
+
+export type ExportCheckCode = "empty" | "missing_file" | "motion_needs_app" | "non_commercial" | "attribution" | "obligation" | "unknown_origin" | "link_markers" | "fast_unchosen" | "rights_unknown";
 
 /**
  * A finding of export.check (and of export.start, on the job): what the creator should know before a
