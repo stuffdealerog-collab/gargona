@@ -591,7 +591,8 @@ function HeadsStrip({ tm, views, onHow }: { tm: Tm; views: HeadView[]; onHow?: (
         {views.length > 0 && (
           <span className="ob-strip-sum">
             <SlitEye state={working ? "working" : "open"} size={12} />
-            {tm("heads.summary", { connected: t("count.headsConnected", { n: shown.length }), working: t("count.headsWorking", { n: working }) })}
+            {/* "working" means busy right now; "0 working" read as "none of them work", so it shows only when some are busy */}
+            {working ? tm("heads.summary", { connected: t("count.headsConnected", { n: shown.length }), working: t("count.headsWorking", { n: working }) }) : t("count.headsConnected", { n: shown.length })}
           </span>
         )}
       </div>
