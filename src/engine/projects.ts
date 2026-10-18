@@ -67,10 +67,11 @@ function safeName(name: string): string {
   return n || "Без названия";
 }
 
+/** Files of an asset folder the creator would count (the provenance journal is Gargona's bookkeeping). */
 function countFiles(dir: string): number {
   let n = 0;
   try {
-    for (const d of fs.readdirSync(dir, { withFileTypes: true })) n += d.isDirectory() ? countFiles(path.join(dir, d.name)) : 1;
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) n += d.isDirectory() ? countFiles(path.join(dir, d.name)) : /^provenance(\.\d+)?\.jsonl$/i.test(d.name) ? 0 : 1;
   } catch {
     /* unreadable */
   }
@@ -227,6 +228,8 @@ export class ProjectStore {
         /* the copy is made from memory anyway */
       }
     }
+    // The copy takes the provenance journal along (its lines are the copy's history too): written out first.
+    this.engine.provenance.flush();
     const fromAssets = assetFolder(src, this.engine.cacheDir);
     const fromWorkspace = path.join(path.dirname(this.engine.cacheDir), "workspace", src.id);
     // «Name» -> «Name 2», «Name 2» -> «Name 3» (a year like «Name 2026» is kept); an explicit name is

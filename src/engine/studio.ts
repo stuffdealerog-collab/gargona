@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import * as ff from "./ffmpeg";
 import { fmt, isCaptionsTrack, type CommandContext, type Engine } from "./engine";
 import { projectDuration } from "./render-graph";
+import { inheritedLicense } from "./provenance";
 import { assetFolder, assetIdsIn, assetUrl, compositionFile, legacyMotionPaths, pathKey, pathsInHtml, pathsInParams, replacePaths, slug, type PathHit } from "./assets";
 // research.ts imports assetDir from here: the cycle is safe, both sides only call each other at run time.
 import { isYouTubeUrl } from "./research";
@@ -1001,10 +1002,16 @@ export function registerStudio(engine: Engine) {
       q.__fresh = fresh;
       q.__sources = sources;
     },
-    handler: async (q) => {
+    handler: async (q, ctx) => {
       let all: string[] = q.__files || [];
       const fresh: string[] = q.__fresh || [];
       const sources: Record<string, string> = q.__sources || {};
+      // Generation passports (E2.2): one for every URL (gen) or one per URL (passports by URL).
+      const byUrl: Record<string, unknown> = q.passports && typeof q.passports === "object" && !Array.isArray(q.passports) ? q.passports : {};
+      const passports: Record<string, unknown> = {};
+      const isPassport = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+      for (const [file, url] of Object.entries(sources)) if (isPassport(byUrl[url])) passports[file] = byUrl[url];
+      const gen = isPassport(q.gen) ? q.gen : { tool: "media.importUrl" };
       delete q.__files;
       delete q.__fresh;
       delete q.__sources;
@@ -1015,7 +1022,7 @@ export function registerStudio(engine: Engine) {
       const files = all.filter((f) => !pages.includes(f));
       const refs: Reference[] = pages.length ? await engine.invoke("refs.add", { items: pages.map((f) => ({ path: f, kind: "file", role: "reference", note: "Downloaded web page (not executed). Read it, or rebuild the idea with motion_create." })) }) : [];
       if (!files.length) return { added: [], skipped: [], files: all, references: refs.map((x) => ({ id: x.id, path: x.path })), note: "The URL returned a web page, not media: saved as a reference (never executed)." };
-      const r = await engine.invoke("media.import", { paths: files, report: true, __sources: sources, __downloads: fresh });
+      const r = await engine.invoke("media.import", { paths: files, report: true, __sources: sources, __downloads: fresh, gen, passports }, ctx);
       // A download that is a copy of media the project already has (the same generation fetched again)
       // is that media: the extra copy goes away and `files` names the file the project uses.
       for (const dup of (r.deduplicated || []) as { path: string; mediaId: string }[]) {
@@ -1254,7 +1261,12 @@ export function registerStudio(engine: Engine) {
       for (const a of args) if (path.isAbsolute(a) && fs.existsSync(a) && !outputs.includes(a) && args.indexOf(a) === args.length - 1) outputs.push(a);
       let imported: MediaItem[] = [];
       if (q.import && r.code === 0 && outputs.length) {
-        const res = await engine.dispatch("media.import", { paths: outputs.filter((o) => /\.(mp4|mov|mkv|webm|m4a|mp3|wav|flac|ogg|aac|png|jpe?g|webp|gif|html)$/i.test(o)), report: true }, ctx);
+        // Passport (E2.2): made by Gargona from the project's files that FFmpeg read; it carries the
+        // strictest licence of those files (a trimmed free-tariff voice stays non-commercial, note 26 §8.5).
+        const inputs = [...new Set(args.filter((a, i) => args[i - 1] === "-i" || (path.isAbsolute(a) && !outputs.includes(a))).map((a) => engine.assets.byPath(path.resolve(cwd, a))?.id).filter((x): x is string => !!x))];
+        const license = inheritedLicense(engine.project, inputs);
+        const gen = { origin: "derived", head: "edit", tool: "tools.ffmpeg", ...(inputs.length ? { inputs } : {}), ...(license ? { license } : {}) };
+        const res = await engine.dispatch("media.import", { paths: outputs.filter((o) => /\.(mp4|mov|mkv|webm|m4a|mp3|wav|flac|ogg|aac|png|jpe?g|webp|gif|html)$/i.test(o)), report: true, gen }, ctx);
         imported = res.added;
       }
       return { code: r.code, cwd, outputs, imported: imported.map((m) => ({ id: m.id, name: m.name })), log: r.stderr.trim().split(/\r?\n/).slice(-25).join("\n") };

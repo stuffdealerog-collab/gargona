@@ -109,10 +109,11 @@ export function ffColor(input: string | undefined, fallback = "white"): string {
 export class TempFiles {
   readonly files: string[] = [];
   private dir = path.join(os.tmpdir(), "gargona");
-  write(prefix: string, content: string, ext = ".txt"): string {
+  write(prefix: string, content: string | Uint8Array, ext = ".txt"): string {
     fs.mkdirSync(this.dir, { recursive: true });
     const p = path.join(this.dir, `${prefix}_${process.pid}_${crypto.randomBytes(6).toString("hex")}${ext}`);
-    fs.writeFileSync(p, content, "utf8");
+    if (typeof content === "string") fs.writeFileSync(p, content, "utf8");
+    else fs.writeFileSync(p, content);
     this.files.push(p);
     return p;
   }
@@ -206,6 +207,202 @@ export interface BuildOptions {
   maxShortSide?: number;
   /** Integrated loudness target in LUFS (e.g. -14 for YouTube), applied to the final mix. */
   loudness?: number;
+  /**
+   * Where speech (foreground sound) plays, in timeline seconds: what ducked tracks dip under
+   * (Engine.speechActivity). Without it the foreground clips themselves are used.
+   */
+  activity?: { start: number; end: number }[];
+}
+
+// ------------------------------------------------------------------------------------ E4.1 splices
+//
+// Every audio edge that is a cut (a clip starting after its file's start, or ending before its end) is
+// smoothed on export, so continuous sound never clicks where the wave was cut (17 §5.7 З7):
+//   - two clips that meet on a track cross-fade over SPLICE_XFADE, each read SPLICE_XFADE / 2 further
+//     into the material the cut removed (equal-power for different material, linear for the same take);
+//   - an edge with no neighbour, or without material to cross into, fades over SPLICE_FADE inside the clip;
+//   - a join that continues the same take seamlessly (a split with nothing removed) is left untouched;
+//   - an edge with the creator's own fade keeps that fade, and the clip's picture is never faded.
+// The project keeps its values (fades stay 0 at new edges): the smoothing is part of rendering.
+
+/** Cross-fade length at a join of two clips (seconds; 10–20 ms by 17 §9.2). */
+export const SPLICE_XFADE = 0.016;
+/** Fade at a cut edge that has nothing to cross into (seconds). */
+export const SPLICE_FADE = 0.01;
+
+/** How one clip's audio is smoothed at its edges (timeline seconds; curves are FFmpeg afade curves). */
+export interface AudioSplice {
+  /** Read this much earlier than the clip starts / later than it ends (into a neighbour's cross-fade). */
+  extHead: number;
+  extTail: number;
+  /** Automatic fades over the extended clip (0: none, or the creator's own fade applies). */
+  fadeIn: number;
+  fadeOut: number;
+  inCurve: "tri" | "qsin";
+  outCurve: "tri" | "qsin";
+}
+
+const EDGE_EPS = 0.0005;
+const JOIN_EPS = 0.002;
+
+/** Clips whose audio reaches the mix: a medium with sound, audible volume, not text. */
+function audible(p: Project, c: Clip): MediaItem | null {
+  if (c.kind === "text" || !(c.volume > 0)) return null;
+  const m = mediaOf(p, c.mediaId);
+  return m && m.hasAudio ? m : null;
+}
+
+/**
+ * The automatic splice of every audible clip on unmuted tracks (E4.1), by clip id. Clips without an
+ * entry play exactly as before. Pure: the judge (З7) can ask which edges are already protected.
+ */
+export function audioSplices(p: Project): Map<string, AudioSplice> {
+  const out = new Map<string, AudioSplice>();
+  const byId = new Map<string, Clip>();
+  const h = SPLICE_XFADE / 2;
+  for (const t of p.tracks) {
+    for (const c of t.clips) byId.set(c.id, c);
+    if (t.muted || t.kind === "text") continue;
+    const clips = t.clips
+      .map((c) => ({ c, m: audible(p, c) }))
+      .filter((x): x is { c: Clip; m: MediaItem } => !!x.m && x.m.kind !== "image")
+      .sort((a, b) => a.c.start - b.c.start);
+    const get = (c: Clip): AudioSplice => {
+      let s = out.get(c.id);
+      if (!s) out.set(c.id, (s = { extHead: 0, extTail: 0, fadeIn: 0, fadeOut: 0, inCurve: "tri", outCurve: "tri" }));
+      return s;
+    };
+    const srcEnd = (c: Clip) => c.inPoint + c.duration * c.speed;
+    const headCut = (c: Clip) => c.inPoint > EDGE_EPS;
+    const tailCut = (c: Clip, m: MediaItem) => srcEnd(c) < m.duration - EDGE_EPS;
+    for (let i = 0; i < clips.length; i++) {
+      const { c, m } = clips[i];
+      const prev = i > 0 ? clips[i - 1] : null;
+      const joined = !!prev && Math.abs(prev.c.start + prev.c.duration - c.start) < JOIN_EPS;
+      // Head of c (and the tail of the clip it joins).
+      if (joined && prev) {
+        const a = prev.c;
+        if (a.fadeOut > 0 || c.fadeIn > 0) {
+          // A creator's fade on either side of the join: only the bare side is protected.
+          if (!(c.fadeIn > 0) && headCut(c)) get(c).fadeIn = SPLICE_FADE;
+          if (!(a.fadeOut > 0) && tailCut(a, prev.m)) get(a).fadeOut = SPLICE_FADE;
+        } else {
+          const sameTake = a.mediaId === c.mediaId && Math.abs(a.speed - c.speed) < 1e-9 && Math.abs(srcEnd(a) - c.inPoint) < JOIN_EPS;
+          if (sameTake && a.volume === c.volume) {
+            // The same take continues: the join is already seamless.
+          } else if (c.inPoint >= h * c.speed && srcEnd(a) + h * a.speed <= prev.m.duration + EDGE_EPS) {
+            const curve = sameTake ? "tri" : "qsin";
+            const sa = get(a);
+            sa.extTail = h;
+            sa.fadeOut = 2 * h;
+            sa.outCurve = curve;
+            const sc = get(c);
+            sc.extHead = h;
+            sc.fadeIn = 2 * h;
+            sc.inCurve = curve;
+          } else {
+            if (headCut(c)) get(c).fadeIn = SPLICE_FADE;
+            if (tailCut(a, prev.m)) get(a).fadeOut = SPLICE_FADE;
+          }
+        }
+      } else if (!(c.fadeIn > 0) && headCut(c)) get(c).fadeIn = SPLICE_FADE;
+      // Tail of c when nothing joins it.
+      const next = i + 1 < clips.length ? clips[i + 1].c : null;
+      const joinedNext = !!next && Math.abs(c.start + c.duration - next.start) < JOIN_EPS;
+      if (!joinedNext && !(c.fadeOut > 0) && tailCut(c, m)) get(c).fadeOut = SPLICE_FADE;
+    }
+  }
+  // A fade never longer than half the (extended) clip.
+  for (const [id, s] of out) {
+    const c = byId.get(id)!;
+    const len = c.duration + s.extHead + s.extTail;
+    s.fadeIn = Math.min(s.fadeIn, len / 2);
+    s.fadeOut = Math.min(s.fadeOut, len / 2);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------- E4.1 duck automation
+//
+// Music and ambience tracks marked `duck` dip under speech by a drawn level line (17 §5.7 З8), not by a
+// compressor: the line goes down DUCK_ATTACK before a phrase, stays down through pauses shorter than
+// DUCK_HOLD, and comes back up over DUCK_RELEASE. The level never moves to the rhythm of the words.
+// The line is a signal of its own (gain samples at DUCK_ENV_RATE in a raw f32le temp file, an extra
+// FFmpeg input) multiplied into the bed: its size grows with the program's length, never with the number
+// of phrases (one volume expression for the whole program stopped parsing beyond ~95 phrases).
+
+/** Level of a ducked track under speech (≈ −14 dB). */
+export const DUCK_GAIN = 0.2;
+export const DUCK_ATTACK = 0.25;
+export const DUCK_RELEASE = 0.6;
+/** Pauses shorter than this keep the bed down (> attack + release, so the windows never overlap). */
+export const DUCK_HOLD = 1.0;
+
+/** Speech intervals merged for ducking, relative to `offset` and clipped to [0, duration]. */
+export function duckIntervals(activity: { start: number; end: number }[], offset: number, duration: number): { start: number; end: number }[] {
+  const xs = activity
+    .map((r) => ({ start: r.start - offset, end: r.end - offset }))
+    .filter((r) => r.end > r.start && r.end > -DUCK_RELEASE && r.start < duration + DUCK_ATTACK)
+    .sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of xs) {
+    const last = merged[merged.length - 1];
+    if (last && r.start - last.end < DUCK_HOLD) last.end = Math.max(last.end, r.end);
+    else merged.push({ ...r });
+  }
+  return merged;
+}
+
+/** Samples per second of the level line (1 ms steps; resampled to 48 kHz in the graph). */
+export const DUCK_ENV_RATE = 1000;
+/**
+ * Rate of the level line for a program of `duration` seconds: 1 kHz up to two hours (≤ 29 MB), coarser
+ * beyond, never under 200 Hz (a 0.25 s attack still has 50 steps, smoothed by the resampler).
+ */
+export function duckEnvRate(duration: number): number {
+  return Math.max(200, Math.min(DUCK_ENV_RATE, Math.floor((DUCK_ENV_RATE * 7200) / Math.max(1, duration))));
+}
+/** Lead-in of the level line, trimmed off after resampling (the resampler's start never reaches the bed). */
+const DUCK_ENV_LEAD = 0.05;
+
+/** Gain of a ducked track at time t (relative, like the intervals): 1 away from speech, DUCK_GAIN under it. */
+export function duckGainAt(intervals: { start: number; end: number }[], t: number): number {
+  let g = 1;
+  for (const r of intervals) {
+    const w = Math.min(1, Math.max(0, Math.min((t - (r.start - DUCK_ATTACK)) / DUCK_ATTACK, (r.end + DUCK_RELEASE - t) / DUCK_RELEASE)));
+    if (w > 0) g = Math.min(g, 1 - (1 - DUCK_GAIN) * w);
+  }
+  return g;
+}
+
+/**
+ * The level line as gain samples: sample i is the gain at time i / rate - lead, over [-lead, duration]
+ * and a little past it. Null when nothing dips (no interval reaches the program). Linear in the number
+ * of samples: each interval only touches its own window.
+ */
+export function duckEnvelope(intervals: { start: number; end: number }[], duration: number, rate = DUCK_ENV_RATE, lead = 0): Float32Array | null {
+  if (!intervals.length || !(duration > 0)) return null;
+  const n = Math.ceil((lead + duration + 0.25) * rate) + 1;
+  const env = new Float32Array(n).fill(1);
+  const depth = 1 - DUCK_GAIN;
+  let dips = false;
+  for (const r of intervals) {
+    const a = r.start - DUCK_ATTACK;
+    const b = r.end + DUCK_RELEASE;
+    const i0 = Math.max(0, Math.floor((a + lead) * rate));
+    const i1 = Math.min(n - 1, Math.ceil((b + lead) * rate));
+    for (let i = i0; i <= i1; i++) {
+      const t = i / rate - lead;
+      const w = Math.min(1, Math.max(0, Math.min((t - a) / DUCK_ATTACK, (b - t) / DUCK_RELEASE)));
+      if (w <= 0) continue;
+      const g = 1 - depth * w;
+      if (g < env[i]) {
+        env[i] = g;
+        dips = true;
+      }
+    }
+  }
+  return dips ? env : null;
 }
 
 interface Seg {
@@ -361,11 +558,19 @@ export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGrap
     const alabels: string[] = [];
     const duckLabels: string[] = [];
     let acount = 0;
+    const splices = audioSplices(p);
+    const foreground: { start: number; end: number }[] = [];
     for (const t of audioTracks) {
-      for (const c of t.clips) {
-        if (c.kind === "text") continue;
-        const m = mediaOf(p, c.mediaId);
-        if (!m || !m.hasAudio || c.volume <= 0) continue;
+      for (const clip of t.clips) {
+        if (clip.kind === "text") continue;
+        const m = mediaOf(p, clip.mediaId);
+        if (!m || !m.hasAudio || clip.volume <= 0) continue;
+        if (!t.duck) foreground.push({ start: clip.start, end: clip.start + clip.duration });
+        // The clip as it sounds: extended into a neighbour's cross-fade, with the automatic edge fades.
+        const sp = splices.get(clip.id);
+        const c: Clip = sp
+          ? { ...clip, start: clip.start - sp.extHead, duration: clip.duration + sp.extHead + sp.extTail, inPoint: clip.inPoint - sp.extHead * clip.speed, fadeIn: clip.fadeIn > 0 ? clip.fadeIn : sp.fadeIn, fadeOut: clip.fadeOut > 0 ? clip.fadeOut : sp.fadeOut }
+          : clip;
         const s = segment(c, m, rangeStart, rangeEnd);
         if (!s) continue;
         const pl = plan(c, s.skipped, s.segDur, s.endsInside);
@@ -373,10 +578,13 @@ export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGrap
         const idx = inputIndex++;
         inputs.push(...pre, "-i", m.path);
         const chain = [`atrim=start=${f(trimStart)}:duration=${f(pl.decodeDur * c.speed)}`, "asetpts=PTS-STARTPTS", ...atempoChain(c.speed), `volume=${f(c.volume)}`];
-        if (pl.fadeIn) chain.push(`afade=t=in:st=${f(pl.fadeIn.st)}:d=${f(pl.fadeIn.d)}`);
-        if (pl.fadeOut) chain.push(`afade=t=out:st=${f(pl.fadeOut.st)}:d=${f(pl.fadeOut.d)}`);
+        const inCurve = sp && !(clip.fadeIn > 0) && sp.fadeIn > 0 ? `:curve=${sp.inCurve}` : "";
+        const outCurve = sp && !(clip.fadeOut > 0) && sp.fadeOut > 0 ? `:curve=${sp.outCurve}` : "";
+        if (pl.fadeIn) chain.push(`afade=t=in:st=${f(pl.fadeIn.st)}:d=${f(pl.fadeIn.d)}${inCurve}`);
+        if (pl.fadeOut) chain.push(`afade=t=out:st=${f(pl.fadeOut.st)}:d=${f(pl.fadeOut.d)}${outCurve}`);
         if (pl.headTrim > 0.0005) chain.push(`atrim=start=${f(pl.headTrim)}`, "asetpts=PTS-STARTPTS");
-        chain.push("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo", `apad=whole_dur=${f(s.segDur)}`, `atrim=duration=${f(s.segDur)}`, `adelay=${Math.round(s.cs * 1000)}:all=1`);
+        // Placed to the sample (48 kHz): a millisecond grid would leave gaps or overlaps at joins.
+        chain.push("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo", `apad=whole_dur=${f(s.segDur)}`, `atrim=duration=${f(s.segDur)}`, `adelay=${Math.round(s.cs * 48000)}S:all=1`);
         const lbl = `a${acount++}`;
         filters.push(`[${idx}:a]${chain.join(",")}[${lbl}]`);
         (t.duck ? duckLabels : alabels).push(`[${lbl}]`);
@@ -392,12 +600,21 @@ export function buildRenderGraph(p: Project, opts: BuildOptions = {}): BuiltGrap
       mix([...alabels, ...duckLabels], post ? "amain" : "aout");
       if (post) filters.push(`[amain]anull${post}[aout]`);
     } else {
-      // Music/ambience tracks marked "duck" are pushed down whenever anything else is audible.
+      // Music/ambience tracks marked "duck" dip under speech by a drawn level line (see duckEnvelope):
+      // an input of its own, resampled to the bed's rate and multiplied into it sample by sample.
       mix(alabels, "afore");
       mix(duckLabels, "abed");
-      filters.push(`[afore]asplit=2[afore1][akey]`);
-      filters.push(`[abed][akey]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=350:makeup=1[aducked]`);
-      filters.push(`[afore1][aducked]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,atrim=duration=${f(duration)}${post}[aout]`);
+      const rate = duckEnvRate(duration);
+      const env = duckEnvelope(duckIntervals(opts.activity || foreground, rangeStart, duration), duration, rate, DUCK_ENV_LEAD);
+      if (env) {
+        const file = temp.write("duck", new Uint8Array(env.buffer, env.byteOffset, env.byteLength), ".f32");
+        const idx = inputIndex++;
+        inputs.push("-f", "f32le", "-ar", String(rate), "-ac", "1", "-i", file);
+        // pan copies the mono line into both channels unscaled (an automatic up-mix would lower it 3 dB).
+        filters.push(`[${idx}:a]aresample=48000,pan=stereo|c0=c0|c1=c0,atrim=start=${f(DUCK_ENV_LEAD)},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${f(duration)}[aenv]`);
+        filters.push(`[abed][aenv]amultiply[aducked]`);
+      } else filters.push(`[abed]anull[aducked]`);
+      filters.push(`[afore][aducked]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,atrim=duration=${f(duration)}${post}[aout]`);
     }
     hasAudio = true;
   }

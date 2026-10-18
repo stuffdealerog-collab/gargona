@@ -25,14 +25,15 @@ const ok = (c, msg) => {
 const ffmpeg = engine.dispatch("editor.capabilities").then((c) => c.ffmpeg);
 const { ffmpeg: FF, ffprobe: FP } = await ffmpeg;
 const probeDur = (f) => Number(spawnSync(FP, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f], { encoding: "utf8" }).stdout.trim());
-const waitJob = async (job) => {
+const waitJobOn = async (eng, job) => {
   let st = job;
   while (st.status === "running") {
     await new Promise((r) => setTimeout(r, 300));
-    st = await d("export.status", { jobId: job.id });
+    st = await eng.dispatch("export.status", { jobId: job.id });
   }
   return st;
 };
+const waitJob = (job) => waitJobOn(engine, job);
 
 try {
   await d("project.new", { name: "Studio", width: 1280, height: 720, fps: 30 });
@@ -407,6 +408,216 @@ try {
   const undoOne = await e2.dispatch("history.undo"); // the whole motion.update
   ok(undoOne.ok && e2.media(created.media.id).motion.version === 1 && e2.project.tracks.some((t) => t.name === "while previewing"), "CB-5: the update is still one undo step");
   e2.shutdown();
+
+  // ---- E4.1: sound at joins (no clicks at cuts), duck automation, natural pauses ----
+  {
+    const RG = require(path.join(root, "dist/main/engine/render-graph.js"));
+    const e4 = new Engine({ cacheDir: path.join(tmp, "e41", "cache") });
+    const d4 = (m, q) => e4.dispatch(m, q, { source: "ui" });
+    const dir = path.join(tmp, "e41");
+    fs.mkdirSync(dir, { recursive: true });
+    const gen = (name, filter, secs) => {
+      const f = path.join(dir, name);
+      spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", filter, ...(secs ? ["-t", String(secs)] : []), "-ac", "1", "-ar", "48000", f]);
+      return f;
+    };
+    // The program's sound as PCM (no lossy codec in the way): buildRenderGraph + PCM in Matroska.
+    const pcm = (p) => {
+      const g = RG.buildRenderGraph(p, { activity: e4.speechActivity(p) });
+      const mkv = path.join(dir, `mix-${Date.now()}-${Math.random().toString(36).slice(2)}.mkv`);
+      const r1 = spawnSync(FF, ["-y", "-v", "error", ...g.args, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_f32le", mkv], { encoding: "utf8" });
+      g.temp.cleanup();
+      if (r1.status !== 0) throw new Error(`render failed: ${r1.stderr}`);
+      const r2 = spawnSync(FF, ["-v", "error", "-i", mkv, "-f", "f32le", "-ac", "1", "-ar", "48000", "-"], { maxBuffer: 1 << 28 });
+      const b = r2.stdout;
+      return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length - (b.length % 4)));
+    };
+    const SR = 48000;
+    // A pure sine satisfies x[n] = 2cos(w) x[n-1] - x[n-2]: what is left over is a click.
+    const residual = (x, freq, from, to) => {
+      const k = 2 * Math.cos((2 * Math.PI * freq) / SR);
+      let max = 0;
+      for (let n = Math.max(2, Math.round(from * SR)); n < Math.min(x.length, Math.round(to * SR)); n++) max = Math.max(max, Math.abs(x[n] - k * x[n - 1] + x[n - 2]));
+      return max;
+    };
+    const amp = (x, freq, from, to) => {
+      let s = 0;
+      let c = 0;
+      const a = Math.round(from * SR);
+      const b = Math.round(to * SR);
+      for (let n = a; n < b; n++) {
+        s += x[n] * Math.sin((2 * Math.PI * freq * n) / SR);
+        c += x[n] * Math.cos((2 * Math.PI * freq * n) / SR);
+      }
+      return (2 / (b - a)) * Math.hypot(s, c);
+    };
+    const rms = (x, from, to) => {
+      let s = 0;
+      const a = Math.round(from * SR);
+      const b = Math.round(to * SR);
+      for (let n = a; n < b; n++) s += x[n] * x[n];
+      return Math.sqrt(s / (b - a));
+    };
+
+    const sine = gen("sine1k.wav", "aevalsrc=0.5*sin(2*PI*1000*t):s=48000", 6);
+    await d4("project.new", { name: "E41", width: 320, height: 180, fps: 30 });
+    const [sn] = await d4("media.import", { paths: [sine] });
+    const a1 = e4.project.tracks.find((t) => t.kind === "audio");
+    const c = await d4("timeline.addClip", { mediaId: sn.id, trackId: a1.id, start: 0 });
+    await d4("timeline.splitClip", { clipId: c.id, time: 1.0 });
+    ok(RG.audioSplices(e4.project).size === 0, "E4.1: a split that continues the same take needs no splice");
+    // 1000.25 cycles removed: a hard cut would jump a quarter of a period.
+    await d4("timeline.removeRange", { start: 2.0, end: 3.00025 });
+    const clips = () => a1.clips.slice().sort((x, y) => x.start - y.start);
+    const [ca, cb, cc] = clips();
+    let sp = RG.audioSplices(e4.project);
+    const sb = sp.get(cb.id);
+    const sc = sp.get(cc.id);
+    ok(!sp.get(ca.id) && sb && sc && sb.extTail === RG.SPLICE_XFADE / 2 && sc.extHead === RG.SPLICE_XFADE / 2 && sb.fadeOut === RG.SPLICE_XFADE && sc.fadeIn === RG.SPLICE_XFADE && sb.outCurve === "qsin" && sc.inCurve === "qsin", `E4.1: a removed range becomes a ${RG.SPLICE_XFADE * 1000} ms equal-power cross-fade into the removed material (${JSON.stringify(sc)})`);
+    ok(cb.fadeOut === 0 && cc.fadeIn === 0, "E4.1: the project keeps its values (the smoothing is part of rendering)");
+    let x = pcm(e4.project);
+    const clean = residual(x, 1000, 0.5, 0.9);
+    const atSplit = residual(x, 1000, 0.98, 1.02);
+    const atCut = residual(x, 1000, 1.97, 2.03);
+    ok(clean < 0.002 && atSplit < 0.01, `E4.1: the continuous split plays as one take (residual ${atSplit.toFixed(4)}, clean ${clean.toFixed(4)})`);
+    ok(Math.abs(rms(x, 0.99, 1.01) - 0.5 / Math.SQRT2) < 0.02, `E4.1: ...with no level dip at the split (rms ${rms(x, 0.99, 1.01).toFixed(3)})`);
+    ok(atCut < 0.01, `E4.1: no click at the cut (residual ${atCut.toFixed(4)} of amplitude 0.5; a hard cut jumps ~0.7)`);
+    // An edge after a gap fades in; the creator's own fade wins.
+    const lone = await d4("timeline.addClip", { mediaId: sn.id, trackId: a1.id, start: 6, inPoint: 1.2345, duration: 1 });
+    sp = RG.audioSplices(e4.project);
+    ok(sp.get(lone.id)?.fadeIn === RG.SPLICE_FADE && sp.get(lone.id)?.fadeOut === RG.SPLICE_FADE, "E4.1: a cut edge with nothing to cross into fades over 10 ms");
+    x = pcm(e4.project);
+    ok(residual(x, 1000, 5.99, 6.03) < 0.02 && residual(x, 1000, 6.97, 7.02) < 0.02, `E4.1: no click where a cut clip starts or stops (${residual(x, 1000, 5.99, 6.03).toFixed(4)}, ${residual(x, 1000, 6.97, 7.02).toFixed(4)})`);
+    await d4("timeline.setClip", { clipId: lone.id, patch: { fadeIn: 0.2 } });
+    ok(RG.audioSplices(e4.project).get(lone.id)?.fadeIn === 0, "E4.1: the creator's fade is kept as it is");
+    // The same take at another level: a linear cross-fade (correlated material).
+    const [, right] = [ca, cb];
+    await d4("timeline.setClip", { clipId: right.id, patch: { volume: 0.5 } });
+    sp = RG.audioSplices(e4.project);
+    ok(sp.get(ca.id)?.outCurve === "tri" && sp.get(cb.id)?.inCurve === "tri", "E4.1: a level change inside one take cross-fades linearly");
+
+    // Duck automation: the bed dips under speech by a drawn line, and stays down through short pauses.
+    await d4("project.new", { name: "Duck", width: 320, height: 180, fps: 30 });
+    const bed = gen("bed200.wav", "aevalsrc=0.4*sin(2*PI*200*t):s=48000", 7);
+    const voice = gen("voice3k.wav", "aevalsrc=0.3*sin(2*PI*3000*t):s=48000", 1);
+    const [mb, mv] = await d4("media.import", { paths: [bed, voice] });
+    const music = await d4("timeline.addTrack", { kind: "audio", name: "Music" });
+    await d4("timeline.setTrack", { trackId: music.id, patch: { duck: true } });
+    await d4("timeline.addClip", { mediaId: mb.id, trackId: music.id, start: 0 });
+    const vt = e4.project.tracks.find((t) => t.kind === "audio" && t.id !== music.id);
+    await d4("timeline.addClip", { mediaId: mv.id, trackId: vt.id, start: 2.0, duration: 0.5 });
+    await d4("timeline.addClip", { mediaId: mv.id, trackId: vt.id, start: 3.0, duration: 0.5 });
+    const g = RG.buildRenderGraph(e4.project, { activity: e4.speechActivity(e4.project) });
+    const graphText = g.args.filter((a) => /graph_/.test(a)).map((f) => fs.readFileSync(f, "utf8")).join("\n");
+    g.temp.cleanup();
+    ok(!/sidechaincompress/.test(graphText) && /amultiply/.test(graphText) && !/volume='/.test(graphText) && g.args.includes("f32le"), "E4.1: ducking is a level line (its own input, multiplied in), not a compressor or one long expression");
+    x = pcm(e4.project);
+    const before = amp(x, 200, 0.5, 1.5);
+    const under = amp(x, 200, 2.1, 2.45);
+    const pause = amp(x, 200, 2.6, 2.9);
+    const after = amp(x, 200, 5.0, 6.5);
+    ok(Math.abs(before - 0.4) < 0.03 && Math.abs(after - 0.4) < 0.03, `E4.1: the bed plays at its level away from speech (${before.toFixed(3)}, ${after.toFixed(3)})`);
+    ok(Math.abs(under - 0.4 * RG.DUCK_GAIN) < 0.02, `E4.1: under speech it sits at ${RG.DUCK_GAIN} of its level (${under.toFixed(3)})`);
+    ok(Math.abs(pause - under) < 0.01, `E4.1: a 0.5 s pause between phrases does not pump the bed (${pause.toFixed(3)})`);
+    ok(amp(x, 200, 1.6, 1.74) > 0.35 && amp(x, 200, 1.9, 2.0) < 0.2, "E4.1: the bed goes down shortly before the first word");
+    const iv = RG.duckIntervals([{ start: 1, end: 2 }, { start: 2.5, end: 3 }, { start: 5, end: 6 }], 0, 10);
+    ok(iv.length === 2 && iv[0].end === 3 && iv[1].start === 5, "E4.1: pauses shorter than the hold merge into one dip");
+    {
+      // The level line as samples: the same curve as duckGainAt, nothing when nothing dips.
+      const ivs = RG.duckIntervals([{ start: 1, end: 2 }, { start: 4, end: 4.5 }], 0, 6);
+      const env = RG.duckEnvelope(ivs, 6, RG.DUCK_ENV_RATE);
+      const worst = Math.max(...[0, 0.5, 0.8, 0.85, 1, 1.5, 2.3, 2.6, 3.8, 4.2, 5, 5.9].map((t) => Math.abs(env[Math.round(t * RG.DUCK_ENV_RATE)] - RG.duckGainAt(ivs, t))));
+      ok(RG.duckEnvRate(3600) === 1000 && RG.duckEnvRate(14400) === 500 && RG.duckEnvRate(100000) === 200, "E4.1: the level line keeps 1 ms steps up to two hours, coarser (never under 200 Hz) beyond");
+      ok(env.length >= 6 * RG.DUCK_ENV_RATE && worst < 1e-6 && env[1500] === Math.fround(RG.DUCK_GAIN) && env[0] === 1 && RG.duckEnvelope([], 6) === null, `E4.1: the level line is sampled at ${RG.DUCK_ENV_RATE} Hz (max error ${worst})`);
+    }
+
+    // Long programs (review of s3): one volume expression broke FFmpeg beyond ~95 phrases. A real export
+    // with 320 phrases, speech found by the export's own silence detection (no media.silence first).
+    {
+      const PH = 320;
+      const PHRASE = 0.6;
+      const PERIOD = 1.8; // 0.6 s phrase, 1.2 s pause (longer than DUCK_HOLD: every phrase is its own dip)
+      const longDur = PH * PERIOD;
+      const voiceLong = path.join(dir, "voice-long.flac");
+      spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", `aevalsrc='0.3*sin(2*PI*3000*t)*lt(mod(t,${PERIOD}),${PHRASE})':s=16000:d=${longDur}`, "-c:a", "flac", voiceLong]);
+      const bedLong = path.join(dir, "bed-long.flac");
+      spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", `aevalsrc='0.4*sin(2*PI*200*t)':s=8000:d=${longDur + 2}`, "-c:a", "flac", bedLong]);
+      await d4("project.new", { name: "Long duck", width: 160, height: 90, fps: 5 });
+      const [lv, lb] = await d4("media.import", { paths: [voiceLong, bedLong] });
+      const lm = await d4("timeline.addTrack", { kind: "audio", name: "Music" });
+      await d4("timeline.setTrack", { trackId: lm.id, patch: { duck: true } });
+      await d4("timeline.addClip", { mediaId: lb.id, trackId: lm.id, start: 0, duration: longDur });
+      const lvt = e4.project.tracks.find((t) => t.kind === "audio" && t.id !== lm.id);
+      await d4("timeline.addClip", { mediaId: lv.id, trackId: lvt.id, start: 0 });
+      ok(!e4.analysis.get(lv.id)?.silences, "E4.1: the voice has no silence analysis before the export");
+      const outLong = path.join(dir, "long-duck.mp4");
+      const t0 = Date.now();
+      const jl = await waitJobOn(e4, await d4("export.start", { outputPath: outLong, preset: "fast" }));
+      const exportMs = Date.now() - t0;
+      const merged = RG.duckIntervals(e4.speechActivity(e4.project), 0, longDur);
+      ok(jl.status === "done" && fs.existsSync(outLong), `E4.1: a ${Math.round(longDur / 60)}-minute export with a ducked bed under ${merged.length} phrases renders (${jl.status} ${jl.error || ""}; ${(exportMs / 1000).toFixed(1)} s)`);
+      ok(merged.length >= 300, `E4.1: the export detected the speech itself: ${merged.length} separate dips (≥ 300)`);
+      const SR8 = 8000;
+      const dec = spawnSync(FF, ["-v", "error", "-i", outLong, "-vn", "-f", "f32le", "-ac", "1", "-ar", String(SR8), "-"], { maxBuffer: 1 << 28 });
+      const y = new Float32Array(dec.stdout.buffer.slice(dec.stdout.byteOffset, dec.stdout.byteOffset + dec.stdout.length - (dec.stdout.length % 4)));
+      const amp8 = (from, to) => {
+        let s = 0;
+        let c = 0;
+        const a = Math.round(from * SR8);
+        const b = Math.min(y.length, Math.round(to * SR8));
+        for (let n = a; n < b; n++) {
+          s += y[n] * Math.sin((2 * Math.PI * 200 * n) / SR8);
+          c += y[n] * Math.cos((2 * Math.PI * 200 * n) / SR8);
+        }
+        return (2 / Math.max(1, b - a)) * Math.hypot(s, c);
+      };
+      const under = [];
+      const pause = [];
+      for (const k of [3, 100, 200, 310]) {
+        under.push(amp8(k * PERIOD + 0.15, k * PERIOD + PHRASE - 0.15));
+        pause.push(amp8(k * PERIOD + PHRASE + RG.DUCK_RELEASE + 0.03, (k + 1) * PERIOD - RG.DUCK_ATTACK - 0.03));
+      }
+      ok(under.every((v) => Math.abs(v - 0.4 * RG.DUCK_GAIN) < 0.02), `E4.1: under phrases 3, 100, 200 and 310 the bed sits at ${RG.DUCK_GAIN} (${under.map((v) => v.toFixed(3)).join(", ")})`);
+      ok(pause.every((v) => Math.abs(v - 0.4) < 0.03), `E4.1: in the pauses between them it comes back (${pause.map((v) => v.toFixed(3)).join(", ")})`);
+
+      // An hour of program, 800 phrases (3 s, 1.5 s pause): the graph and an FFmpeg run of it, timed.
+      const HOUR = 3600;
+      const media = (id, file) => ({ id, path: file, name: path.basename(file), duration: HOUR, width: 0, height: 0, fps: 0, hasVideo: false, hasAudio: true, kind: "av" });
+      const clip = (id, mediaId) => ({ id, kind: "audio", name: id, mediaId, start: 0, duration: HOUR, inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [] });
+      const hour = { id: "hour", name: "Hour", width: 64, height: 36, fps: 1, markers: [], modifiedAt: 0, media: [media("mv", voiceLong), media("mb", bedLong)], tracks: [{ id: "tv", kind: "audio", name: "Voice", muted: false, locked: false, clips: [clip("cv", "mv")] }, { id: "tm", kind: "audio", name: "Music", muted: false, locked: false, duck: true, clips: [clip("cb", "mb")] }] };
+      const activity = Array.from({ length: HOUR / 4.5 }, (_, k) => ({ start: k * 4.5, end: k * 4.5 + 3 }));
+      const tb = performance.now();
+      const gh = RG.buildRenderGraph(hour, { activity });
+      const buildMs = performance.now() - tb;
+      const envFile = gh.args[gh.args.indexOf("f32le") + 6];
+      const envBytes = fs.statSync(envFile).size;
+      const tr = Date.now();
+      const rh = spawnSync(FF, ["-y", "-v", "error", ...gh.args, "-f", "null", "-"], { encoding: "utf8", maxBuffer: 1 << 26 });
+      const renderMs = Date.now() - tr;
+      gh.temp.cleanup();
+      ok(rh.status === 0 && buildMs < 2000, `E4.1: an hour with ${activity.length} phrases: graph ${buildMs.toFixed(0)} ms (level line ${(envBytes / 1e6).toFixed(1)} MB), FFmpeg ${(renderMs / 1000).toFixed(1)} s${rh.status === 0 ? "" : `: ${String(rh.stderr).slice(-300)}`}`);
+    }
+
+    // Natural pauses: a long pause stays longer than a short one.
+    const burst = (n) => gen(`burst${n}.wav`, "aevalsrc=0.5*sin(2*PI*500*t):s=48000", 1);
+    const sil = (n, s) => gen(`sil${n}.wav`, "anullsrc=r=48000:cl=mono", s);
+    const parts = [burst(1), sil(1, 0.7), burst(2), sil(2, 2.5), burst(3)];
+    const list = path.join(dir, "parts.txt");
+    fs.writeFileSync(list, parts.map((f) => `file '${f.replace(/\\/g, "/")}'`).join("\n"));
+    const speechy = path.join(dir, "pauses.wav");
+    spawnSync(FF, ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "pcm_s16le", speechy]);
+    for (const mode of ["trim", "natural"]) {
+      await d4("project.new", { name: `Pauses ${mode}`, width: 320, height: 180, fps: 30 });
+      const [mp] = await d4("media.import", { paths: [speechy] });
+      const at = e4.project.tracks.find((t) => t.kind === "audio");
+      await d4("timeline.addClip", { mediaId: mp.id, trackId: at.id, start: 0 });
+      const res = await d4("timeline.autoCutSilence", { includeAudioTracks: true, mediaId: mp.id, ...(mode === "natural" ? { pauses: "natural" } : {}) });
+      const expect = mode === "natural" ? 0.7 - 0.4 + (2.5 - (0.3 + 2.2 * 0.25)) : 0.7 - 0.3 + 2.5 - 0.3;
+      ok(Math.abs(res.removedSeconds - expect) < 0.08 && (mode !== "natural" || res.pauses === "natural"), `E4.1: auto-cut silence, pauses "${mode}": removed ${res.removedSeconds.toFixed(2)} s (expected ≈ ${expect.toFixed(2)})`);
+    }
+    e4.shutdown();
+  }
+
   const guide = await d("guide.get", { topic: "motion-design" });
   ok(/Motion design in Gargona/.test(guide), "guides served from skills folder");
 } catch (e) {

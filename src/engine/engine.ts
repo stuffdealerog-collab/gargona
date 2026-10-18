@@ -32,6 +32,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { registerStudio } from "./studio";
 import { registerResearch } from "./research";
 import { AssetLayer, assetFolder, legacyMotionPaths, migrateAssets, pathsInHtml, refreshRel, registerAssets, sameContent, type Identified } from "./assets";
+import { Provenance, cleanPassport, cleanSources, importPassport, licenseReport, registerProvenance } from "./provenance";
+import { Events, registerEvents } from "./events";
+import { hasMigrationsFrom, migrateRaw } from "./schema";
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE, isUzbekModel, sttCacheKey, sttModelFor } from "../shared/stt";
 
 export interface MotionFrameSpec {
@@ -171,23 +174,35 @@ export class Engine extends EventEmitter {
   readonly sttScript: string | null;
   /** Files of the open project by asset id (src/engine/assets.ts). */
   readonly assets: AssetLayer;
+  /** Passports, value sources and the journal next to the project (src/engine/provenance.ts). */
+  readonly provenance: Provenance;
+  /** Product events of the beta, only with the creator's consent (src/engine/events.ts). */
+  readonly events: Events;
   private host?: MotionHostLike;
   /** Folder with SKILL.md guides (served by the guide command). */
   skillsDir?: string;
   /** Folder with motion templates (*.html with a gargona-template JSON block). */
   templatesDir?: string;
 
-  constructor(opts: { cacheDir: string; sttPython?: string | null; sttScript?: string | null }) {
+  /**
+   * `dataDir`: where the engine keeps its own files (product events); default <home>/data next to the
+   * cache folder, like the app's (src/shared/paths.ts).
+   */
+  constructor(opts: { cacheDir: string; sttPython?: string | null; sttScript?: string | null; dataDir?: string }) {
     super();
     this.cacheDir = opts.cacheDir;
     this.sttPython = opts.sttPython || null;
     this.sttScript = opts.sttScript || null;
     fs.mkdirSync(this.cacheDir, { recursive: true });
     this.assets = new AssetLayer(this);
+    this.provenance = new Provenance(this);
+    this.events = new Events(path.join(opts.dataDir || path.join(path.dirname(this.cacheDir), "data"), "events"));
     this.registerAll();
     registerStudio(this);
     registerResearch(this);
     registerAssets(this);
+    registerProvenance(this);
+    registerEvents(this);
   }
 
   /** The motion head; it serves gargona://asset/<id> from the open project's assets. */
@@ -279,11 +294,17 @@ export class Engine extends EventEmitter {
 
   private async run(def: CommandDef, method: string, params: any, ctx: CommandContext): Promise<any> {
     const snapshot = def.mutates ? JSON.stringify(this.project) : null;
+    // Provenance (E2.2, E2.3): what the command starts from, for its journal line and value sources.
+    // Bookkeeping never fails a command: a fault in it is a warning, never an undone edit.
+    const pre = this.quietly("provenance", () => this.provenance.before(method, params, ctx, def)) ?? null;
+    let result: any;
+    let pushed = false;
     try {
-      const result = await def.handler(params, ctx);
+      result = await def.handler(params, ctx);
       // Whatever the edit wrote into a path field gets an asset, in the same undo step.
       if (snapshot !== null) this.assets.adopt();
-      let pushed = false;
+      // ...and every new medium a passport, every changed key value of a clip its source.
+      if (pre) this.quietly("provenance", () => this.provenance.stamp(pre));
       if (snapshot !== null && snapshot !== JSON.stringify(this.project)) {
         this.project.modifiedAt = Date.now();
         if (!def.noUndo) {
@@ -296,7 +317,6 @@ export class Engine extends EventEmitter {
         this.emitChange();
       }
       this.log(ctx, method, def.summary ? def.summary(params, result) : method, true, params, { result, undoable: pushed });
-      return result;
     } catch (e: any) {
       if (snapshot !== null && snapshot !== JSON.stringify(this.project)) {
         // A command that failed half-way must not leave a half-applied edit behind.
@@ -305,7 +325,26 @@ export class Engine extends EventEmitter {
         this.emitChange();
       }
       this.log(ctx, method, `${method} failed: ${e?.message || e}`, false, params);
+      if (pre) this.quietly("provenance", () => this.provenance.record(pre, { ok: false, error: String(e?.message || e) }));
+      this.quietly("events", () => this.events.observe(this, method, ctx, false));
       throw e;
+    }
+    if (pre) this.quietly("provenance", () => this.provenance.record(pre, { ok: true, result, undoable: pushed }));
+    this.quietly("events", () => this.events.observe(this, method, ctx, true, result));
+    return result;
+  }
+
+  /** Run bookkeeping that must never fail the work around it: a fault becomes a warning. */
+  private quietly<T>(what: string, fn: () => T): T | undefined {
+    try {
+      return fn();
+    } catch (e: any) {
+      try {
+        this.emit("warn", `${what}: ${e?.message || e}`);
+      } catch {
+        /* a listener failing too: nothing more to do */
+      }
+      return undefined;
     }
   }
 
@@ -319,6 +358,8 @@ export class Engine extends EventEmitter {
 
   /** Stop background work (exports, transcription) when the app quits. */
   shutdown() {
+    this.provenance.flush();
+    this.events.endSession(this);
     for (const j of this.jobs.values()) if (j.status === "running") j.abort?.();
     for (const c of this.children) {
       try {
@@ -470,6 +511,8 @@ export class Engine extends EventEmitter {
 
   private log(ctx: CommandContext, method: string, summary: string, ok: boolean, params?: any, extra: { result?: any; undoable?: boolean } = {}) {
     if (method === "playback.state" || method === "playback.report" || method === "project.get" || method === "project.summary" || method === "media.list" || method === "export.status" || method === "export.presets" || method === "editor.capabilities") return;
+    // Product events and provenance reads are bookkeeping, not work to show in the activity feed.
+    if (method.startsWith("events.") || method === "provenance.stats") return;
     const q = params && typeof params === "object" ? params : {};
     const r = ok && extra.result && typeof extra.result === "object" && !Array.isArray(extra.result) ? extra.result : null;
     const str = (v: any) => (typeof v === "string" && v ? v : undefined);
@@ -540,9 +583,12 @@ export class Engine extends EventEmitter {
     this.commands.set(name, def);
   }
 
-  /** Run a command inside another one (no logging, no extra undo entry). */
-  invoke(method: string, params: any) {
-    return this.dispatchInner(method, params);
+  /**
+   * Run a command inside another one (no logging, no extra undo entry). `ctx`: the outer command's, when
+   * the inner one must know who asked (a passport's author, Claude's path rules); default "system".
+   */
+  invoke(method: string, params: any, ctx?: CommandContext) {
+    return this.dispatchInner(method, params, ctx);
   }
 
   /** Composition spec for a motion media item. */
@@ -892,7 +938,7 @@ export class Engine extends EventEmitter {
     for (const m of p.media) {
       const a = this.analysis.get(m.id);
       const kind = m.kind === "motion" ? ` MOTION${m.motion?.template ? `(${m.motion.template})` : ""}` : m.kind === "image" ? " IMAGE" : "";
-      L.push(`  [${m.id}]${kind} ${m.name} ${m.kind === "image" ? "" : fmt(m.duration)} ${m.hasVideo ? `${m.width}x${m.height}${m.kind === "image" ? "" : `@${m.fps.toFixed(2)}`}` : "audio-only"}${m.hasAudio || m.kind !== "av" ? "" : " (no audio)"}${a?.silences ? ` silences:${a.silences.length}` : ""}${a?.scenes ? ` scenes:${a.scenes.length}` : ""}${a?.transcript ? " transcribed" : ""} path=${m.path}${m.assetId ? ` asset=${m.assetId}` : ""}`);
+      L.push(`  [${m.id}]${kind} ${m.name} ${m.kind === "image" ? "" : fmt(m.duration)} ${m.hasVideo ? `${m.width}x${m.height}${m.kind === "image" ? "" : `@${m.fps.toFixed(2)}`}` : "audio-only"}${m.hasAudio || m.kind !== "av" ? "" : " (no audio)"}${a?.silences ? ` silences:${a.silences.length}` : ""}${a?.scenes ? ` scenes:${a.scenes.length}` : ""}${a?.transcript ? " transcribed" : ""}${m.gen ? ` origin=${m.gen.origin}${m.gen.model ? `(${m.gen.model})` : ""}${m.gen.license?.commercial === false ? " NON-COMMERCIAL" : ""}` : ""} path=${m.path}${m.assetId ? ` asset=${m.assetId}` : ""}`);
     }
     const issues = this.assets.issues.missing.length || this.assets.issues.compositions.length ? this.assets.currentIssues() : this.assets.issues;
     if (issues.missing.length) L.push(`Missing files (${issues.missing.length}): ${issues.missing.slice(0, 8).map((x) => `${x.name} [${x.id}]`).join(", ")} — assets_relink with the folder they moved to finds them (assets_check lists what is missing)`);
@@ -924,7 +970,7 @@ export class Engine extends EventEmitter {
     if (p.references?.length) L.push(`References: ${p.references.length} (${[...new Set(p.references.map((r) => r.role || r.kind))].join(", ")}) — use refs_list`);
     if (p.brand && Object.keys(p.brand).length) L.push(`Brand: ${JSON.stringify(p.brand).slice(0, 200)}`);
     const ducked = p.tracks.filter((t) => t.duck).map((t) => t.name);
-    if (ducked.length) L.push(`Ducked under voice on export: ${ducked.join(", ")}`);
+    if (ducked.length) L.push(`Ducked under speech on export (level automation, no compressor): ${ducked.join(", ")}`);
     const jobs = [...this.jobs.values()];
     if (jobs.length) L.push(`Export jobs: ${jobs.map((j) => `${j.id}:${j.status}${j.status === "running" && j.phase ? ` (${j.phase})` : ""} ${(j.progress * 100).toFixed(0)}% -> ${path.basename(j.outputPath)}`).join(", ")}`);
     return L.join("\n");
@@ -1042,6 +1088,13 @@ export class Engine extends EventEmitter {
         const downloads = new Set<string>((Array.isArray(q.__downloads) ? q.__downloads : []).map((f: string) => path.resolve(f).toLowerCase()));
         delete q.__sources;
         delete q.__downloads;
+        // Generation passports (E2.2): one for the whole call (gen) or one per file (passports by path).
+        // Anything but a plain object is no passport (importPassport then writes what Gargona knows).
+        const isPassport = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
+        const passports = new Map<string, unknown>();
+        if (isPassport(q.passports)) for (const [k, v] of Object.entries(q.passports)) if (isPassport(v)) passports.set(path.resolve(k).toLowerCase(), v);
+        const givenFor = (file: string) => passports.get(path.resolve(file).toLowerCase()) ?? (isPassport(q.gen) ? q.gen : undefined);
+        const notes: string[] = [];
         type Probed = { item: MediaItem; found: Identified } | { existing: MediaItem; copy?: { found: Identified; file: string } };
         const probed: Probed[] = [];
         const errors: string[] = [];
@@ -1108,12 +1161,17 @@ export class Engine extends EventEmitter {
               if (twin) this.assets.take({ ...it.copy.found, twin, by: "content" }, { noAlt: fresh, managed: fresh });
               deduplicated.push({ path: it.copy.file, mediaId: it.existing.id, assetId: it.existing.assetId });
             }
+            // The same file again: its first passport stays; one that had none gets the caller's facts.
+            const given = givenFor(it.copy ? it.copy.file : it.existing.path);
+            if (!it.existing.gen && given) it.existing.gen = importPassport(given, ctx, it.copy ? it.copy.file : it.existing.path, this.assets.get(it.existing.assetId), notes);
             added.push(it.existing);
             continue;
           }
+          const original = it.item.path;
           const { asset } = this.assets.take(it.found, { sourceUrl: sources[it.item.path], managed: downloads.has(path.resolve(it.item.path).toLowerCase()) });
           it.item.assetId = asset.id;
           if (asset.path) it.item.path = asset.path;
+          it.item.gen = importPassport(givenFor(original), ctx, original, asset, notes);
           this.project.media.push(it.item);
           if (it.item.kind === "motion" && !legacyMotionPaths()) {
             // An older composition file naming files by absolute path: its migrated version goes into the
@@ -1128,7 +1186,8 @@ export class Engine extends EventEmitter {
           this.analyzeMedia(it.item).catch(() => {});
         }
         if (errors.length) this.emit("warn", `Skipped: ${errors.join("; ")}`);
-        return q.report ? { added, skipped: errors, ...(deduplicated.length ? { deduplicated } : {}) } : added;
+        for (const n of notes) this.emit("warn", n);
+        return q.report ? { added, skipped: errors, ...(deduplicated.length ? { deduplicated } : {}), ...(notes.length ? { warnings: notes } : {}) } : added;
       },
       summary: (_q, r) => `Imported ${(Array.isArray(r) ? r : r.added).map((m: MediaItem) => m.name).join(", ")}`,
     });
@@ -1578,6 +1637,10 @@ export class Engine extends EventEmitter {
         const padding = clamp(num(q.padding, 0.15), 0, 2);
         const noiseDb = num(q.noiseDb, -30);
         const minDuration = num(q.minDuration, 0.6);
+        // pauses "natural" (E4.1): a pause keeps a length that grows with how long it was, so the rhythm
+        // of the speech survives; "trim" (default): every pause is cut down to 2 x padding.
+        const natural = q.pauses === "natural";
+        const keepMin = 2 * padding;
         const { clips, media } = this.silenceTargets(q);
         if (!clips.length) throw new Error("No unlocked clips with audio to process");
         const cuts: { start: number; end: number }[] = [];
@@ -1587,11 +1650,14 @@ export class Engine extends EventEmitter {
           trackIds.add(track.id);
           const ranges = await this.silencesFor(m, noiseDb, minDuration);
           for (const r of ranges) {
-            const tr = this.srcToTimeline(clip, r.start + padding, r.end - padding);
+            const keep = natural ? naturalPause(r.end - r.start, keepMin) : keepMin;
+            // The middle of the pause goes: the breath after a phrase and before the next one stay.
+            const tr = this.srcToTimeline(clip, r.start + keep / 2, r.end - keep / 2);
             if (tr && tr.end - tr.start >= 0.1) cuts.push(tr);
           }
         }
-        return this.applyCuts(trackIds, cuts, q.rippleTracks === "speech" ? "speech" : "all");
+        const res = await this.applyCuts(trackIds, cuts, q.rippleTracks === "speech" ? "speech" : "all");
+        return natural ? { ...res, pauses: "natural" } : res;
       },
       summary: (_q, r) => `Auto-cut silence: ${r.cuts} cuts, removed ${fmt(r.removedSeconds)}`,
     });
@@ -2021,10 +2087,10 @@ export class Engine extends EventEmitter {
   }
 
   /** Dispatch without logging/undo (used by composite commands). */
-  private async dispatchInner(method: string, params: any) {
+  private async dispatchInner(method: string, params: any, ctx: CommandContext = { source: "system" }) {
     const def = this.commands.get(method);
     if (!def) throw new Error(`Unknown command: ${method}`);
-    return def.handler(params, { source: "system" });
+    return def.handler(params, ctx);
   }
 
   /** Clamp a timeline time to [0, last frame] (an empty timeline only clamps at 0). */
@@ -2055,9 +2121,18 @@ export class Engine extends EventEmitter {
     const total = projectDuration(project);
     const loudness = typeof q.loudness === "number" && isFinite(q.loudness) ? clamp(q.loudness, -30, -5) : undefined;
     const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", phase: "preparing", progress: 0, startedAt: Date.now(), durationSeconds: range ? range.end - range.start : total };
+    // Licences at creation (note 26 §8.5): said before rendering, never a refusal (the project may not be commercial).
+    // Followed through derived files and compositions: a free-tariff voice trimmed by FFmpeg is still free-tariff.
+    const lic = licenseReport(project, range, (m) => this.assets.compositionAssets(m));
+    const warnings: string[] = [];
+    if (lic.nonCommercial.length) warnings.push(`Non-commercial assets in this export (${lic.nonCommercial.map((x) => `${x.name}: ${x.license}${x.via ? ` (via ${x.via})` : ""}`).join("; ")}): the video must not be used commercially, e.g. in advertising for clients.`);
+    if (lic.attributions.length) warnings.push(`When you publish, credit: ${lic.attributions.join("; ")}`);
+    if (warnings.length) job.warnings = warnings;
     this.jobs.set(job.id, job);
     // Cancelling while motion clips pre-render finishes the job at once: the UI and Claude see it
     // cancelled now, not when the (possibly minutes long) pre-render returns.
+    // The journal line of the finished export goes to this project's journal, whatever is open by then.
+    const where = { p: project.id, file: this.provenance.fileFor(project) };
     job.abort = () => {
       if (job.status !== "running") return;
       job.status = "cancelled";
@@ -2065,6 +2140,7 @@ export class Engine extends EventEmitter {
       delete job.phase;
       this.emit("export", strip(job));
       this.log({ source: "system" }, "export.finished", "Export cancelled", false);
+      this.exportNote(job, where);
     };
     const fail = (e: any) => {
       if (job.status !== "running") return; // already finished and reported (cancelled while preparing)
@@ -2074,19 +2150,104 @@ export class Engine extends EventEmitter {
       delete job.phase;
       this.emit("export", strip(job));
       this.log({ source: "system" }, "export.finished", `Export error: ${job.error}`, false);
+      this.exportNote(job, where);
     };
     this.emit("export", strip(job));
-    this.renderExport(job, project, { preset, range, size, loudness, total }).catch(fail);
+    this.renderExport(job, project, { preset, range, size, loudness, total, where }).catch(fail);
     return strip(job);
   }
 
-  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number }) {
+  /** Journal line and product event of an export that finished, failed or was cancelled. */
+  private exportNote(job: ExportJob, where: { p: string; file: string | null }) {
+    this.provenance.note({ method: "export.finished", source: "system", ok: job.status === "done", ...(job.error ? { error: job.error.slice(0, 300) } : {}), params: { jobId: job.id, preset: job.preset, status: job.status }, ...(job.status === "done" ? { out: { files: [job.outputPath] } } : {}) }, where);
+    this.events.exportFinished(job);
+  }
+
+  /** Sounding clips of the program that ducked tracks dip under: unmuted, not ducked, not text, with audio. */
+  private foregroundSound(p: Project, range?: { start: number; end: number }): { c: Clip; m: MediaItem }[] {
+    const out: { c: Clip; m: MediaItem }[] = [];
+    for (const t of p.tracks) {
+      if (t.muted || t.duck || t.kind === "text") continue;
+      for (const c of t.clips) {
+        if (c.kind === "text" || !c.mediaId || c.volume <= 0) continue;
+        const m = p.media.find((x) => x.id === c.mediaId);
+        if (!m || !m.hasAudio) continue;
+        if (range && (c.start >= range.end || c.start + c.duration <= range.start)) continue;
+        out.push({ c, m });
+      }
+    }
+    return out;
+  }
+
+  /** Transcribed words of a medium (a segment without word times counts as one word), or null. */
+  private wordsOf(mediaId: string): { start: number; end: number }[] | null {
+    const words = this.analysis.get(mediaId)?.transcript?.segments.flatMap((s) => (s.words?.length ? s.words : [{ start: s.start, end: s.end }]));
+    return words && words.length ? words : null;
+  }
+
+  /**
+   * Where speech (or any foreground sound) plays on the program, in timeline seconds: what the music
+   * and ambience tracks dip under on export (render-graph duck automation). Transcribed words first,
+   * then the complement of detected silences (renderExport detects them first when a ducked track
+   * plays), else the clips themselves.
+   */
+  speechActivity(p: Project, range?: { start: number; end: number }): { start: number; end: number }[] {
+    const out: { start: number; end: number }[] = [];
+    for (const { c, m } of this.foregroundSound(p, range)) {
+      const a = this.analysis.get(m.id);
+      const words = this.wordsOf(m.id);
+      if (words) {
+        for (const w of words) {
+          const r = this.srcToTimeline(c, w.start, w.end);
+          if (r) out.push(r);
+        }
+      } else if (a?.silences) {
+        // Sound between the silences inside the clip's source range.
+        let cur = c.inPoint;
+        const srcEnd = c.inPoint + c.duration * c.speed;
+        for (const s of [...a.silences].sort((x, y) => x.start - y.start)) {
+          if (s.end <= cur) continue;
+          if (s.start >= srcEnd) break;
+          const r = this.srcToTimeline(c, cur, Math.min(s.start, srcEnd));
+          if (r) out.push(r);
+          cur = Math.max(cur, s.end);
+        }
+        const r = this.srcToTimeline(c, cur, srcEnd);
+        if (r) out.push(r);
+      } else out.push({ start: c.start, end: c.start + c.duration });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  /**
+   * Before an export with a ducked track: silence detection (-30 dB, 0.6 s) for every foreground medium
+   * that has neither a transcript nor detected silences, so the bed dips where sound plays (b-roll noise,
+   * effects) instead of under the whole length of every sounding clip. A failure leaves the clip as it was.
+   */
+  private async speechReady(p: Project, range: { start: number; end: number } | undefined, cancelled: () => boolean) {
+    const inRange = (c: Clip) => !range || (c.start < range.end && c.start + c.duration > range.start);
+    if (!p.tracks.some((t) => t.duck && !t.muted && t.clips.some((c) => c.kind !== "text" && c.volume > 0 && inRange(c)))) return;
+    const todo = new Map<string, MediaItem>();
+    for (const { m } of this.foregroundSound(p, range)) if (!this.wordsOf(m.id) && !this.analysis.get(m.id)?.silences) todo.set(m.id, m);
+    for (const m of todo.values()) {
+      if (cancelled()) return;
+      try {
+        await this.silencesFor(m, -30, 0.6);
+      } catch (e: any) {
+        this.emit("warn", `${m.name}: no silence detection for ducking (${e?.message || e}); the music dips under the whole clip`);
+      }
+    }
+  }
+
+  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number; where: { p: string; file: string | null } }) {
     const { preset, range, size, loudness } = o;
     const outputPath = job.outputPath;
     const prepared = await this.prepareMotion(project, range || { start: 0, end: o.total }, () => job.status !== "running");
     if (job.status !== "running") throw new Error("cancelled");
+    await this.speechReady(prepared, range, () => job.status !== "running");
+    if (job.status !== "running") throw new Error("cancelled");
     // The draft is composed at project size and scaled down at the end (titles keep their proportions).
-    const graph = buildRenderGraph(prepared, { ...size, range, loudness, ...(preset === "fast" ? { maxShortSide: 720 } : {}) });
+    const graph = buildRenderGraph(prepared, { ...size, range, loudness, activity: this.speechActivity(prepared, range), ...(preset === "fast" ? { maxShortSide: 720 } : {}) });
     let encoders: Set<string>;
     try {
       encoders = await ff.availableEncoders();
@@ -2168,6 +2329,7 @@ export class Engine extends EventEmitter {
       delete job.phase;
       this.emit("export", strip(job));
       this.log({ source: "system" }, "export.finished", job.status === "done" ? `Export finished: ${outputPath}` : job.status === "cancelled" ? "Export cancelled" : `Export ${job.status}: ${job.error || ""}`, job.status === "done");
+      this.exportNote(job, o.where);
     });
   }
 }
@@ -2186,6 +2348,16 @@ export function isCaptionsTrack(t: Track): boolean {
  */
 export function isBedTrack(t: Track): boolean {
   return t.kind === "audio";
+}
+
+/**
+ * How much of a pause of `len` seconds the natural pause mode keeps (E4.1): `min` (2 x padding), plus a
+ * quarter of the rest, at most 1 s. 0.7 s -> 0.4 s, 2 s -> ~0.73 s, 4 s and longer -> 1 s (with the
+ * default padding 0.15): long pauses stay longer than short ones, as the speaker meant them.
+ */
+export function naturalPause(len: number, min: number): number {
+  const lo = Math.max(0, min);
+  return Math.min(Math.max(lo, 1), Math.max(lo, lo + (len - lo) * 0.25));
 }
 
 /** "width 641 -> 642" when a requested size was adjusted to an even one. */
@@ -2232,6 +2404,23 @@ export function fmt(sec: number): string {
  */
 export function normalizeProject(raw: any): Project {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.tracks) || !Array.isArray(raw.media)) throw new Error("Not a Gargona project");
+  // Schema changes after the 01.11 freeze migrate here (src/engine/schema.ts MIGRATIONS, on the raw JSON).
+  // 1 -> 2 is migrateAssets, run on the normalized project: a schema 1 file becomes schema 2 first, and
+  // the migrations from 2 then run on that, so the chain never skips a step.
+  const from = typeof raw.schema === "number" && isFinite(raw.schema) ? Math.floor(raw.schema) : 1;
+  if (from >= 2) {
+    migrateRaw(raw, from);
+    return normalizeOnce(raw);
+  }
+  const two = normalizeOnce(raw);
+  if (!hasMigrationsFrom(2)) return two;
+  const raw2 = JSON.parse(JSON.stringify(two));
+  raw2.schema = 2;
+  migrateRaw(raw2, 2);
+  return normalizeOnce(raw2);
+}
+
+function normalizeOnce(raw: any): Project {
   const n = (v: any, d: number) => (typeof v === "number" && isFinite(v) ? v : d);
   const p: Project = {
     id: typeof raw.id === "string" ? raw.id : uid(),
@@ -2242,7 +2431,14 @@ export function normalizeProject(raw: any): Project {
     media: raw.media
       // A medium needs its file: a path, or (files written without paths, e.g. by the web version) an asset.
       .filter((m: any) => m && typeof m.id === "string" && (typeof m.path === "string" || typeof m.assetId === "string"))
-      .map((m: any) => ({ ...m, path: typeof m.path === "string" ? m.path : "", name: m.name || (typeof m.path === "string" ? path.basename(m.path) : m.id), duration: n(m.duration, 0), width: n(m.width, 0), height: n(m.height, 0), fps: n(m.fps, 0), hasVideo: !!m.hasVideo, hasAudio: !!m.hasAudio })),
+      .map((m: any) => {
+        const item = { ...m, path: typeof m.path === "string" ? m.path : "", name: m.name || (typeof m.path === "string" ? path.basename(m.path) : m.id), duration: n(m.duration, 0), width: n(m.width, 0), height: n(m.height, 0), fps: n(m.fps, 0), hasVideo: !!m.hasVideo, hasAudio: !!m.hasAudio };
+        // The passport as written (known fields, bounded sizes); a damaged one is dropped, never invented.
+        const gen = m.gen !== undefined ? cleanPassport(m.gen) : null;
+        if (gen) item.gen = gen;
+        else delete item.gen;
+        return item;
+      }),
     tracks: raw.tracks
       .filter((t: any) => t && typeof t.id === "string" && ["video", "audio", "text"].includes(t.kind))
       .map((t: any) => ({
@@ -2257,6 +2453,7 @@ export function normalizeProject(raw: any): Project {
           .filter((c: any) => c && typeof c.id === "string")
           .map((c: any) => ({
             ...c,
+            ...(c.src !== undefined ? { src: cleanSources(c.src) } : {}),
             kind: ["video", "audio", "text"].includes(c.kind) ? c.kind : t.kind,
             name: typeof c.name === "string" ? c.name : "",
             start: Math.max(0, n(c.start, 0)),
