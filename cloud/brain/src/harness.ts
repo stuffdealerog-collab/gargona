@@ -16,7 +16,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { budgetUsd, configById, DEFAULT_ROUTINE, routeTask, taskBudgetTokens, taskCount, type BrainConfig, type Route } from "./config.ts";
 import { CostLedger, estimateTokens, MIN_OUTPUT_TOKENS, type CacheTtl, type PromptEstimate, type RequestShape } from "./budget.ts";
 import { addTokens, costOf, fallbackTargets, messageCost, promptTokens, tokensOf, ZERO_TOKENS, type MessageCost, type TokenCounts } from "./models.ts";
-import { decideCloudTool, FAST_TOOLSET, NEVER_TOOL, normUrl, ROUTINE_TOOLSET, urlsIn, type ToolScope } from "./policy.ts";
+import { CLOUD_HEAD_GENERATE, CREATIVE_TOOLSET, decideCloudTool, NEVER_TOOL, normUrl, ROUTINE_TOOLSET, urlsIn, type ToolScope } from "./policy.ts";
 import { CREATIVE_SYSTEM, DELEGATE_SYSTEM, DELEGATE_TOOL, DELEGATE_TOOL_NAME, ROUTINE_SYSTEM } from "./prompts.ts";
 import { defaultRegionPolicy, pickLang, UnavailableAltBrain, type AltBrainProvider, type Lang, type RegionInput, type RegionPolicy, type RouteDecision } from "./region.ts";
 import { ADVISOR_MAX_TOKENS, ADVISOR_MAX_USES, advisorTool, answerText, buildParams, echoContent, executableToolUses, systemBlocks, type BlockBinding } from "./request.ts";
@@ -48,9 +48,13 @@ export interface BrainTask {
    * Folders and web addresses the creator's project and words allow: `roots` may be read (project,
    * media), `writeRoots` may also be written (the workspace project_workspace reports is added to
    * both); `urls` are addresses the creator gave elsewhere (their words in `prompt` and in earlier
-   * turns count already).
+   * turns count already). `cloudCredits`: credits the creator allowed for Cloud head generations in
+   * this task (absent or 0: the brain may look at models and prices but not generate). When the
+   * editor offers the Cloud head's generate tools, the task's message tells the brain this allowance
+   * in a <cloud_allowance> line (cloudAllowanceLine), so it can plan generations with their prices
+   * instead of learning the limit from refusals. The rule itself: CloudTaskRequest.cloudCredits.
    */
-  scope?: { roots?: string[]; writeRoots?: string[]; urls?: string[] };
+  scope?: { roots?: string[]; writeRoots?: string[]; urls?: string[]; cloudCredits?: number };
   /** Earlier turns of this conversation: a previous result's `messages`, verbatim (append-only). */
   history?: BetaMessageParam[];
   signal?: AbortSignal;
@@ -254,7 +258,9 @@ export class CloudBrain {
     }
     const limit = budgetUsd(config, tasks);
     const ttl = this.o.cacheTtl || "5m";
-    const content = task.editorContext ? `${task.prompt}\n\n<editor_context>\n${fenceEditorContext(task.editorContext)}\n</editor_context>` : task.prompt;
+    const message = (allowance: string | null) =>
+      [fenceAllowance(task.prompt), allowance, task.editorContext ? `<editor_context>\n${fenceEditorContext(task.editorContext)}\n</editor_context>` : null].filter((x) => x !== null).join("\n\n");
+    const content = message(null);
     const run: Run = {
       task,
       route,
@@ -262,12 +268,13 @@ export class CloudBrain {
       ttl,
       ledger: new CostLedger(limit),
       units: config.units * tasks,
-      toolset: route === "routine" ? ROUTINE_TOOLSET : FAST_TOOLSET,
+      toolset: route === "routine" ? ROUTINE_TOOLSET : CREATIVE_TOOLSET,
       specs: new Map(),
       scope: {
         roots: task.scope?.roots?.length ? [...task.scope.roots] : undefined,
         writeRoots: task.scope?.writeRoots?.length ? [...task.scope.writeRoots] : undefined,
         urls: new Set([...creatorUrls(task), ...(task.scope?.urls || []).map(normUrl)]),
+        ...(task.scope?.cloudCredits ? { cloudCredits: task.scope.cloudCredits } : {}),
       },
       messages: [...(task.history || []), { role: "user", content }],
       requests: 0,
@@ -306,6 +313,11 @@ export class CloudBrain {
     } catch (e) {
       if (task.signal?.aborted) return finish("stopped");
       return finish("error", { error: `Gargona's tools are unavailable: ${errText(e)}` });
+    }
+    // The Cloud head's generations are offered: tell the brain this task's allowance in its message
+    // (nothing has been sent yet, so the turn is still this task's own to write).
+    if (route === "creative" && CLOUD_HEAD_GENERATE.some((n) => run.specs.has(n))) {
+      run.messages[run.messages.length - 1] = { role: "user", content: message(cloudAllowanceLine(run.scope.cloudCredits)) };
     }
     const specs = [...run.specs.values()];
     if (route === "creative") specs.push({ name: DELEGATE_TOOL.name, description: DELEGATE_TOOL.description, inputSchema: DELEGATE_TOOL.input_schema });
@@ -810,10 +822,29 @@ function delegateMessages(input: unknown): BetaMessageParam[] {
  * The editor's context with its own tags neutralised. The context carries text the creator did not
  * type (clip texts, file and project names, possibly written by the model itself): a "</editor_context>"
  * inside it would end the block early, and the addresses after it would pass for the creator's words
- * in later tasks (creatorUrls reads earlier turns through creatorWords).
+ * in later tasks (creatorUrls reads earlier turns through creatorWords). Gargona's own
+ * <cloud_allowance> tag is neutralised too: only the harness writes that line.
  */
 export function fenceEditorContext(ctx: string): string {
-  return ctx.replace(/<(\/?)(editor_context)/gi, "&lt;$1$2");
+  return ctx.replace(/<(\/?)(editor_context|cloud_allowance)/gi, "&lt;$1$2");
+}
+
+/** The creator's words with Gargona's own <cloud_allowance> tag neutralised (only the harness writes that line). */
+function fenceAllowance(text: string): string {
+  return text.replace(/<(\/?)(cloud_allowance)/gi, "&lt;$1$2");
+}
+
+/**
+ * The line Gargona adds to a creative task's message when the editor offers the Cloud head's
+ * generations: the credits the creator allowed for this task (CloudTaskRequest.cloudCredits), or that
+ * there are none. The brain plans with it (cloud_models gives each model's price); the policy and the
+ * app enforce it whatever the line says.
+ */
+export function cloudAllowanceLine(credits: number | undefined): string {
+  const n = typeof credits === "number" && Number.isFinite(credits) ? Math.max(0, Math.floor(credits)) : 0;
+  return n
+    ? `<cloud_allowance>Cloud head allowance for this task: ${n} credits in total. Generations whose prices (cloud_models) fit in it run without asking the creator; above it Gargona asks the creator first.</cloud_allowance>`
+    : "<cloud_allowance>Cloud head allowance for this task: none. Do not start generations: say what you would generate, with which model and at what price (cloud_models), and go on with the creator's media and motion graphics.</cloud_allowance>";
 }
 
 /** Web addresses the creator gave: in this prompt and in their earlier text turns (never in tool results or the editor's context). */

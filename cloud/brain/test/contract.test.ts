@@ -31,6 +31,16 @@ const result = (extra: Partial<TaskResult> = {}): TaskResult => ({
   ...extra,
 });
 
+describe("cloud task contract: the Cloud head allowance (E6.2)", () => {
+  it("cloudCredits: an integer 0..maxCloudCredits, absent = 0; anything else is refused", () => {
+    assert.equal(parseCloudTaskRequest({ prompt: "x" }).cloudCredits, 0);
+    assert.equal(parseCloudTaskRequest({ prompt: "x", cloudCredits: 150 }).cloudCredits, 150);
+    assert.equal(parseCloudTaskRequest({ prompt: "x", cloudCredits: null }).cloudCredits, 0);
+    assert.equal(parseCloudTaskRequest({ prompt: "x", cloudCredits: CLOUD_TASK_LIMITS.maxCloudCredits }).cloudCredits, CLOUD_TASK_LIMITS.maxCloudCredits);
+    for (const v of [-1, 1.5, "100", CLOUD_TASK_LIMITS.maxCloudCredits + 1, true]) assert.equal(code(() => parseCloudTaskRequest({ prompt: "x", cloudCredits: v })), "invalid_request:cloudCredits", String(v));
+  });
+});
+
 describe("cloud task contract: the request", () => {
   it("parses a full request; defaults: creative, Russian, empty scope", () => {
     const t = parseCloudTaskRequest({

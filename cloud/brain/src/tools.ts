@@ -108,8 +108,8 @@ export interface ResultLimits {
 
 export const DEFAULT_RESULT_LIMITS: ResultLimits = { maxChars: 24_000, maxImages: 12 };
 
-/** Fast tools whose results carry images (frames, previews, contact sheets; job_result relays any of them). */
-export const IMAGE_TOOLS: ReadonlySet<string> = new Set(["job_result", "media_analyze_style", "media_frames", "motion_create", "motion_from_template", "motion_look", "motion_update", "notes_look", "timeline_look"]);
+/** Creative tools whose results carry images (frames, previews, contact sheets; job_result relays any of them). */
+export const IMAGE_TOOLS: ReadonlySet<string> = new Set(["fast_draft_look", "job_result", "media_analyze_style", "media_frames", "motion_create", "motion_from_template", "motion_look", "motion_update", "notes_look", "timeline_look"]);
 
 /** Images a call can return: its own count where the input says it (Gargona's defaults otherwise), within the limit. */
 export function resultImages(name: string, input: unknown, limits: ResultLimits = DEFAULT_RESULT_LIMITS): number {
@@ -130,6 +130,11 @@ export function resultImages(name: string, input: unknown, limits: ResultLimits 
       break;
     case "motion_look":
       n = count(4, a.times, a.count);
+      break;
+    case "fast_draft_look":
+      // One frame per entry of `times` (the engine keeps the first 6, src/engine/fast.ts "fast.draft.look");
+      // otherwise one frame, at `time` or at the engine's own pick (a third in, at most 3 s).
+      n = Array.isArray(a.times) && a.times.length ? Math.min(a.times.length, 6) : 1;
       break;
     case "motion_create":
     case "motion_update":
@@ -187,20 +192,5 @@ export function errorResult(toolUseId: string, message: string): BetaToolResultB
   return { type: "tool_result", tool_use_id: toolUseId, is_error: true, content: [{ type: "text", text: message }] };
 }
 
-/** First absolute folder in a tool's text output (project_workspace answers with one, maybe as JSON). */
-export function firstAbsolutePath(out: ToolOutput): string | null {
-  for (const c of out.content) {
-    if (c.type !== "text") continue;
-    let s = c.text.trim();
-    try {
-      const j = JSON.parse(s);
-      const v = typeof j === "string" ? j : j && typeof j === "object" ? (j.path ?? j.dir ?? j.folder) : null;
-      if (typeof v === "string") s = v;
-    } catch {
-      /* plain text */
-    }
-    const m = s.replace(/\\\\/g, "\\").match(/(?:[A-Za-z]:[\\/]|\/)[^\s"'<>|?*]+/);
-    if (m) return m[0].replace(/[.,;:]+$/, "");
-  }
-  return null;
-}
+/** First absolute folder in a tool's text output (lives in policy.ts so the app's client needs no budget code). */
+export { firstAbsolutePath } from "./policy.ts";

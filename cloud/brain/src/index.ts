@@ -21,7 +21,11 @@
 // contract.ts is the wire contract (request, events, result, errors), service.ts runs a task over it
 // with the conversation store, the tool relay to the creator's editor (relay.ts), the registry's
 // route_ok (registry-region.ts) and the spend monitor (alerts.ts, E22.3).
-export { CloudBrain, fenceEditorContext, isContextOverflow, isRetryable, isSpendLimit, retryDelayMs, SPEND_LIMIT_CODE, SPEND_LIMIT_TEXT } from "./harness.ts";
+//
+// Sprint 3: cloud-head.ts is the service side of the desktop's «Облако» head (E6.2: the gateway job a
+// tool call becomes, the price «оптом / у нас», the import of a result with its passport), and
+// app-client.ts the app side of contract v1 (for the desktop's src/main/cloud-brain.ts).
+export { CloudBrain, cloudAllowanceLine, fenceEditorContext, isContextOverflow, isRetryable, isSpendLimit, retryDelayMs, SPEND_LIMIT_CODE, SPEND_LIMIT_TEXT } from "./harness.ts";
 export type { BrainEvent, BrainTask, CloudBrainOptions, TaskResult, TaskStatus } from "./harness.ts";
 export { budgetUsd, CONFIGS, configById, DEFAULT_CREATIVE, DEFAULT_ROUTINE, MAX_TASKS_CAP, routeTask, TASK_BUDGET_USD, taskBudgetTokens, taskCount } from "./config.ts";
 export type { BrainConfig, Route } from "./config.ts";
@@ -29,8 +33,9 @@ export { costOf, FALLBACK_TARGETS, messageCost, MODELS, PRICES, PRICES_AS_OF, pr
 export type { MessageCost, TokenCounts } from "./models.ts";
 export { CostLedger, MIN_OUTPUT_TOKENS, worstCaseTerms } from "./budget.ts";
 export type { RequestShape } from "./budget.ts";
-export { CHECKED_FIELDS, decideCloudTool, FAST_TOOLSET, isAbsolutePath, NEVER_TOOL, pathAllowed, protectedReason, rootProblem, ROUTINE_TOOLSET, writeRootProblem } from "./policy.ts";
-export { ANTHROPIC_SNAPSHOT, countryCode, defaultRegionPolicy, NOT_A_COUNTRY, REGION_TEXTS, regionUnavailableText, routeAnthropic, UnavailableAltBrain } from "./region.ts";
+export { appRootProblem, CHECKED_FIELDS, CLOUD_HEAD_FREE, CLOUD_HEAD_GENERATE, CLOUD_HEAD_TOOLSET, CLOUD_KINDS, CREATIVE_TOOLSET, decideCloudTool, denyKey, FAST_RUN_TOOLSET, FAST_TOOLSET, firstAbsolutePath, isAbsolutePath, isOneDrive, NEVER_TOOL, pathAllowed, protectedReason, rootProblem, ROUTINE_TOOLSET, shown, writeRootProblem } from "./policy.ts";
+export type { CloudKind, ToolScope } from "./policy.ts";
+export { ANTHROPIC_SNAPSHOT, ANTHROPIC_SNAPSHOT_CONFIRMED, ANTHROPIC_SNAPSHOT_RECONSTRUCTED, ANTHROPIC_SNAPSHOTS, countryCode, defaultRegionPolicy, NOT_A_COUNTRY, REGION_TEXTS, regionUnavailableText, routeAnthropic, UnavailableAltBrain } from "./region.ts";
 export type { AltBrainProvider, RegionInput, RegionPolicy, RouteDecision, RouteOptions, RouteReason } from "./region.ts";
 export { mapRegistryReason, regionInputFromLocations, registryRegionPolicy, registryRequest } from "./registry-region.ts";
 export type { RegistryLocation, RegistryRouteDecision, RegistryRouteOk, RegistryRouteRequest } from "./registry-region.ts";
@@ -51,3 +56,7 @@ export type { McpClientLike, ToolAdapter, ToolOutput, ToolSpec } from "./tools.t
 export { JsonlUsageSink, MemoryUsageSink, TeeUsageSink } from "./usage-log.ts";
 export type { UsageRecord, UsageSink } from "./usage-log.ts";
 export { createGatewayClient } from "./client.ts";
+export { CLOUD_MEDIA_TYPES, CLOUD_NOT_STARTED, CLOUD_PARAM_LIMITS, CLOUD_TEXTS, cloudText, CREDIT_USD, generateKind, generationNotStarted, genPassport, importPlan, JOB_PARAM_INPUTS, jobParams, MAX_CLOUD_FILE_BYTES, PLACEMENT_INPUTS, priceLine, safeDownloadUrl, UNSUPPORTED_INPUTS, unsupportedInputs, usdText } from "./cloud-head.ts";
+export type { CloudGenPassport, CloudImportPlan, CloudImportProblem, CloudJob, CloudJobOutput, CloudJobParams, CloudJobPassport, CloudJobStatus, CloudQuote, CloudRequestFacts } from "./cloud-head.ts";
+export { APP_CLIENT_MODULES, appScope, CLIENT_TEXTS, clientErrorOf, CloudBrainClient, conversationKey, MemoryConversations } from "./app-client.ts";
+export type { ClientError, ClientErrorCode, ClientEvent, ClientOutcome, ClientTask, CloudClientOptions, ConversationMemory, LocalEditor, RememberedConversation, SpendQuestion } from "./app-client.ts";

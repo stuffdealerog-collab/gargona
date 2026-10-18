@@ -74,7 +74,7 @@ export interface RegionSnapshot {
  * Belarus, China, Hong Kong, Macao, Afghanistan, Venezuela, Myanmar, Cuba, Iran, North Korea and Syria
  * are not on it; Ukraine is, without Crimea, Sevastopol, Donetsk, Kherson, Luhansk and Zaporizhzhia.
  */
-export const ANTHROPIC_SNAPSHOT: RegionSnapshot = {
+export const ANTHROPIC_SNAPSHOT_RECONSTRUCTED: RegionSnapshot = {
   id: "anthropic-2026-10-18",
   checkedAt: "2026-10-18",
   source: "anthropic.com/supported-countries via the E6.4 registry (gateway/registry/snapshots/anthropic-2026-10-18.json)",
@@ -109,6 +109,67 @@ export const ANTHROPIC_SNAPSHOT: RegionSnapshot = {
   // The countries named in the snapshot's confirmedFacts (checked 18.10.2026 either way).
   verified: ["UZ", "KZ", "KG", "UA", "RU", "BY", "CN", "HK", "MO", "AF", "VE", "MM", "CU", "IR", "KP", "SY"],
 };
+
+/**
+ * The registry's second check of the same day (gateway/registry/staged/anthropic-2026-10-18-2.json,
+ * stream 6, sprint 2): the live page read twice, entry for entry, "confirmed". All 185 entries of the
+ * page (12 more than the reconstructed list: BI, CD, CF, ER, ET, LY, ML, NI, SD, SO, SS, ZW) plus the
+ * 47 territories and dependencies of listed countries the page also covers; the same twelve countries
+ * are absent and the same Ukrainian regions excluded. A confirmed list routes every served country
+ * (decision 13 №132 applies to reconstructed lists only), so `verified` is not used.
+ *
+ * STAGED until stream 6 and the integrator activate it in one commit: the file moves to
+ * gateway/registry/snapshots/, its id joins provider "anthropic" in providers.json, and
+ * ANTHROPIC_SNAPSHOT below switches to it (test/region.test.ts fails while the two sides differ).
+ */
+export const ANTHROPIC_SNAPSHOT_CONFIRMED: RegionSnapshot = {
+  id: "anthropic-2026-10-18-2",
+  checkedAt: "2026-10-18",
+  source: "anthropic.com/supported-countries via the E6.4 registry (gateway/registry/staged/anthropic-2026-10-18-2.json, staged)",
+  served: [
+    ...["AD", "AE", "AG", "AI", "AL", "AM", "AO", "AR", "AS", "AT", "AU", "AW", "AX", "AZ"],
+    ...["BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BZ"],
+    ...["CA", "CC", "CD", "CF", "CG", "CH", "CI", "CL", "CM", "CO", "CR", "CV", "CW", "CX", "CY", "CZ"],
+    ...["DE", "DJ", "DK", "DM", "DO", "DZ"],
+    ...["EC", "EE", "EG", "ER", "ES", "ET"],
+    ...["FI", "FJ", "FK", "FM", "FO", "FR"],
+    ...["GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY"],
+    ...["HM", "HN", "HR", "HT", "HU"],
+    ...["ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IS", "IT"],
+    ...["JE", "JM", "JO", "JP"],
+    ...["KE", "KG", "KH", "KI", "KM", "KN", "KR", "KW", "KY", "KZ"],
+    ...["LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY"],
+    ...["MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MN", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ"],
+    ...["NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NZ"],
+    ...["OM"],
+    ...["PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY"],
+    ...["QA"],
+    ...["RE", "RO", "RS", "RW"],
+    ...["SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SZ"],
+    ...["TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ"],
+    ...["UA", "UG", "UM", "US", "UY", "UZ"],
+    ...["VA", "VC", "VG", "VI", "VN", "VU"],
+    ...["WF", "WS"],
+    ...["YT"],
+    ...["ZA", "ZM", "ZW"],
+  ],
+  excludedSubdivisions: ["UA-43", "UA-40", "UA-14", "UA-65", "UA-09", "UA-23"],
+  verification: "confirmed",
+  verified: [],
+};
+
+/** Every Anthropic snapshot the brain mirrors, by id (the registry's dated files, active and staged). */
+export const ANTHROPIC_SNAPSHOTS: Readonly<Record<string, RegionSnapshot>> = {
+  [ANTHROPIC_SNAPSHOT_RECONSTRUCTED.id]: ANTHROPIC_SNAPSHOT_RECONSTRUCTED,
+  [ANTHROPIC_SNAPSHOT_CONFIRMED.id]: ANTHROPIC_SNAPSHOT_CONFIRMED,
+};
+
+/**
+ * The snapshot the registry routes with now: the newest id of provider "anthropic" in
+ * gateway/registry/providers.json (a test keeps the two equal). Activation of the staged confirmed
+ * list changes this line to ANTHROPIC_SNAPSHOT_CONFIRMED.
+ */
+export const ANTHROPIC_SNAPSHOT: RegionSnapshot = ANTHROPIC_SNAPSHOT_RECONSTRUCTED;
 
 export interface RouteOptions {
   /** The owner accepts a reconstructed list as written (the gateway's GATEWAY_ALLOW_RECONSTRUCTED=1). */

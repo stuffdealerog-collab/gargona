@@ -260,3 +260,45 @@ export class SimulatedEditor implements ToolAdapter {
     return { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: name, received: Object.keys(input) }) }] };
   }
 }
+
+// -----------------------------------------------------------------------------------------------
+// Dry run (no key, no network, no money)
+
+/** Where the dry run's stand-in Messages API "lives": a name that cannot resolve (RFC 2606 .invalid). */
+export const DRY_RUN_BASE_URL = "http://e72-dry-run.invalid";
+/** The first line of a dry run's summary.md: nothing in it is an E7.2 number. */
+export const DRY_RUN_NOTICE = "> DRY RUN: a stand-in Messages API and a stand-in editor answered. These numbers are made up; they are not E7.2 results.";
+
+const sseEvent = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+
+/**
+ * A stand-in for the Messages API (handed to the real SDK as its `fetch`): the first request of a task
+ * asks for editor_status, the next one answers in a sentence. Fixed, made-up usage within the
+ * request's max_tokens. It never calls the real fetch: any address but DRY_RUN_BASE_URL is an error.
+ */
+export function dryRunFetch(): typeof fetch {
+  let n = 0;
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (!url.startsWith(DRY_RUN_BASE_URL)) throw new Error(`dry run: refusing a request to ${url}`);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    const messages: Array<{ role: string; content: unknown }> = Array.isArray(body.messages) ? body.messages : [];
+    const last = messages.at(-1);
+    const answered = Array.isArray(last?.content) && (last!.content as Array<{ type?: string }>).some((b) => b.type === "tool_result");
+    const out = Math.max(1, Math.min(300, Number(body.max_tokens) || 300));
+    const usage = { input_tokens: 2_500, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null, server_tool_use: null, service_tier: "standard" };
+    const id = `msg_dry_${++n}`;
+    let sse = sseEvent("message_start", { type: "message_start", message: { id, type: "message", role: "assistant", model: body.model || "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage } });
+    if (answered) {
+      sse += sseEvent("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "", citations: null } });
+      sse += sseEvent("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Dry run: done." } });
+    } else {
+      sse += sseEvent("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `toolu_dry_${n}`, name: "editor_status", input: {} } });
+      sse += sseEvent("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } });
+    }
+    sse += sseEvent("content_block_stop", { type: "content_block_stop", index: 0 });
+    sse += sseEvent("message_delta", { type: "message_delta", delta: { stop_reason: answered ? "end_turn" : "tool_use", stop_sequence: null, stop_details: null }, usage: { output_tokens: out, input_tokens: 2_500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+    sse += sseEvent("message_stop", { type: "message_stop" });
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream", "request-id": `req_dry_${n}` } });
+  }) as typeof fetch;
+}

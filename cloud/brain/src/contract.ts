@@ -57,6 +57,8 @@ export const CLOUD_TASK_LIMITS = {
   maxRootChars: 1024,
   maxUrls: 64,
   maxUrlChars: 2048,
+  /** Credits one task may allow for Cloud head generations ($100 at a subscription's credit price). */
+  maxCloudCredits: 10_000,
   /** The gateway writes an SSE comment at least this often, so proxies keep a quiet stream open. */
   heartbeatMs: 15_000,
   /** A conversation is forgotten this long after its last task. */
@@ -84,6 +86,25 @@ export interface CloudTaskRequest {
    * workspace is added by project_workspace. `urls`: addresses the creator gave outside the prompt.
    */
   scope?: { roots?: string[]; writeRoots?: string[]; urls?: string[] };
+  /**
+   * Credits the creator allowed the brain to spend on Cloud head generations in this task (E6.2): an
+   * integer 0..maxCloudCredits, absent = 0 (the brain may read models and prices, not generate).
+   *
+   * The money rule (decision proposed by stream 5 in sprint 3 for note 13; it changes the desktop's
+   * «ask before every generation», src/main/brain.ts, for the cloud brain only):
+   *   - within this explicit allowance for this one task, a generation runs without a question each
+   *     time (the allowance is the creator's yes in advance);
+   *   - above it, only after the creator's yes for that generation (app-client.ts approveSpend, with
+   *     the price «оптом $X · у нас N кр.»); no yes, no generation;
+   *   - the default is 0: no allowance, no generation;
+   *   - the desktop sets cloudCredits only from the creator's explicit action for this task (a field
+   *     or a button in the task's own composer), never from a saved setting, a default or an earlier task;
+   *   - every generation that runs is shown to the creator with its price (the client's `spend` event
+   *     with priceLine), so no credits are spent silently.
+   * The gateway's brain tells the model the allowance (harness.ts cloudAllowanceLine) and refuses a
+   * generation without one; the app keeps the running total at real prices and asks above it.
+   */
+  cloudCredits?: number;
 }
 
 /** Fields a client may not set: they come from the gateway (identity, region, history) or its plan. */
@@ -99,6 +120,8 @@ export interface ParsedCloudTask {
   interactive: boolean;
   lang: Lang;
   scope: { roots: string[]; writeRoots: string[]; urls: string[] };
+  /** Credits allowed for Cloud head generations in this task (0: none). */
+  cloudCredits: number;
   /** Things dropped on the way (a root that is a whole profile, an oversized context): shown to the developer, not fatal. */
   warnings: string[];
 }
@@ -191,6 +214,14 @@ export function parseCloudTaskRequest(body: unknown): ParsedCloudTask {
 
   if (b.interactive !== undefined && typeof b.interactive !== "boolean") bad("interactive must be a boolean", "interactive");
 
+  let cloudCredits = 0;
+  if (b.cloudCredits !== undefined && b.cloudCredits !== null) {
+    if (typeof b.cloudCredits !== "number" || !Number.isInteger(b.cloudCredits) || b.cloudCredits < 0 || b.cloudCredits > CLOUD_TASK_LIMITS.maxCloudCredits) {
+      bad(`cloudCredits must be an integer from 0 to ${CLOUD_TASK_LIMITS.maxCloudCredits}`, "cloudCredits");
+    }
+    cloudCredits = b.cloudCredits as number;
+  }
+
   const scope = { roots: [] as string[], writeRoots: [] as string[], urls: [] as string[] };
   if (b.scope !== undefined && b.scope !== null) {
     if (!isObj(b.scope)) bad("scope must be an object", "scope");
@@ -234,6 +265,7 @@ export function parseCloudTaskRequest(body: unknown): ParsedCloudTask {
     interactive: b.interactive === true,
     lang: pickLang(typeof b.lang === "string" ? b.lang : undefined),
     scope,
+    cloudCredits,
     warnings,
   };
 }

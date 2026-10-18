@@ -6,6 +6,7 @@
 //
 //   GARGONA_E72_MEASURE=1 ANTHROPIC_API_KEY=... node scripts/measure.ts --tasks tasks/e72-tasks.json
 //   node scripts/measure.ts --summarize runs/e72-<stamp>      (rebuild the summary, no API calls)
+//   node scripts/measure.ts --dry-run [--limit 2]              (rehearsal: no key, no network, no money)
 //
 // --tools mcp (default) drives a PRIVATE Gargona (its own GARGONA_HOME in the temp folder, never
 // ~/.gargona) through Gargona's MCP server; needs `npm run build` in the repository. The editor that
@@ -16,12 +17,13 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import Anthropic from "@anthropic-ai/sdk";
 import { CloudBrain, type TaskResult } from "../src/harness.ts";
 import { budgetUsd, configById } from "../src/config.ts";
 import { createGatewayClient } from "../src/client.ts";
 import { McpToolAdapter, type ToolAdapter } from "../src/tools.ts";
 import { JsonlUsageSink, MemoryUsageSink, TeeUsageSink } from "../src/usage-log.ts";
-import { DEFAULT_MAX_USD, E72_CONFIGS, editorEnv, measurementBlocker, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, turnRecord, type MeasureTask, type TurnRecord } from "../src/measure.ts";
+import { DEFAULT_MAX_USD, DRY_RUN_BASE_URL, DRY_RUN_NOTICE, dryRunFetch, E72_CONFIGS, editorEnv, measurementBlocker, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, turnRecord, type MeasureTask, type TurnRecord } from "../src/measure.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.resolve(here, "..");
@@ -31,6 +33,8 @@ const HELP = `E7.2 brain cost measurement (spends real money; owner's yes requir
 
   GARGONA_E72_MEASURE=1 ANTHROPIC_API_KEY=... node scripts/measure.ts [options]
   node scripts/measure.ts --summarize <run dir>
+  node scripts/measure.ts --dry-run [options]    rehearsal of the whole run: a stand-in API and editor,
+                                                 no key, no network, no money; numbers are made up
 
   --tasks <file>      task list (default tasks/e72-tasks.json)
   --configs <a,b>     brain configs (default ${E72_CONFIGS.join(",")})
@@ -38,17 +42,17 @@ const HELP = `E7.2 brain cost measurement (spends real money; owner's yes requir
   --tools mcp|sim     real private Gargona over MCP (default) or the stand-in editor
   --max-usd <n>       stop before a task that could cross this total (default ${DEFAULT_MAX_USD})
   --limit <n>         only the first n tasks
-  --region <CC>       country code for the region route (default UZ; while Anthropic's list is
-                      reconstructed only UZ, KZ, KG and UA route to it, decision 13 №132)
+  --region <CC>       country code for the region route (default UZ; while the active Anthropic
+                      snapshot is reconstructed only its verified countries route, decision 13 №132)
   --order task|config run every config per task (default; fair under the cap) or every task per config (warmer cache)
   --export            render each finished video to <out>/videos for the blind comparison
   --keep-home         keep the private GARGONA_HOME of the run (default: removed at the end)
   --visible           show the private editor's window (default: it renders offscreen, GARGONA_OFFSCREEN=1)`;
 
-function writeSummary(dir: string, turns: TurnRecord[], markedHard: string[]): void {
+function writeSummary(dir: string, turns: TurnRecord[], markedHard: string[], dryRun = fs.existsSync(path.join(dir, "DRY-RUN"))): void {
   const s = summarize(turns, markedHard);
-  fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify(s, null, 2));
-  const md = summaryMarkdown(s);
+  fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify(dryRun ? { dryRun: true, ...s } : s, null, 2));
+  const md = (dryRun ? DRY_RUN_NOTICE + "\n\n" : "") + summaryMarkdown(s);
   fs.writeFileSync(path.join(dir, "summary.md"), md + "\n");
   console.log("\n" + md);
 }
@@ -160,6 +164,7 @@ async function main(): Promise<void> {
       export: { type: "boolean" },
       "keep-home": { type: "boolean" },
       visible: { type: "boolean" },
+      "dry-run": { type: "boolean" },
       summarize: { type: "string" },
       help: { type: "boolean" },
     },
@@ -182,24 +187,32 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const blocker = measurementBlocker(process.env);
+  const dryRun = values["dry-run"] === true;
+  if (dryRun && values.tools === "mcp") {
+    console.error("--dry-run uses the stand-in editor: leave out --tools mcp (a real private Gargona needs a real run).");
+    process.exit(2);
+  }
+  // A dry run spends nothing and never leaves the process: the money guard is for real runs only.
+  const blocker = dryRun ? null : measurementBlocker(process.env);
   if (blocker) {
     console.error(blocker);
     process.exit(2);
   }
+  if (dryRun) values.tools = "sim";
 
   const taskFile = readTaskFile(path.resolve(pkg, values.tasks || "tasks/e72-tasks.json"));
   const tasks = taskFile.tasks.slice(0, values.limit ? Number(values.limit) : undefined);
   const configs = (values.configs ? values.configs.split(",") : E72_CONFIGS).map((c) => configById(c.trim()));
   const maxUsd = values["max-usd"] ? Number(values["max-usd"]) : DEFAULT_MAX_USD;
-  const out = path.resolve(pkg, values.out || path.join("runs", `e72-${new Date().toISOString().replace(/[:.]/g, "-")}`));
+  const out = path.resolve(pkg, values.out || path.join("runs", `e72-${dryRun ? "dry-" : ""}${new Date().toISOString().replace(/[:.]/g, "-")}`));
   fs.mkdirSync(out, { recursive: true });
+  if (dryRun) fs.writeFileSync(path.join(out, "DRY-RUN"), DRY_RUN_NOTICE + "\n");
   const markedHard = tasks.filter((t) => t.hard).map((t) => t.id);
   fs.writeFileSync(path.join(out, "hard.json"), JSON.stringify(markedHard));
   const region = (values.region || "UZ").trim().toUpperCase();
 
   const worst = tasks.reduce((s, t) => s + configs.reduce((c, cfg) => c + budgetUsd(cfg) * (1 + (t.followUps?.length || 0)), 0), 0);
-  console.log(`E7.2: ${tasks.length} tasks x ${configs.length} configs; worst case $${worst.toFixed(2)}, cap $${maxUsd.toFixed(2)}; output ${out}`);
+  console.log(`E7.2${dryRun ? " DRY RUN (nothing is spent)" : ""}: ${tasks.length} tasks x ${configs.length} configs; worst case $${worst.toFixed(2)}, cap $${maxUsd.toFixed(2)}; output ${out}`);
 
   const memory = new MemoryUsageSink();
   const usage = new TeeUsageSink(memory, new JsonlUsageSink(path.join(out, "usage.jsonl")));
@@ -217,7 +230,8 @@ async function main(): Promise<void> {
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
     };
   }
-  const brain = new CloudBrain({ client: createGatewayClient(), tools, usage });
+  const client = dryRun ? new Anthropic({ apiKey: "dry-run-not-a-key", baseURL: DRY_RUN_BASE_URL, fetch: dryRunFetch(), maxRetries: 0 }) : createGatewayClient();
+  const brain = new CloudBrain({ client, tools, usage, ...(dryRun ? { sleep: async () => {} } : {}) });
 
   const pairs: Array<[MeasureTask, (typeof configs)[number]]> = [];
   if (values.order === "config") for (const c of configs) for (const t of tasks) pairs.push([t, c]);
@@ -259,7 +273,7 @@ async function main(): Promise<void> {
     await close();
   }
   if (capped) console.log(`Stopped at the cap ($${maxUsd}); the summary covers what ran.`);
-  writeSummary(out, turns, markedHard);
+  writeSummary(out, turns, markedHard, dryRun);
 }
 
 main().catch((e) => {

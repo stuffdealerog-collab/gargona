@@ -171,7 +171,7 @@ export class CloudTaskService {
             interactive: req.interactive,
             region: ctx.region,
             lang: req.lang,
-            scope: { roots: req.scope.roots, writeRoots: req.scope.writeRoots, urls: req.scope.urls },
+            scope: { roots: req.scope.roots, writeRoots: req.scope.writeRoots, urls: req.scope.urls, ...(req.cloudCredits ? { cloudCredits: req.cloudCredits } : {}) },
             history: prior,
             signal: abort.signal,
           });

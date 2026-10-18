@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import "./helpers.ts";
-import { ANTHROPIC_SNAPSHOT, REGION_TEXTS, regionUnavailableText, routeAnthropic, type RegionInput } from "../src/region.ts";
+import { ANTHROPIC_SNAPSHOT, ANTHROPIC_SNAPSHOT_CONFIRMED, REGION_TEXTS, regionUnavailableText, routeAnthropic, type RegionInput } from "../src/region.ts";
 import { mapRegistryReason, regionInputFromLocations, registryRegionPolicy, registryRequest, type RegistryRouteOk } from "../src/registry-region.ts";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -16,6 +16,28 @@ async function realRouteOk(allowReconstructed: boolean): Promise<RegistryRouteOk
   const load: any = await import(pathToFileURL(path.join(gatewayRegistry, "load.ts")).href);
   const route: any = await import(pathToFileURL(path.join(gatewayRegistry, "route.ts")).href);
   const reg = load.loadRegistry(undefined, { allowReconstructed });
+  return (provider, req) => route.routeOk(reg, provider, req);
+}
+
+/**
+ * The real route_ok over the registry as it will be once a staged snapshot is activated: the files
+ * read as they are, the staged snapshot added to snapshots and to its provider's ids, in memory only.
+ */
+async function routeOkWithStaged(id: string): Promise<RegistryRouteOk | null> {
+  const staged = path.join(repo, "gateway", "registry", "staged", `${id}.json`);
+  const active = path.join(repo, "gateway", "registry", "snapshots", `${id}.json`);
+  if (!fs.existsSync(path.join(gatewayRegistry, "route.ts"))) return null;
+  const load: any = await import(pathToFileURL(path.join(gatewayRegistry, "load.ts")).href);
+  const route: any = await import(pathToFileURL(path.join(gatewayRegistry, "route.ts")).href);
+  const raw = load.readRawRegistry(load.DEFAULT_REGISTRY_DIR);
+  if (!fs.existsSync(active)) {
+    if (!fs.existsSync(staged)) return null;
+    const snap = JSON.parse(fs.readFileSync(staged, "utf8"));
+    raw.snapshots.push({ ...snap, $file: `${id}.json` });
+    const p = raw.providers.providers.find((x: { id: string }) => x.id === snap.provider);
+    p.snapshots = [...p.snapshots, id];
+  }
+  const reg = load.buildRegistry(raw, null, {});
   return (provider, req) => route.routeOk(reg, provider, req);
 }
 
@@ -116,10 +138,44 @@ describe("region route through the registry (E6.4 route_ok)", () => {
     const occupied = viaRegistry.decide({ declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43", ipOccupied: true });
     assert.equal(occupied.ok, false);
     assert.equal(occupied.basis, "ip");
-    assert.equal(viaRegistry.decide({ declaredCountry: "US", ipCountry: "US" }).detail, "unverified_country");
+    if (ANTHROPIC_SNAPSHOT.verification === "reconstructed") assert.equal(viaRegistry.decide({ declaredCountry: "US", ipCountry: "US" }).detail, "unverified_country");
     // A date before any snapshot: the registry has nothing to decide with.
     const early = registryRegionPolicy(strict, { now: () => Date.UTC(2020, 0, 1) }).decide({ declaredCountry: "UZ", ipCountry: "UZ" });
     assert.deepEqual([early.ok, early.reason, early.detail], [false, "unavailable", "no_snapshot"]);
+  });
+
+  it("the staged confirmed snapshot, activated in memory: the real route_ok and the brain's mirror agree on every input", async (t) => {
+    const routeOk = await routeOkWithStaged(ANTHROPIC_SNAPSHOT_CONFIRMED.id);
+    if (!routeOk) return t.skip("gateway registry or the staged snapshot not present");
+    const viaRegistry = registryRegionPolicy(routeOk, { now: () => Date.UTC(2026, 10, 20) });
+    const inputs: RegionInput[] = [
+      { declaredCountry: "UZ", ipCountry: "UZ" },
+      { declaredCountry: "US", ipCountry: "US" },
+      { declaredCountry: "DE", ipCountry: "TR" },
+      { declaredCountry: "BI", ipCountry: "ET" },
+      { declaredCountry: "PR", ipCountry: "GL" },
+      { declaredCountry: "UZ", ipCountry: "RU" },
+      { declaredCountry: "RU", ipCountry: "RU" },
+      { declaredCountry: "BY", ipCountry: "UZ" },
+      { declaredCountry: "UZ", ipCountry: "CN" },
+      { declaredCountry: "UZ", ipCountry: "CK" },
+      { declaredCountry: "UA", ipCountry: "UA", ipSubdivision: "UA-30" },
+      { declaredCountry: "UA", ipCountry: "UA", ipSubdivision: "UA-43" },
+      { declaredCountry: "UA", ipCountry: "UA" },
+      { declaredCountry: "UA", declaredSubdivision: "UA-14", ipCountry: "UA", ipSubdivision: "UA-30" },
+      { declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43", ipOccupied: true },
+      { declaredCountry: "UZ", declaredSubdivision: "RU-MOW", ipCountry: "UZ" },
+      { declaredCountry: "UZ", ipCountry: "UZ", kybRestricted: true },
+      { declaredCountry: "UZ" },
+      { declaredCountry: "UZ", ipCountry: "ZZ" },
+    ];
+    for (const input of inputs) {
+      const r = viaRegistry.decide(input);
+      const b = routeAnthropic(input, ANTHROPIC_SNAPSHOT_CONFIRMED);
+      assert.equal(r.ok, b.ok, JSON.stringify(input));
+      assert.equal(r.reason, b.reason, `${JSON.stringify(input)}: registry ${r.detail}`);
+      assert.equal(r.snapshot, ANTHROPIC_SNAPSHOT_CONFIRMED.id, JSON.stringify(input));
+    }
   });
 
   it("texts for the new reasons: 'unverified' never says Anthropic does not serve the creator; 'unavailable' says nothing about the region", () => {

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fakeApi, turn, UZ } from "./helpers.ts";
 import { CloudBrain } from "../src/harness.ts";
-import { E72_CONFIGS, editorEnv, measurementBlocker, MEASURE_FLAG, parseTaskFile, percentile, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, type TurnRecord } from "../src/measure.ts";
+import { DRY_RUN_NOTICE, E72_CONFIGS, editorEnv, measurementBlocker, MEASURE_FLAG, parseTaskFile, percentile, readTaskFile, SimulatedEditor, summarize, summaryMarkdown, type TurnRecord } from "../src/measure.ts";
 import { configById } from "../src/config.ts";
 import { ZERO_TOKENS } from "../src/models.ts";
 
@@ -86,6 +86,35 @@ describe("E7.2 guard", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("E7.2 dry run (rehearsal: no key, no network, no money)", () => {
+  it("runs the whole pipeline with a stand-in API and editor, without the flag or a key, and marks every output as made up", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-e72-dry-"));
+    try {
+      const r = spawnSync(process.execPath, ["scripts/measure.ts", "--dry-run", "--limit", "2", "--configs", "sonnet-low,haiku-low", "--out", dir], { cwd: pkg, env: cleanEnv(), encoding: "utf8", timeout: 120_000 });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /DRY RUN \(nothing is spent\)/);
+      assert.ok(fs.existsSync(path.join(dir, "DRY-RUN")));
+      const turns = fs.readFileSync(path.join(dir, "results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      assert.ok(turns.length >= 4, `${turns.length} turns`);
+      assert.ok(turns.every((t) => t.status === "done" && t.toolCalls === 1), "each turn ran editor_status on the stand-in editor and finished");
+      assert.ok(fs.readFileSync(path.join(dir, "summary.md"), "utf8").startsWith(DRY_RUN_NOTICE));
+      assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "summary.json"), "utf8")).dryRun, true);
+      // --summarize of a dry run keeps the mark.
+      const again = spawnSync(process.execPath, ["scripts/measure.ts", "--summarize", dir], { cwd: pkg, env: cleanEnv(), encoding: "utf8", timeout: 60_000 });
+      assert.equal(again.status, 0, again.stderr);
+      assert.ok(fs.readFileSync(path.join(dir, "summary.md"), "utf8").startsWith(DRY_RUN_NOTICE));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a dry run with the real editor (--tools mcp)", () => {
+    const r = spawnSync(process.execPath, ["scripts/measure.ts", "--dry-run", "--tools", "mcp", "--limit", "1"], { cwd: pkg, env: cleanEnv(), encoding: "utf8", timeout: 60_000 });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /stand-in editor/);
   });
 });
 

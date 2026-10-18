@@ -71,6 +71,12 @@ describe("result reserve (the safe step)", () => {
     assert.equal(resultImages("media_frames", { mediaId: "m", times: [1, 2] }), 2);
     assert.equal(resultImages("media_frames", { mediaId: "m" }), 6, "Gargona's default count");
     assert.equal(resultImages("media_frames", { mediaId: "m", count: 24 }), 12, "within the result limit");
+    // The Fast run's draft frames (E10.1) are reserved like any other look.
+    assert.equal(resultImages("fast_draft_look", { label: "A", times: [1, 2, 3] }), 3);
+    assert.equal(resultImages("fast_draft_look", { label: "A", time: 4 }), 1);
+    assert.equal(resultImages("fast_draft_look", { label: "B" }), 1, "neither time nor times: the engine looks at one frame of its own pick");
+    assert.equal(resultImages("fast_draft_look", { label: "B", times: [1, 2, 3, 4, 5, 6, 7, 8] }), 6, "the engine keeps the first 6 times");
+    assert.equal(resultImages("fast_draft_look", { label: "B", times: [] }), 1);
     assert.equal(resultImages("motion_create", { html: "<div>" }), 4, "four preview frames by default");
     assert.equal(resultImages("motion_update", { mediaId: "m", previewTimes: [0.5] }), 1);
     assert.equal(resultImages("media_analyze_style", { mediaId: "m", maxSheets: 3 }), 3);
