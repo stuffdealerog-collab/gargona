@@ -354,3 +354,32 @@ test("two parallel POSTs with one Idempotency-Key: one runs, the other is 409 ta
   assert.deepEqual([again.id, again.status], [row.id, "error"], "a finished duplicate comes back as it is: replayed, never run twice");
   assert.equal(Number((await h.gw.db.get<{ n: unknown }>("SELECT COUNT(*) AS n FROM brain_tasks WHERE idempotency_key = 'dup'"))?.n), 1);
 });
+
+test("a moderation hold stops the user's running brain task, and its relay replies are refused (403 account_on_hold)", async () => {
+  const h = await harness();
+  let taskId = "";
+  let relay: Response | null = null;
+  const r = await h.task("alice", "held", { prompt: "длинная работа" }, { relay: true }, async (e) => {
+    if (e.type === "task") taskId = e.data.taskId;
+    if (e.type !== "relay") return;
+    // A CSAM case elsewhere puts the account on hold while the task waits for the app.
+    await h.gw.moderation.setHold("alice", "csam");
+    relay = await h.post(`/v1/brain/tasks/${taskId}/relay`, { as: "alice", json: { callId: e.data.callId, result: {} } });
+  });
+  assert.equal(r.events.at(-1)!.data.status, "stopped", "the hold stopped the task");
+  assert.equal(relay!.status, 403);
+  assert.equal(((await relay!.json()) as { error: string }).error, "account_on_hold");
+  assert.equal(h.fake.running.size, 0);
+  // Another user's relay is not affected by alice's hold.
+  assert.notEqual((await h.post("/v1/brain/tasks/nope/relay", { as: "bob", json: { callId: "x" } })).status, 403);
+  // A hold set by another gateway process (only the database row changes here): the relay stops the task.
+  let bobRelay = 0;
+  const b = await h.task("bob", "held-elsewhere", { prompt: "длинная работа" }, { relay: true }, async (e) => {
+    if (e.type === "task") taskId = e.data.taskId;
+    if (e.type !== "relay") return;
+    await h.gw.db.run("UPDATE users SET moderation_hold = 'csam', moderation_hold_at = ? WHERE id = 'bob'", [h.clock.now]);
+    bobRelay = (await h.post(`/v1/brain/tasks/${taskId}/relay`, { as: "bob", json: { callId: e.data.callId, result: {} } })).status;
+  });
+  assert.equal(bobRelay, 403);
+  assert.equal(b.events.at(-1)!.data.status, "stopped");
+});

@@ -39,13 +39,27 @@ export function falInput(input: ProviderJobInput): Record<string, unknown> {
   return body;
 }
 
+/**
+ * fal's moderation: a 422 with `content_policy_violation` (submit or result), the same as the status's
+ * `error_type` / `error` of a failed request, or an NSFW flag on the result.
+ */
+export const FAL_MODERATION = /content_policy_violation|nsfw content detected|flagged (?:as|by) (?:nsfw|the safety)/i;
+const isModeration = (text: string) => FAL_MODERATION.test(text);
+
+/** The failure a status answer reports (error_type and error), or null. */
+function statusFailure(st: Record<string, unknown>): string | null {
+  if ((st.error === undefined || st.error === null) && (st.error_type === undefined || st.error_type === null)) return null;
+  const text = (v: unknown) => (v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v));
+  return `${text(st.error_type)} ${text(st.error)}`.trim();
+}
+
 export function createFalAdapter(opts: HttpAdapterOptions): ProviderAdapter {
   const base = opts.baseUrl ?? BASE;
   const auth = () => ({ authorization: `Key ${opts.apiKey ?? ""}` });
   return {
     id: "fal",
     async submit(input) {
-      const res = await providerFetch("fal", opts, `${base}/${input.providerModel}`, { method: "POST", headers: auth(), body: falInput(input) });
+      const res = await providerFetch("fal", opts, `${base}/${input.providerModel}`, { method: "POST", headers: auth(), body: falInput(input), moderation: isModeration });
       const id = asStr(res.request_id);
       if (!id) throw new ProviderError("fal", "bad_response", "no request_id");
       return { providerJobId: id };
@@ -55,9 +69,21 @@ export function createFalAdapter(opts: HttpAdapterOptions): ProviderAdapter {
       const st = await providerFetch("fal", opts, `${root}/status`, { method: "GET", headers: auth() });
       const status = asStr(st.status);
       if (status === "IN_QUEUE" || status === "IN_PROGRESS") return { status: "running" };
-      if (status !== "COMPLETED") return { status: "failed", error: "provider_error", message: `status ${status ?? "?"}` };
-      if (st.error) return { status: "failed", error: "provider_error", message: String(st.error) };
-      const out = await providerFetch("fal", opts, root, { method: "GET", headers: auth() });
+      // A request fal's moderation stopped while it ran is a block (cooldown, a provider_block case), not a provider error.
+      const failure = statusFailure(st);
+      if (failure !== null && isModeration(failure)) return { status: "failed", error: "content_blocked", message: "refused by the provider's moderation" };
+      if (status !== "COMPLETED") return { status: "failed", error: "provider_error", message: `status ${status ?? "?"}${failure ? `: ${failure.slice(0, 200)}` : ""}` };
+      if (failure !== null) return { status: "failed", error: "provider_error", message: failure.slice(0, 300) };
+      let out: Record<string, unknown>;
+      try {
+        out = await providerFetch("fal", opts, root, { method: "GET", headers: auth(), moderation: isModeration });
+      } catch (e) {
+        // A result refused by fal's moderation is a block, not a provider error.
+        if (e instanceof ProviderError && e.code === "content_blocked") return { status: "failed", error: "content_blocked", message: e.message };
+        throw e;
+      }
+      // Images: fal replaces an NSFW result with a black picture and says so.
+      if (Array.isArray(out.has_nsfw_concepts) && out.has_nsfw_concepts.some((x) => x === true)) return { status: "failed", error: "content_blocked", message: "result flagged NSFW by the provider" };
       const video = asObj(out.video);
       const image = asObj(Array.isArray(out.images) ? out.images[0] : undefined);
       const file = asStr(video.url) ? video : image;

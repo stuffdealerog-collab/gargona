@@ -228,7 +228,7 @@ test("admin: audit, spend, costs, registry table, expiry sweep", async () => {
   const audit = await call("GET", "/admin/audit", { as: "owner" });
   assert.equal(audit.status, 200);
   assert.equal(audit.body.ok, true);
-  assert.deepEqual(audit.body.totals, { issued: 100, available: 92, held: 0, captured: 8, expired: 0, sum: 0 });
+  assert.deepEqual(audit.body.totals, { issued: 100, available: 92, held: 0, captured: 8, expired: 0, revoked: 0, sum: 0 });
   const spend = await call("GET", "/admin/spend", { as: "owner" });
   assert.equal(spend.body[0].provider, "runpod");
   assert.equal(spend.body[0].limitUsd, 15);

@@ -2,10 +2,12 @@
 
 The server between the app's cloud head (E6.2) and the generation providers: a double-entry credits
 ledger, a provider router with per-provider spend limits, generation jobs with automatic refunds for
-critical defects and measured results, the cloud task endpoint of the cloud brain (contract v1 of
-`cloud/brain`), a background queue, licence-JWT auth, and the registry of providers, dated country
-snapshots and model licences that decides which of **our** accounts may serve a request (`route_ok`,
-note 23 «ось 1»). Plan: E6.1, E6.3, E6.4 (18 «Полный план работ»); specs 03, 04 §6, 23 §2.1/§3.
+critical defects and measured results, the judge's check of every delivered file on the server (E1.3),
+moderation of prompts with a CSAM policy (E22.6), the cloud task endpoint of the cloud brain (contract
+v1 of `cloud/brain`), a background queue, licence-JWT auth with the site's revocation list, the sync of
+the site's bonus credit grants (E8.3), and the registry of providers, dated country snapshots and model
+licences that decides which of **our** accounts may serve a request (`route_ok`, note 23 «ось 1»).
+Plan: E6.1, E6.3, E6.4, E22.6, E1.3, E8.3 (18 «Полный план работ»); specs 03, 04 §6, 17 §8.1, 23 §2.1/§3, 24.
 
 Same stack as `site/`: Node 24 running TypeScript directly, Hono, `node --test`. Storage is a small
 async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local dev, PGlite
@@ -16,9 +18,11 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 - Запуск без ключей и денег: `npm install`, затем `GATEWAY_DEV=1 npm start` → http://127.0.0.1:8790/health. Поставщики — заглушки; токены `dev-user-token` (пользователь из Узбекистана) и `dev-admin-token` (вы). С `GATEWAY_DEV=1` шлюз стартует только на 127.0.0.1 / ::1 / localhost, только с заглушками и без облачного мозга: эти токены публичны.
 - **База в бою — Postgres**: `GATEWAY_DATABASE_URL=postgres://…`. Без неё — файл SQLite (`GATEWAY_DB`), но только с заглушками: живые поставщики или живой мозг без Postgres шлюз не запустит (разовая проба — `GATEWAY_ALLOW_SQLITE=1`, тогда `/health` предупреждает). Схема создаётся сама; несколько процессов шлюза могут стартовать одновременно.
 - **Вход пользователей — лицензионный токен сайта**: `GATEWAY_LICENCE_PUBLIC_KEYS` (публичный ключ сайта: PEM, JWK или ответ `/api/license/public-key`) и `GATEWAY_LICENCE_ISSUER` (адрес сайта). Ваш админ-токен и токен судьи по-прежнему в `GATEWAY_TOKENS`.
-- Бонус-кредиты тестерам: `POST /admin/grants` `{ "userId": "...", "amount": 200 }` с заголовком `Idempotency-Key` — корзина «бонус» на 90 дней. `userId` — номер пользователя на сайте (из лицензии).
+- **Бонус-кредиты тестерам приходят с сайта сами** (E8.3): ключ «бета» (Studio 90 дней + 200 кредитов) на сайте → раз в минуту шлюз забирает выдачу и кладёт её в журнал кредитов с тем же сроком. Нужны `GATEWAY_SITE_URL` и `GATEWAY_SITE_SYNC_TOKEN` (тот же секрет — у сайта в `GATEWAY_REVOCATIONS_TOKEN`, ≥ 32 символов). Маршрут выдач на сайте ещё делает поток 7 (контракт — `src/site/contract.ts`). Отзыв кода «с окончанием доступа» на сайте гасит неизрасходованный остаток. Второй замок: больше 1 000 кредитов в одной выдаче или больше 6 000 за месяц (`GATEWAY_SYNC_GRANT_MAX`, `GATEWAY_SYNC_BONUS_MONTHLY_CAP`) — не начисляется, ждёт вашего решения: `GET /admin/site-grants?state=review`, `POST /admin/site-grants/<id>/approve` или `/reject`, и приходит тревога. Ручная выдача по-прежнему есть: `POST /admin/grants` `{ "userId": "...", "amount": 200 }` с `Idempotency-Key` — корзина «бонус» на 90 дней.
+- **Модерация (E22.6, минимум).** Каждый промпт и его negative prompt до резерва кредитов проходят список запретов (`moderation/denylist.json`: английский, русский, узбекский; обходы через похожие буквы, в том числе греческие, цифры вместо букв, ударения и зачёркивания, притяжательное 's, разрядку, невидимые символы и возраст прописью учтены). Политика CSAM: упоминание ребёнка или подростка вместе с откровенным словом — отказ, случай с текстом запроса сохраняется как доказательство, облачные генерации и мозг аккаунта приостановлены до разбора, вам — тревога (без текста и без id пользователя). Разбор: `GET /admin/moderation/events?status=open`, `GET /admin/moderation/events/<id>`, `POST /admin/moderation/events/<id>/review` с `status`: `false_positive` (снимает приостановку), `confirmed`, `reported` (+ `reportRef` — номер вашего сообщения в органы; доказательство хранится), `closed`. Несохранённые доказательства разобранных случаев стираются через 90 дней; открытые случаи и случай, по которому держится приостановка, не стираются. «Голые стены», «голые деревья», «yalang'och daraxtlar» рядом с детьми приостановку не ставят; многозначное «голый»/«naked» дальше трёх слов от слова о ребёнке — отказ и случай на разбор без приостановки. Действия разбора и снятие приостановки идут по вашему админ-токену из `GATEWAY_TOKENS` — держите его только на своей машине (passkey на эти действия — через сайт, передача потоку 7). Отказы модерации поставщика (fal, BytePlus, Google) больше не перебрасываются на другого поставщика. **Наши GPU (RunPod) своей модерации не имеют**: пока не выбран поставщик модерации (04), их промпты проверяет только список запретов — `/health` об этом предупреждает. Тревоги в Telegram: `GATEWAY_ALERT_TELEGRAM_TOKEN` и `GATEWAY_ALERT_TELEGRAM_CHAT`.
+- **Проверка готового ролика на сервере (E1.3)** — `GATEWAY_GEN_CHECK=craft`: шлюз скачивает результат к себе (только публичные https-адреса), запускает проверку судьи (`scripts/craft/check-generation.mjs`, на сервере шлюза нужны копия репозитория приложения, собранный в ней `dist/main/craft` и FFmpeg — шаги в разделе «Server-side check») и сам возвращает кредиты за брак из узкого списка; на премиум-моделях — одна автоматическая перегенерация (`GATEWAY_FREE_REGENERATIONS_PER_MONTH`, по умолчанию 10 в месяц, заглушка до цен 22.11). Пока проверка идёт, ролик не входит в проект (`check.status` в ответе). Сбой окружения — никогда не возврат. Точность: вердикт человека по ролику — `POST /admin/checks/<jobId>/label {"human":"defect"|"not-defect"|"unsure"}`, сводка — `GET /admin/checks` (цель плана — ≥ 85 % на ≥ 100 случаях), выгрузка случаев для отчёта судьи — `GET /admin/checks/cases` (вход `--refunds` у `scripts/craft/accuracy-report.mjs`; оттуда берутся `GATEWAY_REFUND_METRICS`).
 - **Облачный мозг** (`POST /v1/brain/tasks`) включается только `GATEWAY_BRAIN=live` и ключом `ANTHROPIC_API_KEY` — это реальные деньги. Потолки: 20 задач в сутки на человека, 2 одновременно, $5 в месяц на человека в бете (`GATEWAY_BRAIN_USER_MONTHLY_USD`) и общий месячный потолок $50 (бета, E19.3). `GATEWAY_MONTHLY_LIMITS` добавляет потолки других поставщиков, а потолок мозга остаётся, пока его не назвали явно. В бете задачи бесплатны (`GATEWAY_BRAIN_TASK_CREDITS=0`); платно — 75 кр. за задачу Sonnet, 150 за Opus.
-- **Лицензионный токен нельзя отозвать на шлюзе**: отозванный ключ, отвязанное устройство или возврат денег на сайте действуют здесь до конца срока токена (до 7 дней), и токен не привязан к машине. Нужен список отзыва с сайта (передано потоку 7); до этого — короткий срок токена на сайте.
+- **Отозванный на сайте лицензионный токен шлюз отклоняет в течение минуты** (тот же `GATEWAY_SITE_URL`, маршрут сайта `GET /api/license/revocations`): отвязанное устройство или досрочный конец доступа (возврат денег, «окончание доступа», понижение тарифа). Список подписан ключом лицензий — подделать или подменить его по дороге нельзя. Если сайт недоступен или список не проходит проверку, шлюз продолжает пускать по уже выданным токенам (как приложение без сети) и пишет предупреждение в `/health`. Привязки токена к машине на сервере по-прежнему нет.
 - **Отмена генерации** возвращает кредиты, только когда поставщик подтвердил отмену; иначе задача доживает и списывается, если ролик выдан. Не больше 10 отмен в сутки на человека; повторные нажатия уходят поставщику не чаще раза в 30 секунд.
 - **Фоновые проверки не останавливаются**: свип зависших задач, сгорание бонусов и закрытие упавших задач мозга после сбоя пишут ошибку в лог и повторяются через минуту; одна «плохая» задача не останавливает свип остальных.
 - **Длина ролика измеряется** (ffprobe) до списания: ролик не той длины, без видео или битый — возврат автоматически.
@@ -38,7 +42,11 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 | `registry/staged/*.json` | checked snapshots waiting for activation (not loaded): the confirmed Anthropic list |
 | `registry/licences.json`, `registry/models.json` | model licences with territory clauses; logical models, prices, offerings |
 | `src/registry/` | loader with validation, `routeOk`, closed territories, licence checks, the table |
-| `src/ledger/ledger.ts` | grant → reserve → capture / release / refund, expiry, subscription renewal, audit |
+| `src/ledger/ledger.ts` | grant → reserve → capture / release / refund, expiry, subscription renewal, revoke (site), audit |
+| `moderation/denylist.json`, `src/moderation/` | E22.6: the prompt screen (deny list), holds, cases and the owner's review, the external-moderator hook |
+| `src/check/` | E1.3: download of a result (pinned public https), the judge's check-generation as a process (stream 4's worker protocol), decisions, regeneration, labels |
+| `src/site/` | E8.3: contract v1 with the site, its client, the credit-grant sync, the licence revocation list |
+| `src/alerts.ts` | the owner's alerts (log, Telegram) |
 | `src/providers/` | adapter interface (incl. cancel answers), mock, fal / BytePlus / Google / RunPod, spend limits (daily + monthly), router |
 | `src/jobs/service.ts` | job lifecycle, duration bound to price, measured technical checks, confirmed-only cancel, cancel cap, auto-refund list, moderation cooldown, cost journal, route events |
 | `src/media/probe.ts` | ffprobe of delivered media (public https only) |
@@ -164,8 +172,9 @@ counted). One process holds a running task: with several processes, pin `/v1/bra
 ## Queue
 
 `queue_jobs` with `FOR UPDATE SKIP LOCKED` claims on Postgres, leases (`locked_until`) a dead worker
-loses, retries with backoff, singletons (`poll:<jobId>`, `cron:<name>`). Jobs: `job.poll`,
-`jobs.sweep` (5 min), `ledger.expire` (hourly), `brain.sweep` (5 min), `queue.purge` (daily). Every
+loses, retries with backoff, singletons (`poll:<jobId>`, `check:<jobId>`, `cron:<name>`). Jobs: `job.poll`,
+`job.check`, `jobs.sweep` (5 min), `checks.sweep` (5 min), `ledger.expire` (hourly), `brain.sweep` (5 min),
+`site.sync` (1 min), `moderation.purge` (daily), `queue.purge` (daily). Every
 process schedules; processes with `GATEWAY_WORKER=1` (default) run them. `GET /admin/queue` shows counts.
 The periodic jobs are the safety nets and never stop: a failing run is logged and tried again after a
 minute (the handler does not throw); `again` resets a row's failure count, so `max_attempts` counts
@@ -177,8 +186,12 @@ Own table instead of pg-boss: the same code runs on Postgres, SQLite and PGlite,
 
 `npm test` (offline, no servers): every suite on SQLite, the Postgres dialect on PGlite
 (`storage-postgres.test.ts`), the contract test with the real `cloud/brain` service and stream 5's fake
-Messages API (skipped without `cloud/brain/node_modules`), a real ffprobe on a generated clip (skipped
-without ffmpeg). `npm run test:pg`: every suite on PGlite. `npm run test:pg-server`: the concurrency
+Messages API (skipped without `cloud/brain/node_modules`), a real ffprobe on a generated clip and the
+real check-generation on FFmpeg clips (skipped without ffmpeg or the built `dist/main/craft`).
+`moderation.test.ts` (screen and its bypasses and false positives, negative prompt, CSAM flow, order
+of the moderator, purge, providers' refusals), `gen-check.test.ts` (decisions, money, 120 scripted jobs,
+a check that never loops, the blind deadline, the prompt file, the download guard and the Veo key),
+`site-sync.test.ts` (grants, revocation, replays, ms precision, a fake site behind fetch), `adversarial.test.ts` (cancel, spend caps and Seedance flags under attack). `npm run test:pg`: every suite on PGlite. `npm run test:pg-server`: the concurrency
 checks on a real Postgres — run before E6.2 and before every schema change. It uses
 `GATEWAY_TEST_PG_URL=postgres://…` (an existing server, a schema per test) or a throwaway local server
 (started hidden on loopback, deleted afterwards) from `GATEWAY_PG_BIN=<bin folder>` or binaries it finds
@@ -186,15 +199,125 @@ itself: `pg_config` on PATH, `C:\Program Files\PostgreSQL\<v>\bin`, `/usr/lib/po
 Homebrew, Postgres.app, or `npm install --no-save @embedded-postgres/<platform>-<arch>` in `gateway/`.
 Without any it fails and says how to get one (plain `npm test` skips the file).
 
-## Licence tokens: what the gateway cannot check yet
+## Licence tokens: revocation
 
-A token is verified on every request (signature, issuer, audience, expiry ≤ 8 days), but the gateway has
-no way to learn that the site revoked it: a revoked licence key, an unlinked device or a refund stays
-valid here until `exp` (up to 7 days). The `fph` machine binding is not checked on the server, so a token
-copied out of a data folder works from any machine until it expires. Handoff to stream 7: either a
-denylist of `jti` / device ids the gateway pulls from the site (e.g. every minute, cached), or short-lived
-gateway access tokens (minutes) the app exchanges its licence token for. Until then keep the site's token
-lifetime short.
+A token is verified on every request (signature, issuer, audience, expiry ≤ 8 days), then checked
+against the site's revocation list (`src/site/revocations.ts`; the site's `GET /api/license/revocations`,
+stream 7): a `device` (unlinked, reused refresh token, idle) or a `user` (refund, end of access, a plan
+going down) revokes every token with `iat ≤ before`. The list is a full snapshot of the last 8 days,
+signed with the licence key (`typ` revocations+jwt, `aud` gargona-gateway, 10 minutes of life): the
+gateway verifies it with the keys it trusts for licences and uses only the signed payload; a list signed
+to live longer than 10 minutes (+ 60 s skew) is refused, and so is a list older than the stored one (a
+replay within its 10 minutes would undo a newer revocation). The queue's `site.sync` fetches it every
+minute and replaces `licence_revocations`; every process reloads the table every 15 s. `before` is in
+whole seconds, so a token issued in the same second as a revocation counts as revoked (the site's rule
+`iat ≤ before`); when the site adds `beforeMs` to the entries and `iat_ms` to tokens (handoff to stream
+7), the gateway compares the instants in ms and a token issued just after the revocation passes. When the site cannot be reached or the list does not verify, the table stays as it was
+(fail open, like the desktop offline) and `/health` warns after 10 minutes. The site's `region` claim is its region profile
+(`std` / `ru_by`), kept as `regionProfile` and never read as a declared region. Still not checked: the
+`fph` machine binding (the gateway never sees the fingerprint).
+
+## Site sync (contract v1, `src/site/contract.ts`)
+
+The gateway pulls; the site never calls it. `Authorization: Bearer <GATEWAY_SITE_SYNC_TOKEN>` (on the
+site: `GATEWAY_REVOCATIONS_TOKEN`, ≥ 32 characters, compared in constant time; one secret for both):
+
+| Route | |
+|---|---|
+| `GET /api/license/revocations` (site, stream 7) | `{ iss, generatedAt, windowSec, users: [{ sub, before }], devices: [{ id, before }], jwt }` — `before` in seconds; only the signed `jwt` is trusted |
+| `GET /api/license/credit-grants?limit=N` (proposed, handoff to stream 7) | `{ v: 1, grants: SiteGrant[], more }` — rows with `synced_at IS NULL`, oldest first; revoking a grant sets `revoked_at = now, synced_at = NULL` |
+| `POST /api/license/credit-grants/ack` `{ v: 1, acks: [{ id, state }] }` (proposed) | → 204; `synced_at = now` where the ack covers the current state: `revoked` only if `revoked_at` is set, `rejected` always, others only while `revoked_at IS NULL` |
+
+Each grant is applied once (idempotency key `site-grant:<id>`) in one transaction with its
+`site_grants` row: `granted` (bonus grant with the site's expiry), `revoked` (what is left goes to
+`sys:revoked`; credits held by a running job follow when it is released), `expired` (arrived after its
+expiry), `review` (over `GATEWAY_SYNC_GRANT_MAX` in one grant or `GATEWAY_SYNC_BONUS_MONTHLY_CAP` a month:
+the owner decides), `rejected` (malformed). `GET|POST /admin/site-sync` shows the state or syncs now.
+
+## Moderation (E22.6, minimum)
+
+- **Before a job**, in this order: account on hold → 403 `account_on_hold` (also for `POST /v1/brain/tasks`
+  and the relay replies of a brain task already running, which is stopped); the prompt screen of the
+  prompt **and the negative prompt** (`src/moderation/screen.ts` over `moderation/denylist.json`,
+  `GATEWAY_DENYLIST`; free) → 422 `content_refused` with `category` (`csam`, `csam_suspect`, `deny`,
+  `moderation`) and `case`, never the matched word; the job's own free checks (closed territory, the
+  moderation cooldown); then the external moderator (`ModerationHook`, paid per call; none wired by
+  default; it gets the negative prompt apart from the prompt) → 422, or 503 `moderation_unavailable` when
+  it cannot answer. Nothing is reserved and no job row is written. Prompts with control characters other
+  than tab and line breaks are 400 `invalid_params`.
+- **CSAM policy**: a hard phrase; a word about a minor and an **unambiguous** explicit word ("porn",
+  "nudity", "без одежды", "kiyimsiz") in one clause or within 12 words; a word about a minor and an
+  **ambiguous** nudity word ("nude", "naked", "topless", "голый", "обнажённый", "yalang'och" — also
+  «bare») at most 3 words apart in one clause → the case keeps the prompt (and the negative prompt) as
+  evidence, the account goes on hold (its running brain tasks are stopped), the owner gets a critical
+  alert (sent without holding up the 422). Exceptions for the literal senses ("голые стены", "голыми
+  руками", "yalang'och daraxtlar", "naked branches", "bottle nipple", "topless convertible"). A minor and
+  a sexual or nudity word farther apart, a suggestive word, or a negative prompt that removes clothing
+  from a prompt about a minor or adults from an explicit prompt (or holds a hard phrase) → refused, a case
+  with the texts, no hold. Explicit words in a negative prompt are normal ("nsfw, nude" keeps a clip
+  clean). Spelling tricks undone: NFKC, invisible characters, accents and combining marks, possessive
+  's, Cyrillic/Greek/Latin look-alikes (also whole words), leetspeak, spaced-out and repeated letters.
+  Ages under 18: digits or spelled-out numbers (EN, RU, UZ) before an age word, "aged 12", "в возрасте
+  12", "двенадцатилетняя"; not after tens ("twenty two") or before "ago"/"назад". A negator right before
+  the word ("no nudity", "без") cancels it; one further away or behind a comma does not; the Uzbek
+  negations ("-siz" on the stem, "... emas", "... yo'q") apply to Uzbek words only.
+- **Review**: `GET /admin/moderation/events[?status=&category=&since=]`, `GET /admin/moderation/events/:id`
+  (with the retained prompt and negative prompt), `POST /admin/moderation/events/:id/review` `{ status:
+  confirmed | false_positive | reported | closed, note?, reportRef?, preserve?, releaseHold? }`; `GET
+  /admin/moderation/holds`, `POST|DELETE /admin/users/:id/hold`. Evidence of a reviewed case the owner
+  did not preserve is purged after `GATEWAY_MODERATION_RETAIN_DAYS` (90) by the daily `moderation.purge`;
+  an open case and the case an account is held by keep it; preserved evidence (`confirmed`, `reported`)
+  stays until the owner sets `preserve: false` (s6-R19).
+- **Providers**: a moderation refusal at submit (BytePlus `…SensitiveContentDetected`, fal
+  `content_policy_violation`, Gemini safety reasons) is `ProviderError("content_blocked")`: the job ends
+  `content_blocked` with its credits back and is **not** sent to the next provider; a blocked result
+  (also fal's `has_nsfw_concepts`, a fal status whose `error_type`/`error` is a policy violation, a Veo
+  operation stopped for "usage guidelines") settles as `content_blocked` too. Both are `provider_block`
+  cases and count towards the moderation cooldown, as do the screen's refusals.
+- **Not covered yet**: images given to image-to-video (no hash database access yet, 14 §4.12),
+  prompts in other languages on our own GPUs (an external moderator closes it), output moderation of our
+  own GPUs, complaints and the takedown process, repeat offenders by the rights journal (February); a
+  deny list is a keyword screen: paraphrases without any listed word pass it (the provider's moderation
+  and, on our GPUs, the external moderator are the next layers).
+- **Owner actions** (approving an over-cap site grant, lifting a CSAM hold, a false positive) take the
+  static admin bearer of `GATEWAY_TOKENS`, not the per-operation passkey of the site's admin (К0b): keep
+  that token on the owner's machine only (not in scripts or CI) until the site carries these approvals
+  with a passkey and the gateway only follows them (s6-R24, handoff to stream 7).
+
+## Server-side check of delivered files (E1.3)
+
+`GATEWAY_GEN_CHECK=craft` turns it on (needs FFmpeg and the built `dist/main/craft`; `/health` warns
+when it is off with live providers). It follows «The worker's protocol» of
+`src/craft/docs/generation-check.md` (stream 4). A captured job of a checked kind gets `check_status =
+pending` and a queue job `job.check`: the result is downloaded to a private folder
+(`src/check/download.ts`: https only, every resolved address public, the connection pinned to the
+checked address, redirects re-checked, a size cap), step 1 of `scripts/craft/check-generation.mjs` runs
+on it with the served spec, the attempt, the refund policy, the free regenerations left,
+`--prompt-file` (the prompt in the private folder, never argv) and `--blind-frames`, and the decision is
+**stored before it is applied** (a retry re-applies it; every step is idempotent). A Veo result
+(`video.uri` on the Gemini API) is downloaded with `x-goog-api-key`, sent only to
+`generativelanguage.googleapis.com` itself, never to a redirect target:
+
+| Decision | `check.status` | Money |
+|---|---|---|
+| accept | `accepted` | charged |
+| keep-out | `keep_out` | charged (warned by the linter, metric below the threshold) |
+| blind-check | `blind_pending` | charged until the blind judge answers: the cloud brain (stream 5) takes the judge's Messages API body (frames inside, never the findings) from `GET /v1/jobs/:id/check` and posts the answer as it came back to `POST /v1/jobs/:id/check/blind` `{ answer }` (or `{ unavailable: true }` after its retries; `{ flagged: [...] }` for a person); step 3 (`--decide`) decides. No strip could be rendered → `--blind-unavailable` at once; no answer within 24 h → the sweep decides with `--blind-unavailable` and deletes the waiting request: kept out, no refund |
+| refund | `refunded` | `reportDefect` (the auto-refund list and precision policy) |
+| regenerate | `regenerated` | refund + one regeneration: attempt 2, key `regen:<jobId>`, same model and parameters, the original route by country codes; premium models only, `GATEWAY_FREE_REGENERATIONS_PER_MONTH` a month |
+| no verdict | `unchecked` | charged (download refused or gone, environment failure, not built; a crash or any other error is retried by the queue, and its last attempt ends here; the `checks.sweep` restarts a stale check at most 3 times) |
+
+**On the gateway's server** (deploy, handoff to stream 7's `site/deploy`): `GATEWAY_GEN_CHECK=craft`
+needs the desktop repository's `scripts/craft/check-generation.mjs` (`GATEWAY_GEN_CHECK_SCRIPT`), a
+built `dist/main/craft` next to it (`npm ci && npm run build:main` in that checkout; the script never
+compiles at work time) and `ffmpeg`/`ffprobe` on PATH. Check before the beta relies on auto-refunds:
+`node scripts/craft/check-generation.mjs` prints its usage (exit 2), not exit 4 (`not built`).
+
+The job view carries `check: { status, intoProject, reason, codes, regeneratedAs }`, `attempt`,
+`regenerationOf`, `regeneratedAs`. A person's verdict on a clip (`POST /admin/checks/:id/label` `{ human:
+defect | not-defect | unsure }`) feeds `GET /admin/checks` (the measured precision of automatic refunds,
+«unsure» left out, and the misses) and `GET /admin/checks/cases` (JSON lines: the refund cases of stream
+4's `scripts/craft/accuracy-report.mjs --refunds`, which yields `RefundPolicy.metricPrecision`).
 
 ## Geo headers (Caddy in front of the gateway)
 
@@ -239,15 +362,48 @@ reachable around Caddy; a missing or unusable header means "IP location unknown"
 26. **Промпт из одних команд — 400 `invalid_params`** до резерва; negative prompt моделям ByteDance на fal не отправляется.
 27. **Идемпотентность облачных задач решается под блокировкой пользователя**: параллельный дубль — 409 `task_running`, уже завершённый — повтор результата, нарушение уникальности — 409, а не 500.
 
+## Решения спринта 3 (поток 6)
+
+28. **Модерация до резерва** (s6-R1): удержание аккаунта → список запретов → внешний модератор; отказ — 422 `content_refused` без указания слова, ничего не резервируется и строки задачи нет. Список — файл `moderation/denylist.json` (EN, RU, UZ), загрузка с проверкой.
+29. **CSAM: два уровня** (s6-R2). Сильный (жёсткая фраза; слово о несовершеннолетнем и откровенное слово в одном предложении или ближе 12 слов) — отказ, доказательство (текст запроса), удержание облака и мозга, тревога владельцу. Слабый (порознь, или «suggestive»-слово) — отказ и случай без удержания. Отрицание действует только непосредственно перед словом.
+30. **Доказательства — 90 дней**, если владелец не сохранил их (`confirmed`/`reported`); `false_positive` снимает удержание, поставленное этим случаем (s6-R3).
+31. **Отказ модерации поставщика при отправке — не переход к следующему поставщику** (s6-R4): `content_blocked`, кредиты назад, счётчик паузы модерации. Отказы списка запретов тоже считаются в паузу.
+32. **Наши GPU без модерации поставщика** (s6-R5): пока поставщик модерации не выбран (04), их промпты защищает только список запретов, `/health` предупреждает; интерфейс внешнего модератора готов (`ModerationHook`), при его сбое — 503, а не пропуск.
+33. **Возврат за брак шлёт только воркер шлюза по своей копии** (s6-R6; 13 №188): скачивание только с публичных https-адресов с закреплённым адресом соединения; решение сохраняется до движения денег; отсутствие вердикта — никогда не возврат.
+34. **Автоматическая перегенерация — только премиум** (04 §6.2), с месячным лимитом на аккаунт `GATEWAY_FREE_REGENERATIONS_PER_MONTH` = 10 (заглушка до цен 22.11); пользователь платит один раз — за перегенерацию; вторая с браком — возврат (s6-R7).
+35. **Слепой судья — по протоколу воркера потока 4**: шаг 1 с `--blind-frames`, тело запроса Messages API (кадры внутри) ждёт в `check_blind`, вызов делает облачный мозг (поток 5) через `GET /v1/jobs/:id/check` и `POST /v1/jobs/:id/check/blind`; шаг 3 — `check-generation.mjs --decide`; нет ответа или полосы — `--blind-unavailable` (без возврата). Правила в шлюз не копируются (s6-R8).
+36. **Выдачи сайта — только тянет шлюз** (s6-R9): контракт v1 (`/api/license/credit-grants`, тот же секрет, что у списка отзыва), `synced_at IS NULL` как очередь, отзыв обнуляет `synced_at` (без сравнения времени — отзыв в ту же миллисекунду не теряется). Второй замок — потолки шлюза (1 000 в выдаче, 6 000 в месяц) с решением владельца.
+37. **Отзыв выдачи гасит остаток в `sys:revoked`**, и кредиты задачи, державшей их, при освобождении тоже уходят туда, а не в «льготную» выдачу (s6-R10). Операция журнала — `expire` с `meta.reason = "revoked"` (виды операций — CHECK версии 1).
+38. **Отзыв токенов — по маршруту сайта `GET /api/license/revocations`** (поток 7: полный снимок, подпись ключом лицензий); шлюз верит только подписанной части и правилу сайта `iat ≤ before`. При недоступном сайте или неподписанном списке шлюз пускает по выданным токенам (как приложение без сети) и предупреждает в `/health` (s6-R11). Список — в базе, каждый процесс перечитывает его раз в 15 с.
+39. **Опрос поставщика — атомарный захват** (s6-R12; найдено повторной проверкой): N одновременных `GET` или отмен одной задачи раньше все опрашивали поставщика (проверка интервала была «прочитать, потом сравнить»); теперь условный `UPDATE` — опрашивает один.
+40. **Команда Seedance со значением через `=` или `:`** (`--duration=12`, `--ratio:21:9`) вырезается целиком (s6-R13; найдено повторной проверкой): промпт только из таких команд — снова 400 до резерва, а не мусор «=12» поставщику.
+41. **Клейм `region` сайта — профиль региона** (`std`/`ru_by`), а не ISO-код; шлюз хранит его отдельно (`regionProfile`) и не читает как заявленный регион (s6-R14).
+
+## Решения по ревью спринта 3 (поток 6)
+
+42. **Два вида слов о наготе** (s6-R15). Однозначные («porn», «nudity», «без одежды», «kiyimsiz») — удержание при слове о ребёнке в том же предложении или ближе 12 слов, как раньше. Многозначные («nude», «naked», «topless», «голый», «обнажённый», «yalang'och» — по-русски и по-узбекски часто «голые стены», «голые деревья») — удержание только если слово о ребёнке не дальше 3 слов в том же предложении; дальше — отказ и случай на разбор без удержания. Буквальные значения — в исключениях списка («голые стены», «голыми руками», «обнажённый меч», «yalang'och daraxtlar», «naked branches», «bottle nipple», «topless convertible»). Цена ошибки разная: ложное удержание отключает человека и будит владельца, а пропуск ловит модерация поставщика или внешний модератор.
+43. **Negative prompt тоже проверяется** (s6-R16). Откровенные слова в нём нормальны («nsfw, nude» — так делают ролик чистым). Отказ и случай на разбор (без удержания): одежда в negative prompt при слове о ребёнке в промпте; взрослые в negative prompt при откровенном промпте; жёсткая фраза в negative prompt. Термины владельца (`deny`) — отказ. Доказательство хранит оба текста; внешний модератор получает negative prompt отдельно, чтобы не принять «nude» за просьбу.
+44. **Порядок проверок** (s6-R17): удержание → бесплатный список запретов → закрытая территория и пауза модерации → платный внешний модератор. Случай CSAM записывается и во время паузы; люди в паузе и в закрытых регионах не стоят ни одного вызова модератора.
+45. **Узбекские отрицания — только для узбекских слов** (s6-R18): «-siz» — только как суффикс к найденной основе (не к термину, который сам на «-siz», как «kiyimsiz»), «emas», «yo'q» — только после слова и не как отрицание перед ним; запятая, скобка, косая черта и тире с пробелами — граница, через которую отрицание не действует. Списки в `denylist.json` размечены по языкам (`en`, `ru`, `uz`).
+46. **Доказательства CSAM** (s6-R19): открытый случай и случай, по которому держится удержание, не стираются никогда; разобранный без сохранения — через 90 дней; сохранённый (`confirmed`, `reported`) — пока владелец не снимет `preserve`, по умолчанию бессрочно, минимум — столько, сколько требует орган, принявший сообщение (сверить с юристом по праву Узбекистана; передача — юрист, E9.7).
+47. **Удержание останавливает и уже идущий мозг** (s6-R20): процесс, где идёт задача, отменяет её при постановке удержания; любой процесс отвечает 403 на relay такой задачи и отменяет её. Тревога владельцу не задерживает ответ пользователю.
+48. **Проверка ролика не зацикливается** (s6-R21): промпт передаётся файлом `--prompt-file` в личной папке задачи; управляющие символы (кроме табуляции и переводов строк) в промпте и negative prompt — 400; на последней попытке очереди любая ошибка (не только описанные протоколом) даёт `unchecked`, а принятое решение с уже сделанным возвратом — `refunded`; свип перезапускает зависшую проверку не больше 3 раз; слепая проверка без ответа 24 часа решается как «ответа нет» (вне проекта, без возврата), запрос с кадрами удаляется.
+49. **Ролик Veo скачивается с ключом только у самого Gemini API** (s6-R22): `x-goog-api-key` уходит лишь на `generativelanguage.googleapis.com` (точное совпадение, только https), на адрес редиректа — нет. Без этого каждый ролик Veo заканчивал бы проверку `unchecked` (HTTP 403).
+50. **Список отзыва нельзя откатить повтором** (s6-R23): список старше сохранённого — отказ; подписанный дольше 10 минут (+60 с) — отказ. Пока сайт публикует `before` в секундах, токен, выданный в ту же секунду, что и отзыв, считается отозванным (правило сайта); с `beforeMs` в списке и `iat_ms` в токене шлюз сравнивает миллисекунды (предложение потоку 7).
+51. **Действия владельца на шлюзе — пока статический админ-токен** (s6-R24): одобрение выдачи сверх потолка, снятие удержания CSAM, «ложное срабатывание». Это не passkey на операцию (К0b); до тех пор, пока сайт не передаёт такие решения с подтверждением passkey (а шлюз только исполняет), токен хранится только на машине владельца — не в скриптах и не в CI.
+52. **Возраст прописью** (s6-R25): числа 1–17 словами (EN, RU, UZ) перед словом возраста, «aged 12», «в возрасте 12», слитные «двенадцатилетняя»; после десятков («twenty two», «двадцать два», «o'n sakkiz») и перед «ago»/«назад»/«oldin» — не возраст. Голое «yosh» после числа прописью не возраст («bir yosh ayol» — «молодая женщина»).
+
 ## Not done yet
 
 Provider webhooks (the queue polls); storage of results in R2 / re-hosting (E6.2: results are measured
-where the provider keeps them); moderation of prompts and results (E22.6); premium free regeneration
-after a defect (04 §6.2); sanctions screening of LTX-2 buyers; H3 `outputsRestrictedOutsideTerritory`
-(recorded, not enforced); the weekly snapshot hash check (23 §3.13); Veo's allowed lengths (4/6/8 s)
-against our 5 s price; revocation of licence tokens and the server-side machine binding (section «Licence
-tokens», handoff to stream 7); recovering a job a lost submit answer may have created (no provider gives
-us a client reference to look it up by; journaled as `submit_unknown`); feeding provider spend
+and checked where the provider keeps them); output moderation of our own GPUs and the choice of a
+moderation provider (04); complaints, takedown and repeat offenders (E22.6, February); hash matching of
+input images (14 §4.12); the blind judge's call itself (stream 5 calls `POST /v1/jobs/:id/check/blind`);
+the user's «брак» button on premium models (04 §6.2); sanctions screening of LTX-2 buyers; H3 `outputsRestrictedOutsideTerritory`
+(recorded, not enforced); the weekly snapshot hash check (23 §3.13); the site's passkey for the owner's
+gateway actions (s6-R24); Veo's allowed lengths (4/6/8 s)
+against our 5 s price; the server-side machine binding (`fph`); recovering a job a lost submit answer may
+have created (no provider gives us a client reference to look it up by; journaled as `submit_unknown`); feeding provider spend
 into stream 5's SpendMonitor (E22.3); lists that could not be verified on 2026-10-18 — MiniMax (the terms page needs JavaScript),
 Kling (its user policy names no countries; the API contract is separate), Lava (payments), and
 whether Seedance / Seedream are BytePlus "Restricted Models" with narrower lists (model cards, E9.14); the Anthropic list must be

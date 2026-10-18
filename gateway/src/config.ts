@@ -42,6 +42,22 @@
  *   GATEWAY_REFUND_THRESHOLD            0.85 (beta, at our expense) → 0.90 for the paid launch
  *   GATEWAY_REFUND_METRICS              "flicker=0.91,morphing=0.87" measured precision per metric (E1.7)
  *   GATEWAY_COMPANY_REVENUE_USD_12M     revenue of the company over 12 months (Krea 2 < $1M, LTX-2 < $10M)
+ *   GATEWAY_DENYLIST                    the prompt screen's deny list (default moderation/denylist.json; E22.6)
+ *   GATEWAY_MODERATION_RETAIN_DAYS      90: evidence of a CSAM case not preserved by the owner is purged after this
+ *   GATEWAY_ALERT_TELEGRAM_TOKEN, GATEWAY_ALERT_TELEGRAM_CHAT
+ *                                       the owner's alerts (CSAM case, site grant held for review) by Telegram; always logged
+ *   GATEWAY_SITE_URL, GATEWAY_SITE_SYNC_TOKEN
+ *                                       the site's API for the gateway (licence revocations GET /api/license/revocations; E8.3
+ *                                       credit grants; site/contract.ts): https (http only on loopback) and a token of ≥ 32
+ *                                       characters (the site's GATEWAY_REVOCATIONS_TOKEN); both or neither
+ *   GATEWAY_SYNC_BONUS_MONTHLY_CAP      6000: bonus credits synced from the site per calendar month before grants wait for the owner
+ *   GATEWAY_SYNC_GRANT_MAX              1000: credits in one synced grant before it waits for the owner
+ *   GATEWAY_GEN_CHECK                   off (default) | craft — the judge's check of delivered files on the server (E1.3):
+ *                                       ../scripts/craft/check-generation.mjs (GATEWAY_GEN_CHECK_SCRIPT) on a downloaded copy;
+ *                                       needs FFmpeg and the built dist/main/craft (npm run build:main)
+ *   GATEWAY_GEN_CHECK_MAX_MB            200: largest result downloaded for the check
+ *   GATEWAY_FREE_REGENERATIONS_PER_MONTH 10: automatic regenerations after a defect per account and month, premium models only
+ *                                       (04 §6.2; a placeholder until the prices of 22.11)
  *   FAL_KEY, BYTEPLUS_API_KEY, GEMINI_API_KEY, RUNPOD_API_KEY
  *   RUNPOD_ENDPOINTS                    "wan22-t2v-720p-4step=<endpointId>,…"
  *   RUNPOD_GPU_USD_PER_SEC              price of the endpoint GPU per second (check RunPod pricing at deploy)
@@ -49,6 +65,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLicenceKeys, type LicenceKey } from "./auth/licence.ts";
+import { siteOrigin } from "./site/client.ts";
 import type { Location } from "./registry/types.ts";
 
 export type Role = "user" | "judge" | "admin";
@@ -58,8 +75,8 @@ export interface Principal {
   id: string;
   /** Dev tokens may carry a declared country; real accounts get it from the site (E7.4). */
   declared: Location | null;
-  /** Set when the caller came with a licence token (device, plan, token id). */
-  licence?: { deviceId: string | null; plan: string | null; tier: string | null; jti: string | null; exp: number };
+  /** Set when the caller came with a licence token (device, plan, token id, the site's region profile). */
+  licence?: { deviceId: string | null; plan: string | null; tier: string | null; jti: string | null; exp: number; iat: number; regionProfile: "std" | "ru_by" | null };
 }
 
 export interface LicenceConfig {
@@ -119,6 +136,12 @@ export interface GatewayConfig {
   runpodEndpoints: Record<string, string>;
   runpodGpuUsdPerSec: number;
   runpodWorkflowDir: string;
+  moderation: { denyListFile: string; retainDays: number };
+  alerts: { telegram: { botToken: string; chatId: string } | null };
+  /** The site's internal API for the gateway (null: no sync). */
+  site: { url: string; token: string } | null;
+  siteGrants: { monthlyCap: number; grantMax: number };
+  genCheck: { mode: "off" | "craft"; script: string; maxBytes: number; freeRegenerationsPerMonth: number };
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -218,6 +241,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const userMonthlyRaw = env.GATEWAY_BRAIN_USER_MONTHLY_USD?.trim();
   const userMonthlyUsd = userMonthlyRaw === "off" ? null : userMonthlyRaw ? nonNegative(env, "GATEWAY_BRAIN_USER_MONTHLY_USD", 0) : creditsPerUnit === 0 ? DEFAULT_BRAIN_USER_MONTHLY_USD : null;
 
+  const siteUrl = env.GATEWAY_SITE_URL?.trim() || null;
+  const siteToken = env.GATEWAY_SITE_SYNC_TOKEN?.trim() || null;
+  if (!!siteUrl !== !!siteToken) throw new Error("GATEWAY_SITE_URL and GATEWAY_SITE_SYNC_TOKEN go together (the site sync needs both)");
+  if (siteToken && siteToken.length < 32) throw new Error("GATEWAY_SITE_SYNC_TOKEN must be at least 32 characters");
+  const tgToken = env.GATEWAY_ALERT_TELEGRAM_TOKEN?.trim() || null;
+  const tgChat = env.GATEWAY_ALERT_TELEGRAM_CHAT?.trim() || null;
+  if (!!tgToken !== !!tgChat) throw new Error("GATEWAY_ALERT_TELEGRAM_TOKEN and GATEWAY_ALERT_TELEGRAM_CHAT go together");
+  const genCheckMode = env.GATEWAY_GEN_CHECK === "craft" ? "craft" : "off";
+  if (env.GATEWAY_GEN_CHECK && env.GATEWAY_GEN_CHECK !== "craft" && env.GATEWAY_GEN_CHECK !== "off") throw new Error("GATEWAY_GEN_CHECK must be off or craft");
+
   return {
     port: Number(env.GATEWAY_PORT ?? 8790),
     host,
@@ -262,5 +295,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     runpodEndpoints: Object.fromEntries(parsePairs(env.RUNPOD_ENDPOINTS)),
     runpodGpuUsdPerSec: Number(env.RUNPOD_GPU_USD_PER_SEC ?? 0.00044),
     runpodWorkflowDir: env.RUNPOD_WORKFLOW_DIR ?? path.resolve(ROOT, "..", "infra", "runpod"),
+    moderation: {
+      denyListFile: env.GATEWAY_DENYLIST || path.join(ROOT, "moderation", "denylist.json"),
+      retainDays: Math.max(1, Math.floor(nonNegative(env, "GATEWAY_MODERATION_RETAIN_DAYS", 90))),
+    },
+    alerts: { telegram: tgToken && tgChat ? { botToken: tgToken, chatId: tgChat } : null },
+    site: siteUrl && siteToken ? { url: siteOrigin(siteUrl), token: siteToken } : null,
+    siteGrants: {
+      monthlyCap: Math.floor(nonNegative(env, "GATEWAY_SYNC_BONUS_MONTHLY_CAP", 6000)),
+      grantMax: Math.floor(nonNegative(env, "GATEWAY_SYNC_GRANT_MAX", 1000)),
+    },
+    genCheck: {
+      mode: genCheckMode,
+      script: env.GATEWAY_GEN_CHECK_SCRIPT || path.resolve(ROOT, "..", "scripts", "craft", "check-generation.mjs"),
+      maxBytes: Math.max(1, Math.floor(nonNegative(env, "GATEWAY_GEN_CHECK_MAX_MB", 200))) * 1024 * 1024,
+      freeRegenerationsPerMonth: Math.floor(nonNegative(env, "GATEWAY_FREE_REGENERATIONS_PER_MONTH", 10)),
+    },
   };
 }

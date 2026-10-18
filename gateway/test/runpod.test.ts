@@ -153,6 +153,10 @@ test("measure CLI: dry run by default; a live run is refused (exit 2) without th
     assert.equal(await measureMain(["--simulate", "--cold", "2", "--warm", "2", "--out", "sim.json"], {}, io), 0);
     const report = JSON.parse(files.get("sim.json")!) as { mode: string; samples: unknown[]; report: { clips: number } };
     assert.deepEqual([report.mode, report.samples.length, report.report.clips], ["simulated", 4, 4]);
+    // The moderation cost per result is a parameter (E22.6: 0 with the deny list alone).
+    assert.equal(await measureMain(["--simulate", "--cold", "1", "--warm", "1", "--moderation-usd", "0", "--out", "free.json"], {}, io), 0);
+    assert.equal((JSON.parse(files.get("free.json")!) as { plan: { moderationUsdPerResult: number } }).plan.moderationUsdPerResult, 0);
+    assert.equal(await measureMain(["--moderation-usd", "-1"], {}, io), 2);
   } finally {
     globalThis.fetch = realFetch;
   }

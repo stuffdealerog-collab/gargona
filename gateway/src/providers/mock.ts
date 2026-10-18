@@ -29,7 +29,7 @@ export type MockCancel = "canceled" | "requested" | "not_cancelable" | "error";
 
 export interface MockScript {
   /** submit throws ProviderError(code) instead of accepting. */
-  submitError?: "unavailable" | "rejected" | "rate_limited" | "not_configured";
+  submitError?: "unavailable" | "rejected" | "rate_limited" | "not_configured" | "content_blocked";
   outcome?: MockOutcome;
   /** Polls answering "running" before the result. */
   pollsUntilDone?: number;

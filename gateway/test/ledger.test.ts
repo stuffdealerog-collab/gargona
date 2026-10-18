@@ -41,7 +41,7 @@ test("grant → reserve → capture moves credits to revenue; release returns th
   assert.equal(b.available, 125);
   assert.equal(b.held, 0);
   const a = await assertAudit(ledger);
-  assert.deepEqual(a.totals, { issued: 200, available: 125, held: 0, captured: 75, expired: 0, sum: 0 });
+  assert.deepEqual(a.totals, { issued: 200, available: 125, held: 0, captured: 75, expired: 0, revoked: 0, sum: 0 });
 
   const r2 = await ledger.reserve({ userId: "u1", amount: 25 });
   const rel = await ledger.refund({ reservationId: r2.id, reason: "provider_error" });

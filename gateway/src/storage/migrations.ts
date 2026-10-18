@@ -294,6 +294,104 @@ ALTER TABLE jobs ADD COLUMN cancel_sent_at BIGINT;
 ALTER TABLE brain_conversations ADD COLUMN kind TEXT;
 `,
   },
+  {
+    version: 8,
+    name: "moderation_checks_site_sync",
+    sql: `
+-- E22.6 (minimum): what the prompt screen, an external moderator and the providers' own moderation
+-- refused. The prompt text (and the negative prompt) is kept only as evidence of a CSAM case (csam,
+-- csam_suspect) and is purged after the retention period once reviewed, unless the owner preserves it
+-- for a report; other rows keep a hash.
+CREATE TABLE IF NOT EXISTS moderation_events (
+  id             TEXT PRIMARY KEY,
+  user_id        TEXT NOT NULL,
+  at             BIGINT NOT NULL,
+  category       TEXT NOT NULL,
+  source         TEXT NOT NULL,
+  rule           TEXT,
+  model          TEXT,
+  provider       TEXT,
+  job_id         TEXT,
+  prompt_sha256  TEXT,
+  prompt         TEXT,
+  negative_prompt TEXT,
+  status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'confirmed', 'false_positive', 'reported', 'closed')),
+  preserve       INTEGER NOT NULL DEFAULT 0,
+  review_note    TEXT,
+  report_ref     TEXT,
+  reviewed_by    TEXT,
+  reviewed_at    BIGINT,
+  purged_at      BIGINT
+);
+CREATE INDEX IF NOT EXISTS moderation_events_user ON moderation_events (user_id, at);
+CREATE INDEX IF NOT EXISTS moderation_events_status ON moderation_events (status, at);
+-- A CSAM case (or the owner) puts the account on hold: no new cloud jobs or brain tasks until reviewed.
+ALTER TABLE users ADD COLUMN moderation_hold TEXT;
+ALTER TABLE users ADD COLUMN moderation_hold_at BIGINT;
+ALTER TABLE users ADD COLUMN moderation_hold_event TEXT;
+
+-- E1.3 on the server: the judge's check of a delivered file (check-generation), the automatic
+-- regeneration it may start (attempt 2) and the owner's labels that measure its precision.
+ALTER TABLE jobs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE jobs ADD COLUMN regeneration_of TEXT;
+ALTER TABLE jobs ADD COLUMN regenerated_as TEXT;
+ALTER TABLE jobs ADD COLUMN check_status TEXT;
+ALTER TABLE jobs ADD COLUMN check_result TEXT;
+ALTER TABLE jobs ADD COLUMN check_at BIGINT;
+ALTER TABLE jobs ADD COLUMN check_label TEXT;
+-- How many times the sweep sent a stale check back to the queue (capped: then the check ends unchecked).
+ALTER TABLE jobs ADD COLUMN check_requeues INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS jobs_check ON jobs (check_status, check_at);
+CREATE INDEX IF NOT EXISTS jobs_regeneration ON jobs (user_id, regeneration_of, created_at);
+-- A check waiting for the blind judge (the worker's protocol of stream 4, steps 2–3): the step-1 line
+-- (the input of the decision) and the judge's Messages API body with the strip's frames, which the cloud
+-- brain sends (stream 5). Deleted once decided.
+CREATE TABLE IF NOT EXISTS check_blind (
+  job_id      TEXT PRIMARY KEY,
+  line        TEXT NOT NULL,
+  request     TEXT,
+  created_at  BIGINT NOT NULL
+);
+
+-- E8.3: credit grants of the site (bonus credits of beta keys) mirrored into the ledger, and the site's
+-- revocations of licence tokens. A revoked grant keeps its row; what was left of it is annulled.
+ALTER TABLE credit_grants ADD COLUMN revoked_at BIGINT;
+CREATE TABLE IF NOT EXISTS site_grants (
+  site_id          TEXT PRIMARY KEY,
+  user_id          TEXT NOT NULL,
+  credits          BIGINT NOT NULL,
+  expires_at       BIGINT NOT NULL,
+  source           TEXT NOT NULL,
+  state            TEXT NOT NULL CHECK (state IN ('granted', 'review', 'revoked', 'rejected', 'expired')),
+  ledger_grant_id  TEXT,
+  note             TEXT,
+  site_created_at  BIGINT,
+  site_revoked_at  BIGINT,
+  granted_at       BIGINT,
+  decided_by       TEXT,
+  created_at       BIGINT NOT NULL,
+  updated_at       BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS site_grants_state ON site_grants (state, granted_at);
+CREATE TABLE IF NOT EXISTS licence_revocations (
+  kind         TEXT NOT NULL CHECK (kind IN ('jti', 'device', 'user')),
+  subject      TEXT NOT NULL,
+  before_ms    BIGINT,
+  revoked_at   BIGINT NOT NULL,
+  reason       TEXT,
+  received_at  BIGINT NOT NULL,
+  PRIMARY KEY (kind, subject)
+);
+CREATE TABLE IF NOT EXISTS site_sync_state (
+  name           TEXT PRIMARY KEY,
+  cursor         TEXT,
+  last_ok_at     BIGINT,
+  last_error     TEXT,
+  last_error_at  BIGINT,
+  updated_at     BIGINT NOT NULL
+);
+`,
+  },
 ];
 
 /** Key of the Postgres advisory lock that serialises migrations of several gateway processes. */

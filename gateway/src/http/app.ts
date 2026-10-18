@@ -15,16 +15,27 @@
  *                                     GATEWAY_CANCELS_PER_DAY, sent at most once per job every 30 s; unconfirmed →
  *                                     still submitted, `cancelRequested: true`; 409 not_cancelable, 429 cancel_limit
  *   POST /v1/jobs/:id/defect          { code, evidence }   judge or admin (E1.3 server-side auto-refund)
+ *   GET  /v1/jobs/:id/check           judge or admin: the blind judge's Messages API body of a check that waits for it
+ *   POST /v1/jobs/:id/check/blind     { answer } | { flagged: ["A", …] } | { unavailable: true }   judge or admin:
+ *                                     the blind judge's answer (E1.3, 17 §8.1 p. 1; stream 4's worker protocol, step 3)
  *   GET  /v1/route/:provider          route_ok for this request: reason and its category («Почему?»)
  *   POST /admin/grants                bonus credits (beta keys) and other buckets   Idempotency-Key required
  *   PUT  /admin/users/:id             declared country / region / KYB, only the fields sent (placeholder until the site syncs profiles)
  *   GET  /admin/audit | /admin/spend | /admin/costs | /admin/registry | /admin/blocked | /admin/queue | /admin/brain ;  POST /admin/expire
+ *   GET  /admin/checks ; POST /admin/checks/:id/label ; GET /admin/checks/cases   the server-side check: counts, measured
+ *                                     precision of auto-refunds, the refund cases for stream 4's accuracy report
+ *   GET  /admin/moderation/events[/:id] ; POST /admin/moderation/events/:id/review ; GET /admin/moderation/holds ;
+ *   POST|DELETE /admin/users/:id/hold                    E22.6: cases, the CSAM report flow, account holds
+ *   GET  /admin/site-grants ; POST /admin/site-grants/:id/approve|reject ; GET|POST /admin/site-sync   E8.3 sync with the site
  *   /v1/brain/*                       the cloud task endpoint (brain/routes.ts, contract v1 of cloud/brain)
  *
  * Auth: a licence JWT issued by the site (Ed25519, auth/licence.ts) → a user whose id is the site's
  * user id (its declared country comes from the token once the site adds it, else from the account
  * row); or a static bearer token from GATEWAY_TOKENS (the owner's admin, the judge, dev, testers
- * before their licences). A licence token that fails verification is 401 with the reason.
+ * before their licences). A licence token that fails verification, or that the site revoked (its device
+ * or its user, for tokens issued up to an instant: site/revocations.ts), is 401 with the reason.
+ * An account on moderation hold gets 403 account_on_hold for new jobs and brain tasks, and for the relay
+ * replies of a brain task it was running (the task is stopped).
  *
  * The IP location comes only from X-Gargona-Geo-* set by our Caddy (GATEWAY_TRUST_GEO_HEADERS=1);
  * Caddy must strip those headers from client requests and the gateway must not be reachable around
@@ -35,6 +46,11 @@ import { bodyLimit } from "hono/body-limit";
 import { LicenceError, looksLikeJwt, verifyLicence } from "../auth/licence.ts";
 import { BrainGateError } from "../brain/journal.ts";
 import { BrainUnavailable, registerBrainRoutes } from "../brain/routes.ts";
+import { CheckError, HUMAN } from "../check/service.ts";
+import { ModerationError, REVIEW_STATUSES } from "../moderation/service.ts";
+import { SiteGrantError } from "../site/grants.ts";
+import { REVOCATIONS_STALE_MS } from "../site/revocations.ts";
+import { readSyncState } from "../site/state.ts";
 import { isContractError } from "../brain/types.ts";
 import { parseLocation, type Principal, type Role } from "../config.ts";
 import type { Gateway } from "../gateway.ts";
@@ -75,10 +91,10 @@ const LEDGER_STATUS: Record<string, 400 | 402 | 404 | 409> = {
 };
 
 class HttpError extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 428;
+  readonly status: 400 | 401 | 403 | 404 | 409 | 428;
   readonly code: string;
   readonly details: Record<string, unknown>;
-  constructor(status: 400 | 401 | 403 | 404 | 428, code: string, message = code, details: Record<string, unknown> = {}) {
+  constructor(status: 400 | 401 | 403 | 404 | 409 | 428, code: string, message = code, details: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = code;
@@ -115,6 +131,22 @@ function jobView(j: Job, admin = false) {
     passport: j.passport,
     /** A cancel is on its way to the provider: the job settles (and is charged only if delivered) on a later poll. */
     cancelRequested: j.status === "submitted" && j.cancelRequestedAt !== null,
+    attempt: j.attempt,
+    regenerationOf: j.regenerationOf,
+    regeneratedAs: j.regeneratedAs,
+    /**
+     * The server-side check of the delivered file (E1.3): while `pending` / `running` the clip waits
+     * outside the project; `intoProject: false` keeps it out (refunded, regenerated, kept out, blind check).
+     */
+    check: j.check
+      ? {
+          status: j.check.status,
+          intoProject: j.check.result?.intoProject ?? (j.check.status === "accepted" || j.check.status === "unchecked"),
+          reason: j.check.result?.reason ?? null,
+          codes: j.check.result?.codes ?? [],
+          regeneratedAs: j.regeneratedAs,
+        }
+      : null,
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
   };
@@ -133,6 +165,9 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     if (err instanceof LedgerError) return c.json({ error: err.code, message: err.message, ...err.details }, LEDGER_STATUS[err.code] ?? 400);
     if (err instanceof BrainGateError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
     if (err instanceof BrainUnavailable) return c.json({ error: "brain_unavailable", message: err.message }, 503);
+    if (err instanceof ModerationError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
+    if (err instanceof CheckError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : err.code === "invalid_state" ? 409 : 503);
+    if (err instanceof SiteGrantError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : 409);
     if (isContractError(err)) return c.json(err.toJSON(), err.status as 400 | 404 | 409);
     console.error("[gateway] unhandled", err);
     return c.json({ error: "internal" }, 500);
@@ -151,22 +186,29 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     return smallBody(c, next);
   });
 
-  /** A licence token → the site's user (verified on every request; ≤ 7 days old, Ed25519 is cheap). */
-  const licencePrincipal = (token: string): Principal => {
+  /**
+   * A licence token → the site's user (verified on every request; ≤ 7 days old, Ed25519 is cheap),
+   * then the site's revocation list (reloaded from the database every 15 s).
+   */
+  const licencePrincipal = async (token: string): Promise<Principal> => {
     const lic = gw.config.licence;
     if (!lic) throw new HttpError(401, "unauthorized", "licence tokens are not accepted by this gateway yet");
+    let claims;
     try {
-      const claims = verifyLicence(token, lic, gw.now());
-      return {
-        role: "user",
-        id: claims.sub,
-        declared: claims.country ? parseLocation(claims.region ? `${claims.country}/${claims.region}` : claims.country) : null,
-        licence: { deviceId: claims.device_id, plan: claims.plan, tier: claims.tier, jti: claims.jti, exp: claims.exp },
-      };
+      claims = verifyLicence(token, lic, gw.now());
     } catch (e) {
       if (e instanceof LicenceError) throw new HttpError(401, "unauthorized", "licence token refused", { reason: e.code });
       throw e;
     }
+    await gw.revocations.maybeRefresh();
+    const revoked = gw.revocations.revoked({ sub: claims.sub, jti: claims.jti, deviceId: claims.device_id, iat: claims.iat, iatMs: claims.iatMs });
+    if (revoked) throw new HttpError(401, "unauthorized", "licence token revoked", { reason: "revoked", by: revoked });
+    return {
+      role: "user",
+      id: claims.sub,
+      declared: claims.country ? parseLocation(claims.region ? `${claims.country}/${claims.region}` : claims.country) : null,
+      licence: { deviceId: claims.device_id, plan: claims.plan, tier: claims.tier, jti: claims.jti, exp: claims.exp, iat: claims.iat, regionProfile: claims.regionProfile },
+    };
   };
 
   /** Users whose row exists: the account row is written once per process, not on every request. */
@@ -174,7 +216,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
   const auth = async (c: Ctx, next: Next) => {
     const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "");
     const token = m?.[1];
-    const p = token ? (gw.config.tokens.get(token) ?? (looksLikeJwt(token) ? licencePrincipal(token) : undefined)) : undefined;
+    const p = token ? (gw.config.tokens.get(token) ?? (looksLikeJwt(token) ? await licencePrincipal(token) : undefined)) : undefined;
     if (!p) throw new HttpError(401, "unauthorized");
     c.set("principal", p);
     if (p.role === "user" && !knownUsers.has(p.id)) {
@@ -226,7 +268,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
    * Snapshots have no expiry date of their own; the weekly check (23 §3.13) is not automated yet, so
    * /health says how old the current snapshot of each provider is and warns past the limit.
    */
-  app.get("/health", (c) => {
+  app.get("/health", async (c) => {
     const now = gw.now();
     const checks = [...gw.registry.snapshots.values()].map((s) => s.checkedAt).sort();
     const current = [...gw.registry.providers.values()].flatMap((p) => {
@@ -235,8 +277,18 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     });
     const stale = current.filter((s) => s.ageDays > gw.config.snapshotMaxAgeDays);
     const reconstructed = current.filter((s) => s.verification === "reconstructed").map((s) => s.provider);
+    const live = gw.config.providersMode === "live";
+    const ownGpu = live && gw.adapters.has("runpod") && [...gw.registry.models.values()].some((m) => m.enabled && m.offerings.some((o) => o.provider === "runpod"));
+    const grantsSync = gw.siteGrants.enabled ? await readSyncState(db, "grants") : null;
+    const revocationsSync = gw.revocationSync.enabled ? await readSyncState(db, "revocations") : null;
     const warnings = [
       ...stale.map((s) => `snapshot ${s.snapshot} is ${s.ageDays} days old (limit ${gw.config.snapshotMaxAgeDays}): check the provider's list`),
+      ...(ownGpu && !gw.moderation.hookId ? ["our GPUs (RunPod) have no provider moderation and no external moderator is configured: only the deny list screens their prompts (E22.6)"] : []),
+      ...(live && !gw.checks ? ["GATEWAY_GEN_CHECK=off: delivered clips are not checked by the judge (black, frozen, empty frames are not refunded automatically)"] : []),
+      ...(revocationsSync && (revocationsSync.lastOkAt === null || now - revocationsSync.lastOkAt > REVOCATIONS_STALE_MS)
+        ? [`licence revocations last synced ${revocationsSync.lastOkAt === null ? "never" : `${Math.round((now - revocationsSync.lastOkAt) / 60_000)} min ago`}: revoked tokens may still pass`]
+        : []),
+      ...(gw.config.licence && !gw.revocationSync.enabled ? ["licence tokens are accepted but no site sync is configured: revoked tokens pass until they expire"] : []),
       ...(gw.registry.allowReconstructed && reconstructed.length ? [`GATEWAY_ALLOW_RECONSTRUCTED=1: reconstructed lists route as written (${reconstructed.join(", ")})`] : []),
       ...(gw.config.embeddedStore && (gw.config.providersMode === "live" || gw.config.brain.mode === "live")
         ? [`live money on an embedded store (${gw.db.dialect === "sqlite" ? "node:sqlite" : "PGlite"}, GATEWAY_ALLOW_SQLITE=1): one process only, move to Postgres before users`]
@@ -250,6 +302,14 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       licenceAuth: gw.config.licence !== null,
       brain: gw.brain !== null,
       worker: gw.config.worker,
+      moderation: { denyList: gw.moderation.denyListVersion, moderator: gw.moderation.hookId },
+      genCheck: gw.checks ? gw.checks.checkerId : "off",
+      site: {
+        sync: gw.siteGrants.enabled,
+        grantsLastOkAt: grantsSync?.lastOkAt ?? null,
+        revocationsLastOkAt: revocationsSync?.lastOkAt ?? null,
+        revocations: gw.revocations.size,
+      },
       registry: {
         providers: gw.registry.providers.size,
         snapshots: gw.registry.snapshots.size,
@@ -338,7 +398,55 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     return c.json(jobView(await gw.jobs.reportDefect(job.id, body.code, evidence), true));
   });
 
+  const needChecks = () => {
+    if (!gw.checks) throw new CheckError("check_unavailable", "the server-side check is off on this gateway (GATEWAY_GEN_CHECK)");
+    return gw.checks;
+  };
+
+  /** What the blind judge's caller sends (the Messages API body, frames inside); never the findings. */
+  app.get("/v1/jobs/:id/check", role("judge", "admin"), async (c) => {
+    const job = await ownJob(c);
+    return c.json(await needChecks().blindView(job.id));
+  });
+
+  app.post("/v1/jobs/:id/check/blind", role("judge", "admin"), async (c) => {
+    const job = await ownJob(c);
+    const body = await jsonBody(c);
+    let answer: unknown;
+    if (body.unavailable === true) answer = null;
+    else if (body.answer !== undefined && body.answer !== null) answer = body.answer;
+    else if (Array.isArray(body.flagged) && body.flagged.length <= 64 && body.flagged.every((x) => typeof x === "string" && x.length <= 8)) answer = { defect_frames: body.flagged };
+    else throw new HttpError(400, "bad_request", "send { answer } (the judge's response as it came back), { flagged: [labels] } or { unavailable: true }");
+    return c.json(jobView(await needChecks().blind(job.id, answer), true));
+  });
+
   // ----- cloud brain (contract v1 of cloud/brain) ------------------------------------------------
+
+  // An account on moderation hold starts no brain task either (E22.6), and a task it already runs is
+  // stopped at its next relay (the process that holds it also stops it when the hold is set: gateway.ts).
+  app.use("/v1/brain/tasks", async (c, next) => {
+    const p = c.get("principal");
+    if (c.req.method === "POST" && p?.role === "user") await gw.moderation.assertNotHeld(p.id);
+    await next();
+  });
+  app.use("/v1/brain/tasks/:taskId/relay", async (c, next) => {
+    const p = c.get("principal");
+    if (c.req.method === "POST" && p?.role === "user") {
+      try {
+        await gw.moderation.assertNotHeld(p.id);
+      } catch (e) {
+        if (e instanceof ModerationError) {
+          try {
+            gw.brain?.service.cancel(c.req.param("taskId"), p.id);
+          } catch {
+            // not running in this process
+          }
+        }
+        throw e;
+      }
+    }
+    await next();
+  });
 
   registerBrainRoutes(app, {
     module: gw.brain,
@@ -462,6 +570,77 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       running: gw.brainActive.size,
       byStatus: rows.map((r) => ({ status: r.status, tasks: int(r.n), costUsd: microsToUsd(int(r.cost)), chargedCredits: int(r.charged) })),
     });
+  });
+
+  // ----- the server-side check (E1.3) ---------------------------------------------------------
+
+  app.get("/admin/checks", async (c) => c.json(await needChecks().summary(sinceParam(c))));
+
+  app.post("/admin/checks/:id/label", async (c) => {
+    const body = await jsonBody(c);
+    if (!HUMAN.includes(body.human as string)) throw new HttpError(400, "bad_request", `human must be one of ${HUMAN.join(", ")}`);
+    await needChecks().label(c.req.param("id"), body.human, body.note, c.get("principal").id);
+    return c.json({ ok: true });
+  });
+
+  /** The labelled refund decisions as JSON lines: the --refunds input of scripts/craft/accuracy-report.mjs. */
+  app.get("/admin/checks/cases", async (c) => {
+    const lines = (await needChecks().cases(sinceParam(c))).map((x) => JSON.stringify(x)).join("\n");
+    return c.body(lines ? `${lines}\n` : "", 200, { "content-type": "application/x-ndjson; charset=utf-8" });
+  });
+
+  // ----- moderation (E22.6) ---------------------------------------------------------------------
+
+  app.get("/admin/moderation/events", async (c) =>
+    c.json(await gw.moderation.list({ status: c.req.query("status") || undefined, category: c.req.query("category") || undefined, since: sinceParam(c) })),
+  );
+
+  app.get("/admin/moderation/events/:id", async (c) => {
+    const e = await gw.moderation.get(c.req.param("id"));
+    if (!e) throw new HttpError(404, "not_found", "no such case");
+    return c.json(e);
+  });
+
+  app.post("/admin/moderation/events/:id/review", async (c) => {
+    const body = await jsonBody(c);
+    if (!REVIEW_STATUSES.includes(body.status as never)) throw new HttpError(400, "bad_request", `status must be one of ${REVIEW_STATUSES.join(", ")}`);
+    if (!(await gw.moderation.get(c.req.param("id")))) throw new HttpError(404, "not_found", "no such case");
+    return c.json(await gw.moderation.review(c.req.param("id"), { ...body, status: body.status }, c.get("principal").id));
+  });
+
+  app.get("/admin/moderation/holds", async (c) => c.json(await gw.moderation.holds()));
+
+  app.post("/admin/users/:id/hold", async (c) => {
+    const body = await jsonBody(c);
+    return c.json(await gw.moderation.setHold(c.req.param("id"), typeof body.reason === "string" ? body.reason : "owner"), 201);
+  });
+
+  app.delete("/admin/users/:id/hold", async (c) => {
+    if (!(await gw.moderation.releaseHold(c.req.param("id")))) throw new HttpError(404, "not_found", "this account is not on hold");
+    return c.body(null, 204);
+  });
+
+  // ----- sync with the site (E8.3) --------------------------------------------------------------
+
+  app.get("/admin/site-grants", async (c) => c.json(await gw.siteGrants.list(c.req.query("state") || undefined)));
+
+  app.post("/admin/site-grants/:id/approve", async (c) => c.json(await gw.siteGrants.approve(c.req.param("id"), c.get("principal").id)));
+
+  app.post("/admin/site-grants/:id/reject", async (c) => {
+    const body = await jsonBody(c).catch(() => ({}) as Record<string, unknown>);
+    return c.json(await gw.siteGrants.reject(c.req.param("id"), c.get("principal").id, typeof body.note === "string" ? body.note.slice(0, 300) : null));
+  });
+
+  app.get("/admin/site-sync", async (c) =>
+    c.json({ enabled: gw.siteGrants.enabled, grants: await readSyncState(db, "grants"), revocations: await readSyncState(db, "revocations"), revoked: gw.revocations.size }),
+  );
+
+  /** Sync now (the queue does it every minute). */
+  app.post("/admin/site-sync", async (c) => {
+    if (!gw.siteGrants.enabled) throw new HttpError(409, "not_configured", "GATEWAY_SITE_URL / GATEWAY_SITE_SYNC_TOKEN are not set");
+    const [grants, revocations] = await Promise.allSettled([gw.siteGrants.syncOnce(), gw.revocationSync.syncOnce()]);
+    const view = (r: PromiseSettledResult<unknown>) => (r.status === "fulfilled" ? r.value : { error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+    return c.json({ grants: view(grants), revocations: view(revocations) });
   });
 
   app.get("/admin/registry", (c) =>

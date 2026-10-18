@@ -8,7 +8,9 @@
  *                 the owner's run on the deployed endpoint: RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID and
  *                 RUNPOD_GPU_USD_PER_SEC (price of the chosen GPU) from the environment. Stops before a
  *                 job whose worst case would pass N. Writes infra/runpod/measurements/<date>.json + .md.
- *   --cold N --warm N --spacing-min M --idle-sec S --gpu-usd-per-sec X --out FILE
+ *   --cold N --warm N --spacing-min M --idle-sec S --gpu-usd-per-sec X --moderation-usd Y --out FILE
+ *                 (--moderation-usd: the moderation cost per result; 0 with the gateway's deny list alone,
+ *                 the external moderator's price once one is chosen — E22.6; default $0.002, 03)
  *
  * Without the key, the endpoint, --yes or --max-usd a live run is refused with exit code 2 (like the
  * E7.2 brain measurement): money is spent only on the owner's explicit «да».
@@ -44,7 +46,7 @@ function parse(argv: string[]): { flags: Set<string>; values: Map<string, string
     const a = argv[i];
     if (!a.startsWith("--")) continue;
     const next = argv[i + 1];
-    if (["--max-usd", "--cold", "--warm", "--spacing-min", "--idle-sec", "--gpu-usd-per-sec", "--out"].includes(a) && next !== undefined) {
+    if (["--max-usd", "--cold", "--warm", "--spacing-min", "--idle-sec", "--gpu-usd-per-sec", "--moderation-usd", "--out"].includes(a) && next !== undefined) {
       values.set(a, next);
       i++;
     } else flags.add(a);
@@ -69,6 +71,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
     const idle = num(values.get("--idle-sec"), "--idle-sec");
     const gpu = num(values.get("--gpu-usd-per-sec") ?? env.RUNPOD_GPU_USD_PER_SEC, "--gpu-usd-per-sec");
     const maxUsd = num(values.get("--max-usd"), "--max-usd");
+    const moderation = num(values.get("--moderation-usd"), "--moderation-usd");
     plan = defaultPlan({
       ...(cold !== undefined ? { coldJobs: Math.floor(cold) } : {}),
       ...(warm !== undefined ? { warmJobs: Math.floor(warm) } : {}),
@@ -76,6 +79,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
       ...(idle !== undefined ? { idleTimeoutSec: idle } : {}),
       ...(gpu !== undefined ? { gpuUsdPerSec: gpu } : {}),
       ...(maxUsd !== undefined ? { maxUsd } : {}),
+      ...(moderation !== undefined ? { moderationUsdPerResult: moderation } : {}),
     });
   } catch (e) {
     io.err((e as Error).message);

@@ -13,9 +13,9 @@
  * the future or living longer than `maxTtlSec`, a state other than active / grace, a malformed `sub`.
  * The machine binding `fph` is the app's check (the gateway never sees the fingerprint).
  *
- * Not checked here (README «Licence tokens»; handoff to stream 7): revocation — a key revoked, a
- * device unlinked or a refund on the site leaves the token valid until `exp` (≤ 7 days) — and the
- * machine binding on the server side (a copied token works anywhere until it expires).
+ * Revocation is checked by the HTTP auth after this (site/revocations.ts: the site's list of revoked
+ * tokens, devices and users, synced every minute). Not checked: the machine binding on the server side
+ * (the gateway never sees the fingerprint; a copied token works anywhere until it expires or is revoked).
  */
 import { createHash, createPublicKey, verify as verifySig, type KeyObject } from "node:crypto";
 import fs from "node:fs";
@@ -55,11 +55,18 @@ export interface LicenceClaims {
   features: string[];
   state: "active" | "grace";
   iat: number;
+  /** `iat_ms` when the site adds it (handoff to stream 7): the issue instant in ms, within the second of `iat`. */
+  iatMs: number | null;
   exp: number;
   jti: string | null;
-  /** Declared country / region, once the site puts them in the token (handoff to stream 7). */
+  /** Declared country / region (ISO 3166-2), once the site puts them in the token (handoff to stream 7). */
   country: string | null;
   region: string | null;
+  /**
+   * The site's region profile: the site writes `region: "std" | "ru_by"` (site/server/domain/licence.ts),
+   * which is not an ISO subdivision; it is kept here and never read as a declared region.
+   */
+  regionProfile: "std" | "ru_by" | null;
 }
 
 export interface LicenceVerifier {
@@ -170,6 +177,9 @@ export function verifyLicence(token: string, v: LicenceVerifier, nowMs: number =
   };
   const exp = num("exp");
   const iat = num("iat");
+  // The issue instant in ms when the site adds it (`iat_ms`, within the second of `iat`): revocations
+  // published in ms (`beforeMs`) then tell a token issued just after a revocation from one just before.
+  const iatMs = typeof c.iat_ms === "number" && Number.isSafeInteger(c.iat_ms) && Math.floor(c.iat_ms / 1000) === iat ? c.iat_ms : null;
   if (exp <= now - skew) throw new LicenceError("expired", "licence token expired");
   if (iat > now + skew) throw new LicenceError("not_yet_valid", "issued in the future");
   if (c.nbf !== undefined && num("nbf") > now + skew) throw new LicenceError("not_yet_valid", "not valid yet");
@@ -181,6 +191,9 @@ export function verifyLicence(token: string, v: LicenceVerifier, nowMs: number =
   if (c.state !== "active" && c.state !== "grace") throw new LicenceError("bad_claims", "licence is not active");
   const str = (k: string) => (typeof c[k] === "string" ? (c[k] as string) : null);
   const country = str("country")?.toUpperCase() ?? null;
+  const rawRegion = str("region");
+  const regionProfile = rawRegion === "std" || rawRegion === "ru_by" ? rawRegion : null;
+  const region = rawRegion && !regionProfile && /^[A-Za-z]{2}-[A-Za-z0-9]{1,3}$/.test(rawRegion) ? rawRegion.toUpperCase() : null;
   return {
     iss: c.iss as string,
     aud: c.aud as string | string[],
@@ -191,11 +204,47 @@ export function verifyLicence(token: string, v: LicenceVerifier, nowMs: number =
     features: Array.isArray(c.features) ? c.features.filter((f): f is string => typeof f === "string") : [],
     state: c.state,
     iat,
+    iatMs,
     exp,
     jti: str("jti"),
     country: country && COUNTRY.test(country) ? country : null,
-    region: str("region")?.toUpperCase() ?? null,
+    region,
+    regionProfile,
   };
+}
+
+/**
+ * Another EdDSA JWT the site signs with its licence key (the revocation list: `typ` "revocations+jwt",
+ * `aud` "gargona-gateway"): same key set, same refusals as a licence token (alg, crit, kid, signature,
+ * issuer, audience, expiry with 60 s skew, issued in the future), plus the exact `typ`. Returns the payload.
+ */
+export function verifySiteJwt(
+  token: string,
+  v: { keys: readonly LicenceKey[]; issuer: string; audience: string; typ: string; maxLifetimeSec?: number },
+  nowMs: number = Date.now(),
+): Record<string, unknown> {
+  if (typeof token !== "string" || token.length > 1_000_000) throw new LicenceError("malformed", "token too long");
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some((p) => !p)) throw new LicenceError("malformed", "not a compact JWS");
+  const header = json(parts[0]);
+  if (header.alg !== "EdDSA") throw new LicenceError("bad_alg", `alg ${String(header.alg)} is not accepted`);
+  if (header.crit !== undefined) throw new LicenceError("bad_alg", "crit headers are not supported");
+  if (header.typ !== v.typ) throw new LicenceError("malformed", `typ must be ${v.typ}`);
+  const kid = typeof header.kid === "string" ? header.kid : null;
+  const key = kid ? v.keys.find((k) => k.kid === kid) : v.keys.length === 1 ? v.keys[0] : undefined;
+  if (!key) throw new LicenceError("unknown_key", kid ? `unknown signing key ${kid}` : "token without kid and several keys configured");
+  const sig = b64url(parts[2]);
+  if (sig.length !== 64 || !verifySig(null, Buffer.from(`${parts[0]}.${parts[1]}`), key.key, sig)) throw new LicenceError("bad_signature", "signature does not verify");
+  const c = json(parts[1]);
+  const now = Math.floor(nowMs / 1000);
+  if (typeof c.exp !== "number" || c.exp <= now - 60) throw new LicenceError("expired", "token expired");
+  if (typeof c.iat !== "number" || c.iat > now + 60) throw new LicenceError("not_yet_valid", "issued in the future");
+  // A list signed to live longer than the site's TTL (plus the skew) could be replayed for that long.
+  if (v.maxLifetimeSec !== undefined && c.exp - c.iat > v.maxLifetimeSec + 60) throw new LicenceError("bad_claims", "lifetime longer than the site ever issues");
+  if (c.iss !== v.issuer) throw new LicenceError("wrong_issuer", "issuer does not match");
+  const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
+  if (!aud.includes(v.audience)) throw new LicenceError("wrong_audience", "audience does not match");
+  return c;
 }
 
 /** A bearer value shaped like a JWS (three base64url parts, the first decoding to a JSON header). */

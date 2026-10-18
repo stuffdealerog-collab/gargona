@@ -18,13 +18,13 @@ import { asObj, asStr, providerFetch, ProviderError, videoDuration, type CancelR
 const BASE = "https://ark.ap-southeast.bytepluses.com/api/v3";
 
 /** Invisible characters: format controls (zero-width, bidi, tags, soft hyphen), variation selectors, fillers. */
-const INVISIBLE = /[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu;
+export const INVISIBLE = /[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu;
 /** Control characters other than whitespace become a space. */
-const CONTROL = /[\p{Cc}]/gu;
+export const CONTROL = /[\p{Cc}]/gu;
 /** Every dash-like character becomes "-": the dash category plus minus signs and look-alikes outside it. */
-const DASHES = /[\p{Pd}\u2212\u2043\u02D7\u2796\uFE63\uFF0D]/gu;
-/** A "--" command anywhere (no leading space needed), with its value when the value looks like one. */
-const FLAG = /-{2,}[\p{L}\p{N}_]*(?:[ \t]+(?:\d[\w.:]*|true|false|adaptive|keep_ratio)(?=\s|$))?/giu;
+export const DASHES = /[\p{Pd}\u2212\u2043\u02D7\u2796\uFE63\uFF0D]/gu;
+/** A "--" command anywhere (no leading space needed), with its value when the value looks like one (after a space, "=" or ":"). */
+const FLAG = /-{2,}[\p{L}\p{N}_]*(?:(?:[ \t]+|[=:])(?:\d[\w.:]*|true|false|adaptive|keep_ratio)(?=\s|$))?/giu;
 
 /**
  * The prompt as Seedance may see it: NFKC (fullwidth "\uFF0D\uFF0D\uFF44\uFF55\uFF52\uFF41\uFF54\uFF49\uFF4F\uFF4E" → "--duration"), invisible
@@ -39,6 +39,13 @@ export function cleanPrompt(text: string): string {
   while (s.includes("--")) s = s.replace(/-{2,}/g, "-");
   return s.replace(/\s+/g, " ").trim();
 }
+
+/**
+ * ModelArk moderation refusals: error codes such as InputTextSensitiveContentDetected,
+ * OutputVideoSensitiveContentDetected (a 400 at submit, or a failed task with that code).
+ */
+export const BYTEPLUS_MODERATION = /Sensitive(?:Content)?Detected|SensitiveContent|ContentSecurity|RiskDetected|InappropriateContent/i;
+const isModeration = (text: string) => BYTEPLUS_MODERATION.test(text);
 
 /** ByteDance models (Seedance, Seedream) on fal: the same "--" commands may reach them. */
 export const BYTEDANCE_ON_FAL = /(^|\/)bytedance\//;
@@ -84,12 +91,12 @@ export function createBytePlusAdapter(opts: HttpAdapterOptions): ProviderAdapter
         if (!prompt) throw new ProviderError("byteplus", "rejected", "nothing is left of the prompt once the commands are removed");
         const body: Record<string, unknown> = { model: input.providerModel, prompt, response_format: "url" };
         if (input.params.seed !== undefined) body.seed = input.params.seed;
-        const res = await providerFetch("byteplus", opts, `${base}/images/generations`, { method: "POST", headers: auth(), body });
+        const res = await providerFetch("byteplus", opts, `${base}/images/generations`, { method: "POST", headers: auth(), body, moderation: isModeration });
         const url = asStr(asObj(Array.isArray(res.data) ? res.data[0] : undefined).url);
         if (!url) throw new ProviderError("byteplus", "bad_response", "no image url");
         return { providerJobId: `sync:${Buffer.from(url).toString("base64url")}` };
       }
-      const res = await providerFetch("byteplus", opts, `${base}/contents/generations/tasks`, { method: "POST", headers: auth(), body: seedanceBody(input) });
+      const res = await providerFetch("byteplus", opts, `${base}/contents/generations/tasks`, { method: "POST", headers: auth(), body: seedanceBody(input), moderation: isModeration });
       const id = asStr(res.id);
       if (!id) throw new ProviderError("byteplus", "bad_response", "no task id");
       return { providerJobId: id };
@@ -107,7 +114,9 @@ export function createBytePlusAdapter(opts: HttpAdapterOptions): ProviderAdapter
         return { status: "succeeded", output: url ? { url, mime: "video/mp4" } : null };
       }
       if (status === "cancelled") return { status: "failed", error: "canceled", costUsd: 0 };
-      return { status: "failed", error: "provider_error", message: asStr(asObj(res.error).message) ?? `status ${status ?? "?"}` };
+      const err = asObj(res.error);
+      if (isModeration(`${asStr(err.code) ?? ""} ${asStr(err.type) ?? ""}`)) return { status: "failed", error: "content_blocked", message: "refused by the provider's moderation" };
+      return { status: "failed", error: "provider_error", message: asStr(err.message) ?? `status ${status ?? "?"}` };
     },
     /**
      * Only a queued task is cancelled (it never ran: nothing billed). DELETE on a finished task would

@@ -7,6 +7,7 @@
  *   sys:issued:<bucket>  where credits come from (negative = credits we owe users)
  *   sys:revenue          captured (spent) credits
  *   sys:expired          credits that expired
+ *   sys:revoked          credits of a grant the site revoked (a code's «end of access», E8.3)
  *
  * Every change is one transaction of entries that sum to zero; user-side accounts never go below
  * zero (checked in code and by a CHECK constraint), so Σ balances over all accounts is always 0.
@@ -18,6 +19,10 @@
  *   refund   revenue → grants                     (auto-refund after capture: critical defect, E1.3)
  *   expire   grant → sys:expired                  (bonus and subscription; packs never expire)
  *   renew    subscription grants → new subscription grant, capped at 2 monthly norms; excess expires
+ *   revoke   grant → sys:revoked                  (what is left of a revoked grant; credits of a job held
+ *                                                  from it go to sys:revoked when the job is released or
+ *                                                  refunded later; kept as an 'expire' transaction with
+ *                                                  meta.reason "revoked": the kinds are a CHECK of v1)
  *
  * Spend order (04 §6.1, like Stripe credit grants): earliest expiry first; at an equal date bonus,
  * then subscription, then pack; packs have no expiry and always go last.
@@ -46,6 +51,7 @@ export const SYS = {
   issued: (b: Bucket) => `sys:issued:${b}`,
   revenue: "sys:revenue",
   expired: "sys:expired",
+  revoked: "sys:revoked",
 } as const;
 
 const SPEND_ORDER =
@@ -155,7 +161,7 @@ export interface BalanceView {
 export interface AuditReport {
   ok: boolean;
   problems: string[];
-  totals: { issued: number; available: number; held: number; captured: number; expired: number; sum: number };
+  totals: { issued: number; available: number; held: number; captured: number; expired: number; revoked: number; sum: number };
 }
 
 interface Entry {
@@ -309,11 +315,16 @@ export class Ledger {
    * they were the user's before the renewal.)
    */
   private async returnTarget(q: SqlDb, grantId: string, userId: string, amount: number, reservationId: string): Promise<string> {
-    const g = await q.get<{ account_id: string; bucket: Bucket; expires_at: unknown }>(
-      "SELECT account_id, bucket, expires_at FROM credit_grants WHERE id = ?",
+    const g = await q.get<{ account_id: string; bucket: Bucket; expires_at: unknown; revoked_at: unknown }>(
+      "SELECT account_id, bucket, expires_at, revoked_at FROM credit_grants WHERE id = ?",
       [grantId],
     );
     if (!g) throw new Error(`ledger: grant ${grantId} vanished`);
+    // A revoked grant never comes back, not even through a grace grant.
+    if (g.revoked_at !== null && g.revoked_at !== undefined) {
+      await this.ensureAccount(q, SYS.revoked, "system", null);
+      return SYS.revoked;
+    }
     const now = this.now();
     if (g.expires_at === null || int(g.expires_at) > now) return g.account_id;
     if (g.bucket === "subscription") {
@@ -476,6 +487,40 @@ export class Ledger {
     });
   }
 
+  /**
+   * Annul what is left of a grant (the site revoked the code that gave it, E8.3): its balance moves to
+   * sys:revoked and the grant closes (no reservation takes from it; credits of a job held from it go to
+   * sys:revoked when released). Idempotent: a revoked grant answers with what was annulled then (0).
+   */
+  async revokeGrant(input: { grantId: string; reason: string; meta?: Record<string, unknown> }): Promise<{ grantId: string; annulled: number; alreadyRevoked: boolean }> {
+    return this.db.tx(async (q) => {
+      const g = await q.get<{ id: string; user_id: string; account_id: string; bucket: Bucket; revoked_at: unknown }>(
+        `SELECT id, user_id, account_id, bucket, revoked_at FROM credit_grants WHERE id = ?${q.forUpdate}`,
+        [input.grantId],
+      );
+      if (!g) throw new LedgerError("not_found", `grant ${input.grantId} not found`, { grantId: input.grantId });
+      if (g.revoked_at !== null && g.revoked_at !== undefined) return { grantId: g.id, annulled: 0, alreadyRevoked: true };
+      const acc = await q.get<{ balance: unknown }>(`SELECT balance FROM accounts WHERE id = ?${q.forUpdate}`, [g.account_id]);
+      const bal = int(acc?.balance);
+      const now = this.now();
+      // Packs keep their NULL expiry (a CHECK of v1); revoked_at alone closes them.
+      await q.run("UPDATE credit_grants SET revoked_at = ?, expires_at = CASE WHEN bucket = 'pack' THEN expires_at WHEN expires_at > ? THEN ? ELSE expires_at END WHERE id = ?", [now, now, now, g.id]);
+      if (bal > 0) {
+        await this.ensureAccount(q, SYS.revoked, "system", null);
+        await this.post(
+          q,
+          "expire",
+          [
+            { account: g.account_id, amount: -bal },
+            { account: SYS.revoked, amount: bal },
+          ],
+          { userId: g.user_id, meta: { grantId: g.id, bucket: g.bucket, reason: "revoked", why: input.reason, ...input.meta } },
+        );
+      }
+      return { grantId: g.id, annulled: bal, alreadyRevoked: false };
+    });
+  }
+
   /** Sweep expired bonus and subscription grants into sys:expired. Packs have no expiry. */
   async expireDue(): Promise<{ grants: number; credits: number }> {
     return this.db.tx(async (q) => {
@@ -628,11 +673,12 @@ export class Ledger {
       held: await sumOf("kind = 'hold'"),
       captured: await sumOf(`id = '${SYS.revenue}'`),
       expired: await sumOf(`id = '${SYS.expired}'`),
+      revoked: await sumOf(`id = '${SYS.revoked}'`),
       sum: await sumOf("1 = 1"),
     };
     if (totals.sum !== 0) problems.push(`sum of all balances is ${totals.sum}, expected 0`);
-    if (totals.issued !== totals.available + totals.held + totals.captured + totals.expired) {
-      problems.push(`issued ${totals.issued} != available + held + captured + expired`);
+    if (totals.issued !== totals.available + totals.held + totals.captured + totals.expired + totals.revoked) {
+      problems.push(`issued ${totals.issued} != available + held + captured + expired + revoked`);
     }
     return { ok: problems.length === 0, problems, totals };
   }

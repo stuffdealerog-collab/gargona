@@ -77,7 +77,9 @@ clip = billed × GPU $/s ÷ delivered clips + moderation ($0.002 upper estimate)
 - per job from `/status`: `delayTime` (queue + cold start) and `executionTime`;
 - cost per clip = Σ billed worker seconds × GPU $/s ÷ clips, where billed seconds include cold start
   and the idle timeout after each burst (RunPod bills a worker from start to stop);
-- moderation cost per result (03: ≈ $0.0005–0.002) is added on top;
+- moderation cost per result (03: ≈ $0.0005–0.002) is added on top; `--moderation-usd Y` sets it (0 with
+  the gateway's deny list alone, E22.6 — our GPUs have no provider moderation; the price of the external
+  moderator once the owner chooses one);
 - quality against the API: the same 10 prompts on Veo 3.1 Lite / Kling through fal, judged blind.
 
 Record the numbers in the cost journal (`GET /admin/costs`) and in 04 §4.3; if the clip costs more than

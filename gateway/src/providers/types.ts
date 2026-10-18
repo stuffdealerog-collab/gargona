@@ -58,7 +58,12 @@ export type ProviderPoll =
  */
 export type CancelResult = { status: "canceled"; costUsd?: number } | { status: "requested" } | { status: "not_cancelable" };
 
-export type ProviderErrorCode = "not_configured" | "unavailable" | "rejected" | "rate_limited" | "bad_response";
+/**
+ * `content_blocked`: the provider's moderation refused the request itself (a 4xx whose body names a
+ * content-policy reason). Unlike `rejected`, the job does not fall through to the next provider:
+ * shopping a refused prompt around our providers would only spread the refusal over our accounts.
+ */
+export type ProviderErrorCode = "not_configured" | "unavailable" | "rejected" | "rate_limited" | "bad_response" | "content_blocked";
 
 export class ProviderError extends Error {
   readonly code: ProviderErrorCode;
@@ -93,7 +98,14 @@ export async function providerFetch(
   provider: string,
   opts: HttpAdapterOptions,
   url: string,
-  init: { method: "GET" | "POST" | "PUT" | "DELETE"; headers: Record<string, string>; body?: unknown; allowEmpty?: boolean },
+  init: {
+    method: "GET" | "POST" | "PUT" | "DELETE";
+    headers: Record<string, string>;
+    body?: unknown;
+    allowEmpty?: boolean;
+    /** Recognises the provider's moderation refusal in a 4xx body → ProviderError content_blocked. */
+    moderation?: (text: string) => boolean;
+  },
 ): Promise<Record<string, unknown>> {
   if (!opts.live || !opts.apiKey) throw new ProviderError(provider, "not_configured", "live calls are off (set GATEWAY_PROVIDERS=live and the API key)");
   const f = opts.fetch ?? fetch;
@@ -111,6 +123,7 @@ export async function providerFetch(
   const text = await res.text();
   if (res.status === 429) throw new ProviderError(provider, "rate_limited", "rate limited");
   if (res.status >= 500) throw new ProviderError(provider, "unavailable", `HTTP ${res.status}`);
+  if (res.status >= 400 && init.moderation?.(text)) throw new ProviderError(provider, "content_blocked", `HTTP ${res.status}: refused by the provider's moderation`);
   if (res.status >= 400) throw new ProviderError(provider, "rejected", `HTTP ${res.status}: ${text.slice(0, 300)}`);
   if (init.allowEmpty && !text.trim()) return {};
   try {

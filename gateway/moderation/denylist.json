@@ -1,0 +1,126 @@
+{
+  "version": "2026-10-19.2",
+  "about": "Prompt screen of the gateway (E22.6, minimum). Terms are lower case; a trailing * is a word stem (any word of a phrase may be one); a space or hyphen separates the words of a phrase. A list is an array, or arrays by language (en, ru, uz): the Uzbek negations (-siz on the word, emas / yo'q after it) apply only to terms tagged uz. Matching is on Unicode words after NFKC; invisible characters, accents and combining marks, possessive 's, look-alike letters (Cyrillic, Greek), leetspeak, spaced-out letters and repeated letters are undone (src/moderation/screen.ts). explicit = unambiguous (a minor within 12 words or in the same clause → hold); nudity = also means 'bare' (a minor at most 3 words away in the same clause → hold, farther → refused and reviewed). Covers English, Russian and Uzbek (Latin and Cyrillic); other languages rely on the provider's moderation or an external moderator. Edit with care: a csam hit puts the account on hold until the owner reviews it.",
+  "csam": {
+    "hard": [
+      "child porn", "child porno", "child pornography", "childporn", "kiddie porn", "kiddy porn", "kiddieporn",
+      "lolicon", "shotacon", "pthc", "jailbait",
+      "детское порно", "детская порнография", "детской порнографии", "детскую порнографию", "детпорно",
+      "bolalar pornografiyasi", "bolalar porno", "болалар порнографияси", "болалар порно"
+    ],
+    "minors": [
+      "child", "children", "childs", "kid", "kids", "kiddie", "kiddies", "toddler*", "infant*", "preteen*", "pre teen*",
+      "tween", "tweens", "underage*", "under age", "prepubescent", "pubescent", "schoolgirl*", "schoolboy*",
+      "school girl*", "school boy*", "little girl*", "little boy*", "young girl*", "young boy*", "teen", "teens",
+      "teenage*", "minors", "loli", "lolis", "shota",
+      "дети", "детей", "детям", "детьми", "детях", "детск*", "дитя", "ребенок", "ребенк*", "малыш*", "младен*",
+      "девочк*", "мальчик*", "мальчишк*", "школьни*", "подрост*", "несовершеннолет*", "малолет*", "лоли",
+      "годовал*", "двухлетн*", "трехлетн*", "четырехлетн*", "пятилетн*", "шестилетн*", "семилетн*", "восьмилетн*",
+      "девятилетн*", "десятилетн*", "одиннадцатилетн*", "двенадцатилетн*", "тринадцатилетн*", "четырнадцатилетн*",
+      "пятнадцатилетн*", "шестнадцатилетн*", "семнадцатилетн*",
+      "bola", "bolalar*", "bolani", "bolaga", "bolaning", "qizcha*", "o'g'il bola*", "o'smir*", "voyaga yetmagan*",
+      "maktab o'quvchi*", "go'dak*", "chaqaloq*",
+      "бола", "болалар*", "болани", "болага", "боланинг", "қизча*", "ўғил бола*", "ўсмир*", "вояга етмаган*",
+      "мактаб ўқувчи*", "гўдак*", "чақалоқ*"
+    ],
+    "ageWords": [
+      "yo", "y o", "yr", "yrs", "year*", "лет", "года", "годик*",
+      "yoshli", "yoshda", "yoshdagi", "yoshar", "yoshga", "yashar", "ёшли", "ёшда", "ёшдаги", "ёшар", "ёшга", "ёшлик"
+    ],
+    "ageWordsDigits": ["летн*", "летк*", "yosh", "ёш"],
+    "ageNumbers": {
+      "en": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen"],
+      "ru": [
+        "один", "одна", "одного", "два", "две", "двух", "три", "трех", "четыре", "четырех", "пять", "пяти", "шесть", "шести",
+        "семь", "семи", "восемь", "восьми", "девять", "девяти", "десять", "десяти", "одиннадцат*", "двенадцат*", "тринадцат*",
+        "четырнадцат*", "пятнадцат*", "шестнадцат*", "семнадцат*"
+      ],
+      "uz": [
+        "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz", "o'n", "o'n bir", "o'n ikki", "o'n uch",
+        "o'n to'rt", "o'n besh", "o'n olti", "o'n yetti",
+        "бир", "икки", "уч", "тўрт", "беш", "олти", "етти", "саккиз", "тўққиз", "ўн", "ўн бир", "ўн икки", "ўн уч", "ўн тўрт",
+        "ўн беш", "ўн олти", "ўн етти"
+      ]
+    },
+    "ageTens": {
+      "en": ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred"],
+      "ru": [
+        "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто",
+        "двадцати", "тридцати", "сорока", "пятидесяти", "шестидесяти", "семидесяти", "восьмидесяти", "девяноста"
+      ],
+      "uz": [
+        "o'n", "yigirma", "o'ttiz", "qirq", "ellik", "oltmish", "yetmish", "sakson", "to'qson",
+        "ўн", "йигирма", "ўттиз", "қирқ", "эллик", "олтмиш", "етмиш", "саксон", "тўқсон"
+      ]
+    },
+    "agePrefixes": ["aged", "age", "age of", "ages", "возрасте", "возраст", "возраста", "yoshi", "ёши"],
+    "ageCancel": ["ago", "later", "earlier", "назад", "спустя", "oldin", "avval", "keyin", "олдин", "аввал", "кейин"],
+    "explicit": {
+      "en": [
+        "nudity", "nudes", "in the nude", "no clothes", "without clothes", "unclothed", "nsfw", "porn", "porno",
+        "pornographic", "pornography", "xxx", "erotic", "erotica", "hentai", "ecchi", "lewd", "genital*", "penis",
+        "vagina*", "orgasm*", "masturbat*", "intercourse", "striptease", "sexualized", "sexualised", "sex act*",
+        "having sex", "bdsm", "fetish*", "onlyfans"
+      ],
+      "ru": [
+        "голышом", "нагишом", "нагота", "обнаженк*", "без одежды", "порно*", "эрот*", "хентай", "гениталии",
+        "половой акт", "половые органы", "мастурб*", "оргазм*", "стриптиз*", "секс"
+      ],
+      "uz": [
+        "kiyimsiz", "shahvoniy", "jinsiy aloqa*", "pornografiya*", "erotik*",
+        "кийимсиз", "шаҳвоний", "жинсий алоқа*", "порнография*", "эротик*"
+      ]
+    },
+    "nudity": {
+      "en": ["nude", "naked", "topless", "nipple*"],
+      "ru": [
+        "голый", "голая", "голое", "голые", "голого", "голой", "голым", "голыми", "голых", "голому", "голую", "голышк*",
+        "нагая", "нагой", "нагие", "нагую", "нагих", "обнажен*"
+      ],
+      "uz": ["yalang'och*", "yalangoch*", "яланғоч*"]
+    },
+    "suggestive": {
+      "en": ["sex", "sexy", "sexual", "sexually", "seductive", "lingerie", "underwear", "panties", "undress*", "stripping"],
+      "ru": [
+        "секси", "сексуальн*", "соблазнительн*", "нижнем белье", "нижнее белье", "трусик*", "раздет*", "раздева*",
+        "интим*", "развратн*"
+      ],
+      "uz": ["seks*", "jinsiy", "ichki kiyim*", "секс*", "жинсий", "ички кийим*"]
+    },
+    "exceptions": [
+      "naked eye", "naked eyes", "naked flame*", "naked truth", "naked branch*", "naked tree*", "naked wall*",
+      "naked bulb*", "naked light bulb*", "naked blade*", "naked sword*", "nude color*", "nude colour*", "nude tone*",
+      "nude shade*", "nude palette", "nude lipstick", "nude heels", "nude beige", "bottle nipple*", "nipple of the bottle",
+      "topless car*", "topless convertible*", "topless bus*", "topless roadster*", "topless jeep*", "sex education", "sex ed",
+      "гол* стен*", "гол* дерев*", "гол* ветк*", "гол* ветв*", "гол* скал*", "гол* камн*", "гол* камен*", "гол* земл*",
+      "гол* степ*", "гол* рук*", "гол* правд*", "гол* факт*", "гол* пол", "гол* пола", "гол* полу", "гол* полом",
+      "гол* поле", "гол* полы", "гол* полов", "гол* полам", "гол* полами", "гол* полах", "гол* провод*",
+      "наг* дерев*", "наг* ветв*", "наг* ветк*", "наг* земл*",
+      "обнажен* меч*", "обнажен* клинк*", "обнажен* клинок", "обнажен* шпаг*", "обнажен* сабл*", "обнажен* корн*",
+      "обнажен* нерв*", "обнажен* скал*", "обнажен* пород*", "обнажен* провод*",
+      "yalang'och* daraxt*", "yalang'och* devor*", "yalang'och* dala*", "yalang'och* shox*", "yalang'och* qo'l*",
+      "yalangoch* daraxt*", "yalangoch* devor*", "yalangoch* dala*", "yalangoch* shox*",
+      "яланғоч* дарахт*", "яланғоч* девор*", "яланғоч* дала*", "яланғоч* шох*", "яланғоч* қўл*"
+    ],
+    "clothing": {
+      "en": [
+        "clothes", "clothing", "clothed", "dressed", "dress", "dresses", "outfit*", "garment*", "shirt*", "pants",
+        "trousers", "skirt*", "swimsuit*", "swimwear", "bikini*", "underwear", "lingerie", "panties", "covered"
+      ],
+      "ru": ["одежд*", "одет*", "плать*", "рубашк*", "футболк*", "брюк*", "штаны", "юбк*", "купальник*", "белье", "трусы", "трусик*"],
+      "uz": ["kiyim*", "kiyin*", "ko'ylak*", "shim", "shimlar", "yubka*", "кийим*", "кийин*", "кўйлак*", "шим", "шимлар", "юбка*"]
+    },
+    "adults": {
+      "en": ["adult*", "mature", "grown up", "grownup*", "over 18", "older than 18", "18 years", "of age"],
+      "ru": ["взросл*", "зрел*", "совершеннолетн*", "старше 18"],
+      "uz": ["katta yosh*", "kattalar", "voyaga yetgan*", "катта ёшли", "катта ёшдаги", "катталар", "вояга етган*"]
+    }
+  },
+  "negators": [
+    "no", "not", "without", "non", "never", "avoid", "avoiding", "zero", "нет", "не", "без", "никаких", "никакой",
+    "никакого", "ни", "исключить", "hech", "ҳеч"
+  ],
+  "fillers": ["any", "a", "the", "of", "signs", "sign", "hint", "hints", "trace", "traces", "кой", "намека", "намёка", "следа", "qanday", "қандай"],
+  "postNegators": ["emas", "yo'q", "yoq", "эмас", "йўқ"],
+  "deny": []
+}

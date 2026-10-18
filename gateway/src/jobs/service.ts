@@ -2,7 +2,8 @@
  * Generation jobs (E6.1 job model): price before launch, reserve → submit → poll → capture, and
  * automatic refunds for the narrow list of critical defects only (03 «Проверка взглядом», 04 §6.2).
  *
- *   create   duration within the price → closed territory? → moderation cooldown? → route plan
+ *   create   duration within the price → account on hold? → prompt screen (prompt and negative
+ *            prompt) → closed territory? → moderation cooldown? → external moderator → route plan
  *            (route_ok + owner terms + licence + reservation ceiling) → job row and credit reservation
  *            in one transaction → submit to the first candidate whose daily spend limit has room; an
  *            outage of one provider falls through to the next (within the reservation); a submit
@@ -35,6 +36,7 @@ import { isClosedRequest, type LicenceContext, type RouteRequest } from "../regi
 import type { LogicalModel, Registry } from "../registry/types.ts";
 import { int, type SqlDb } from "../storage/db.ts";
 import { lockUser } from "../storage/users.ts";
+import type { ModerationService } from "../moderation/service.ts";
 import { cleanPrompt, cleansPrompt } from "../providers/byteplus.ts";
 import { microsToUsd, usdToMicros, type SpendLimits } from "../providers/limits.ts";
 import { planRoute, type RouterDecision, type RoutePlan } from "../providers/router.ts";
@@ -93,8 +95,34 @@ export interface Job {
   passport: Passport | null;
   /** A cancel was sent to the provider and not confirmed yet (the job settles on a later poll). */
   cancelRequestedAt: number | null;
+  /** 1, or 2 for the automatic regeneration after a defect (E1.3, 17 §8.1 p. 1–2). */
+  attempt: number;
+  regenerationOf: string | null;
+  regeneratedAs: string | null;
+  /** The server-side check of the delivered file (check/service.ts); null when none runs. */
+  check: { status: CheckStatus; result: CheckResult | null } | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** pending → running → accepted | refunded | regenerated | blind_pending | keep_out | unchecked. */
+export type CheckStatus = "pending" | "running" | "accepted" | "refunded" | "regenerated" | "blind_pending" | "keep_out" | "unchecked";
+
+/** What the check found and decided (no file paths; the gen-check document stays server-side). */
+export interface CheckResult {
+  action?: string;
+  codes?: string[];
+  /** The judge's finding code behind a refund ("D1.black-frames"), for the accuracy report's cases. */
+  craftCode?: string | null;
+  /** For the creator, in Russian (from the judge's decision). */
+  reason?: string;
+  intoProject?: boolean;
+  report?: string | null;
+  /** No verdict: why (an environment failure is never a refund). */
+  error?: string;
+  regeneration?: { jobId: string } | { notStarted: string };
+  /** A blind check waits for the judge: the strip's labels and times, and the question (the frames are in check_blind). */
+  blind?: { frames: Array<{ label: string; t: number }>; question: string };
 }
 
 export type JobErrorCode =
@@ -149,6 +177,10 @@ export interface JobServiceDeps {
   probe?: MediaProbe | null;
   /** Server-side polling: called after a job is submitted (the queue polls it even when no client asks). */
   schedule?: (jobId: string) => Promise<void>;
+  /** The server-side check of a delivered file (E1.3): called after a job of a checked kind is captured. */
+  scheduleCheck?: ((jobId: string) => Promise<void>) | null;
+  /** Hold, prompt screen and external moderator before a job (E22.6); provider blocks are recorded here too. */
+  moderation?: ModerationService | null;
   now?: () => number;
   ids?: () => string;
 }
@@ -195,9 +227,20 @@ export interface CreateJobInput {
   idempotencyKey: string;
   /** The substitute model the client was shown with its price and text (д) and accepted; never "any". */
   allowSubstitute?: string | null;
+  /** Internal (the check worker): the automatic regeneration of a defective job. */
+  attempt?: number;
+  regenerationOf?: string | null;
 }
 
+/** Kinds the judge's check-generation can check (no 3D). */
+export const CHECKED_KINDS: ReadonlySet<string> = new Set(["video", "image", "voice", "music"]);
+
 const ASPECTS = new Set(["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]);
+/**
+ * Control characters a prompt may not hold (C0 except tab and line breaks, DEL, C1): a NUL cannot be a
+ * process argument (the check worker's spawn throws on it) and none of them is text a model reads.
+ */
+const PROMPT_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 const usd = (n: number) => `$${n.toFixed(2).replace(".", ",")}`;
 
 export function validateParams(raw: unknown): JobParams {
@@ -208,9 +251,11 @@ export function validateParams(raw: unknown): JobParams {
   if (!p) return bad("params must be an object");
   if (typeof p.prompt !== "string" || !p.prompt.trim()) bad("prompt is required");
   if ((p.prompt as string).length > 4000) bad("prompt is longer than 4000 characters");
+  if (PROMPT_CONTROL.test(p.prompt as string)) bad("prompt holds control characters (only tab and line breaks are allowed)");
   const out: JobParams = { prompt: (p.prompt as string).trim() };
   if (p.negativePrompt !== undefined) {
     if (typeof p.negativePrompt !== "string" || p.negativePrompt.length > 2000) bad("negativePrompt must be a string up to 2000 characters");
+    if (PROMPT_CONTROL.test(p.negativePrompt as string)) bad("negativePrompt holds control characters (only tab and line breaks are allowed)");
     out.negativePrompt = p.negativePrompt as string;
   }
   if (p.durationSec !== undefined) {
@@ -291,11 +336,23 @@ interface JobRow {
   idempotency_key: string;
   cancel_requested_at: unknown;
   cancel_sent_at: unknown;
+  attempt: unknown;
+  regeneration_of: string | null;
+  regenerated_as: string | null;
+  check_status: CheckStatus | null;
+  check_result: string | null;
   created_at: unknown;
   updated_at: unknown;
 }
 
 const intOrNull = (v: unknown) => (v === null || v === undefined ? null : int(v));
+
+/** The stored check result without what only the check worker reads (its pending decision). */
+function publicCheck(raw: string | null): CheckResult | null {
+  if (!raw) return null;
+  const { pending: _p, ...pub } = JSON.parse(raw) as CheckResult & { pending?: unknown };
+  return pub;
+}
 
 function toJob(r: JobRow): Job {
   return {
@@ -317,6 +374,10 @@ function toJob(r: JobRow): Job {
     refundReason: r.refund_reason,
     passport: r.passport ? (JSON.parse(r.passport) as Passport) : null,
     cancelRequestedAt: intOrNull(r.cancel_requested_at),
+    attempt: Math.max(1, int(r.attempt)),
+    regenerationOf: r.regeneration_of ?? null,
+    regeneratedAs: r.regenerated_as ?? null,
+    check: r.check_status ? { status: r.check_status, result: publicCheck(r.check_result) } : null,
     createdAt: int(r.created_at),
     updatedAt: int(r.updated_at),
   };
@@ -408,6 +469,14 @@ export class JobService {
     const db = this.d.db;
     const prior = await db.get<JobRow>("SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?", [input.userId, input.idempotencyKey]);
     if (prior) return this.replay(prior, input.model, params);
+    // E22.6: an account on hold gets nothing new; the free prompt screen (prompt and negative prompt)
+    // runs first, the external moderator (paid per call) after the free checks below; both before
+    // anything is reserved (a refused prompt never becomes a job row).
+    const screenInput = { userId: input.userId, model: model.id, kind: model.kind, prompt: params.prompt, negativePrompt: params.negativePrompt ?? null };
+    if (this.d.moderation) {
+      await this.d.moderation.assertNotHeld(input.userId);
+      await this.d.moderation.screenLocal(screenInput);
+    }
 
     const substitute = input.allowSubstitute ?? null;
     if (substitute !== null && !model.substitutes.includes(substitute)) {
@@ -422,6 +491,7 @@ export class JobService {
     const closed = isClosedRequest(this.d.registry, input.location);
     if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
     await this.checkModerationCooldown(input.userId);
+    if (this.d.moderation) await this.d.moderation.screenExternal(screenInput);
 
     const plan = this.plan(model, input.location, substitute ?? false);
     if (!plan.served) {
@@ -442,9 +512,9 @@ export class JobService {
         const again = await q.get<JobRow>(`SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?${q.forUpdate}`, [input.userId, input.idempotencyKey]);
         if (again) return this.replay(again, input.model, params);
         await q.run(
-          `INSERT INTO jobs (id, user_id, model, served_model, status, params, price_credits, idempotency_key, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
-          [jobId, input.userId, model.id, served.id, JSON.stringify(params), served.credits, input.idempotencyKey, now, now],
+          `INSERT INTO jobs (id, user_id, model, served_model, status, params, price_credits, idempotency_key, attempt, regeneration_of, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          [jobId, input.userId, model.id, served.id, JSON.stringify(params), served.credits, input.idempotencyKey, Math.max(1, Math.floor(input.attempt ?? 1)), input.regenerationOf ?? null, now, now],
         );
         const res = await this.d.ledger.reserve({ userId: input.userId, amount: served.credits, idempotencyKey: `job:${jobId}`, jobId, meta: { model: served.id } });
         await q.run("UPDATE jobs SET reservation_id = ? WHERE id = ?", [res.id, jobId]);
@@ -461,7 +531,10 @@ export class JobService {
     return this.submit(job, plan);
   }
 
-  /** After `blockedPerDay` moderation blocks in 24 hours, new jobs wait until the oldest block is a day old. */
+  /**
+   * After `blockedPerDay` moderation blocks in 24 hours (provider blocks and the gateway's own
+   * refusals of the prompt screen), new jobs wait until the oldest counted block is a day old.
+   */
   private async checkModerationCooldown(userId: string): Promise<void> {
     const limit = this.d.blockedPerDay ?? 3;
     const since = this.now() - DAY_MS;
@@ -469,10 +542,11 @@ export class JobService {
       "SELECT updated_at FROM jobs WHERE user_id = ? AND error = ? AND updated_at > ? ORDER BY updated_at",
       [userId, MODERATION_BLOCK, since],
     );
-    if (rows.length < limit) return;
-    const retryAfterMs = int(rows[rows.length - limit].updated_at) + DAY_MS - this.now();
-    throw new JobError("moderation_cooldown", `${rows.length} requests were blocked by provider moderation in the last 24 hours`, {
-      blocked: rows.length,
+    const times = [...rows.map((r) => int(r.updated_at)), ...((await this.d.moderation?.refusalTimes(userId, since)) ?? [])].sort((a, b) => a - b);
+    if (times.length < limit) return;
+    const retryAfterMs = times[times.length - limit] + DAY_MS - this.now();
+    throw new JobError("moderation_cooldown", `${times.length} requests were blocked by moderation in the last 24 hours`, {
+      blocked: times.length,
       retryAfterMs,
     });
   }
@@ -520,6 +594,24 @@ export class JobService {
       try {
         providerJobId = (await adapter.submit(input)).providerJobId;
       } catch (e) {
+        if (e instanceof ProviderError && e.code === "content_blocked") {
+          // The provider's moderation refused the request itself: nothing was created, and the
+          // prompt is not shopped around the other providers. Credits back, counted for the cooldown.
+          await db.tx(async (q) => {
+            await this.d.limits.release(q, c.offering.provider, budget.day, est);
+            await this.d.ledger.refund({ reservationId: job.reservationId!, reason: MODERATION_BLOCK, meta: { jobId: job.id, provider: c.offering.provider } });
+            await q.run("UPDATE jobs SET status = 'failed', provider = ?, provider_model = ?, error = ?, refund_reason = ?, updated_at = ? WHERE id = ? AND status = 'queued'", [
+              c.offering.provider,
+              c.offering.providerModel,
+              MODERATION_BLOCK,
+              MODERATION_BLOCK,
+              this.now(),
+              job.id,
+            ]);
+            await this.d.moderation?.recordProviderBlock(q, { userId: job.userId, jobId: job.id, provider: c.offering.provider, model: c.model.id, source: "provider_submit" });
+          });
+          return (await this.get(job.id))!;
+        }
         if (e instanceof ProviderError && AMBIGUOUS_SUBMIT.has(e.code)) {
           // The request went out and the answer was lost (timeout, reset, 5xx, an unreadable 2xx):
           // the provider may have created the job and will bill it, with nobody to poll or cancel
@@ -604,6 +696,7 @@ export class JobService {
       poll = await adapter.poll(row.provider_job_id!, input);
     } catch (e) {
       if (!(e instanceof ProviderError)) throw e;
+      if (e.code === "content_blocked") return { done: await this.settle(row.id, { status: "failed", error: MODERATION_BLOCK, message: e.message }) };
       if (e.code === "rejected" || e.code === "bad_response") {
         const est = microsToUsd(int(row.est_cost_micros));
         return { done: await this.settle(row.id, { status: "failed", error: "provider_error", message: e.message, costUsd: est }, { outcome: "poll_error" }) };
@@ -618,14 +711,15 @@ export class JobService {
    * Poll the provider of a submitted job and settle it; other states are returned as they are.
    * `minIntervalMs` (the HTTP API passes GATEWAY_POLL_MIN_INTERVAL_MS): a job polled or submitted
    * more recently is returned from the database, so a client polling in a loop cannot make us hammer
-   * the provider into 429s.
+   * the provider into 429s. The right to poll is claimed atomically (claimPoll), so concurrent
+   * requests for one job do not all reach the provider either.
    */
   async refresh(id: string, opts: { minIntervalMs?: number } = {}): Promise<Job> {
     const row = await this.mustGet(this.d.db, id);
     if (row.status !== "submitted" || !row.provider || !row.provider_job_id) return toJob(row);
     const adapter = this.d.adapters.get(row.provider);
     if (!adapter) return toJob(row);
-    if (opts.minIntervalMs && this.now() - int(row.updated_at) < opts.minIntervalMs) return toJob(row);
+    if (!(await this.claimPoll(id, opts.minIntervalMs))) return (await this.get(id))!;
     const r = await this.pollOnce(row, adapter);
     if ("done" in r) return r.done;
     await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ?", [this.now(), id]);
@@ -698,6 +792,7 @@ export class JobService {
    * for is a provider error.
    */
   private async settle(id: string, poll: FinalPoll, extra: SettleExtra = {}): Promise<Job> {
+    let check = false;
     await this.d.db.tx(async (q) => {
       const row = await this.mustGet(q, id, true);
       if (row.status !== "submitted") return; // another poll settled it first
@@ -731,6 +826,7 @@ export class JobService {
           outcome: extra.outcome ?? (unpricedCancel ? "canceled_cost_estimated" : (defect ?? "succeeded")),
         });
       }
+      if (blocked) await this.d.moderation?.recordProviderBlock(q, { userId: row.user_id, jobId: id, provider: row.provider!, model: row.served_model ?? row.model, source: "provider_output" });
       if (defect) {
         await this.d.ledger.refund({ reservationId: row.reservation_id!, reason: defect, meta: { jobId: id } });
         await q.run("UPDATE jobs SET status = ?, error = ?, refund_reason = ?, cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [
@@ -746,8 +842,19 @@ export class JobService {
       }
       if (poll.status !== "succeeded") return; // unreachable: a failure always has a defect code
       await this.d.ledger.capture({ reservationId: row.reservation_id!, meta: { jobId: id, provider: row.provider } });
-      await q.run("UPDATE jobs SET status = 'succeeded', cost_micros = ?, output = ?, updated_at = ? WHERE id = ?", [actual, JSON.stringify(poll.output), this.now(), id]);
+      // E1.3: a delivered file of a checked kind waits for the server-side check (the app keeps it out
+      // of the project until the check says so: `check.status` in the job view).
+      check = !!this.d.scheduleCheck && CHECKED_KINDS.has(model?.kind ?? "video");
+      await q.run("UPDATE jobs SET status = 'succeeded', cost_micros = ?, output = ?, check_status = ?, check_at = ?, updated_at = ? WHERE id = ?", [
+        actual,
+        JSON.stringify(poll.output),
+        check ? "pending" : null,
+        check ? this.now() : null,
+        this.now(),
+        id,
+      ]);
     });
+    if (check) await this.d.scheduleCheck!(id).catch((e: unknown) => console.error("[gateway] could not schedule the check of job", id, e));
     return (await this.get(id))!;
   }
 
@@ -782,6 +889,17 @@ export class JobService {
       await q.run("UPDATE jobs SET status = 'refunded', refund_reason = ?, updated_at = ? WHERE id = ?", [code, this.now(), id]);
     });
     return (await this.get(id))!;
+  }
+
+  /**
+   * One poll of a job per `minIntervalMs`, claimed with a conditional update (not a read and a later
+   * check): of N concurrent requests one polls, the others answer from the database. No interval → always.
+   */
+  private async claimPoll(id: string, minIntervalMs: number | undefined): Promise<boolean> {
+    if (!minIntervalMs) return true;
+    const now = this.now();
+    const r = await this.d.db.run("UPDATE jobs SET updated_at = ? WHERE id = ? AND status = 'submitted' AND updated_at <= ?", [now, id, now - minIntervalMs]);
+    return r.changes === 1;
   }
 
   /** A cancel request that did not get through counts as "requested": nothing is released on it. */
@@ -854,7 +972,7 @@ export class JobService {
     const sentAt = intOrNull(row.cancel_sent_at);
     // The provider has our cancel already: neither poll nor send again (the queue's poll settles the job).
     if (sentAt !== null && now - sentAt < (this.d.cancelResendMs ?? CANCEL_RESEND_MS)) return toJob(row);
-    if (!opts.minIntervalMs || now - int(row.updated_at) >= opts.minIntervalMs) {
+    if (await this.claimPoll(id, opts.minIntervalMs)) {
       const polled = await this.pollOnce(row, adapter);
       if ("done" in polled) return polled.done;
       await this.d.db.run("UPDATE jobs SET polls = polls + 1, updated_at = ? WHERE id = ? AND status = 'submitted'", [now, id]);
