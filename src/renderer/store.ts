@@ -64,6 +64,8 @@ export interface Prefs {
   model: string;
   effort: "" | "low" | "medium" | "high" | "xhigh" | "max";
   autonomy: "studio" | "full";
+  /** The creator's own Claude skills and plugins in the Brain (their hooks stay off); default off. */
+  claudeSkills: boolean;
   /** Time display (ws/time.ts): human 0:12,3 or pro HH:MM:SS:FF. */
   timecode: "human" | "pro";
   /** Workspace layout (DESIGN §5.5): Монтаж, Создание, Ревью, Моушн. */
@@ -114,6 +116,7 @@ export const DEFAULT_PREFS: Prefs = {
   model: "",
   effort: "",
   autonomy: "studio",
+  claudeSkills: false,
   timecode: "human",
   layout: "edit",
   layoutSizes: {},
@@ -538,4 +541,14 @@ export function setLightsDown(on: boolean) {
 export function draftToBrain(text: string) {
   openClaudeTab("brain");
   setState((s) => ({ composerDraft: { text, nonce: (s.composerDraft?.nonce || 0) + 1 } }));
+}
+
+/**
+ * URL of a project media file (E2.1): gargona://asset/<assetId> when the media has an asset id (it keeps
+ * working after the project folder moves and a relink), else the per-launch gargona://file URL of its path.
+ * `v` busts the cache (a relinked file behind the same id).
+ */
+export function assetMediaUrl(m: { assetId?: string; path?: string }, v?: number): string {
+  if (m.assetId) return `gargona://asset/${m.assetId}${v === undefined ? "" : `?v=${Math.round(v)}`}`;
+  return window.gargona.mediaUrl(m.path || "");
 }

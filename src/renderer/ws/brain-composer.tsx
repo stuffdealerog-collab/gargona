@@ -325,7 +325,7 @@ export function Composer({ onRunPlan, onSetup }: ComposerProps) {
             // Start the Claude Code process while the creator types: the first answer comes ~5 s sooner.
             if (!cliPath || running) return;
             const p = getState().prefs as any;
-            window.gargona.brain.warm?.({ model: p.model ?? "", effort: p.effort ?? "", autonomy: p.autonomy ?? "studio" }).catch(() => {});
+            window.gargona.brain.warm?.({ model: p.model ?? "", effort: p.effort ?? "", autonomy: p.autonomy ?? "studio", skills: p.claudeSkills === true }).catch(() => {});
           }}
           onBlur={() => setFocused(false)}
           placeholder={placeholder}
@@ -427,8 +427,11 @@ function ModelPicker() {
     { type: "group", label: bm.t("c.access") },
     { id: "a:studio", label: bm.t("c.studio"), checked: prefs.autonomy !== "full", onSelect: () => setPrefs({ autonomy: "studio" }) },
     { id: "a:full", label: bm.t("c.full"), checked: prefs.autonomy === "full", onSelect: () => setPrefs({ autonomy: "full" }) },
+    { type: "separator" },
+    // The creator's own Claude skills and plugins (off by default): their hooks stay off in this mode.
+    { id: "skills", label: bm.t("c.mySkills"), hint: bm.t("c.mySkillsHint"), checked: prefs.claudeSkills === true, onSelect: () => setPrefs({ claudeSkills: prefs.claudeSkills !== true }) },
   ];
-  const title = `${bm.t("c.settings")}: ${nameOf(cur || list[0])}${effort ? ` · ${effort}` : ""} · ${prefs.autonomy === "full" ? `${bm.t("c.full")} (${bm.t("c.fullHint")})` : `${bm.t("c.studio")} (${bm.t("c.studioHint")})`}`;
+  const title = `${bm.t("c.settings")}: ${nameOf(cur || list[0])}${effort ? ` · ${effort}` : ""} · ${prefs.autonomy === "full" ? `${bm.t("c.full")} (${bm.t("c.fullHint")})` : `${bm.t("c.studio")} (${bm.t("c.studioHint")})`}${prefs.claudeSkills === true ? ` · ${bm.t("c.mySkills")}` : ""}`;
   return (
     <MenuButton items={items} label={bm.t("c.settings")} side="top" align="end">
       <button type="button" className="gb-model brain-opts" aria-label={title} title={title} data-full={prefs.autonomy === "full" || undefined}>

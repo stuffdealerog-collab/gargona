@@ -37,6 +37,7 @@ import { LOCAL_KEYS, readLocal, writeLocal } from "./local-prefs";
 import { replayIntro } from "./settings-intro";
 import { Group, Head, Row, StatusPill, SwitchRow } from "./settings-kit";
 import { ClaudeInstallInline, UpdatesGroup, useAppVersion } from "./settings-components";
+import { UsageGroup } from "./settings-usage";
 import { useShortcutGroups } from "./ShortcutSheet";
 import { fmtPro, setTimeMode, timeMode } from "./time";
 
@@ -491,6 +492,7 @@ export function ClaudeSection() {
             ]}
           />
         </Row>
+        <SwitchRow label={ts("skills")} hint={ts("skills.hint")} checked={prefs.claudeSkills === true} onChange={(v) => setPrefs({ claudeSkills: v })} />
         <InstructionsRow />
       </Group>
       <Group>
@@ -520,6 +522,7 @@ export function ClaudeSection() {
           />
         </Row>
       </Group>
+      <UsageGroup />
     </>
   );
 }

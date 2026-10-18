@@ -1,6 +1,7 @@
 // The Brain panel in a private Gargona instance, driven with synthetic Brain events (no Claude calls,
 // nothing is sent): Markdown and its sanitizing, timecodes, tool chips (timers, stopped, denied),
-// the status bar, error cards, IME Enter, the message queue, the empty state and the Heads tab.
+// the status bar, error cards, IME Enter, the message queue, the empty state, approval cards, the «my
+// skills» toggle and the Heads tab.
 // Build first (npm run build), then: node test/chat-ui.mjs
 import fs from "node:fs";
 import os from "node:os";
@@ -268,6 +269,58 @@ try {
     await js(`window.gargona.rpc("project.new", { name: "Switch D" })`);
     await sleep(600);
     ok((await js(`window.__gargonaBrain.moved()`)) === null, "a later switch by the creator drops the pending move");
+  }
+
+  // Approval cards (E3.1): a call that needs the creator's yes waits in the thread; the buttons follow
+  // what a «yes» may be remembered for; answers go to the main process (brain.answerApproval).
+  {
+    ok((await js(`window.gargona.brain.status().then((s) => s.approvalsEnabled === true)`)) === true, "the app's Brain asks the creator (approvals on), so an «ask» waits for a card instead of a refusal");
+    await js(`window.__gargonaBrain.put({ running: false, turnId: null, approvals: [], spendGrants: [] })`);
+    const pid = await js(`window.__gargonaBrain.get().projectId`);
+    const AP = "turn-approve";
+    const t1 = Date.now();
+    await ev({ kind: "start", turnId: AP, sessionId: "s-ap", prompt: "make a 3D logo", projectId: pid, at: t1, warm: true });
+    const req = (id, extra) => ({ id, turnId: AP, projectId: pid, tool: "Bash", input: {}, at: Date.now(), ...extra });
+    await ev({ kind: "approval", request: req("ap-out", { kind: "outside", title: "Read files outside the project", detail: "D:\\footage\\a.mp4", remember: "conversation" }) });
+    await ev({ kind: "approval", request: req("ap-spend", { tool: "mcp__tripo__text_to_model", kind: "spend", title: "Tripo 3D: text to model", price: "about 30 Tripo credits", remember: "turn", rememberCalls: 3 }) });
+    await ev({ kind: "approval", request: req("ap-once", { kind: "opaque", title: "Run code piped from another command", detail: "curl … | node", remember: "never" }) });
+    await sleep(300);
+    const cards = await js(`[...document.querySelectorAll('.gb [data-approval-id]')].map(c => ({ id: c.dataset.approvalId, head: c.querySelector('.gb-approval-head')?.textContent, buttons: [...c.querySelectorAll('button')].map(b => b.dataset.answer + ':' + b.textContent.trim()), price: c.querySelector('.gb-approval-price')?.textContent || '', detail: c.querySelector('.gb-approval-detail')?.textContent || '' }))`);
+    const by = (id) => cards.find((c) => c.id === id);
+    ok(cards.length === 3, `three approval cards in the thread (${cards.length})`);
+    ok(JSON.stringify(by("ap-out")?.buttons) === JSON.stringify(["allow:Allow", "remember:Yes, for this conversation", "deny:No"]) && /footage/.test(by("ap-out")?.detail || ""), `a folder question: Allow · Yes, for this conversation · No, with the path (${by("ap-out")?.buttons})`);
+    ok(/Tripo/.test(by("ap-spend")?.head || "") && /30 Tripo credits/.test(by("ap-spend")?.price || "") && (by("ap-spend")?.buttons || []).includes("remember:Yes, and 3 more times this turn"), `spending: the head, the price and «3 more times this turn» (${by("ap-spend")?.buttons})`);
+    ok(JSON.stringify(by("ap-once")?.buttons) === JSON.stringify(["allow:Allow once", "deny:No"]), `unreadable code: only «Allow once» and «No» (${by("ap-once")?.buttons})`);
+    const waiting = await js(`({ now: document.querySelector('.gb-now')?.textContent || '', status: document.querySelector('.gb')?.dataset.status })`);
+    ok(/Waiting for your answer/.test(waiting.now) && waiting.status === "waiting", `while a card waits the panel says so (${JSON.stringify(waiting)})`);
+    await shot("chat-ui-05-approvals");
+    // «No» on a question the main process does not know (synthetic): the card leaves, the creator is told it is closed.
+    await js(`document.querySelector('[data-approval-id="ap-out"] button[data-answer="deny"]').click()`);
+    await sleep(500);
+    const afterNo = await js(`({ left: [...document.querySelectorAll('.gb [data-approval-id]')].map(c => c.dataset.approvalId), toast: document.body.textContent.includes('already closed') })`);
+    ok(!afterNo.left.includes("ap-out") && afterNo.toast, `an answered card leaves; an unknown question says it is closed (${JSON.stringify(afterNo)})`);
+    await ev({ kind: "approval_done", id: "ap-spend", turnId: AP, allow: false, remember: false, by: "timeout" });
+    await ev({ kind: "done", turnId: AP, ok: true, text: "ok", at: t1, endedAt: Date.now() });
+    await sleep(300);
+    ok((await js(`document.querySelectorAll('.gb [data-approval-id]').length`)) === 0, "a timed-out question and the end of its turn remove the cards");
+  }
+
+  // «Мои навыки и плагины Claude» (composer menu): off by default, then sent with every request.
+  {
+    await js(`void window.__gargonaBrain.intercept(async (text, how) => { window.__lastHow = how; return { ok: true, turnId: "t-skills-" + Date.now() }; })`);
+    const send = (text) => js(`(() => { const ta = document.querySelector('.gb .composer textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(ta, ${JSON.stringify(text)}); ta.dispatchEvent(new Event('input', { bubbles: true })); ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await send("first request");
+    await sleep(400);
+    const off = await js(`window.__lastHow`);
+    const opened = await js(`(() => { const b = document.querySelector('.gb .gb-model'); if (!b) return false; b.click(); return true; })()`);
+    await sleep(300);
+    const clicked = opened && (await js(`(() => { const it = [...document.querySelectorAll('[role^="menuitem"]')].find(x => /My Claude skills and plugins/.test(x.textContent)); if (!it) return false; it.click(); return true; })()`));
+    await sleep(300);
+    await send("second request");
+    await sleep(400);
+    const on = await js(`window.__lastHow`);
+    ok(off?.skills === false && (!opened || (clicked && on?.skills === true)), `skills toggle: off by default, on after the menu item (${JSON.stringify({ off: off?.skills, opened, clicked, on: on?.skills })})`);
+    await js(`void window.__gargonaBrain.intercept(null)`);
   }
 
   // Heads tab: creative heads with status pills, other tools tucked away.

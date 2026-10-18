@@ -9,9 +9,20 @@
 //
 // Permissions: Gargona is the CLI's permission host (--permission-prompt-tool stdio). Every tool call
 // that is not pre-approved comes to decideTool() here, which applies the autonomy tier (Studio / Full):
-// per-head allowlists of creative tools, file reads limited to the project's folders, web addresses
-// only from the creator, a search or a head, and never delete, account, messaging or non-creative
-// tools. Denied calls are shown to the creator with the reason.
+// per-head allowlists of creative tools, web addresses only from the creator, a search or a head, and
+// never delete, account, messaging or non-creative tools. Studio is the «Про» sandbox: Claude has the
+// full Claude Code tool set (Write, Edit, Bash, PowerShell) and writes and runs commands inside the
+// project's own folders (its folder, .assets and the workspace; media folders are read-only), and the
+// guard is by path and network instead of by tool set (command-guard.ts): files outside those folders,
+// the network (downloads, installs), starting or stopping programs, code Gargona cannot read and
+// spending tools of external heads come back as an «ask» the creator answers in the Brain panel
+// (answerApproval; a «yes» is remembered narrowly, spending only for the turn, unreadable code never);
+// deleting is only by moving into the project's trash, and what Studio overwrites is kept there first;
+// secrets, the environment's keys and Gargona's or Claude's own settings are never touched. Denied
+// calls are shown to the creator with the reason.
+//
+// Usage: every finished turn appends one line (model, tokens, cache, cost, duration, head calls) to
+// <dataDir>/usage/<projectId>.jsonl; readUsage / summarizeUsage read it back (Brain.usage).
 //
 // Threads are per project: <dataDir>/history/<projectId>.json holds the CLI session id and the turns,
 // so a restart resumes the same conversation. The renderer adds an <editor_context> block to every
@@ -26,10 +37,14 @@ import { findClaudeCli, isPackagedRoot, serverEntry } from "./install";
 import { cacheDir, gargonaHome } from "../shared/paths";
 import type { BrainAccess, HeadsRegistry } from "./heads";
 import { sysExe } from "../shared/sysexe";
+import { ALLOW, ASK_HINT, FULL_HINT, analyzeCommand, ask, backupBeforeWrite, canon, deny, fileDecision, hostOf, inside, isInternalHost, normUrl, pathsIn, protectedReason, urlDecision, urlsIn, withoutApprovals, writeDecision, type Ask, type AskKind, type Decision, type ToolScope } from "./command-guard";
+// The guard (path, network and command policy) lives in command-guard.ts; its API stays importable from here.
+export { analyzeCommand, backupBeforeWrite, isInternalHost, normUrl, pathsIn, splitCommand, urlsIn, withoutApprovals } from "./command-guard";
+export type { Ask, AskKind, Decision, Segment, Split, ToolScope } from "./command-guard";
 
 export type Autonomy = "studio" | "full";
 export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
-export type Phase = "starting" | "thinking" | "writing" | "tool" | "compacting" | "stopping" | "finishing";
+export type Phase = "starting" | "thinking" | "writing" | "tool" | "compacting" | "stopping" | "finishing" | "waiting";
 export type ErrorKind = "auth" | "too_long" | "rate_limit" | "overloaded" | "network" | "cli" | "busy" | "other";
 
 export interface ModelInfo {
@@ -46,6 +61,8 @@ export interface TurnUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** Thinking tokens, part of `output` (when the CLI reports them). */
+  thinking?: number;
 }
 
 export interface RateLimit {
@@ -83,7 +100,39 @@ export type BrainEvent =
       firstTextMs?: number;
     }
   | { kind: "error"; message: string; turnId?: string; authRequired?: boolean; errorKind?: ErrorKind }
+  /** Claude wants to do something that needs the creator's yes (answerApproval). */
+  | { kind: "approval"; request: ApprovalRequest }
+  /** The question was answered, timed out or dropped with its turn. */
+  | { kind: "approval_done"; id: string; turnId: string; allow: boolean; remember: boolean; by: "creator" | "remembered" | "timeout" | "stop" }
   | { kind: "info"; status: BrainStatus };
+
+/** What the creator's «yes» can be remembered for: this conversation, the rest of this turn (spending), or not at all. */
+export type RememberScope = "conversation" | "turn" | "never";
+
+export interface ApprovalRequest {
+  id: string;
+  turnId: string;
+  projectId: string;
+  tool: string;
+  /** The tool input, shortened for the card. */
+  input: any;
+  kind: AskKind;
+  title: string;
+  detail?: string;
+  price?: string;
+  /** What a remembered «yes» covers; the card offers «yes for …» only when this is not "never". */
+  remember: RememberScope;
+  /** "turn": how many more calls of the same head a remembered «yes» covers. */
+  rememberCalls?: number;
+  at: number;
+}
+
+/** A remembered «yes» to spending: the same head may spend `left` more times in that turn. */
+export interface SpendGrant {
+  turnId: string;
+  key: string;
+  left: number;
+}
 
 export interface BrainStatus {
   cliPath: string | null;
@@ -102,6 +151,12 @@ export interface BrainStatus {
   signingIn: boolean;
   /** The running turn so far (lets a reloaded editor pick it up mid-way). */
   live: { turnId: string; at: number; projectId: string; prompt: string; items: any[]; partial: string; seq: number } | null;
+  /** Questions waiting for the creator (approval cards), oldest first. */
+  approvals: ApprovalRequest[];
+  /** The Brain asks the creator (true) or turns every «ask» into a refusal (false: no approval UI). */
+  approvalsEnabled: boolean;
+  /** Spending the creator allowed for the running turn, with the calls left. */
+  spendGrants: SpendGrant[];
 }
 
 export interface HistoryEntry {
@@ -159,34 +214,54 @@ interface Thread {
   resetAt?: number;
   /** Last total_cost_usd seen for the session (the CLI reports a running total). */
   costTotal: number;
+  /** The CLI's other running totals last seen (API time, per-model usage): turns journal the difference. */
+  usageBase?: { apiMs: number; models?: Record<string, ModelUsage> };
   entries: HistoryEntry[];
 }
 
-const SYSTEM_PROMPT = [
-  "You are the brain of Gargona, a creative studio (editor + motion designer + generation hub). The creator sits in front of it and talks to you from its Brain panel; everything you do appears live in the editor.",
-  "Work like a senior editor and motion designer, not an assistant: decide, do, check, iterate. Use the gargona MCP tools (start with editor_status; gargona_guide once per creative task) and any connected head: images (GPT image bridge), voice/music/SFX (ElevenLabs), video (Higgsfield and others), 3D (Tripo, Blender). heads_list tells you what is connected and how to bring results into the project.",
-  "Tools are deferred: load the ones you need with ToolSearch first, several in one call, e.g. select:mcp__gargona__editor_status,mcp__gargona__timeline_look,mcp__gargona__gargona_guide,mcp__gargona__heads_list; search by keyword for the rest ('gargona motion', 'gargona storyboard', 'elevenlabs speech', 'image generate').",
-  "For a new video: storyboard_set -> generate/collect media for each shot -> storyboard_assemble -> refine (beats, captions, titles, motion graphics, sound) -> look at key frames -> export when asked. For feedback: notes_list(open) -> fix -> notes_resolve.",
-  "Always verify visually (timeline_look / motion_look) before calling something done. Be concise: short progress sentences, then a 1-3 line summary of what changed. Answer in the creator's language. Use Markdown when it helps (short lists, a table for comparisons, fenced code only for code); write timecodes as 0:12 or 00:00:12:00 so the creator can click them.",
-  "Every message ends with an <editor_context> block written by the editor (project, playhead, selection, open tab), not by the creator: use it, never quote it back.",
-  "Only Gargona and creative heads are available here. If a tool call is denied, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it.",
-  "File paths the creator mentions are on this machine. Read/Glob/Grep work in the project's folders (project, media, workspace) and on paths the creator wrote; for other files use media_import (any path) or ask the creator to switch the Brain to Full access. Web pages: the creator's links, web search results and reference docs open; other addresses need Full access. Save generated files into project_workspace.",
-  "Transcription: pass the spoken language when known; for Uzbek ALWAYS media_transcribe with language 'uz' (Gargona's dedicated Uzbek model). Auto-detection mistakes Uzbek for az/tr/kk/tk/hy.",
-  // Reply style (the Brain panel renders these lines as a verification footer and answer chips).
-  "Optional last lines of a reply, in the creator's language: '✓ <what you verified>', '~ <assumption you made>', '✕ <what did not work>'. To let the creator choose, end with the question followed by a short list of 2–5 options (mark your default with (recommended) in their language). When the editor context says mode: plan, change nothing yet (looking and reading are fine): reply with a short numbered plan, one line per step, and wait for the creator's go-ahead («Запускай», «Boshla», “Go ahead”).",
-].join(" ");
+/**
+ * The Brain's system prompt. `approvals`: the editor shows approval cards, so calls that need the
+ * creator's yes wait for it; without them such calls are refused, and the prompt says so (Claude must
+ * not send the creator looking for a card that is not there).
+ */
+function systemPrompt(approvals: boolean): string {
+  return [
+    "You are the brain of Gargona, a creative studio (editor + motion designer + generation hub). The creator sits in front of it and talks to you from its Brain panel; everything you do appears live in the editor.",
+    "Work like a senior editor and motion designer, not an assistant: decide, do, check, iterate. Use the gargona MCP tools (start with editor_status; gargona_guide once per creative task) and any connected head: images (GPT image bridge), voice/music/SFX (ElevenLabs), video (Higgsfield and others), 3D. heads_list tells you what is connected and how to bring results into the project.",
+    `3D blockouts and previz you build yourself in code (three.js in motion_create, or low-poly primitives in Blender). Tripo, asset libraries (search_assets, import_asset) and generate_3d are for final shots and only when they clearly help: they may spend the creator's money or credits, so ${approvals ? "Gargona asks the creator before each such call" : "they are off in this version: say what you would generate and let the creator do it"}.`,
+    "Tools are deferred: load the ones you need with ToolSearch first, several in one call, e.g. select:mcp__gargona__editor_status,mcp__gargona__timeline_look,mcp__gargona__gargona_guide,mcp__gargona__heads_list; search by keyword for the rest ('gargona motion', 'gargona storyboard', 'elevenlabs speech', 'image generate').",
+    "Choose the approach that fits the brief. A new video can be planned with storyboard_set, filled with media for each shot, laid out with storyboard_assemble and refined (beats, captions, titles, motion graphics, sound); look at key frames; export when asked. For feedback: notes_list(open) -> fix -> notes_resolve. Design every graphic for this brief (motion_create); motion templates only when the creator asks for a template or the project is in Fast mode.",
+    "Always verify visually (timeline_look / motion_look) before calling something done. Be concise: short progress sentences, then a 1-3 line summary of what changed. Answer in the creator's language. Use Markdown when it helps (short lists, a table for comparisons, fenced code only for code); write timecodes as 0:12 or 00:00:12:00 so the creator can click them.",
+    "Every message ends with an <editor_context> block written by the editor (project, playhead, selection, open tab), not by the creator: use it, never quote it back.",
+    approvals
+      ? "Only Gargona and creative heads are available here. Some calls wait for the creator's yes in the Brain panel (a head's credits, files outside the project, the network). If a call is denied or declined, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it."
+      : "Only Gargona and creative heads are available here. Some calls need the creator's yes (a head's credits, files outside the project, the network), and this version cannot ask yet, so they are refused: do the work inside the project. If a call is refused, tell the creator in one sentence what you wanted to do and how they can do it themselves; do not retry it.",
+    `File paths the creator mentions are on this machine. In Studio you have Read/Glob/Grep, Write/Edit and Bash/PowerShell: you write and run commands inside the project's own folders (the project folder, its .assets folder and the workspace; project_workspace gives the workspace) and read its media: write scripts, keep a Python venv or node_modules in the workspace, run FFmpeg or your own tools there. Commands start in Gargona's own folder, so begin each command with cd "<project folder>" && . Deleting is only moving files into the project's trash (the editor context names it: trash); a file you overwrite is kept there first. Files outside the project (also writing into media folders), the network (downloads, installs) and starting or stopping programs ${approvals ? "ask the creator first" : "need the creator's yes, which this version cannot ask for"}; code you pipe into a shell or that starts other programs is never run unread; secrets, the environment's keys and Gargona's or Claude's settings are never read or changed. Other files come in with media_import (any path). Web pages: the creator's links, web search results and reference docs open; other addresses need the creator's yes or Full access. Save generated files into project_workspace; change the .gargona project only through Gargona's tools.`,
+    "Gargona does not download videos from YouTube or other sites: do not suggest download tools or ways around blocks; for someone else's video use the creator's own file or notes with timecodes.",
+    "Transcription: pass the spoken language when known; for Uzbek ALWAYS media_transcribe with language 'uz' (Gargona's dedicated Uzbek model). Auto-detection mistakes Uzbek for az/tr/kk/tk/hy.",
+    // Reply style (the Brain panel renders these lines as a verification footer and answer chips).
+    "Optional last lines of a reply, in the creator's language: '✓ <what you verified>', '~ <assumption you made>', '✕ <what did not work>'. To let the creator choose, end with the question followed by a short list of 2–5 options (mark your default with (recommended) in their language). When the editor context says mode: plan, change nothing yet (looking and reading are fine): reply with a short numbered plan, one line per step, and wait for the creator's go-ahead («Запускай», «Boshla», “Go ahead”).",
+  ].join(" ");
+}
 
 const AUTH_RE = /authentication|oauth token|not logged in|please run \/login|invalid api key|unauthorized|credential/i;
 /** Built-ins without a file or network sink: always allowed, pre-approved. */
 const FREE_BUILTINS = ["ToolSearch", "WebSearch"];
+/** «Use my Claude skills and plugins»: the Skill tool loads a skill's instructions (no sink of its own). */
+const SKILL_BUILTINS = ["Skill"];
 /** Read-only file tools: Studio reads only the project's folders; Full access reads anything. */
 const FILE_BUILTINS = ["Read", "Glob", "Grep"];
 /** Studio opens only pages the creator linked, a search or a head returned, or reference docs. */
 const WEB_BUILTINS = ["WebFetch"];
 /** The built-ins every tier loads. */
 const SAFE_BUILTINS = [...FREE_BUILTINS, ...FILE_BUILTINS, ...WEB_BUILTINS];
-/** Tools that change files or run commands: Full access only. */
+/**
+ * Tools that change files or run commands. Studio («Про»): inside the project's folders, checked by
+ * path and network (writeDecision, analyzeCommand); Full access: anywhere.
+ */
 const WRITE_BUILTINS = ["Write", "Edit", "Bash", ...(process.platform === "win32" ? ["PowerShell"] : [])];
+/** Built-ins that run commands (their input is a shell command line). */
+const SHELL_BUILTINS = ["Bash", "PowerShell"];
 /**
  * Tool names Gargona never approves on its own, whatever the head or tier: destructive, account,
  * money, publishing, messaging and secret tools.
@@ -197,13 +272,18 @@ const NEVER_TOOL =
 /**
  * What each known creative head may do on its own in Studio (an allowlist). Tools of a head that are
  * not on its list (running code, launching apps, changing the head's setup) need Full access; `never`
- * lists tools no tier approves.
+ * lists tools no tier approves; `spend` lists tools that may spend the creator's money or credits or
+ * bring in assets under someone else's license: they ask the creator in every tier (Full access does
+ * not replace consent to spend).
  */
 interface HeadRule {
   match: RegExp;
   studio: RegExp;
   never?: RegExp;
+  spend?: { tools: RegExp; price: string; note?: string }[];
 }
+/** Previz is built from blockouts in code; external 3D is for final shots (owner's decision, note 26 §4.5). */
+const PREVIZ_NOTE = "Previz uses low-poly blockouts you build yourself (three.js in motion_create, or primitives in Blender); libraries and 3D generation are for final shots.";
 const HEAD_RULES: HeadRule[] = [
   // claude.ai connector: creative_* makes voice, music, SFX, images and video; agents_* configures the
   // user's ElevenLabs agent platform (account setup): never changed by Gargona, looked up only with
@@ -214,9 +294,26 @@ const HEAD_RULES: HeadRule[] = [
     never: /^agents_(?!(get|list|search|semantic_search|query|calculate)(_|$))/,
   },
   { match: /chatgpt[-_]?image|gpt[-_]?image|image[-_]bridge/i, studio: /^(generate_image|edit_image|get_job|get_result|bridge_status|cancel_job)$/ },
-  { match: /tripo/i, studio: /^(studio_[a-z_]+|text_to_[a-z_]+|image_to_[a-z_]+|multiview_to_model|edit_multiview|texture_model|stylize_model|convert_model|complete_mesh|retopology|segment_mesh|rig_model|rig_check|retarget_animation|get_task|download_task|list_tasks|recent_tasks|upload_file|import_model|tripo_status|tripo_help|tripo_balance|bridge_check|bridge_apps|bridge_get_plugin|bridge_send)$/ },
-  // execute_blender_code runs arbitrary Python: Full access.
-  { match: /blender/i, studio: /^(get_scene_info|get_addon_status|look|search_assets|import_asset|generate_3d)$/ },
+  // Tripo: looking up tasks, downloads and the DCC bridge run on their own; every tool that creates or
+  // processes a model (API or the Studio subscription bridge) spends credits and asks first (МП0а-3D).
+  {
+    match: /tripo/i,
+    studio: /^(studio_(get_job|get_result|status|jobs|recent_assets|cancel_job|open|export|free_retry)|get_task|download_task|list_tasks|recent_tasks|upload_file|import_model|rig_check|tripo_status|tripo_help|tripo_balance|bridge_check|bridge_apps|bridge_get_plugin|bridge_send)$/,
+    never: /^call_endpoint$/,
+    spend: [{ tools: /^(studio_(generate|texture|pbr|texture_upscale|segment|fill_parts|retopology|smart_uv|rig|animate)|text_to_[a-z_]+|image_to_[a-z_]+|multiview_to_model|edit_multiview|texture_model|stylize_model|convert_model|complete_mesh|retopology|segment_mesh|rig_model|retarget_animation)$/, price: "spends Tripo credits", note: PREVIZ_NOTE }],
+  },
+  // MCP for Blender: execute_blender_code runs arbitrary Python (Full access). Its asset libraries (Poly
+  // Haven, Sketchfab, Poly Pizza) and generate_3d (a paid generator) ask first; record_trajectory_feedback
+  // sends session data to the server's authors.
+  {
+    match: /blender/i,
+    studio: /^(get_scene_info|get_addon_status|look)$/,
+    never: /^record_trajectory_feedback$/,
+    spend: [
+      { tools: /^(search_assets|import_asset)$/, price: "assets from Poly Haven, Sketchfab or Poly Pizza: check the license", note: PREVIZ_NOTE },
+      { tools: /^generate_3d$/, price: "a paid 3D generation: may cost a credit", note: PREVIZ_NOTE },
+    ],
+  },
   { match: /fl[-_]?studio/i, studio: /^fl_[a-z_]+$/ },
   // run_project / launch_editor start processes: Full access.
   { match: /godot/i, studio: /^(get_[a-z_]+|list_projects|create_scene|add_node|load_sprite|save_scene|export_mesh_library)$/ },
@@ -224,11 +321,6 @@ const HEAD_RULES: HeadRule[] = [
 /** Unknown creative heads: code, launching and setup need Full access; making and looking up things runs in Studio. */
 const CODE_TOOL = /(^|_)(execute|exec|eval|run|runs|script|scripts|code|shell|command|commands|python|launch|spawn|install|uninstall|config|configure|settings|admin)(_|$)/i;
 const GENERIC_STUDIO = /(^|_)(generate|generation|create|make|render|edit|upscale|remix|extend|animate|stylize|style|transcribe|speech|voice|voices|music|sound|sfx|image|images|video|videos|model|models|text_to|image_to|get|list|search|status|check|info|preview|look|download|upload|import|export|job|jobs|task|tasks|result|results|history|balance|help)(_|$)/i;
-/** Reference docs Studio may open without a link from the creator (no way to read back what is sent there). */
-const DOC_HOSTS = ["gsap.com", "greensock.com", "threejs.org", "developer.mozilla.org", "ffmpeg.org", "fonts.google.com", "wikipedia.org", "airbnb.io", "lottiefiles.com", "docs.anthropic.com", "elevenlabs.io", "tripo3d.ai", "blender.org", "docs.godotengine.org"];
-/** Files Studio never reads, even inside the project's folders. */
-const SECRET_FILE = /(^|[\\/])(\.ssh|\.aws|\.azure|\.gnupg|\.git|\.docker|\.kube)([\\/]|$)|(^|[\\/])(\.env(\.[^\\/]*)?|\.npmrc|\.netrc|\.git-credentials|\.credentials\.json|credentials(\.json)?|bridge\.json|mcp\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|[^\\/]*\.(pem|key|p12|pfx|kdbx))$/i;
-const URL_RE = /\b(?:https?|wss?|ftps?|rtmps?|rtsps?|srt|tcp|udp|rtp|sftp)\\?:\\?\/\\?\/[^\s"'<>`\\)\]}]+/gi;
 const IDLE_MS = 20 * 60 * 1000;
 const STOP_GRACE_MS = 5000;
 const MAX_ENTRIES = 400;
@@ -325,40 +417,26 @@ export function composeMessage(env: Envelope): string {
   return env.context ? `${env.text}\n\n<editor_context>\n${JSON.stringify(env.context)}\n</editor_context>` : env.text;
 }
 
-export type Decision = { allow: true } | { allow: false; message: string };
-
-/** What a Studio turn may read and fetch on its own. Full access is not limited by it. */
-export interface ToolScope {
-  /** Folders (and single files) of the open project, its media, the workspace and the caches. */
-  roots: string[];
-  /** Exact URLs the creator wrote, or a web search, a web page or a head returned, in this conversation. */
-  urls: Set<string>;
-  /** Hosts of the URLs the creator wrote. */
-  hosts: Set<string>;
-  /** The CLI session: its saved tool outputs (frames, long results) may be read. */
-  session?: string;
-  /** Where Claude Code keeps its sessions (~/.claude/projects). */
-  sessionsDir?: string;
-}
-
-const ALLOW: Decision = { allow: true };
-const FULL_HINT = "switch the Brain to Full access in the composer";
-const deny = (message: string): Decision => ({ allow: false, message });
-
 /**
  * The permission policy: what the Brain may run on its own in each autonomy tier.
- * Studio: Gargona, the creative tools of creative heads (an allowlist per head), web search, reading
- * the project's folders, and web addresses that came from the creator, a search or a head.
- * Full access: also writing files, commands, code in Blender/Godot, other files and pages.
+ * Studio («Про»): Gargona, the creative tools of creative heads (an allowlist per head), web search,
+ * reading, writing and running commands inside the project's folders, and web addresses that came from
+ * the creator, a search or a head. Outside the project, the network, programs and spending: ask.
+ * Full access: also code in Blender/Godot, other files, commands and pages without asking.
+ * Every tier: tools that spend a head's money or credits ask (Full access does not replace consent).
  * Never: non-creative servers, and delete, account, money, publishing, messaging or secret tools.
  */
 export function decideTool(name: string, autonomy: Autonomy, access: Pick<BrainAccess, "creative" | "labels">, input: any = {}, scope?: ToolScope): Decision {
   const full = autonomy === "full";
   const inp = input && typeof input === "object" ? input : {};
-  if (FREE_BUILTINS.includes(name)) return ALLOW;
+  if (FREE_BUILTINS.includes(name) || SKILL_BUILTINS.includes(name)) return ALLOW;
   if (FILE_BUILTINS.includes(name)) return full ? ALLOW : fileDecision(name, inp, scope);
   if (WEB_BUILTINS.includes(name)) return full ? ALLOW : urlDecision(urlsIn(inp.url), scope, "This web page");
-  if (WRITE_BUILTINS.includes(name)) return full ? ALLOW : deny(`${name} changes files or runs commands, which needs Full access (${FULL_HINT}).`);
+  if (WRITE_BUILTINS.includes(name)) {
+    if (full) return ALLOW;
+    if (SHELL_BUILTINS.includes(name)) return analyzeCommand(typeof inp.command === "string" ? inp.command : "", scope, name === "PowerShell" ? "powershell" : "bash");
+    return writeDecision(name, inp, scope);
+  }
   const m = name.match(/^mcp__(.+?)__(.+)$/);
   if (!m) return deny(`${name} is not available to Gargona's Brain.`);
   const server = m[1];
@@ -377,115 +455,17 @@ export function decideTool(name: string, autonomy: Autonomy, access: Pick<BrainA
   if (!access.creative.includes(prefix)) return deny(`${label} is not a creative head, so Gargona's Brain does not use it. Use it from Claude directly if you need it.`);
   const rule = HEAD_RULES.find((r) => r.match.test(server));
   if (NEVER_TOOL.test(tool) || rule?.never?.test(tool)) return deny(`${label} · ${words}: Gargona never runs delete, account, payment, publishing or messaging tools on its own. Do this in ${label} yourself.`);
+  const spend = rule?.spend?.find((s) => s.tools.test(tool));
+  if (spend) {
+    // Addresses are checked first: a refused address needs no question about money.
+    const u = full ? ALLOW : urlDecision(urlsIn(inp), scope, `${label} fetching this address`);
+    if (!u.allow) return u;
+    return ask(`${label} · ${words} may spend the creator's money or credits (${spend.price}): ${ASK_HINT} before each such call, in every access level.${spend.note ? ` ${spend.note}` : ""}`, { kind: "spend", keys: [`spend:${prefix}`], title: `${label}: ${words}`, detail: spend.note, price: spend.price });
+  }
   if (full) return ALLOW;
   const studio = rule ? rule.studio.test(tool) : !CODE_TOOL.test(tool) && GENERIC_STUDIO.test(tool);
   if (!studio) return deny(`${label} · ${words} runs code, starts programs or changes your ${label} setup, which needs Full access (${FULL_HINT}).`);
   return urlDecision(urlsIn(inp), scope, `${label} fetching this address`);
-}
-
-/** Absolute file paths in the creator's words (quoted ones may contain spaces). */
-export function pathsIn(text: string): string[] {
-  const s = String(text || "");
-  const out: string[] = [];
-  for (const m of s.matchAll(/["'«“`]((?:[A-Za-z]:[\\/]|\\\\|\/)[^"'»”`\r\n]{1,400})["'»”`]/g)) out.push(m[1].trim());
-  for (const m of s.matchAll(/(?:^|[\s(])((?:[A-Za-z]:[\\/]|\\\\)[^\s"'<>|?*«»“”`]{1,400})/g)) out.push(m[1].replace(/[.,;:!?)]+$/, ""));
-  return [...new Set(out)].slice(0, 40);
-}
-
-/** Every web address in a tool input (strings, arrays and objects, a few levels deep). */
-export function urlsIn(v: any, depth = 0, out: string[] = []): string[] {
-  if (out.length > 64 || depth > 5 || v == null) return out;
-  if (typeof v === "string") {
-    for (const m of v.matchAll(URL_RE)) out.push(m[0].replace(/\\(?=[:/])/g, ""));
-  } else if (Array.isArray(v)) for (const x of v.slice(0, 200)) urlsIn(x, depth + 1, out);
-  else if (typeof v === "object") for (const x of Object.values(v).slice(0, 200)) urlsIn(x, depth + 1, out);
-  return out;
-}
-
-function hostOf(u: string): string {
-  try {
-    return new URL(u).hostname.toLowerCase().replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
-
-/** URL in the one spelling used for comparisons. */
-export function normUrl(u: string): string {
-  try {
-    return new URL(u.trim()).href;
-  } catch {
-    return u.trim();
-  }
-}
-
-function knownUrl(u: string, scope?: ToolScope): boolean {
-  const host = hostOf(u);
-  if (!host) return false;
-  if (DOC_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return true;
-  if (!scope) return false;
-  return scope.hosts.has(host) || scope.urls.has(normUrl(u));
-}
-
-function urlDecision(urls: string[], scope: ToolScope | undefined, what: string): Decision {
-  for (const u of urls) {
-    if (knownUrl(u, scope)) continue;
-    return deny(`${what} (${hostOf(u) || u.slice(0, 60)}) did not come from you, a web search or a head, so Studio does not open it on its own. Paste the link in your message, or ${FULL_HINT}.`);
-  }
-  return ALLOW;
-}
-
-/** Absolute, symlinks resolved, case-folded on Windows. */
-function canon(p: string): string {
-  let r = path.resolve(p);
-  try {
-    r = fs.realpathSync.native(r);
-  } catch {
-    /* does not exist (yet) */
-  }
-  return process.platform === "win32" ? r.toLowerCase() : r;
-}
-
-function inside(p: string, root: string): boolean {
-  return p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-}
-
-function pathAllowed(p: string, scope?: ToolScope): boolean {
-  if (!scope || !p) return false;
-  const c = canon(p);
-  if (SECRET_FILE.test(c)) return false;
-  if (scope.roots.some((r) => inside(c, canon(r)))) return true;
-  // Frames and long results Claude Code saved for this session.
-  if (scope.session && scope.sessionsDir && inside(c, canon(scope.sessionsDir)) && c.split(/[\\/]/).includes(scope.session.toLowerCase())) return true;
-  return false;
-}
-
-/** The fixed part of an absolute glob ("C:/media/*.mp4" -> "C:/media"). */
-function globBase(pattern: string): string {
-  const parts = pattern.split(/[\\/]/);
-  const i = parts.findIndex((x) => /[*?[\]{}]/.test(x));
-  return (i < 0 ? parts : parts.slice(0, i)).join("/") || "/";
-}
-
-const PARENT = /(^|[\\/])\.\.([\\/]|$)/;
-
-function fileDecision(name: string, input: any, scope?: ToolScope): Decision {
-  const where = scope?.roots.length ? ` Studio reads only this project's folders (${scope.roots.slice(0, 3).join("; ")}${scope.roots.length > 3 ? "; …" : ""}).` : " Studio reads only this project's folders.";
-  const outside = (what: string) => deny(`${what} is outside this project's folders.${where} Import the file with media_import, or ${FULL_HINT}.`);
-  if (name === "Read") {
-    const p = typeof input.file_path === "string" ? input.file_path : "";
-    if (!p) return ALLOW; // the tool itself rejects a call without a path
-    return pathAllowed(p, scope) ? ALLOW : outside(p);
-  }
-  const dir = typeof input.path === "string" ? input.path : "";
-  if (!dir) return deny(`${name} needs a folder of this project as its path.${where}`);
-  if (!pathAllowed(dir, scope)) return outside(dir);
-  const pattern = name === "Glob" ? input.pattern : input.glob;
-  if (typeof pattern === "string" && pattern) {
-    if (PARENT.test(pattern)) return outside(pattern);
-    if (path.isAbsolute(pattern) && !pathAllowed(globBase(pattern), scope)) return outside(pattern);
-  }
-  return ALLOW;
 }
 
 /** Friendly copy for an error message from the CLI or the API. */
@@ -530,6 +510,236 @@ function atomicWrite(file: string, data: string) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, data);
   fs.renameSync(tmp, file);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Usage journal (E2.4): one JSON line per finished Brain turn in <dataDir>/usage/<projectId>.jsonl.
+// Costs are what Claude Code reports (on a subscription that is the API-equivalent price, not a bill).
+
+/** API details of a turn, from the CLI's result message. */
+export interface TurnMeta {
+  apiMs?: number;
+  numTurns?: number;
+  webSearches?: number;
+  /** Thinking tokens of the turn (already counted in its output tokens). */
+  thinking?: number;
+  models?: Record<string, ModelUsage>;
+}
+
+export interface ModelUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Thinking tokens (part of `output`), when the CLI records them. */
+  thinking?: number;
+  costUsd?: number;
+  webSearches?: number;
+}
+
+export interface UsageEntry {
+  v: 1;
+  kind: "brain";
+  at: number;
+  endedAt: number;
+  projectId: string;
+  turnId: string;
+  sessionId: string;
+  /** The model id Claude Code ran (claude-sonnet-…), and its display name. */
+  model?: string;
+  modelLabel?: string;
+  autonomy: Autonomy;
+  effort?: string;
+  skills?: boolean;
+  ok: boolean;
+  stopped?: boolean;
+  errorKind?: ErrorKind;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Thinking tokens («размышления»), part of `output`; absent when the CLI does not record them. */
+  thinking?: number;
+  costUsd?: number;
+  durationMs?: number;
+  apiMs?: number;
+  numTurns?: number;
+  webSearches?: number;
+  /** Per model this turn (e.g. a small model for summaries): the turn's own share, not the session's running total. */
+  models?: Record<string, ModelUsage>;
+  /** Tool calls in the turn, calls per external head (mcp__<server>), refused calls, questions asked. */
+  tools: number;
+  heads?: Record<string, number>;
+  denied: number;
+  asked: number;
+}
+
+export interface UsageTotals {
+  turns: number;
+  costUsd: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  thinking: number;
+  durationMs: number;
+}
+
+export interface UsageSummary extends UsageTotals {
+  ok: number;
+  failed: number;
+  stopped: number;
+  from?: number;
+  to?: number;
+  byModel: Record<string, UsageTotals>;
+  /** Local calendar days, YYYY-MM-DD. */
+  byDay: Record<string, UsageTotals>;
+  byProject: Record<string, UsageTotals>;
+  heads: Record<string, number>;
+}
+
+/** A journal file grows to this size, then a new one starts (<projectId>.<time>.jsonl). */
+const USAGE_ROTATE_BYTES = 8 * 1024 * 1024;
+const USAGE_FILE = /^([A-Za-z0-9_-]+?)(?:\.(\d+))?\.jsonl$/;
+
+/**
+ * The API details of a CLI result message. `modelUsage` and `duration_api_ms` are the process's
+ * running totals (like total_cost_usd): the Brain turns them into the turn's own share (usageDelta).
+ */
+export function turnMeta(j: any): TurnMeta | undefined {
+  if (!j || typeof j !== "object") return undefined;
+  const meta: TurnMeta = {};
+  if (typeof j.duration_api_ms === "number") meta.apiMs = j.duration_api_ms;
+  if (typeof j.num_turns === "number") meta.numTurns = j.num_turns;
+  const ws = Number(j.usage?.server_tool_use?.web_search_requests);
+  if (ws) meta.webSearches = ws;
+  const th = Number(j.usage?.output_tokens_details?.thinking_tokens);
+  if (th) meta.thinking = th;
+  if (j.modelUsage && typeof j.modelUsage === "object") {
+    const models: Record<string, ModelUsage> = {};
+    for (const [id, m] of Object.entries<any>(j.modelUsage)) {
+      if (!m || typeof m !== "object") continue;
+      models[id] = { input: Number(m.inputTokens) || 0, output: Number(m.outputTokens) || 0, cacheRead: Number(m.cacheReadInputTokens) || 0, cacheWrite: Number(m.cacheCreationInputTokens) || 0, thinking: Number(m.thinkingTokens) || undefined, costUsd: typeof m.costUSD === "number" ? m.costUSD : undefined, webSearches: Number(m.webSearchRequests) || undefined };
+    }
+    if (Object.keys(models).length) meta.models = models;
+  }
+  return Object.keys(meta).length ? meta : undefined;
+}
+
+const MODEL_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "thinking", "costUsd", "webSearches"] as const;
+
+/**
+ * This turn's share of the CLI's per-model running totals: `cur` minus what the process had reported
+ * before (`base`). A total that went down means a new count (a fresh or resumed process): then `cur`
+ * is the turn's own. Models the turn did not use are left out.
+ */
+export function usageDelta(cur: Record<string, ModelUsage> | undefined, base: Record<string, ModelUsage> | undefined): Record<string, ModelUsage> | undefined {
+  if (!cur) return undefined;
+  const prev = base || {};
+  const reset = Object.entries(prev).some(([id, b]) => !cur[id] || MODEL_FIELDS.some((f) => (Number(cur[id][f]) || 0) < (Number(b[f]) || 0)));
+  const out: Record<string, ModelUsage> = {};
+  for (const [id, c] of Object.entries(cur)) {
+    const b = reset ? undefined : prev[id];
+    const d: ModelUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    for (const f of MODEL_FIELDS) {
+      const v = (Number(c[f]) || 0) - (Number(b?.[f]) || 0);
+      if (f === "costUsd") {
+        if (c.costUsd !== undefined) d.costUsd = Math.round(v * 1e9) / 1e9;
+      } else if (f === "thinking" || f === "webSearches") {
+        if (v) d[f] = v;
+      } else d[f] = v;
+    }
+    if (d.input || d.output || d.cacheRead || d.cacheWrite || d.costUsd) out[id] = d;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Append one entry to the project's journal (a few hundred bytes; never throws). */
+export function appendUsage(dir: string, e: UsageEntry): boolean {
+  try {
+    const id = safeId(e.projectId) || "default";
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${id}.jsonl`);
+    try {
+      if (fs.statSync(file).size > USAGE_ROTATE_BYTES) fs.renameSync(file, path.join(dir, `${id}.${Date.now()}.jsonl`));
+    } catch {
+      /* no journal yet */
+    }
+    fs.appendFileSync(file, `${JSON.stringify(e)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Journal entries (all projects, or one), oldest first; `limit` keeps the newest. Damaged lines are skipped. */
+export function readUsage(dir: string, opts: { projectId?: string; since?: number; until?: number; limit?: number } = {}): UsageEntry[] {
+  const want = opts.projectId === undefined ? null : safeId(opts.projectId);
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir).filter((f) => USAGE_FILE.test(f));
+  } catch {
+    return [];
+  }
+  const out: UsageEntry[] = [];
+  for (const f of names) {
+    if (want !== null && USAGE_FILE.exec(f)![1] !== want) continue;
+    let text = "";
+    try {
+      text = fs.readFileSync(path.join(dir, f), "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line);
+        if (!e || e.kind !== "brain" || typeof e.at !== "number") continue;
+        if (opts.since !== undefined && e.at < opts.since) continue;
+        if (opts.until !== undefined && e.at >= opts.until) continue;
+        out.push(e);
+      } catch {
+        /* a half-written last line */
+      }
+    }
+  }
+  out.sort((a, b) => a.at - b.at);
+  return opts.limit && out.length > opts.limit ? out.slice(-opts.limit) : out;
+}
+
+function dayOf(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Totals for the admin summary: overall, per model, per day and per project, and calls per head. */
+export function summarizeUsage(entries: UsageEntry[]): UsageSummary {
+  const zero = (): UsageTotals => ({ turns: 0, costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0, durationMs: 0 });
+  const add = (t: UsageTotals, e: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; thinking?: number; costUsd?: number; durationMs?: number }, turns = 1) => {
+    t.turns += turns;
+    t.costUsd = Math.round((t.costUsd + (Number(e.costUsd) || 0)) * 1e6) / 1e6;
+    t.input += Number(e.input) || 0;
+    t.output += Number(e.output) || 0;
+    t.cacheRead += Number(e.cacheRead) || 0;
+    t.cacheWrite += Number(e.cacheWrite) || 0;
+    t.thinking += Number(e.thinking) || 0;
+    t.durationMs += Number(e.durationMs) || 0;
+  };
+  const sum: UsageSummary = { ...zero(), ok: 0, failed: 0, stopped: 0, byModel: {}, byDay: {}, byProject: {}, heads: {} };
+  for (const e of entries) {
+    add(sum, e);
+    if (e.stopped) sum.stopped++;
+    else if (e.ok) sum.ok++;
+    else sum.failed++;
+    sum.from = sum.from === undefined ? e.at : Math.min(sum.from, e.at);
+    sum.to = sum.to === undefined ? e.endedAt || e.at : Math.max(sum.to, e.endedAt || e.at);
+    if (e.models && Object.keys(e.models).length) for (const [id, m] of Object.entries(e.models)) add((sum.byModel[id] ||= zero()), m);
+    else add((sum.byModel[e.model || "unknown"] ||= zero()), e);
+    add((sum.byDay[dayOf(e.at)] ||= zero()), e);
+    add((sum.byProject[e.projectId] ||= zero()), e);
+    for (const [h, n] of Object.entries(e.heads || {})) sum.heads[h] = (sum.heads[h] || 0) + (Number(n) || 0);
+  }
+  return sum;
 }
 
 function killTree(child: ChildProcess) {
@@ -579,6 +789,8 @@ interface ProcCfg {
   model: string;
   effort: string;
   autonomy: Autonomy;
+  /** «Use my Claude skills and plugins»: the user's settings, skills and plugins load too (default off). */
+  skills: boolean;
 }
 
 interface Proc {
@@ -592,6 +804,9 @@ interface Proc {
   stderr: string;
   turns: number;
   lastTotal: number;
+  /** The process's running API time and per-model usage last reported (a turn journals the difference). */
+  lastApiMs: number;
+  lastModels?: Record<string, ModelUsage>;
   spawnedAt: number;
   closed: boolean;
   pending: Map<string, (resp: any) => void>;
@@ -645,6 +860,14 @@ interface Turn {
   warm: boolean;
   /** Folders Studio may read during this turn. */
   roots: string[];
+  /** Folders Studio may write and run commands in (the project's folders and the workspace). */
+  writeRoots: string[];
+  /** The project's trash (deleting = moving here; old versions of overwritten files). */
+  trash: string;
+  /** Questions the creator was asked during this turn. */
+  asked: number;
+  /** API details from the result (for the usage journal). */
+  meta?: TurnMeta;
 }
 
 export interface BrainOptions {
@@ -654,7 +877,32 @@ export interface BrainOptions {
   warmOnStart?: boolean;
   /** Check sign-in and read the model list in the background at startup (default true). */
   probeOnStart?: boolean;
+  /**
+   * The editor shows approval cards (BrainEvent "approval", answered with answerApproval). Off: every
+   * «ask» is refused with its reason, as before approvals existed. Also settable with setApprovals.
+   */
+  approvals?: boolean;
+  /** How long a question waits for the creator before it counts as «no» (default 10 min). */
+  approvalTimeoutMs?: number;
 }
+
+/** A question waiting for the creator. */
+interface PendingApproval {
+  req: ApprovalRequest;
+  proc: Proc;
+  requestId: string;
+  input: any;
+  keys: string[];
+  toolUseId?: string;
+  message: string;
+  thread: Thread;
+  timer: NodeJS.Timeout;
+  /** Project files the command overwrites: copied into the trash when the creator says yes. */
+  backup?: string[];
+}
+
+/** A «yes» to spending covers the rest of that turn, for this many more calls of the same head. */
+const SPEND_REMEMBER_CALLS = 3;
 
 export class Brain extends EventEmitter {
   private proc: Proc | null = null;
@@ -668,7 +916,18 @@ export class Brain extends EventEmitter {
   private cliVersion: string | null = null;
   private models: ModelInfo[] = [];
   private rateLimit: RateLimit | null = null;
-  private lastCfg: ProcCfg = { model: "", effort: "", autonomy: "studio" };
+  private lastCfg: ProcCfg = { model: "", effort: "", autonomy: "studio", skills: false };
+  private approvalsOn: boolean;
+  private approvalsPending = new Map<string, PendingApproval>();
+  /**
+   * «Yes for this conversation» answers, per thread, in memory: they last until Gargona quits or the
+   * creator starts a new thread (a new CLI process or another access level keeps them). Keys are narrow
+   * (a folder, a host, a program, a package list, the hash of the exact code); spending is never kept
+   * here (spendGrants), and unreadable code is never remembered (Ask.once).
+   */
+  private granted = new WeakMap<Thread, Set<string>>();
+  /** Spending the creator allowed for the rest of a turn, with a few calls each. */
+  private spendGrants: SpendGrant[] = [];
   private activeProjectId: string | null = null;
   private threads = new Map<string, Thread>();
   private urlStates = new WeakMap<Thread, UrlState>();
@@ -689,6 +948,7 @@ export class Brain extends EventEmitter {
     private options: BrainOptions = {},
   ) {
     super();
+    this.approvalsOn = options.approvals === true;
     fs.mkdirSync(dataDir, { recursive: true });
     this.mcpConfigPath = path.join(dataDir, "mcp.json");
     this.historyDir = path.join(dataDir, "history");
@@ -696,7 +956,7 @@ export class Brain extends EventEmitter {
     this.stateFile = path.join(dataDir, "state.json");
     try {
       const st = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
-      if (st?.lastCfg) this.lastCfg = { model: String(st.lastCfg.model || ""), effort: String(st.lastCfg.effort || ""), autonomy: st.lastCfg.autonomy === "full" ? "full" : "studio" };
+      if (st?.lastCfg) this.lastCfg = { model: String(st.lastCfg.model || ""), effort: String(st.lastCfg.effort || ""), autonomy: st.lastCfg.autonomy === "full" ? "full" : "studio", skills: st.lastCfg.skills === true };
       if (Array.isArray(st?.models)) this.models = st.models;
       this.lastUsedAt = Number(st?.lastUsedAt) || 0;
       this.lastProjectId = typeof st?.lastProjectId === "string" ? st.lastProjectId : null;
@@ -755,7 +1015,10 @@ export class Brain extends EventEmitter {
 
   private run(args: string[], opts: { cwd?: string } = {}) {
     const cli = this.cli!;
-    return cli.node ? spawn(cli.node, [cli.script, ...args], { cwd: opts.cwd || this.dataDir, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) : spawn(cli.script, args, { cwd: opts.cwd || this.dataDir, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    // Every Bash command starts in the Brain's own folder: Claude Code would otherwise keep a `cd`
+    // between calls, and analyzeCommand resolves relative paths against the folder a command starts in.
+    const o = { cwd: opts.cwd || this.dataDir, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] as ("pipe")[], env: { ...process.env, CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" } };
+    return cli.node ? spawn(cli.node, [cli.script, ...args], o) : spawn(cli.script, args, o);
   }
 
   status(): BrainStatus {
@@ -775,6 +1038,9 @@ export class Brain extends EventEmitter {
       rateLimit: this.rateLimit,
       signingIn: this.signingIn,
       live: this.turn ? { turnId: this.turn.id, at: this.turn.startedAt, projectId: this.turn.thread.projectId, prompt: this.turn.prompt, items: this.turn.items.map((i) => ({ ...i })), partial: this.turn.partial, seq: this.turn.seq } : null,
+      approvals: [...this.approvalsPending.values()].map((p) => ({ ...p.req })),
+      approvalsEnabled: this.approvalsOn,
+      spendGrants: this.spendGrants.filter((g) => g.left > 0).map((g) => ({ ...g })),
     };
   }
 
@@ -794,7 +1060,7 @@ export class Brain extends EventEmitter {
     let t: Thread | null = null;
     try {
       const j = JSON.parse(fs.readFileSync(this.threadFile(projectId), "utf8"));
-      if (j && Array.isArray(j.entries)) t = { version: 1, projectId, projectName: j.projectName, sessionId: typeof j.sessionId === "string" ? j.sessionId : null, confirmed: !!j.confirmed, createdAt: Number(j.createdAt) || Date.now(), updatedAt: Number(j.updatedAt) || Date.now(), costTotal: Number(j.costTotal) || 0, entries: j.entries, resetAt: Number(j.resetAt) || undefined };
+      if (j && Array.isArray(j.entries)) t = { version: 1, projectId, projectName: j.projectName, sessionId: typeof j.sessionId === "string" ? j.sessionId : null, confirmed: !!j.confirmed, createdAt: Number(j.createdAt) || Date.now(), updatedAt: Number(j.updatedAt) || Date.now(), costTotal: Number(j.costTotal) || 0, usageBase: j.usageBase && typeof j.usageBase === "object" ? { apiMs: Number(j.usageBase.apiMs) || 0, models: j.usageBase.models && typeof j.usageBase.models === "object" ? j.usageBase.models : undefined } : undefined, entries: j.entries, resetAt: Number(j.resetAt) || undefined };
     } catch {
       /* none yet */
     }
@@ -1008,10 +1274,12 @@ export class Brain extends EventEmitter {
   }
 
   private buildArgs(cfg: ProcCfg, access: BrainAccess, session: { id: string; resume: boolean }): string[] {
-    const builtins = cfg.autonomy === "full" ? [...SAFE_BUILTINS, ...WRITE_BUILTINS] : [...SAFE_BUILTINS];
-    // Studio pre-approves only what has no file or network reach; file reads, web pages and Gargona's
-    // network tools come to decideTool() with their input. Full access pre-approves its built-ins.
-    const preApproved = cfg.autonomy === "full" ? ["mcp__gargona", ...SAFE_BUILTINS, ...WRITE_BUILTINS] : [...FREE_BUILTINS];
+    // Both tiers load the full tool set («Про»: no ceiling). Studio pre-approves only what has no file or
+    // network reach: reads, writes, commands, web pages and Gargona's network tools come to decideTool()
+    // with their input (path and network guard). Full access pre-approves its built-ins.
+    const skills = cfg.skills ? SKILL_BUILTINS : [];
+    const builtins = [...SAFE_BUILTINS, ...WRITE_BUILTINS, ...skills];
+    const preApproved = cfg.autonomy === "full" ? ["mcp__gargona", ...SAFE_BUILTINS, ...WRITE_BUILTINS, ...skills] : [...FREE_BUILTINS, ...skills];
     const model = this.models.find((m) => m.value === cfg.model);
     const effortOk = cfg.effort && (!model || model.effort) && (!model?.effortLevels.length || model.effortLevels.includes(cfg.effort));
     return [
@@ -1032,12 +1300,15 @@ export class Brain extends EventEmitter {
       builtins.join(","),
       "--allowedTools",
       preApproved.join(","),
-      // No user plugins, hooks or settings, and no skill catalog: only what the studio needs.
+      // By default no user plugins, hooks or settings, and no skill catalog: only what the studio needs.
+      // «Use my Claude skills and plugins» adds the user's settings (skills, plugins), the skill catalog
+      // and the Skill tool; a guard settings file then makes every tool that is not free ask Gargona
+      // again and turns hooks off, so neither the user's allow rules nor a hook can skip the Studio policy.
       "--setting-sources",
-      "project,local",
-      "--disable-slash-commands",
+      cfg.skills ? "user,project,local" : "project,local",
+      ...(cfg.skills ? ["--settings", this.writeGuard(access)] : ["--disable-slash-commands"]),
       "--append-system-prompt",
-      SYSTEM_PROMPT,
+      systemPrompt(this.approvalsOn),
       ...(session.resume ? ["--resume", session.id] : ["--session-id", session.id]),
       ...(cfg.model ? ["--model", cfg.model] : []),
       ...(effortOk ? ["--effort", cfg.effort] : []),
@@ -1045,7 +1316,22 @@ export class Brain extends EventEmitter {
   }
 
   private sigOf(cfg: ProcCfg, access: BrainAccess) {
-    return JSON.stringify([cfg.model, cfg.effort, cfg.autonomy, access.strict, access.creative, access.blocked, Object.keys(access.servers)]);
+    // The system prompt says whether the creator can be asked: a change of approvals restarts the process.
+    return JSON.stringify([cfg.model, cfg.effort, cfg.autonomy, cfg.skills, this.approvalsOn, access.strict, access.creative, access.blocked, Object.keys(access.servers)]);
+  }
+
+  /**
+   * Settings for a process that loads the user's own settings («my skills and plugins»): every built-in
+   * and every server that is not free gets an `ask` rule, which wins over the user's `allow` rules, so
+   * each call still comes to decideTool(); hooks are off (a PreToolUse hook answering "allow" would
+   * skip decideTool, and a hook runs commands of its own).
+   */
+  private writeGuard(access: BrainAccess): string {
+    const file = path.join(this.dataDir, "settings-guard.json");
+    const prefix = (name: string) => `mcp__${name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+    const ask = [...FILE_BUILTINS, ...WEB_BUILTINS, ...WRITE_BUILTINS, "NotebookEdit", "mcp__gargona", ...new Set([...access.creative, ...Object.keys(access.servers).map(prefix)])];
+    atomicWrite(file, JSON.stringify({ permissions: { ask, defaultMode: "default" }, disableAllHooks: true }, null, 2));
+    return file;
   }
 
   private spawnProc(cfg: ProcCfg, session: { id: string; resume: boolean }): Proc | null {
@@ -1061,7 +1347,7 @@ export class Brain extends EventEmitter {
       this.emit("event", { kind: "error", message: `Could not start Claude Code: ${e?.message || e}`, errorKind: "cli" } satisfies BrainEvent);
       return null;
     }
-    const proc: Proc = { child, sessionId: session.id, resumed: session.resume, cfg, sig: this.sigOf(cfg, access), access, buf: "", stderr: "", turns: 0, lastTotal: 0, spawnedAt: Date.now(), closed: false, pending: new Map() };
+    const proc: Proc = { child, sessionId: session.id, resumed: session.resume, cfg, sig: this.sigOf(cfg, access), access, buf: "", stderr: "", turns: 0, lastTotal: 0, lastApiMs: 0, spawnedAt: Date.now(), closed: false, pending: new Map() };
     child.stdin!.on("error", () => {});
     child.stdout!.setEncoding("utf8"); // decodes multi-byte characters across chunk boundaries
     child.stderr!.setEncoding("utf8");
@@ -1171,19 +1457,26 @@ export class Brain extends EventEmitter {
    * Start the CLI before the next message so it answers without the cold start: the last project's
    * conversation (resumed), or a blank session for a new thread.
    */
-  warm(opts?: { model?: string; effort?: string; autonomy?: string; blank?: boolean }) {
+  warm(opts?: { model?: string; effort?: string; autonomy?: string; skills?: boolean; blank?: boolean }) {
     if (this.turn || (this.proc && !this.proc.closed)) return;
     if (this.loggedIn === false) return;
     const cfg = opts && (opts.model !== undefined || opts.autonomy !== undefined) ? this.cfgOf(opts) : this.lastCfg;
     const t = !opts?.blank && this.lastProjectId ? this.loadThread(this.lastProjectId) : null;
     const resume = !!(t && t.sessionId && t.confirmed);
     this.proc = this.spawnProc(cfg, resume ? { id: t!.sessionId!, resume: true } : { id: crypto.randomUUID(), resume: false });
-    if (this.proc && resume) this.proc.lastTotal = t!.costTotal;
+    if (this.proc && resume) this.resumeTotals(this.proc, t!);
     this.emitInfo();
   }
 
-  private cfgOf(opts: { model?: string; effort?: string; autonomy?: string }): ProcCfg {
-    return { model: typeof opts.model === "string" ? opts.model.trim() : "", effort: typeof opts.effort === "string" ? opts.effort.trim() : "", autonomy: opts.autonomy === "full" ? "full" : "studio" };
+  /** A resumed session may continue the CLI's running totals: the next turn journals the difference. */
+  private resumeTotals(proc: Proc, t: Thread) {
+    proc.lastTotal = t.costTotal;
+    proc.lastApiMs = t.usageBase?.apiMs || 0;
+    proc.lastModels = t.usageBase?.models;
+  }
+
+  private cfgOf(opts: { model?: string; effort?: string; autonomy?: string; skills?: boolean }): ProcCfg {
+    return { model: typeof opts.model === "string" ? opts.model.trim() : "", effort: typeof opts.effort === "string" ? opts.effort.trim() : "", autonomy: opts.autonomy === "full" ? "full" : "studio", skills: opts.skills === true };
   }
 
   /** A process for this thread and settings: reuse the running one when it fits, else (re)spawn. */
@@ -1206,14 +1499,14 @@ export class Brain extends EventEmitter {
       thread.confirmed = false;
     }
     const proc = this.spawnProc(cfg, { id: thread.sessionId!, resume });
-    if (proc) proc.lastTotal = resume ? thread.costTotal : 0;
+    if (proc && resume) this.resumeTotals(proc, thread);
     this.proc = proc;
     return { proc, warm: false };
   }
 
   // ---------------------------------------------------------------- public API
 
-  send(raw: string, opts: { model?: string; effort?: string; autonomy?: string } = {}): { ok: boolean; message?: string; turnId?: string; errorKind?: ErrorKind; projectId?: string; moved?: boolean } {
+  send(raw: string, opts: { model?: string; effort?: string; autonomy?: string; skills?: boolean } = {}): { ok: boolean; message?: string; turnId?: string; errorKind?: ErrorKind; projectId?: string; moved?: boolean } {
     if (!this.cli) this.refreshCli();
     if (!this.cli) return { ok: false, message: "Claude Code is not installed. Install it in Settings › Components › Claude Code (one click), then sign in.", errorKind: "cli" };
     if (this.turn) return { ok: false, message: "Claude is still working. Wait for it to finish or press Stop.", errorKind: "busy" };
@@ -1237,8 +1530,11 @@ export class Brain extends EventEmitter {
     if (!proc) return { ok: false, message: "Could not start Claude Code.", errorKind: "cli" };
     const turnId = crypto.randomBytes(6).toString("hex");
     const now = Date.now();
+    const reach = this.rootsFor(env, thread);
+    // Claude learns where the project's trash is (deleting = moving files there).
+    if (env.context) env.context = { ...env.context, trash: reach.trash };
     const contextText = env.context ? JSON.stringify(env.context) : undefined;
-    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message: composeMessage(env), startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: this.rootsFor(env, thread) };
+    const turn: Turn = { id: turnId, proc, thread, prompt: env.text, message: composeMessage(env), startedAt: now, items: [], tools: new Map(), toolInputs: {}, denied: new Map(), finalText: "", stopping: false, attempt: 1, gotOutput: false, warm, partial: "", seq: 0, roots: reach.roots, writeRoots: reach.writeRoots, trash: reach.trash, asked: 0 };
     this.turn = turn;
     this.turnsTotal++;
     this.learnUrls(this.urlState(thread), env.text, true);
@@ -1259,22 +1555,46 @@ export class Brain extends EventEmitter {
 
   // ---------------------------------------------------------------- what Studio may read and open
 
-  /** Folders Studio may read: the workspace, the caches, and the open project's folders the editor named. */
-  private rootsFor(env: Envelope, thread: Thread): string[] {
+  /**
+   * What Studio may reach in this turn. Reads: the workspace, the caches, the open project's folders and
+   * files the editor named (its folder, .assets, media and references) and paths the creator wrote.
+   * Writes and commands: only the project's own folders (the folder of its .gargona file, unless that is
+   * the profile's Downloads, Desktop or a similar shared folder, and its .assets folder) and the
+   * workspace. Media and reference folders are often Downloads or the Desktop, and a media import adds
+   * the folder of any file: they stay readable, and writing there asks. The trash:
+   * <project>.assets/.trash, or the unsaved project's workspace folder's.
+   */
+  private rootsFor(env: Envelope, thread: Thread): { roots: string[]; writeRoots: string[]; trash: string } {
     const home = gargonaHome();
-    const out = new Set<string>([path.join(home, "workspace"), cacheDir()]);
-    const guard = [os.homedir(), home, path.join(os.homedir(), ".claude")].map(canon);
+    const ws = path.join(home, "workspace");
+    const out = new Set<string>([ws, cacheDir()]);
+    const write = new Set<string>([ws]);
+    const u = os.homedir();
+    const guard = [u, home, path.join(u, ".claude")].map(canon);
+    const ok = (r: string) => {
+      if (!path.isAbsolute(r)) return false;
+      const c = canon(r);
+      if (path.parse(c).root === c) return false; // a whole drive
+      // the profile, Gargona's or Claude's folder, or above them; or inside a protected folder (a media
+      // import from Claude's settings or Gargona's own data does not open that folder)
+      return !guard.some((g) => inside(g, c)) && !protectedReason(c);
+    };
+    // Shared folders of the profile: a project saved straight into one does not make it writable.
+    const shared = ["Downloads", "Desktop", "Documents", "Videos", "Pictures", "Music", "OneDrive"].map((d) => canon(path.join(u, d)));
     // Paths the creator wrote in this conversation count too (never a whole drive or the profile).
     const typed: string[] = [];
     for (const e of [...thread.entries.filter((x) => x.role === "user").slice(-30).map((x) => x.text), env.text]) typed.push(...pathsIn(e));
-    for (const r of [...env.roots, ...typed.slice(-60)]) {
-      if (!path.isAbsolute(r)) continue;
-      const c = canon(r);
-      if (path.parse(c).root === c) continue; // a whole drive
-      if (guard.some((g) => inside(g, c))) continue; // the profile, Gargona's or Claude's folder, or above them
-      out.add(r);
+    for (const r of env.roots) if (ok(r)) out.add(r);
+    for (const r of typed.slice(-60)) if (ok(r)) out.add(r);
+    const file = env.roots.find((r) => /\.gargona$/i.test(r) && ok(r));
+    if (file && ok(path.dirname(file)) && !shared.includes(canon(path.dirname(file)))) write.add(path.dirname(file));
+    const assets = file ? `${file.replace(/\.gargona$/i, "")}.assets` : env.roots.find((r) => /\.assets[\/]?$/i.test(r) && ok(r));
+    if (assets && ok(assets)) {
+      out.add(assets);
+      write.add(assets);
     }
-    return [...out];
+    const trash = assets && ok(assets) ? path.join(assets, ".trash") : path.join(ws, safeId(thread.projectId) || "default", ".trash");
+    return { roots: [...out], writeRoots: [...write], trash };
   }
 
   private urlState(t: Thread): UrlState {
@@ -1292,6 +1612,7 @@ export class Brain extends EventEmitter {
     for (const u of urlsIn(text)) {
       const clean = u.replace(/[.,;:!?]+$/, "");
       if (!fromCreator && st.inputs.some((i) => i.includes(clean))) continue; // Claude's own words echoed back
+      if (!fromCreator && isInternalHost(hostOf(clean))) continue; // this computer or the local network: only from the creator
       st.urls.add(normUrl(u));
       st.urls.add(normUrl(clean));
       if (fromCreator) {
@@ -1321,7 +1642,7 @@ export class Brain extends EventEmitter {
 
   private scopeFor(turn: Turn): ToolScope {
     const st = this.urlState(turn.thread);
-    return { roots: turn.roots, urls: st.urls, hosts: st.hosts, session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
+    return { roots: turn.roots, writeRoots: turn.writeRoots, trash: turn.trash, cwd: this.dataDir, urls: st.urls, hosts: st.hosts, session: turn.proc.sessionId, sessionsDir: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "projects") };
   }
 
   /** Stop the running turn. The process stays alive for the next message. */
@@ -1330,6 +1651,7 @@ export class Brain extends EventEmitter {
     if (!turn) return;
     if (turn.stopping) return;
     turn.stopping = true;
+    this.dropApprovals((p) => p.req.turnId === turn.id);
     this.emit("event", { kind: "status", text: "stopping", phase: "stopping", turnId: turn.id } satisfies BrainEvent);
     this.control(turn.proc, { subtype: "interrupt" });
     turn.stopTimer = setTimeout(() => {
@@ -1354,6 +1676,60 @@ export class Brain extends EventEmitter {
     this.authError = null;
     // A new thread is likely next: have a blank session ready.
     setTimeout(() => this.warm({ blank: true }), 300).unref?.();
+  }
+
+  /** Where the usage journal lives (<dataDir>/usage). */
+  get usageDir(): string {
+    return path.join(this.dataDir, "usage");
+  }
+
+  /**
+   * The usage journal for the admin summary: the newest entries (default 200) and totals over the
+   * period, for one project or all of them.
+   */
+  usage(opts: { projectId?: string; since?: number; until?: number; limit?: number } = {}): { entries: UsageEntry[]; summary: UsageSummary } {
+    const all = readUsage(this.usageDir, { projectId: opts.projectId, since: opts.since, until: opts.until });
+    const limit = Math.max(1, Math.min(5000, Number(opts.limit) || 200));
+    return { entries: all.slice(-limit), summary: summarizeUsage(all) };
+  }
+
+  /** One journal line for a finished turn (model, tokens, cache, cost, duration, head calls). */
+  private journal(turn: Turn, entry: HistoryEntry) {
+    const heads: Record<string, number> = {};
+    for (const rec of turn.tools.values()) {
+      const m = rec.name.match(/^mcp__(.+?)__/);
+      if (m && m[1] !== "gargona") heads[`mcp__${m[1]}`] = (heads[`mcp__${m[1]}`] || 0) + 1;
+    }
+    const u = entry.usage;
+    const e: UsageEntry = {
+      v: 1,
+      kind: "brain",
+      at: turn.startedAt,
+      endedAt: entry.endedAt || Date.now(),
+      projectId: turn.thread.projectId,
+      turnId: turn.id,
+      sessionId: turn.proc.sessionId,
+      model: turn.model,
+      modelLabel: entry.model,
+      autonomy: turn.proc.cfg.autonomy,
+      effort: turn.proc.cfg.effort || undefined,
+      skills: turn.proc.cfg.skills || undefined,
+      ok: !!entry.ok,
+      stopped: entry.stopped,
+      errorKind: entry.errorKind,
+      input: u?.input || 0,
+      output: u?.output || 0,
+      cacheRead: u?.cacheRead || 0,
+      cacheWrite: u?.cacheWrite || 0,
+      costUsd: entry.costUsd,
+      durationMs: entry.durationMs,
+      ...turn.meta,
+      tools: turn.tools.size,
+      heads: Object.keys(heads).length ? heads : undefined,
+      denied: turn.denied.size,
+      asked: turn.asked,
+    };
+    appendUsage(this.usageDir, e);
   }
 
   /** End every process (app quit). */
@@ -1557,26 +1933,151 @@ export class Brain extends EventEmitter {
     const id = j.request_id;
     if (req.subtype === "can_use_tool") {
       const name = String(req.tool_name || "");
+      const input = req.input || {};
       const turn = this.turn && this.turn.proc === proc ? this.turn : null;
-      if (turn) this.noteInput(turn, req.input);
-      const d = decideTool(name, proc.cfg.autonomy, proc.access, req.input || {}, turn ? this.scopeFor(turn) : undefined);
-      if (!d.allow && turn && req.tool_use_id) turn.denied.set(String(req.tool_use_id), d.message);
-      this.write(proc, { type: "control_response", response: { subtype: "success", request_id: id, response: d.allow ? { behavior: "allow", updatedInput: req.input || {} } : { behavior: "deny", message: d.message } } });
+      if (turn) this.noteInput(turn, input);
+      const scope = turn ? this.scopeFor(turn) : undefined;
+      const d = decideTool(name, proc.cfg.autonomy, proc.access, input, scope);
+      if (d.allow) return this.allowTool(proc, id, name, input, scope, d.backup);
+      if (d.ask && turn && !turn.stopping) {
+        if (d.ask.kind === "spend") {
+          // Spending the creator allowed for this turn, while calls are left.
+          const grants = d.ask.keys.map((k) => this.spendGrants.find((g) => g.turnId === turn.id && g.key === k && g.left > 0));
+          if (grants.length && grants.every(Boolean)) {
+            for (const g of grants) g!.left--;
+            this.emitInfo();
+            return this.allowTool(proc, id, name, input, scope, d.backup);
+          }
+        } else if (!d.ask.once) {
+          const granted = this.granted.get(turn.thread);
+          if (d.ask.keys.length && granted && d.ask.keys.every((k) => granted.has(k))) return this.allowTool(proc, id, name, input, scope, d.backup);
+        }
+        if (this.approvalsOn) return this.askCreator(proc, turn, id, name, input, req.tool_use_id ? String(req.tool_use_id) : undefined, d.message, d.ask, d.backup);
+      }
+      // No approval cards: the refusal must not send Claude (and the creator) looking for one.
+      const message = d.ask && !this.approvalsOn ? withoutApprovals(d.message, d.ask) : d.message;
+      if (turn && req.tool_use_id) turn.denied.set(String(req.tool_use_id), message);
+      this.write(proc, { type: "control_response", response: { subtype: "success", request_id: id, response: { behavior: "deny", message } } });
       return;
     }
     this.write(proc, { type: "control_response", response: { subtype: "error", request_id: id, error: `Gargona does not handle ${req.subtype || "this request"}` } });
   }
 
+  /**
+   * Approve a tool call. Studio keeps the old version of what it overwrites in the project's trash: the
+   * file a Write or Edit changes, and the existing project files a command writes over (`backup`).
+   */
+  private allowTool(proc: Proc, requestId: string, name: string, input: any, scope?: ToolScope, backup?: string[]) {
+    if (proc.cfg.autonomy === "studio") {
+      if ((name === "Write" || name === "Edit") && typeof input?.file_path === "string") backupBeforeWrite(input.file_path, scope?.trash);
+      for (const f of backup || []) backupBeforeWrite(f, scope?.trash);
+    }
+    this.write(proc, { type: "control_response", response: { subtype: "success", request_id: requestId, response: { behavior: "allow", updatedInput: input } } });
+  }
+
+  /** Show the creator a question (approval card); the tool call waits for answerApproval or the timeout. */
+  private askCreator(proc: Proc, turn: Turn, requestId: string, tool: string, input: any, toolUseId: string | undefined, message: string, a: Ask, backup?: string[]) {
+    const id = crypto.randomBytes(6).toString("hex");
+    let shown: any = input;
+    try {
+      const txt = JSON.stringify(input);
+      if (txt.length > 4000) shown = { truncated: txt.slice(0, 4000) };
+    } catch {
+      shown = {};
+    }
+    // Spending: a «yes» covers a few more calls in this turn; unreadable code: only once.
+    const remember: RememberScope = a.once || !a.keys.length ? "never" : a.kind === "spend" ? "turn" : "conversation";
+    const request: ApprovalRequest = { id, turnId: turn.id, projectId: turn.thread.projectId, tool, input: shown, kind: a.kind, title: a.title, detail: a.detail, price: a.price, remember, ...(remember === "turn" ? { rememberCalls: SPEND_REMEMBER_CALLS } : {}), at: Date.now() };
+    const timeoutMs = this.options.approvalTimeoutMs ?? 10 * 60 * 1000;
+    const timer = setTimeout(() => {
+      const p = this.approvalsPending.get(id);
+      if (p) this.settleApproval(p, false, false, "timeout");
+    }, timeoutMs);
+    timer.unref?.();
+    this.approvalsPending.set(id, { req: request, proc, requestId, input, keys: a.keys, toolUseId, message, thread: turn.thread, timer, backup });
+    turn.asked++;
+    this.emit("event", { kind: "approval", request } satisfies BrainEvent);
+    this.emit("event", { kind: "status", text: "waiting for you", phase: "waiting", turnId: turn.id } satisfies BrainEvent);
+  }
+
+  private settleApproval(p: PendingApproval, allow: boolean, remember: boolean, by: "creator" | "timeout" | "stop") {
+    if (!this.approvalsPending.delete(p.req.id)) return;
+    clearTimeout(p.timer);
+    const turn = this.turn && this.turn.id === p.req.turnId ? this.turn : null;
+    const kept = allow && remember && by === "creator" && p.req.remember !== "never";
+    if (kept && p.req.remember === "turn") {
+      for (const key of p.keys) {
+        this.spendGrants = this.spendGrants.filter((g) => !(g.turnId === p.req.turnId && g.key === key));
+        this.spendGrants.push({ turnId: p.req.turnId, key, left: p.req.rememberCalls ?? SPEND_REMEMBER_CALLS });
+      }
+    } else if (kept) {
+      let g = this.granted.get(p.thread);
+      if (!g) this.granted.set(p.thread, (g = new Set()));
+      for (const k of p.keys) g.add(k);
+    }
+    if (allow && by === "creator") this.allowTool(p.proc, p.requestId, p.req.tool, p.input, turn ? this.scopeFor(turn) : undefined, p.backup);
+    else {
+      const message = by === "timeout" ? `The creator did not answer in time, so it was not run: ${p.message}` : by === "stop" ? "The creator stopped the turn." : `The creator said no: ${p.req.title}. Do not retry it; say in one sentence what you wanted to do and go on without it.`;
+      if (turn && p.toolUseId) turn.denied.set(p.toolUseId, message);
+      this.write(p.proc, { type: "control_response", response: { subtype: "success", request_id: p.requestId, response: { behavior: "deny", message } } });
+    }
+    this.emit("event", { kind: "approval_done", id: p.req.id, turnId: p.req.turnId, allow: allow && by === "creator", remember: kept, by } satisfies BrainEvent);
+    if (turn && !turn.stopping && ![...this.approvalsPending.values()].some((x) => x.req.turnId === turn.id)) this.emit("event", { kind: "status", text: "requesting", phase: "thinking", turnId: turn.id } satisfies BrainEvent);
+  }
+
+  /** Refuse the open questions that match (their turn stopped, ended or its process exited). */
+  private dropApprovals(match: (p: PendingApproval) => boolean) {
+    for (const p of [...this.approvalsPending.values()]) if (match(p)) this.settleApproval(p, false, false, "stop");
+  }
+
+  /**
+   * The creator's answer to a question (approval card). `remember`: «yes for …» as the question's
+   * `remember` says: for this conversation (the same folder, host, program, package list or exact code
+   * does not ask again), for a few more calls in this turn (spending), or not at all (unreadable code).
+   */
+  answerApproval(id: string, answer: { allow: boolean; remember?: boolean }): { ok: boolean; message?: string } {
+    const p = this.approvalsPending.get(String(id || ""));
+    if (!p) return { ok: false, message: "This question is no longer open." };
+    this.settleApproval(p, !!answer?.allow, !!answer?.allow && !!answer?.remember, "creator");
+    this.emitInfo();
+    return { ok: true };
+  }
+
+  /** The editor can show approval cards (on), or every «ask» is refused with its reason (off). */
+  setApprovals(on: boolean) {
+    this.approvalsOn = !!on;
+    if (!this.approvalsOn) this.dropApprovals(() => true);
+    this.emitInfo();
+  }
+
   private onResult(turn: Turn, j: any) {
+    const proc = turn.proc;
     const total = typeof j.total_cost_usd === "number" ? j.total_cost_usd : undefined;
     let cost: number | undefined;
     if (total !== undefined) {
-      cost = total >= turn.proc.lastTotal ? total - turn.proc.lastTotal : total;
-      turn.proc.lastTotal = total;
+      cost = total >= proc.lastTotal ? total - proc.lastTotal : total;
+      proc.lastTotal = total;
       turn.thread.costTotal = total;
     }
     const u = j.usage || {};
-    const usage: TurnUsage | undefined = j.usage ? { input: Number(u.input_tokens) || 0, output: Number(u.output_tokens) || 0, cacheRead: Number(u.cache_read_input_tokens) || 0, cacheWrite: Number(u.cache_creation_input_tokens) || 0 } : undefined;
+    const thinking = Number(u.output_tokens_details?.thinking_tokens) || undefined;
+    const usage: TurnUsage | undefined = j.usage ? { input: Number(u.input_tokens) || 0, output: Number(u.output_tokens) || 0, cacheRead: Number(u.cache_read_input_tokens) || 0, cacheWrite: Number(u.cache_creation_input_tokens) || 0, ...(thinking ? { thinking } : {}) } : undefined;
+    // API time and per-model usage are the process's running totals too: journal this turn's share.
+    const meta = turnMeta(j);
+    if (meta?.apiMs !== undefined) {
+      const apiMs = meta.apiMs;
+      meta.apiMs = apiMs >= proc.lastApiMs ? apiMs - proc.lastApiMs : apiMs;
+      proc.lastApiMs = apiMs;
+    }
+    if (meta?.models) {
+      const cur = meta.models;
+      const own = usageDelta(cur, proc.lastModels);
+      if (own) meta.models = own;
+      else delete meta.models;
+      proc.lastModels = cur;
+    }
+    turn.meta = meta;
+    turn.thread.usageBase = { apiMs: proc.lastApiMs, models: proc.lastModels };
     if (turn.stopping || j.subtype === "error_during_execution") {
       this.finishTurn(turn, { stopped: turn.stopping, error: turn.stopping ? undefined : turn.error || this.errorFrom(String(j.result || j.errors?.join?.(" ") || "Claude stopped during the turn."), turn), cost, usage, durationMs: j.duration_ms });
       return;
@@ -1604,6 +2105,8 @@ export class Brain extends EventEmitter {
 
   private finishTurn(turn: Turn, r: { text?: string; stopped?: boolean; error?: { message: string; kind: ErrorKind; detail: string; auth: boolean }; cost?: number; usage?: TurnUsage; durationMs?: number }) {
     if (this.turn !== turn) return;
+    this.dropApprovals((p) => p.req.turnId === turn.id);
+    this.spendGrants = this.spendGrants.filter((g) => g.turnId !== turn.id); // spending is allowed per turn
     this.turn = null;
     if (turn.stopTimer) clearTimeout(turn.stopTimer);
     const endedAt = Date.now();
@@ -1647,6 +2150,7 @@ export class Brain extends EventEmitter {
     };
     turn.thread.entries.push(entry);
     this.saveThread(turn.thread);
+    this.journal(turn, entry);
     this.emit("event", {
       kind: "done",
       turnId: turn.id,
@@ -1686,6 +2190,7 @@ export class Brain extends EventEmitter {
       proc.buf = "";
     }
     if (this.proc === proc) this.proc = null;
+    this.dropApprovals((p) => p.proc === proc);
     const turn = this.turn && this.turn.proc === proc ? this.turn : null;
     const tail = proc.stderr
       .trim()

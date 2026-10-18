@@ -308,3 +308,8 @@ body:has(> .cmdk-scrim) > .g-tooltip {
   :root:not([data-motion="full"]) .cmdk { animation: g-fade-in 120ms linear; }
   :root:not([data-motion="full"]) .xp-poster-badge { animation: g-fade-in 120ms linear; }
 }
+
+/* Settings › Claude › «Расход Claude»: usage by model, day, project */
+.set-usage { width: 100%; border-collapse: collapse; font: var(--t-caption); color: var(--text-2); font-feature-settings: var(--num); }
+.set-usage th { padding: 3px 8px 3px 0; text-align: left; font-weight: 500; color: var(--text-1); overflow-wrap: anywhere; }
+.set-usage td { padding: 3px 0 3px 12px; text-align: right; white-space: nowrap; }

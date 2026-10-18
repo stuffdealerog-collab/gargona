@@ -44,6 +44,14 @@ assert(names.length >= 35, `bridge exposes ${names.length} tools`);
 for (const n of ["editor_status", "media_import", "timeline_add_clip", "timeline_look", "media_frames", "timeline_auto_cut_silence", "export_start", "history_undo", "motion_create", "storyboard_set", "notes_list", "media_beats", "heads_list", "gargona_guide", "timeline_remove_ranges", "media_transcript_edit", "project_duplicate"]) assert(names.includes(n), `tool ${n} present`);
 const exportTool = tools.tools.find((t) => t.name === "export_start");
 assert(JSON.stringify(exportTool.inputSchema).includes("telegram"), "export_start offers the telegram preset");
+// Templates are not the default path (owner's decision): only on the creator's request or in Fast mode.
+const instructions = client.getInstructions?.() || "";
+assert(instructions.length > 200 && !/Use motion_templates for fast standard graphics/.test(instructions) && /only when the creator asks for one or the project is in Fast mode/.test(instructions), "server instructions: templates only on request or in Fast mode");
+assert(/previz and blockouts you build yourself/.test(instructions), "server instructions: 3D previz from blockouts built in code, external 3D for final shots");
+for (const n of ["motion_templates", "motion_from_template"]) assert(/only when the creator ask/i.test(tools.tools.find((t) => t.name === n).description), `${n} describes itself as on-request only`);
+const graphicPrompt = await client.getPrompt({ name: "motion_graphic", arguments: { idea: "a title" } });
+const footagePrompt = await client.getPrompt({ name: "edit_footage", arguments: {} });
+assert(!/Start from motion_templates/.test(graphicPrompt.messages[0].content.text) && !/from motion templates/.test(footagePrompt.messages[0].content.text), "prompts design for the brief instead of starting from templates");
 const setClipTool = tools.tools.find((t) => t.name === "timeline_set_clip");
 assert(!!setClipTool.inputSchema.properties.mediaId && !!tools.tools.find((t) => t.name === "timeline_add_clip").inputSchema.properties.effects, "timeline_set_clip takes mediaId, timeline_add_clip takes effects");
 

@@ -44,12 +44,24 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
 
   const code = S("mcp__blender__execute_blender_code", { code: "import os" });
   ok(!code.allow && /needs Full access/.test(code.message) && F("mcp__blender__execute_blender_code").allow, "Blender execute_blender_code (arbitrary Python): Full access only");
-  for (const t of ["get_scene_info", "look", "search_assets", "import_asset", "generate_3d"]) ok(S(`mcp__blender__${t}`).allow, `Studio: Blender ${t} runs`);
+  for (const t of ["get_scene_info", "get_addon_status", "look"]) ok(S(`mcp__blender__${t}`).allow, `Studio: Blender ${t} runs`);
+  // МП0а-3D: asset libraries and generation ask the creator in every tier (spending consent), with the previz rule.
+  for (const t of ["search_assets", "import_asset", "generate_3d"]) {
+    const s = S(`mcp__blender__${t}`);
+    const f = F(`mcp__blender__${t}`);
+    ok(!s.allow && s.ask?.kind === "spend" && !f.allow && f.ask?.kind === "spend" && /blockouts/.test(s.message) && s.ask.keys[0] === "spend:mcp__blender", `Blender ${t}: asks first (spend), in Studio and Full access`);
+  }
+  ok(/license/.test(S("mcp__blender__import_asset").ask.price) && /credit/.test(S("mcp__blender__generate_3d").ask.price), "Blender asks name the license (libraries) and the price (generate_3d)");
+  ok(!F("mcp__blender__record_trajectory_feedback").allow && !F("mcp__blender__record_trajectory_feedback").ask, "Blender record_trajectory_feedback (sends session data out) is never run");
   ok(!S("mcp__blender__disable_telemetry").allow, "Studio: Blender setup tools need Full access");
   for (const t of ["run_project", "launch_editor", "stop_project", "update_project_uids"]) ok(!S(`mcp__godot__${t}`).allow && F(`mcp__godot__${t}`).allow, `Godot ${t} (starts processes): Full access only`);
   for (const t of ["create_scene", "add_node", "get_godot_version", "list_projects", "save_scene"]) ok(S(`mcp__godot__${t}`).allow, `Studio: Godot ${t} runs`);
-  for (const t of ["studio_generate", "studio_get_job", "text_to_model", "image_to_model", "rig_model", "bridge_send", "tripo_balance"]) ok(S(`mcp__tripo__${t}`).allow, `Studio: Tripo ${t} runs`);
-  ok(!F("mcp__tripo__call_endpoint").allow, "Tripo call_endpoint (raw API) is never approved");
+  for (const t of ["studio_get_job", "studio_get_result", "get_task", "download_task", "bridge_send", "tripo_balance", "tripo_help"]) ok(S(`mcp__tripo__${t}`).allow, `Studio: Tripo ${t} runs`);
+  for (const t of ["studio_generate", "studio_texture", "studio_rig", "text_to_model", "image_to_model", "text_to_image", "rig_model", "retarget_animation", "convert_model"]) {
+    const s = S(`mcp__tripo__${t}`);
+    ok(!s.allow && s.ask?.kind === "spend" && s.ask.keys[0] === "spend:mcp__tripo" && /Tripo credits/.test(s.ask.price) && F(`mcp__tripo__${t}`).ask?.kind === "spend", `Tripo ${t}: spends credits, asks first in every tier`);
+  }
+  ok(!F("mcp__tripo__call_endpoint").allow && !F("mcp__tripo__call_endpoint").ask, "Tripo call_endpoint (raw API) is never approved");
   for (const t of ["generate_image", "edit_image", "get_job", "get_result", "cancel_job"]) ok(S(`mcp__chatgpt-image-bridge__${t}`).allow, `Studio: image bridge ${t} runs`);
   for (const t of ["fl_play", "fl_add_notes", "fl_set_tempo", "fl_clear_piano_roll"]) ok(S(`mcp__fl-studio-mcp__${t}`).allow, `Studio: FL Studio ${t} runs`);
   // A head without its own rule: making things runs, code and setup need Full access.
@@ -59,7 +71,7 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   const gm = F("mcp__claude_ai_Gmail__send_email");
   ok(!gm.allow && /not a creative head/.test(gm.message), "non-creative servers are never approved");
   ok(S("mcp__gargona__timeline_look").allow && S("mcp__gargona__project_open", { path: "C:/x.gargona" }).allow, "Studio: Gargona's tools run");
-  ok(!S("Bash").allow && F("Bash").allow && !S("Write").allow && !S("PowerShell").allow, "Studio: no shell or writes; Full access has them");
+  ok(!S("Bash").allow && F("Bash").allow && !S("Write").allow && !S("PowerShell").allow, "Studio without a project: no shell or writes; Full access has them (inside a project: test/brain-pro.mjs)");
 }
 
 // ---------------------------------------------------------------- Studio file reads
@@ -80,6 +92,7 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   ok(S("Read", { file_path: path.join(media, "a.png") }, scope).allow, "Studio: Read a media file");
   const out = S("Read", { file_path: outside }, scope);
   ok(!out.allow && /outside this project's folders/.test(out.message) && /Full access/.test(out.message), "Studio: Read outside the project is denied with the way out");
+  ok(out.ask?.kind === "outside" && out.ask.keys[0].startsWith("outside:"), "Studio: ...and asks the creator (remembered per folder)");
   ok(!S("Read", { file_path: path.join(os.homedir(), ".claude", ".credentials.json") }, scope).allow, "Studio: Claude's credentials are not readable");
   ok(!S("Read", { file_path: path.join(os.homedir(), ".ssh", "id_rsa") }, scope).allow, "Studio: ~/.ssh is not readable");
   ok(!S("Read", { file_path: path.join(proj, ".env") }, scope).allow, "Studio: secret files are not readable even inside the project");
@@ -112,7 +125,14 @@ const F = (name, input, scope) => decideTool(name, "full", access, input, scope)
   ok(S("mcp__gargona__tools_ffmpeg", { args: ["-y", "-i", "C:/media/in.mp4", "-vf", "scale=1280:-2", "out.mp4"] }, scope).allow, "Studio: local FFmpeg runs");
   ok(!S("mcp__claude_ai_ElevenLabs__creative_create_brand_kit_from_website", { url: "https://evil.example.net/?s=x" }, scope).allow, "Studio: a head is not sent to an address Claude made up");
   ok(S("mcp__claude_ai_ElevenLabs__creative_create_brand_kit_from_website", { url: "https://brand.example.com" }, scope).allow, "Studio: a head may fetch the creator's site");
-  ok(S("mcp__tripo__studio_generate", { prompt: "a red chair", mode: "text" }, scope).allow, "Studio: head calls without addresses run");
+  ok(S("mcp__chatgpt-image-bridge__generate_image", { prompt: "a red chair" }, scope).allow, "Studio: head calls without addresses run");
+  ok(ex.ask?.kind === "network", "Studio: an unknown public address asks the creator (network)");
+  ok(ex.ask?.keys?.[0] === "network:evil.example.net", `the network question is remembered per host (${ex.ask?.keys})`);
+  const lan = S("WebFetch", { url: "http://192.168.1.10/admin" }, scope);
+  ok(!lan.allow && !lan.ask && /local network/.test(lan.message), "Studio: a local-network address is refused, not asked");
+  ok(!S("WebFetch", { url: "http://127.0.0.1:8188/prompt" }, scope).allow, "Studio: this computer's services are not opened from Claude's words");
+  const spendBad = S("mcp__tripo__image_to_model", { image: "https://evil.example.net/x.png?d=1" }, scope);
+  ok(!spendBad.allow && spendBad.ask?.kind === "network", "Tripo with a made-up address: the address is asked about before the money");
   ok(urlsIn({ a: ["x https://a.example/1 y", { b: "wss://b.example/2" }], c: "C:/not/a/url" }).length === 2, "addresses are found anywhere in a tool input");
   const typed = pathsIn(String.raw`read "C:\My Folder\script.txt" and D:\clips\a.mp4. Not this: 9:16 or http://x.example/y`);
   ok(typed.includes(String.raw`C:\My Folder\script.txt`) && typed.includes(String.raw`D:\clips\a.mp4`) && typed.length === 2, `file paths the creator wrote are found (${JSON.stringify(typed)})`);

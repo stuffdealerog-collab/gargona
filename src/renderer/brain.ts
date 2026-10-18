@@ -98,6 +98,36 @@ export interface QueuedMessage {
   chips?: string[];
 }
 
+/** What an approval card asks about (main/command-guard.ts AskKind). */
+export type AskKind = "outside" | "network" | "install" | "spend" | "process" | "opaque" | "script" | "overwrite";
+
+/**
+ * A question Claude's call waits on (main/brain.ts ApprovalRequest): the card offers «yes for this
+ * conversation» (remember "conversation"), «yes, and N more calls this turn» (spending, "turn") or
+ * only «allow once» ("never": what would run cannot be read).
+ */
+export interface ApprovalRequest {
+  id: string;
+  turnId: string;
+  projectId: string;
+  tool: string;
+  input: any;
+  kind: AskKind;
+  title: string;
+  detail?: string;
+  price?: string;
+  remember: "conversation" | "turn" | "never";
+  rememberCalls?: number;
+  at: number;
+}
+
+/** Spending the creator allowed for the running turn: `left` more calls of that head. */
+export interface SpendGrant {
+  turnId: string;
+  key: string;
+  left: number;
+}
+
 export interface RateLimit {
   status: string;
   type?: string;
@@ -136,6 +166,10 @@ export interface BrainState {
   turnId: string | null;
   /** The main process answered a status request at least once (cliPath is known). */
   checked: boolean;
+  /** Questions waiting for the creator (approval cards), oldest first. */
+  approvals: ApprovalRequest[];
+  /** Spending allowed for the running turn (from the main process's status). */
+  spendGrants: SpendGrant[];
 }
 
 let state: BrainState = {
@@ -161,6 +195,8 @@ let state: BrainState = {
   resetAt: 0,
   turnId: null,
   checked: false,
+  approvals: [],
+  spendGrants: [],
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<BrainState> | ((s: BrainState) => Partial<BrainState>)) {
@@ -268,6 +304,7 @@ const PHASE_TEXT: Record<string, string> = {
   stopping: "Stopping…",
   finishing: "Wrapping up…",
   tool: "Working…",
+  waiting: "Waiting for your answer…",
 };
 
 function phaseText(phase: string, raw?: string): string {
@@ -393,6 +430,8 @@ export function handleBrainEvent(e: any) {
         const lastTool = e.status === "running" ? runningTools[runningTools.length - 1] : s.lastTool && s.lastTool.id === e.id ? runningTools[runningTools.length - 1] || null : s.lastTool;
         return { runningTools, lastTool, phase: runningTools.length ? "tool" : s.phase === "tool" ? "thinking" : s.phase, status: runningTools.length ? s.status : s.phase === "tool" ? phaseText("thinking") : s.status };
       });
+      // A call covered by a spending grant used one of its calls.
+      if (e.status === "running" && state.spendGrants.some((g) => String(e.name || "").startsWith(g.key.replace(/^spend:/, "")))) refreshGrants();
       break;
     }
     case "done": {
@@ -407,7 +446,8 @@ export function handleBrainEvent(e: any) {
         return { ...m, at: e.at || m.at, items, done: true, stopped: !!e.stopped, auth, error: e.ok || e.stopped ? undefined : auth ? undefined : e.error || m.error, errorKind: e.errorKind, detail: e.detail, retryPrompt: e.retryPrompt, endedAt: at, costUsd: e.costUsd, durationMs: e.durationMs, model: e.model, usage: e.usage, summary: e.summary };
       });
       const tools = state.messages.find((m) => m.turnId === e.turnId)?.items.filter((i) => i.type === "tool").length || 0;
-      set({ running: false, turnId: null, status: "", phase: "", lastTool: null, runningTools: [], announce: announceDone(e, tools) });
+      // Questions and spending grants live as long as their turn.
+      set((s) => ({ running: false, turnId: null, status: "", phase: "", lastTool: null, runningTools: [], announce: announceDone(e, tools), approvals: s.approvals.filter((a) => a.turnId !== e.turnId), spendGrants: s.spendGrants.filter((g) => g.turnId !== e.turnId) }));
       // Messages typed while Claude worked go out now, one at a time.
       if (state.queue.length && !e.stopped && e.errorKind !== "auth") {
         const [next, ...rest] = state.queue;
@@ -421,10 +461,47 @@ export function handleBrainEvent(e: any) {
       else set((s) => ({ messages: [...s.messages, { id: nid(), role: "assistant", at: Date.now(), items: [], done: true, error: e.message, errorKind: e.errorKind }] }));
       if (e.authRequired) set({ authError: e.message });
       break;
+    case "approval":
+      // Claude's call waits for the creator: the card shows in the thread until it is answered.
+      if (e.request?.id) set((s) => ({ approvals: [...s.approvals.filter((a) => a.id !== e.request.id), e.request] }));
+      break;
+    case "approval_done":
+      set((s) => ({ approvals: s.approvals.filter((a) => a.id !== e.id) }));
+      // A «yes» to spending leaves a few calls for the rest of the turn (status().spendGrants).
+      if (e.allow) refreshGrants();
+      break;
     case "info":
       applyStatus(e.status);
       break;
   }
+}
+
+/** Spending grants change with each «yes» and each paid call: read them again (one request at a time). */
+let grantsTimer = 0;
+function refreshGrants() {
+  window.clearTimeout(grantsTimer);
+  grantsTimer = window.setTimeout(async () => {
+    const st: any = await window.gargona.brain.status().catch(() => null);
+    if (st && Array.isArray(st.spendGrants)) set({ spendGrants: st.spendGrants });
+  }, 250);
+}
+
+/**
+ * The creator's answer to an approval card: allow once, allow and remember (for the conversation, or
+ * for a few more calls this turn when spending), or no. The card leaves at once; when the question is
+ * already gone (it timed out or its turn ended) the creator is told.
+ */
+export async function brainAnswerApproval(id: string, allow: boolean, remember = false): Promise<{ ok: boolean; message?: string }> {
+  set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }));
+  let r: { ok: boolean; message?: string };
+  try {
+    r = await window.gargona.brain.answerApproval(id, { allow, remember });
+  } catch (e: any) {
+    r = { ok: false, message: String(e?.message || e) };
+  }
+  if (!r?.ok) gToast({ text: bm.t("approve.gone"), tone: "warn" });
+  else if (allow && remember) refreshGrants();
+  return r || { ok: false };
 }
 
 let headsAt = 0;
@@ -441,6 +518,8 @@ function applyStatus(st: any) {
     warm: !!st.warm,
     rateLimit: st.rateLimit ?? state.rateLimit,
     checked: true,
+    approvals: Array.isArray(st.approvals) ? st.approvals : state.approvals,
+    spendGrants: Array.isArray(st.spendGrants) ? st.spendGrants : state.spendGrants,
   });
   if (wasOut && st.loggedIn === true) set({ announce: bm.t("ann.signedIn") });
   // Live MCP statuses come with each session start: refresh the Heads tab now and then.
@@ -487,6 +566,7 @@ export function brainStatusKind(s: BrainState = state): BrainStatusKind {
   if (s.running) {
     if (s.phase === "stopping") return "stopping";
     if (s.phase === "starting") return "starting";
+    if (s.approvals.some((a) => a.turnId === s.turnId)) return "waiting";
     const last = s.runningTools[s.runningTools.length - 1];
     if (last) return busyKindOf(last);
     return s.phase === "writing" ? "writing" : "thinking";
@@ -502,6 +582,8 @@ export interface SendOptions {
   model?: string;
   effort?: string;
   autonomy?: string;
+  /** The creator's own Claude skills and plugins (composer › «Мои навыки и плагины Claude»). */
+  skills?: boolean;
   /** Extra context for Claude (not shown in the thread). */
   context?: string;
   /** Leave the selection or playhead out of the context. */
@@ -572,7 +654,7 @@ export async function brainSend(prompt: string, opts: SendOptions = {}): Promise
   try {
     // "<" is escaped inside the block, so nothing in it can look like the block's own tags.
     const outgoing = `${plan ? PLAN_PREFIX : ""}${p}\n\n<editor_context>${JSON.stringify(ctx).replace(/</g, "\\u003c")}</editor_context>`;
-    const how = { model: opts.model ?? prefs.model ?? "", effort: opts.effort ?? prefs.effort ?? "", autonomy: opts.autonomy ?? prefs.autonomy ?? "studio" };
+    const how = { model: opts.model ?? prefs.model ?? "", effort: opts.effort ?? prefs.effort ?? "", autonomy: opts.autonomy ?? prefs.autonomy ?? "studio", skills: opts.skills ?? prefs.claudeSkills === true };
     r = interceptSend ? await interceptSend(outgoing, how) : await window.gargona.brain.send(outgoing, how);
   } catch (e: any) {
     r = { ok: false, message: String(e?.message || e) };
@@ -595,7 +677,7 @@ export async function brainSend(prompt: string, opts: SendOptions = {}): Promise
 }
 
 /** Tests only (window.__gargonaBrain.intercept): see what would be sent, without sending it. */
-let interceptSend: ((text: string, how: { model: string; effort: string; autonomy: string }) => Promise<any>) | null = null;
+let interceptSend: ((text: string, how: { model: string; effort: string; autonomy: string; skills: boolean }) => Promise<any>) | null = null;
 
 /** Send a failed or stopped request again. */
 export function brainRetry(m: BrainMessage) {

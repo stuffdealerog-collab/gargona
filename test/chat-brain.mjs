@@ -106,7 +106,7 @@ let c = calls();
 ok(c.length === 1, `one CLI process (${c.length})`);
 const a1 = c[0].argv;
 ok(argOf(a1, "--input-format") === "stream-json" && argOf(a1, "--permission-prompt-tool") === "stdio", "stream-json input and Gargona as the permission host");
-ok(argOf(a1, "--tools").split(",").includes("ToolSearch") && !argOf(a1, "--tools").includes("Bash"), `ToolSearch on, no shell in Studio (${argOf(a1, "--tools")})`);
+ok(argOf(a1, "--tools").split(",").includes("ToolSearch") && ["Write", "Edit", "Bash"].every((t) => argOf(a1, "--tools").split(",").includes(t)), `ToolSearch on; Studio («Про») loads Write, Edit and Bash, guarded by path and network (${argOf(a1, "--tools")})`);
 ok(a1.includes("--strict-mcp-config") && argOf(a1, "--setting-sources") === "project,local" && a1.includes("--disable-slash-commands"), "strict MCP config, no user settings/plugins/hooks, no skills");
 ok(argOf(a1, "--allowedTools") === "ToolSearch,WebSearch", `Studio pre-approves only tool search and web search; files, pages, Gargona and heads go through the policy (${argOf(a1, "--allowedTools")})`);
 ok(argOf(a1, "--session-id") && argOf(a1, "--model") === "sonnet" && argOf(a1, "--effort") === "low", "new session id, model and effort passed");

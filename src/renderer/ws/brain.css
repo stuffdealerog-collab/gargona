@@ -321,6 +321,17 @@ span.gb-step-main { cursor: default; }
 .gb-alert[data-tone="danger"] .gb-alert-text { color: var(--text-1); }
 .gb-alert-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
+/* ───────────────────────── approval cards (E3.1) ───────────────────────── */
+.gb-approvals { display: grid; gap: 8px; }
+.gb-approval { display: grid; gap: 8px; padding: 12px; box-shadow: var(--hi), 0 0 0 1px var(--agent-line); }
+.gb-approval-head { display: flex; align-items: center; gap: 8px; font: var(--t-caption); font-weight: 600; color: var(--agent); }
+.gb-approval-title { margin: 0; font: var(--t-body); color: var(--text-1); overflow-wrap: anywhere; }
+.gb-approval-price { margin: 0; font: var(--t-body); color: var(--text-2); }
+.gb-approval-detail { margin: 0; max-height: 7.5em; overflow: auto; padding: 6px 8px; border-radius: var(--r-m); background: var(--bg-3); font: 500 12px/16px var(--font-mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gb-approval-note { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.gb-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.gb-approval-grant { display: flex; align-items: center; gap: 6px; margin: 0; font: var(--t-caption); color: var(--text-3); }
+
 /* ───────────────────────── empty state ───────────────────────── */
 .gb-empty { display: grid; justify-items: start; gap: 10px; padding: 24px 2px 8px; }
 .gb-empty-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--r-xl); background: var(--agent-soft); color: var(--agent); box-shadow: inset 0 0 0 1px var(--agent-line); }

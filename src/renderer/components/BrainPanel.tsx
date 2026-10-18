@@ -14,6 +14,7 @@ import { parseReply } from "../ws/brain-reply";
 import { Composer, SKILLS, skillHint } from "../ws/brain-composer";
 import { ConnectionDialog, HistoryDialog, InstructionsDialog } from "../ws/brain-dialogs";
 import { AuthCard, DesktopTurn, Turn, UserBubble, hhmm, useTick, type PlanState, type TurnContext } from "../ws/brain-parts";
+import { ApprovalCards } from "../ws/brain-approval";
 import { seconds, skillName } from "../ws/brain-steps";
 import { isLookup } from "./ActivityPopover";
 
@@ -35,13 +36,14 @@ const STATUS_KEY = {
   waiting: "status.waiting",
 } as const;
 
-const PHASE_KEY: Record<string, "now.starting" | "now.thinking" | "now.writing" | "now.compacting" | "now.stopping" | "now.finishing"> = {
+const PHASE_KEY: Record<string, "now.starting" | "now.thinking" | "now.writing" | "now.compacting" | "now.stopping" | "now.finishing" | "now.waiting"> = {
   starting: "now.starting",
   thinking: "now.thinking",
   writing: "now.writing",
   compacting: "now.compacting",
   stopping: "now.stopping",
   finishing: "now.finishing",
+  waiting: "now.waiting",
 };
 
 /** While Claude runs: what it does right now, in --text-3, with the time it has been at it. */
@@ -52,10 +54,11 @@ function NowLine() {
   const tools = useBrain((s) => s.runningTools);
   const turnId = useBrain((s) => s.turnId);
   const startedAt = useBrain((s) => s.messages.find((m) => m.role === "assistant" && m.turnId === s.turnId)?.at);
+  const asking = useBrain((s) => s.approvals.some((a) => a.turnId === s.turnId));
   useTick(running, 1000);
   if (!running) return null;
   const last = tools[tools.length - 1];
-  const label = last ? (tools.length > 1 ? bm.t("now.more", { label: toolLabel(last), n: tools.length - 1 }) : toolLabel(last)) : bm.t(PHASE_KEY[phase] || "now.thinking");
+  const label = asking ? bm.t("now.waiting") : last ? (tools.length > 1 ? bm.t("now.more", { label: toolLabel(last), n: tools.length - 1 }) : toolLabel(last)) : bm.t(PHASE_KEY[phase] || "now.thinking");
   const jump = () => (last ? document.querySelector(`[data-tool-id="${CSS.escape(last.id)}"]`) : document.querySelector(`.gb [data-turn-id="${CSS.escape(turnId || "")}"]`))?.scrollIntoView({ block: "center", behavior: "smooth" });
   return (
     <button type="button" className="gb-now" onClick={jump} title={bm.t("now.jump")}>
@@ -453,6 +456,7 @@ export default function BrainPanel() {
             </div>
           )}
           {items}
+          <ApprovalCards />
           {(authError || loggedIn === false) && !authShownInTurn && cliPath && <AuthCard />}
         </div>
       </div>
