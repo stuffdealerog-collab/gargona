@@ -689,7 +689,7 @@ export class MotionHost implements MotionHostLike {
   }
 
   /** Render frames as PNG files (Claude's eyes on a composition). */
-  frames(spec: MotionFrameSpec, times: number[]): Promise<string[]> {
+  frames(spec: MotionFrameSpec, times: number[], opts: { height?: number } = {}): Promise<string[]> {
     const scope = this.register(spec);
     return this.serial(async () => {
       const dir = path.join(cacheDir(), "frames");
@@ -698,8 +698,11 @@ export class MotionHost implements MotionHostLike {
       try {
         const out: string[] = [];
         for (const t of times) {
-          const img = await this.frame(win, t, spec);
-          const p = path.join(dir, `motion_${this.key(spec, `f${t}`)}_${Math.round(t * 1000)}.png`);
+          const full = await this.frame(win, t, spec);
+          // toPNG runs on the main thread: a full-HD frame costs 60-120 ms, so timeline previews (opts.height)
+          // are scaled down first; Claude's eyes keep the composition's own size.
+          const img = opts.height && opts.height < spec.height ? full.resize({ height: opts.height, quality: "good" }) : full;
+          const p = path.join(dir, `motion_${this.key(spec, `f${t}`)}_${Math.round(t * 1000)}${opts.height ? `_h${opts.height}` : ""}.png`);
           fs.writeFileSync(p, img.toPNG());
           out.push(p);
         }

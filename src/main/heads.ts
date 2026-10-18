@@ -250,6 +250,14 @@ export class HeadsRegistry {
         this.checked = true;
         return resolve();
       }
+      // The check starts every configured MCP server (dozens on a well-equipped machine: npx, uv, …) for a
+      // few seconds. At below-normal priority — inherited by the servers it starts — it never competes with
+      // the creator's work, e.g. a project opening right after launch.
+      try {
+        if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        /* not allowed here: run at normal priority */
+      }
       let out = "";
       child.stdout?.on("data", (d) => (out += d));
       child.stderr?.on("data", (d) => (out += d));

@@ -66,7 +66,8 @@ export interface MotionRenderSpec extends MotionFrameSpec {
 /** Implemented by the Electron main process (offscreen Chromium). Absent in headless use. */
 export interface MotionHostLike {
   render(spec: MotionRenderSpec): Promise<string>;
-  frames(spec: MotionFrameSpec, times: number[]): Promise<string[]>;
+  /** opts.height: scale the PNGs down to this height (timeline previews); default: the composition's size. */
+  frames(spec: MotionFrameSpec, times: number[], opts?: { height?: number }): Promise<string[]>;
   /** Set by the engine: the file behind gargona://asset/<id> in the open project (null: not one of its assets). */
   resolveAsset?: (id: string) => string | null;
 }
@@ -885,14 +886,18 @@ export class Engine extends EventEmitter {
         const count = clamp(Math.ceil(m.duration * 2), 2, 40);
         const step = m.duration / count;
         const times = Array.from({ length: count }, (_, i) => Math.min(m.duration - 0.001, (i + 0.5) * step));
-        const frames = await this.motionHost.frames(spec, times);
+        // The strip is 90 px high: frames come at twice that (not full HD), which keeps the main thread free.
+        const PREVIEW_H = 180;
+        const frames = await this.motionHost.frames(spec, times, { height: PREVIEW_H });
         const stripDir = path.join(dir, `motion_v${m.motion?.version || 1}`);
         fs.mkdirSync(stripDir, { recursive: true });
         const { ffmpeg } = ff.findBinaries();
+        const ph = Math.min(PREVIEW_H, spec.height);
+        const pw = Math.max(2, Math.round((spec.width * ph) / spec.height));
         for (let i = 0; i < frames.length; i++) {
           const out = path.join(stripDir, `${String(i + 1).padStart(4, "0")}.jpg`);
           // Thumbnails show the composition over the checker so transparent graphics stay visible.
-          await ff.run(ffmpeg, ["-y", "-v", "error", "-f", "lavfi", "-i", `color=c=0x1d1d21:s=${spec.width}x${spec.height}`, "-i", frames[i], "-filter_complex", "[0][1]overlay=format=auto,scale=-2:90", "-frames:v", "1", "-update", "1", "-q:v", "5", out]);
+          await ff.run(ffmpeg, ["-y", "-v", "error", "-f", "lavfi", "-i", `color=c=0x1d1d21:s=${pw}x${ph}`, "-i", frames[i], "-filter_complex", "[1]scale=" + pw + ":" + ph + "[f];[0][f]overlay=format=auto,scale=-2:90", "-frames:v", "1", "-update", "1", "-q:v", "5", out]);
         }
         a.filmstrip = { dir: stripDir, step, count: frames.length, ext: "jpg" };
         a.thumbnail = path.join(stripDir, `${String(Math.min(frames.length, Math.max(1, Math.round(frames.length * 0.6)))).padStart(4, "0")}.jpg`);
