@@ -4,7 +4,7 @@
 // and stay silent on the clean side. Controls are pairs whose second side is a legitimate variant
 // (a cut 2 frames before the beat, an entrance from off-screen, a URL with an apostrophe).
 //
-//   node scripts/craft/make-pairs.mjs [--out test/fixtures/craft/pairs] [--only D1-01,Z6-02] [--force] [--list]
+//   node scripts/craft/make-pairs.mjs [--out test/fixtures/craft/pairs] [--only D1-01,Z6-02] [--force] [--list] [--clean]
 //   node scripts/craft/make-pairs.mjs --extended 60 [--codes D1,D2,Z6,N3,M8,N1] [--seed 1]
 //
 // Writes <out>/<id>/{clean,defect}.{mp4,html,srt} and the manifest test/fixtures/craft/pairs.json
@@ -35,8 +35,9 @@ const OUT = path.resolve(value("--out", EXTENDED ? path.join(os.tmpdir(), `gargo
 const MANIFEST = EXTENDED ? path.join(OUT, "manifest.json") : path.join(root, "test", "fixtures", "craft", "pairs.json");
 const ONLY = value("--only", "") ? new Set(value("--only", "").split(",")) : null;
 const FORCE = flag("--force");
+const CLEAN = flag("--clean");
 const FF = process.env.GARGONA_FFMPEG || "ffmpeg";
-export const GENERATOR = "make-pairs/2";
+export const GENERATOR = "make-pairs/3";
 
 const FPS = 30;
 const LAND = [640, 360];
@@ -106,14 +107,23 @@ function speech(k, peakDb, d) {
  * A shared source written under a temporary name and renamed into place: generators running side by
  * side (--shard) never read a half-written file. When another one got there first, its file stays.
  */
-function atomically(file, write) {
+function atomically(file, write, o = {}) {
   const tmp = `${file}.${process.pid}.tmp${path.extname(file)}`;
   write(tmp);
-  try {
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    fs.rmSync(tmp, { force: true });
-    if (!fs.existsSync(file)) throw e;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      // a reader holding the old file open (Windows): retry a few times when replacing, else keep theirs
+      if (o.replace && attempt < 20 && (e.code === "EPERM" || e.code === "EBUSY" || e.code === "EACCES")) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        continue;
+      }
+      fs.rmSync(tmp, { force: true });
+      if (!fs.existsSync(file)) throw e;
+      return;
+    }
   }
 }
 
@@ -433,6 +443,23 @@ htmlPair("M8-05", "M8.text-outside-frame", "static <h1> without data-layer or id
   clean: { html: `<style>body{font-family:sans-serif;color:#fff;background:#202430}</style><h1 style="position:absolute;margin:0;left:240px;top:420px;font-size:110px;white-space:nowrap">Montaj darsi 2026</h1>` },
   defect: { html: `<style>body{font-family:sans-serif;color:#fff;background:#202430}</style><h1 style="position:absolute;margin:0;left:1380px;top:420px;font-size:110px;white-space:nowrap">Montaj darsi 2026</h1>` },
 });
+// M11 on the animation map (full review): a card that crosses the frame in a few frames. Clean: the same
+// path over 2 s; control: the fast slide with a blur on the card while it moves (the guide's stand-in for
+// a shutter blur), which mitigates the stroboscopic steps.
+{
+  const card = (script) => `<style>body{background:#1b1f27}#card{position:absolute;left:0;top:420px;width:320px;height:200px;background:#e8c04a;border-radius:12px}</style><div id="card" data-layer="card" data-role="card"></div><script>const tl=gsap.timeline({paused:true});gargona.onFrame((t)=>tl.totalTime(t));${script}</script>`;
+  htmlPair("M11-04", "M11.strobing", "map: a card crosses 1500 px in 0.35 s (power2.inOut) without motion blur", {
+    w: 1920, h: 1080, d: 3, time: [0.5, 0.85], context: { mode: "full" },
+    clean: { html: card(`tl.fromTo("#card",{x:100},{x:1600,duration:2,ease:"none"},0.5);`) },
+    defect: { html: card(`tl.fromTo("#card",{x:100},{x:1600,duration:0.35,ease:"power2.inOut"},0.5);`) },
+  });
+  htmlPair("M11-C1", "M11.strobing", "map: the same fast slide with a blur on the card while it moves (mitigated, not a defect)", {
+    w: 1920, h: 1080, d: 3, control: true, context: { mode: "full" },
+    clean: { html: card(`tl.fromTo("#card",{x:100},{x:1600,duration:2,ease:"none"},0.5);`) },
+    defect: { html: card(`tl.fromTo("#card",{x:100},{x:1600,duration:0.35,ease:"power2.inOut"},0.5);tl.fromTo("#card",{filter:"blur(0px)"},{filter:"blur(14px)",duration:0.175,ease:"power1.in",yoyo:true,repeat:1},0.5);`) },
+  });
+}
+
 // N1 captions under the platform interface (vertical, captions as layers with role "caption").
 [
   ["shorts", "left:120px;top:1250px;font-size:56px", "left:120px;top:1690px;font-size:56px", "caption in the bottom band under the title and buttons"],
@@ -522,6 +549,36 @@ const UZ_PLAIN = ["bugun", "biz", "yangi", "montaj", "qilamiz", "va", "bilan", "
 const WRONG = ["'", "`", "‘", "’", "ʼ"];
 const HOMO = { a: "а", e: "е", o: "о", c: "с", p: "р", x: "х", y: "у" };
 const TITLES = ["Launch day", "Craft review", "Новый сезон", "Yangi mavsum", "Big sale 50%", "Behind the scenes", "Montaj darsi", "Season finale", "Итоги года"];
+/** One М11 pair: an object moving at a seeded speed, direction, size and colour over a solid or grainy ground. */
+function strobePair(r, id, o) {
+  const vertical = r() < 0.25;
+  const [w, h] = vertical ? VERT : LAND;
+  const step1080 = r2(between(r, o.step[0], o.step[1]));
+  const step = (step1080 * Math.min(w, h)) / 1080; // px per 30-fps frame at this size
+  const speed = Math.round(step * FPS);
+  const size = int(r, 16, 80);
+  const dir = pick(r, ["h", "h", "v", "d"]);
+  const light = r() < 0.7;
+  const ground = light ? pick(r, ["0x14161c", "0x1f2a38", "0x2b1d2e"]) : pick(r, ["0xe8e4d8", "0xc8d8e8", "0xf0d8b0"]);
+  const ink = light ? pick(r, ["white", "0xf0c050", "0x60d0f0"]) : pick(r, ["black", "0x203050", "0x502018"]);
+  const grain = r() < 0.4;
+  const k = pick(r, [4, 5, 6]);
+  const d = 3;
+  const y0 = int(r, size, h - 2 * size);
+  const x0 = int(r, size, w - 2 * size);
+  const pos = {
+    h: [`mod(t*${speed},${w + size})-${size}`, String(y0)],
+    v: [String(x0), `mod(t*${speed},${h + size})-${size}`],
+    d: [`mod(t*${Math.round(speed * 0.8)},${w + size})-${size}`, `mod(t*${Math.round(speed * 0.6)},${h + size})-${size}`],
+  }[dir];
+  const src = `color=c=${ground}:s=${w}x${h}:r=240:d=${d}${grain ? ",noise=alls=10" : ""}[bg];color=c=${ink}:s=${size}x${size}:r=240:d=${d}[box];[bg][box]overlay=x='${pos[0]}':y='${pos[1]}'`;
+  add({
+    id, code: "M11.strobing", kind: "video", origin: "motion", title: `${size}px object ${{ h: "across", v: "down", d: "diagonally" }[dir]} at ${step1080} px/frame (1080p)${o.control ? ", sharp (slow: not a defect)" : `, clean side shutter ${k * 45}°`}`, control: o.control,
+    params: { size: [w, h], duration: d, object: size, step1080, direction: dir, light, grain, shutterDeg: k * 45 }, context: {},
+    expected: { clean: [], defect: o.control ? [] : [{ code: "M11.strobing", time: [0, d] }] },
+    build: (side, file) => encode(file, { d, inputs: [src, MUSIC(d)], graph: `[0:v]${side === "defect" ? `fps=${FPS}` : `tmix=frames=${k},fps=${FPS}`}[v];[1:a]anull[a]` }),
+  });
+}
 const FAMILIES = {
   D1: (r, id) => {
     const n = int(r, 1, 12);
@@ -796,6 +853,11 @@ const FAMILIES = {
     const t0 = r2(between(r, 1, 6));
     textPair(id, "N3.uz-okina", `«${caps ? target.toUpperCase() : target}» with ${JSON.stringify(mark)}`, { time: [t0, t0 + 2], clean: [lead, [t0, t0 + 2, good]], defect: [lead, [t0, t0 + 2, bad]] });
   },
+  // М11: an object crossing the frame 50–200 px per frame (on a 1080p frame), rendered at 240 fps; the defect
+  // side keeps every 8th frame (no blur), the clean side averages 4–6 of the 8 (shutter 180–270°) first
+  M11: (r, id) => strobePair(r, id, { step: [50, 200], control: false }),
+  // control: the same kind of object, sharp, but slow (8–24 px per frame): no stroboscopic steps to see
+  M11slow: (r, id) => strobePair(r, id, { step: [8, 24], control: true }),
   // controls: a dip to black in a generated clip (a transition), music that gets louder at a cut (no voice)
   D1dip: (r, id) => {
     const fade = r2(between(r, 0.25, 0.6));
@@ -839,6 +901,13 @@ if (EXTENDED) {
 
 // ---------------------------------------------------------------- run
 const EXT = { video: "mp4", motion: "html", text: "srt" };
+if (CLEAN) {
+  // media are built on demand: --clean removes them (the manifest stays)
+  for (const p of pairs) fs.rmSync(path.join(OUT, p.id), { recursive: true, force: true });
+  fs.rmSync(path.join(OUT, "_src"), { recursive: true, force: true });
+  console.log(`removed the media of ${pairs.length} pairs from ${path.relative(root, OUT) || OUT}`);
+  process.exit(0);
+}
 if (flag("--list")) {
   for (const p of pairs) console.log(`${p.id.padEnd(7)} ${p.code.padEnd(22)} ${p.control ? "(control) " : ""}${p.title}`);
   process.exit(0);
@@ -867,13 +936,16 @@ for (const [i, p] of pairs.entries()) {
   const stamp = path.join(dir, "pair.stamp");
   const def = JSON.stringify({ generator: GENERATOR, code: p.code, origin: p.origin, control: p.control, params: p.params, context: p.context, expected: p.expected, recipe: p.kind === "video" ? recipe(p) : null });
   const fresh = p.kind === "video" && !FORCE && fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8") === def;
+  // Every file is written under a temporary name and renamed into place, the stamp last: two test runs
+  // building the same set at once (npm test in two sessions) never leave a half-written or mixed file.
+  if (!fresh) fs.rmSync(stamp, { force: true });
   for (const side of ["clean", "defect"]) {
     const file = path.join(dir, `${side}.${EXT[p.kind]}`);
     if (fresh && fs.existsSync(file)) continue;
-    p.build(side, file);
+    atomically(file, (tmp) => p.build(side, tmp), { replace: true });
     built++;
   }
-  fs.writeFileSync(stamp, def);
+  atomically(stamp, (tmp) => fs.writeFileSync(tmp, def), { replace: true });
   process.stdout.write(".");
 }
 const manifest = {

@@ -77,6 +77,9 @@ z4.add("Z4.loudness-jump", [{ time: [1, 2], value: 9, measured: "на 9 LU гр�
 const z4r = z4.finish();
 ok(c.validateReport(z4r).ok && z4r.findings[0].severity === "minor" && z4r.provenance.known === false, "З4 on an external video: style, minor (17 §5.13, §6.5), the report validates");
 ok(c.CODES.Z4.defect === false && c.CODES.Z4.severity === "minor" && c.CODES.T2.applies.imported === "no" && c.CODES.D2.applies.live === "question-only" && c.CODES.D1.applies.generated === "yes", "registry: З4 is style, Т2 off for external videos, D1/D2 defects of generations and questions elsewhere");
+ok(c.severityFor("M11.strobing", null) === "question" && c.severityFor("M11.strobing", "imported") === "question" && c.severityFor("M11.strobing", "motion") === "major", "М11 by pixels asks on footage of unknown origin (calibrated on synthetic objects only) and stays «важно» for our motion");
+const d4 = c.makeFinding("f1", "D4.wrong-size", { time: [0, 5], measured: "кадр 1080×1920 вертикальный", confidence: 0.99 }, { origin: "generated" });
+ok(d4.severity === "critical" && d4.fixes.every((f) => !f.auto) && d4.fixes[0].by === "claude" && /кредиты/.test(d4.fixes[0].label), "D4: regenerating spends credits — Claude asks, nothing runs «без вопроса»");
 const q = new c.ReportBuilder({ kind: "file", duration: 10 }, "motion", { id: "q", createdAt: "2026-10-18T00:00:00.000Z" });
 q.add("D2.frozen-frames", [{ time: [3, 4], value: 30, measured: "картинка стоит 30 кадров", confidence: 0.95 }]);
 const qr = q.finish();

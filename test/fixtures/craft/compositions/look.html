@@ -1,0 +1,29 @@
+<!--
+  Sample composition for the style tells of the animation map (test/craft-anim-map.mjs; note 17 §5.5 М4, М11).
+  The cliché look on purpose: a near-black ground, a violet blob (radial gradient, wide blur, round), a
+  frosted-glass panel in the centre (backdrop-filter, see-through background), a title with a coloured
+  glow (text-shadow). And motion: #fly crosses 1500 px in 0.3 s (strobing without a blur), #soft makes
+  the same move with a blur while it moves (mitigated), #slow moves 300 px in 2 s (no strobing).
+-->
+<style>
+  html, body { background: #0b0d14; margin: 0; }
+  body { font-family: "Inter Variable", sans-serif; color: #fff; }
+  #blob { position: absolute; left: 1100px; top: 80px; width: 700px; height: 700px; border-radius: 50%; background: radial-gradient(circle, #7c5cff 0%, rgba(124, 92, 255, 0) 70%); filter: blur(60px); }
+  #glass { position: absolute; left: 610px; top: 340px; width: 700px; height: 400px; border-radius: 28px; background: rgba(255, 255, 255, 0.08); backdrop-filter: blur(20px); }
+  #title { position: absolute; left: 680px; top: 470px; margin: 0; font-size: 96px; font-weight: 700; text-shadow: 0 0 32px #7c5cff; }
+  .box { position: absolute; width: 220px; height: 140px; background: #e8c04a; border-radius: 10px; }
+</style>
+<div id="blob"></div>
+<div id="glass" data-layer="glass"></div>
+<h1 id="title" data-layer="title" data-role="title">Launch</h1>
+<div id="fly" class="box" data-layer="fly" style="left:0;top:820px"></div>
+<div id="soft" class="box" data-layer="soft" style="left:0;top:60px"></div>
+<div id="slow" class="box" data-layer="slow" style="left:200px;top:880px"></div>
+<script>
+  const tl = gsap.timeline({ paused: true });
+  gargona.onFrame((t) => tl.totalTime(Math.min(t, tl.totalDuration())));
+  tl.fromTo("#fly", { x: 100 }, { x: 1600, duration: 0.3, ease: "power2.inOut" }, 0.5)
+    .fromTo("#soft", { x: 100 }, { x: 1600, duration: 0.3, ease: "power2.inOut" }, 0.5)
+    .fromTo("#soft", { filter: "blur(0px)" }, { filter: "blur(16px)", duration: 0.15, yoyo: true, repeat: 1, ease: "power1.in" }, 0.5)
+    .fromTo("#slow", { x: 0 }, { x: 300, duration: 2, ease: "none" }, 0.5);
+</script>

@@ -91,8 +91,8 @@ const ROWS: Row[] = [
   ["K3", "К3", "frame", "Пересыщение, «тон сервиса»", "S", "", ALL, "oversaturated"],
   ["K4", "К4", "frame", "Главный объект в центре во всех планах без причины", "S", "", ALL],
   ["K5", "К5", "frame", "Стоковые сюжеты генерации", "S", "", GEN],
-  ["K6", "К6", "frame", "Функциональные ошибки генерации: мусорный текст, неверный хват", "SJ", "", GEN],
-  ["K7", "К7", "frame", "Анатомия генерации: пальцы, зубы, слитые тела", "SJ", "", GEN],
+  ["K6", "К6", "frame", "Функциональные ошибки генерации: мусорный текст, неверный хват", "SJ", "", GEN, "garbled-text"],
+  ["K7", "К7", "frame", "Анатомия генерации: пальцы, зубы, слитые тела", "SJ", "", GEN, "limb-loss"],
   ["K8", "К8", "frame", "Тени в разные стороны, ломаная перспектива", "J", "", GEN],
   ["K9", "К9", "frame", "Кадрирование ниже уровня", "S", "", ALL],
   ["K10", "К10", "frame", "Технический брак: частоты, мягкий апскейл, разрешения, полосы, формат", "S", "dj", DEFECT, "black-bars soft-upscale fps-judder aspect-mismatch"],
@@ -102,7 +102,7 @@ const ROWS: Row[] = [
   // 5.4 Генеративное видео во времени (только клипы, которые журнал знает как генерацию)
   ["V1", "В1", "frame", "Кипение текстур", "S", "", GEN_TIME],
   ["V2", "В2", "frame", "Морфинг, пропадание объектов", "S", "", GEN_TIME],
-  ["V3", "В3", "frame", "Дрейф лица и одежды", "S", "", GEN_TIME],
+  ["V3", "В3", "frame", "Дрейф лица и одежды", "S", "", GEN_TIME, "face-swap"],
   ["V4", "В4", "frame", "«Невесомая» физика", "J", "", GEN_TIME],
   ["V5", "В5", "frame", "Камера без мотивации", "SJ", "", GEN_TIME],
   ["V6", "В6", "edit", "«Кирпичи»: планы ровно 5 / 8 / 10 с", "S", "", GEN_TIME],
@@ -113,14 +113,16 @@ const ROWS: Row[] = [
   ["M1", "М1", "motion", "Движение не различает роли", "S", "", MOTION_CODE, "roles-same-speed"],
   ["M2", "М2", "motion", "Вход и выход зеркальны", "S", "", MOTION_CODE, "mirrored-exit"],
   ["M3", "М3", "motion", "Несколько главных движений одновременно", "S", "", MOTION_CODE, "competing-moves"],
-  ["M4", "М4", "motion", "Тёмный фон, свечение, «капля», стекло по центру", "S", "q", MOTION_PIXELS],
+  ["M4", "М4", "motion", "Тёмный фон, свечение, «капля», стекло по центру", "S", "q", MOTION_PIXELS, "glass-glow"],
   ["M5", "М5", "motion", "Шрифт по умолчанию без выбора", "S", "", MOTION_PIXELS, "default-font"],
   ["M6", "М6", "motion", "Палитра-клише", "S", "", MOTION_PIXELS],
   ["M7", "М7", "motion", "Текст вместо кадра", "S", "", MOTION_PIXELS],
   ["M8", "М8", "motion", "Перенос посреди словосочетания, текст за краем, наложения", "S", "dc", { ...MOTION_PIXELS, imported: "yes" }, "text-outside-frame text-overlap bad-break"],
   ["M9", "М9", "motion", "Один приём на все надписи, автозум на каждый клик", "S", "", MOTION_PIXELS],
   ["M10", "М10", "motion", "Движение «по рельсам» или пружина на всём", "S", "", MOTION_CODE, "overshoot-everywhere no-overshoot"],
-  ["M11", "М11", "motion", "Стробинг быстрых движений, нет моушн-блюра", "S", "dj", { ...MOTION_PIXELS, imported: "yes" }, "strobing"],
+  // М11 by pixels is calibrated on synthetic objects over flat grounds only: on footage of unknown origin
+  // (a fast subject shot with a short shutter) it asks, until live footage is labelled (review s4, sprint 2)
+  ["M11", "М11", "motion", "Стробинг быстрых движений, нет моушн-блюра", "S", "dj", MOTION_PIXELS, "strobing"],
   ["M12", "М12", "motion", "Бандинг на тёмных градиентах и свечении", "S", "dj", { ...MOTION_PIXELS, imported: "yes" }, "banding"],
   ["M13", "М13", "motion", "Нет связности между сценами", "SJ", "", MOTION_CODE],
   ["M14", "М14", "motion", "Заголовок уходит раньше, чем его прочитали", "S", "", MOTION_CODE, "text-too-short"],
@@ -182,8 +184,8 @@ const ROWS: Row[] = [
   ["D1", "D1", "frame", "Чёрные кадры вне намерения", "S", "dc", GEN_DEFECT, "black-frames"],
   ["D2", "D2", "frame", "Застывшие кадры вне намерения", "S", "dc", GEN_DEFECT, "frozen-frames"],
   ["D3", "D3", "frame", "Вспышки: больше трёх перепадов яркости в секунду", "SP", "drc", DEFECT, "flashing"],
-  ["D4", "D4", "frame", "Неверная длительность, разрешение или формат генерации", "S", "dc", { ...DEFECT, live: "no", tts: "no", motion: "no" }, "wrong-format"],
-  ["D5", "D5", "frame", "Пустой кадр от фильтра поставщика", "S", "dc", { ...DEFECT, live: "no", tts: "no", motion: "no" }, "empty-frame"],
+  ["D4", "D4", "frame", "Неверная длительность, разрешение или формат генерации", "S", "dc", { ...DEFECT, live: "no", tts: "no", motion: "no" }, "wrong-format wrong-duration wrong-size wrong-fps broken-file"],
+  ["D5", "D5", "frame", "Пустой кадр от фильтра поставщика", "S", "dc", { ...DEFECT, live: "no", tts: "no", motion: "no" }, "empty-frame near-empty"],
 ];
 
 export const CODES: Readonly<Record<string, CodeInfo>> = Object.freeze(

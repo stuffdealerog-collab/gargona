@@ -5,9 +5,9 @@ Status: stage 0, E1.5 and E1.2 (Obsidian `Стратегия 2026-10/18`; note 1
 ## Кратко (для владельца)
 
 - **Минимальная пара** — один и тот же ролик с одним внесённым дефектом и без него. Это бесплатная разметка без шума: детектор обязан найти дефект в одной половине и промолчать в другой.
-- Генератор собирает пары локально из синтетики FFmpeg, синтеза речи flite, HTML-композиций моушна (в том числе шаблона субтитров из поставки) и субтитров. Основной набор — **75 пар**: 67 с дефектом и 8 «контролей» — законных вариантов, которые нельзя считать браком (склейки за 2 кадра до доли, одна склейка мимо доли среди ровных, вход текста из-за края, апостроф в адресе сайта, затемнение в чёрное посреди ролика, удержание титра и стоп-кадр в конце, музыка громче после склейки).
-- Для приёмки этапа 0 («≥ 85 % на ≥ 60 парах на код») есть **расширенный набор**: 60 случайных вариантов на каждое семейство с фиксированным зерном. Пороги подбирались на зерне 0, поэтому приёмка считается на **отложенном наборе с зерном 1**, которого при настройке никто не видел.
-- Медиа пар в git не кладём (их собирает скрипт), манифест — кладём. Пара пересобирается сама, когда меняется её рецепт.
+- Генератор собирает пары локально из синтетики FFmpeg, синтеза речи flite, HTML-композиций моушна (в том числе шаблона субтитров из поставки) и субтитров. Основной набор — **77 пар** (спринт 2: +2 пары М11 по карте анимаций): 68 с дефектом и 9 «контролей» — законных вариантов, которые нельзя считать браком (склейки за 2 кадра до доли, одна склейка мимо доли среди ровных, вход текста из-за края, апостроф в адресе сайта, затемнение в чёрное посреди ролика, удержание титра и стоп-кадр в конце, музыка громче после склейки).
+- Для приёмки этапа 0 («≥ 85 % на ≥ 60 парах на код») есть **расширенный набор**: 60 случайных вариантов на каждое семейство с фиксированным зерном. Пороги подбирались на зерне 0, поэтому приёмка считается на **отложенном наборе**, которого при настройке никто не видел: в спринте 1 — зерно 1; его четыре промаха разобраны в спринте 2 (см. ниже), поэтому зерно 1 «потрачено», и приёмка спринта 2 — на **новом зерне 2**.
+- Медиа пар в git не кладём (их собирает скрипт), манифест — кладём. Пара пересобирается сама, когда меняется её рецепт. Расширенный набор (≈ 1,7 ГБ) больше не лежит на диске: тест собирает его по одному семейству, считает и сразу удаляет (на диске ≈ 100–200 МБ за раз); генератор детерминирован — то же зерно даёт побайтно те же файлы.
 - Для разметки людьми (E1.5: владелец и два монтажёра, 40 пар) годятся пары основного набора: в каждой папке `clean` и `defect`, в манифесте — что внесено и где.
 
 ## Pairs
@@ -28,7 +28,7 @@ Each pair: `{ id, code, kind: video | motion | text, origin, title, control, par
 | K10 soft upscale | 4 | 1/3–1/4 size upscaled, four bases |
 | K10 frame-rate judder | 3 | 24, 15, 20 fps shown at 30 |
 | T2 cuts against the beat | 4 + 1 + 2 controls | six cuts all 4, 6, 8 frames late or 6 early; cuts on every beat for 9 beats; controls: every cut 2 frames early (craft), one cut late among cuts on the beat (a decision) |
-| M11 strobing | 3 | fast motion with and without shutter blur (for labelling; no detector yet) |
+| M11 strobing | 3 + 1 + control | video: fast motion with and without a shutter blur; map (full review): a card crossing 1500 px in 0.35 s vs the same path over 2 s; control: the fast slide with a blur on the card while it moves |
 | M12 banding | 3 | dark gradients posterized vs dithered |
 | M8 text outside the frame | 5 + control | right edge, bottom of a vertical frame, a line too long to fit, a slide that stops half outside, a static `<h1>` without the layer contract; control: entrance from off-screen |
 | N1 caption / text under the platform UI | 4 + 1 | Shorts bottom band and button rail, Reels top bar, TikTok description; the shipped captions template (`assets/motion/templates/captions.html`, no layer contract) with full-width captions under the Shorts rail |
@@ -41,9 +41,10 @@ The extended set has 60 seeded variants per family (D1, D2, D3, Z6 clipping, Z6 
 ```sh
 node scripts/craft/make-pairs.mjs                 # build what is missing or changed (≈ 1 min)
 node scripts/craft/make-pairs.mjs --list          # what is in the set
-node scripts/craft/make-pairs.mjs --extended 60   # seed 0 (tuning) → <os temp>/gargona-craft-pairs-ext/ (≈ 1.7 GB)
-node scripts/craft/make-pairs.mjs --extended 60 --seed 1   # the held-out set → <os temp>/gargona-craft-pairs-ext-s1/
-node test/craft-pairs.mjs --extended 60 --seed 1  # builds what is missing, then counts
+node scripts/craft/make-pairs.mjs --extended 60 --codes M11   # one family of seed 0 (tuning) → <os temp>/gargona-craft-pairs-ext/
+node scripts/craft/make-pairs.mjs --clean          # remove the built media of the curated set (the manifest stays)
+node test/craft-pairs.mjs --extended 60 --seed 2  # the held-out count: builds, counts and deletes one family at a time
+node test/craft-pairs.mjs --extended 60 --seed 0 --families M11,M11slow --keep   # tuning on seed 0, media kept
 ```
 
 ## Signals (v0)
@@ -53,25 +54,26 @@ All thresholds are hypotheses until calibrated on a genre corpus (17 §4.6); for
 | Code | Signal |
 |---|---|
 | D1 | runs of frames with ≥ 98 % pixels at luma ≤ 30, cut in hard; a ramp into or out of black next to the run (at the start, the end, or a dip in the middle) is a transition, not a defect. Critical for a generation; a question for other material |
-| D2 | ≥ 4 identical frames (after decoding) in a clip that otherwise moves; solid frames left out. Critical for a generation; a question for other material (a title hold, a freeze frame) |
+| D2 | ≥ 4 identical frames (after decoding) in a clip that otherwise moves; solid frames left out; a single keyframe refresh inside a still (between two exact repeats, changing under min(2, 0.35 × the clip's motion)) belongs to the still. Critical for a generation; a question for other material (a title hold, a freeze frame) |
 | D3 | > 3 flashes in any second: luma jumps ≥ 25 or saturated-red share jumps ≥ 0.25, a flash being a pair of opposite changes; the finding covers the stretch where transitions keep coming less than a second apart |
-| Z6 | clipping: peak ≥ 0.9 and a pile-up of samples at the ceiling (samples ≥ 0.9 of the peak, full scale at most, over samples at 0.7–0.8 of it ≥ 0.55; on the pairs unclipped sound peaking over −1 dBFS gives ≤ 0.43, clipped ≥ 0.68); true peak over −1 dBTP without clipping |
+| Z6 | clipping: peak ≥ 0.9 and a pile-up of samples at the ceiling (samples ≥ 0.9 of the peak, full scale at most, over samples at 0.7–0.8 of it ≥ 0.55 for the file, or ≥ 0.7 inside one of the stretches that reach the peak; on the seed-0 pairs unclipped sound peaking over −1 dBFS gives ≤ 0.43 for the file and ≤ 0.53 for a stretch, clipped ≥ 1.08 and ≥ 1.42); true peak over −1 dBTP without clipping |
 | Z4 | momentary loudness ≥ 7.5 LU over the 30th percentile of the sounding stretches for ≥ 0.3 s (short form, 17 §4.5: no LRA under 2 min). Not integrated loudness: in a clip of a few seconds the loud stretch itself lifts it by 5 LU and more. Stretches inside the louder clip of a voice level jump are left to Ис8. Style, minor |
 | IS8 | integrated loudness per clip between cuts, from the one whole-file frame log (BS.1770 gating over the 400 ms blocks); only clips that carry speech (the transcript's `voice` ranges, else an energy test in the speech band: pauses between words, no beat-like repetition); a voiced clip ≥ 4 LU off the one before (norm ±1 LU). No speech: skipped, no input |
 | Z7 | at each cut: the largest first-difference jump ±10 ms, ≥ 6× the sound around it and ≥ 2.5× anything in the next 25 ms (a beat or a consonant that starts at the cut keeps changing and is not a click) |
 | Z5 | ≥ 120 ms of exact zeros (RMS < −100 dBFS) with sound, room tone included, on both sides |
-| K10 bars | rows/columns at luma ≤ 22 from opposite edges, ending at a hard edge (a dark gradient is picture, not a bar), ≥ 1 % of the frame |
+| K10 bars | rows/columns at luma ≤ 22 from opposite edges, ending at a hard edge (a step ≥ 10 over one or two lines: the scaler may blend the edge line; a dark gradient is picture, not a bar), ≥ 1 % of the frame |
 | K10 soft upscale | energy of the finest octave under 10 % of the octave two steps coarser, with texture present (8 frames sampled over the file at the coded size) |
 | K10 judder | 12–60 % of frames are single repeats of the previous one while the clip moves |
 | T2 | the phase of all cuts on the music against the beat (17 §5.6), ≥ 5 cuts: Rayleigh test; locked (p < 0.05) at a mean offset later than 1.5 frames or earlier than 2.5 frames → «cut-off-beat»; locked on the beat with cuts on ≥ 8 consecutive beats → «cut-every-beat». One cut off the beat among cuts on it is not a finding; phases spread evenly are left alone until the genre says the edit follows the music. Off for external videos |
-| M12 | dark area (luma ≤ 80) made of flat 3×3 neighbourhoods (≥ 55 %) with small steps between ≥ 4 levels |
+| M12 | dark area (luma ≤ 80) made of flat 3×3 neighbourhoods (≥ 55 %) with small steps between ≥ 4 levels, no level holding over half of it (a solid dark ground is not a ramp) |
+| M11 | a compact moving object (what differs from the per-pixel median of the 9 frames around it, inside the region that changed) displaced ≥ 36 px per frame on a 1080p frame (17 §5.5 «около 30–40», a hypothesis) with sharp edges — edge ramps (15 → 85 % of its contrast, measured on three lines along the motion, median) shorter than a quarter of the step, and no smear over most of the step — on 3 analysed frames in a row moving the same way. Objects that move less than a quarter of their size per frame are not judged (the median cannot separate them). By code: `strobingMoves(map)` from the ease curves, full review only |
 | M8 | a text layer visible with some glyphs inside the frame and some (partly) outside for ≥ 0.5 s (glyph boxes from `gargona.anim-map/1`; text layers include text found in the DOM without the contract) |
 | N1 | a vertical frame: caption layers (role, id or name), or every text layer when none is marked, under the platform's interface areas for ≥ 0.5 s: two letters at least half covered (glyph boxes), or ≥ 10 % of the box without them («caption-under-ui», «text-under-ui»; areas in `PLATFORM_UI`, a rough norm to check against each platform's guide). No text the map can see: skipped, no input |
 | N3 | Uzbek Latin: o/g followed by ' ` ‘ ’ ʼ ´ and a lower-case letter, gʻ at the end of a word, and both in words in capitals (URLs, e-mail, @handles, #tags, O'Brien and DOG'S left alone; O'BRIEN in capitals cannot be told from Uzbek); words mixing Latin and Cyrillic |
 
-Motion metrics by code in a full review (`reviewAnimMap(map, { mode: "full" })`, minor at most): М1 roles entering on one curve, duration and moment; М2 an exit mirroring the entrance; М3 three or more main moves at once; М10 overshoot share outside 5–40 % of ≥ 6 key moves; М14 a title shown less than chars / 15 + 0.5 s.
+Motion metrics by code in a full review (`reviewAnimMap(map, { mode: "full" })`): М11 strobing (major, see above) and М4 dark ground, glow, blob and glass (a question, `anim-map.md` «Look»); minor at most: М1 roles entering on one curve, duration and moment; М2 an exit mirroring the entrance; М3 three or more main moves at once; М10 overshoot share outside 5–40 % of ≥ 6 key moves; М14 a title shown less than chars / 15 + 0.5 s.
 
-Not yet: М11 strobing (pairs kept for labelling), Н1 captions on faces (face detector, stage 1), text on canvas or in WebGL (the map cannot see it: М8 and Н1 are skipped), К1–К8 and В1–В9 generation signals (stage 1, after the real-footage negative set of 17 §4.3).
+Not yet: Н1 captions on faces (face detector, stage 1), text on canvas or in WebGL (the map cannot see it: М8 and Н1 are skipped), К1–К8 and В1–В9 generation signals (stage 1, after the real-footage negative set of 17 §4.3).
 
 `reviewMedia` streams the per-frame pass (memory does not grow with the length of the file) and decodes only the 8 sampled frames at full size; a pass that fails is listed as `skipped: error` and the rest of the review goes on. Paths go to FFmpeg as `file:<absolute path>`.
 
@@ -94,3 +96,37 @@ How the thresholds were set, so the numbers can be read honestly: they were tune
 These are synthetic pairs: they prove that a signal sees its defect and keeps quiet on the same clip without it. The false-positive rate on real footage (beauty filters, LED flicker, motion blur, noise reduction, calm speech — 17 §4.3, §13) needs the negative set of real recordings; that is stage 1. The speech test of Ис8 is a v0 stand-in until the transcript's segments are passed in (`voice`).
 
 Shipped templates through the map and the defects review (1920×1080 and 1080×1920, default params): no finding. The one true finding of the first pass, `lower-third.html` in a vertical frame (Н1 «text-under-ui»: the name and role sat in the bottom interface band of Shorts / Reels / TikTok because the template kept its landscape position in 9:16), is fixed: in a vertical frame the plate keeps its lower edge at least 0.22·H above the bottom, as `captions.html` does. `three-orbit.html` (WebGL) and `transition-wipe.html` without a label show no text to the map: М8 and Н1 are skipped there, not passed.
+
+## Sprint 2 (18.10.2026, generator `make-pairs/3`)
+
+### The four held-out misses of sprint 1, analysed on seed 0
+
+The misses were identified on seed 1 (only their class, no threshold was fitted there); every fix was then checked on the seed-0 families (tuning data), and the acceptance count moved to a new held-out seed.
+
+| Seed-1 miss | Cause | Fix (checked on seed 0) |
+|---|---|---|
+| X-D2-009, a 5-frame freeze from frame 28 | the GOP is 30 frames: the keyframe at frame 30 re-encodes the still with a little noise (diff 0.96 against ≤ 0.08), splitting the run into pieces under 4 frames | a single frame between two exact repeats that changes under min(2, 0.35 × the clip's motion) belongs to the still |
+| X-K10b-005, X-K10b-033, pillarboxed Life pictures in a vertical frame | the scaler to 320×180 blends the bar's last column with the picture (9.7 against 0.3): the first non-black line steps by 9.4, under the 10 of the hard-edge test, and the edge read as a dark gradient | the step is taken over one or two lines |
+| X-Z6c-059, speech clipped over 0.66 s, mostly a pause | the pile-up at the ceiling is diluted by the loud but clean rest of the file (0.51 for the file, 0.85 for the stretch) | the pile-up is also measured inside each stretch that reaches the peak (≥ 0.7 there; seed-0 clean sound ≤ 0.53, clipped ≥ 1.42) |
+
+Seed 0 after the fixes: D2, K10 bars, З6 clipping and true peak, З4, Ис8, З7, З5 unchanged at 100 % (the known 5-dB Ис8 near-miss stays), no finding on a clean side. The four seed-1 pairs are found after the fixes.
+
+### New: М11 strobing
+
+Families `M11` (an object of 16–80 px at 640×360 or 360×640 crossing across, down or diagonally at 50–200 px per frame on a 1080p frame, solid or grainy ground; the clean side averages 4–6 of 8 sub-frames, a 180–270° shutter) and the control `M11slow` (the same object, sharp, at 8–24 px per frame). Calibrated on seed 0: averaging the three profile lines smeared oblique edges (diagonal misses: ramps measured per line, median); a 5-frame median could not separate objects that move less than half their size (window of 9, objects moving under a fifth of their size along the motion are not judged); М12 read a flat dark ground under a soft object as banding (a dark area mostly on one level is not a ramp).
+
+### Held-out results
+
+| Set | Result |
+|---|---|
+| Curated, 77 pairs (9 controls) | every code 100 %; no counted finding on any clean side or control |
+| **Extended, seed 2 (held out), 1 320 pairs (180 controls)**, counted once with every change of this sprint in | **D1, D2, D3, Ис8, K10 bars, judder and soft upscale, М12, М8, Н1, Н3 mixed script, Т2 (both), З4, З5, З6 true peak, З7: 100 %; Н3 ʻ 99 % (X-N3o-016: «TOʼGʼRI» in capitals with U+02BC — the tutuq sign letter instead of ʻ); З6 clipping 99 % (X-Z6c-018: speech clipped 5.01–5.72 s); М11 98 % (5 large objects moving down in vertical frames); no finding on any of the 1 320 clean sides and controls** |
+| М11 after the fix of its size rule (seed 0 → **seed 3, held out, 180 pairs** with М12) | **М11 100 %, М12 100 %, no finding on a clean side or control** |
+
+The М11 misses of seed 2 had one cause: the size rule took the object's largest extent in the scan, and the scan of a vertical frame is squeezed vertically, so objects moving down were dropped as «too big for their step». The rule now takes the size along the motion; it was checked on seed 0 and counted on a fresh held-out seed 3. Seed 2 is therefore spent for М11 only; the misses of Н3 and З6 stay as they are for the next calibration round on seed 0.
+
+Shipped templates in the full review (1920×1080 and 1080×1920, default params): no М4; `transition-wipe.html` strobes — its three panels cross the frame at up to 1 170 px per frame (expo.inOut, 0.51 s) with no blur (М11, major, full review only). Defects review of every template: no finding.
+
+### How the extended set lives now
+
+`node test/craft-pairs.mjs --extended 60 --seed S` builds one family, counts it and deletes its media before the next (`--keep` keeps them, `--families` picks some); the whole count takes ≈ 25 min on this machine and never holds more than one family on disk. Files are written under a temporary name and renamed into place, the stamp last: two test runs building the same set at once no longer mix their writes (corrupted curated files were found once during this sprint, most likely from two builds at the same time).

@@ -2,7 +2,8 @@
  * «Взгляд мастера» v0 on a media file: the deterministic defect signals of stage 0 (plan 18 E1.2):
  * black and frozen frames, flashes, clipping and true peak, loudness jumps, voice level between
  * clips, clicks at cuts, digital silence, black bars, soft upscale, frame-rate judder, cuts against
- * the beat, banding. Checks run only where they apply to the material's origin (17 §4.3); a check
+ * the beat, banding, strobing of fast motion; with a generation spec also the delivered clip against
+ * the request (D4) and an empty frame from a provider filter (D5). Checks run only where they apply to the material's origin (17 §4.3); a check
  * that fails (a broken stream, a file too long for a pass) is listed in `skipped` with the reason
  * "error" and the rest of the review goes on.
  *
@@ -12,9 +13,10 @@ import { ReportBuilder } from "../core/review.js";
 import type { Origin } from "../core/codes.js";
 import type { CraftReport } from "../core/report.js";
 import type { Hit as CoreHit } from "../core/findings.js";
-import { decodeAudio, integratedOf, loudness, probe, type Tools } from "./media.js";
-import { bandingHits, blackBars, blackFrames, cuts as findCuts, flashes, fpsJudder, frozenFrames, scanDetail, scanVideo, softUpscale, type Hit } from "./video.js";
-import { beats as findBeats, clicksAt, clipping, cutsAgainstBeat, digitalSilence, levelJumps, loudnessJumps, scanClipping, speechIn, T2_MIN_CUTS } from "./audio.js";
+import { formatHits, isVisualKind, type GenSpec } from "../core/generation.js";
+import { decodeAudio, integratedOf, isEnvironmentFault, isFileFault, loudness, probe, type Tools } from "./media.js";
+import { bandingHits, blackBars, blackFrames, cuts as findCuts, emptyFrames, flashes, fpsJudder, frozenFrames, scanDetail, scanVideo, softUpscale, strobing, type Hit } from "./video.js";
+import { beats as findBeats, clicksAt, clipStretches, clipping, cutsAgainstBeat, digitalSilence, levelJumps, loudnessJumps, scanClipping, speechIn, T2_MIN_CUTS } from "./audio.js";
 
 export interface MediaReviewOptions extends Tools {
   /** Origin from the decision log; unknown (external file: the "imported" column of 17 §4.3) when left out. */
@@ -25,6 +27,14 @@ export interface MediaReviewOptions extends Tools {
   beats?: number[] | null;
   /** Where the voice is (transcript segments, seconds); a speech-band energy test when left out. */
   voice?: Array<[number, number]> | null;
+  /** What a generation was ordered as (duration, size, fps): turns on D4 and D5 (plan 18 E1.3). */
+  spec?: GenSpec | null;
+  /**
+   * A generation check (checkGeneration): a pass that fails for the environment (a tool missing, killed
+   * or too slow, the file gone) fails the whole review instead of being skipped — such a failure must
+   * never read as a verdict on the clip.
+   */
+  strict?: boolean;
   id?: string;
   createdAt?: string;
 }
@@ -32,24 +42,55 @@ export interface MediaReviewOptions extends Tools {
 const toCore = (h: Hit): CoreHit => ({ time: h.time, value: h.value, measured: h.measured, confidence: h.confidence, region: (h.extra?.region as CoreHit["region"]) ?? null });
 const why = (e: unknown) => String((e as Error)?.message || e).split("\n")[0].slice(0, 200);
 
+/**
+ * Throws MediaError when the file cannot be probed: kind "unreadable" (FFprobe ran and found no usable
+ * stream: the file's fault) or an environment kind (missing, not-file, empty, access, tool, timeout).
+ */
 export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Promise<CraftReport> {
   const pr = await probe(file, o);
-  const b = new ReportBuilder({ kind: "file", path: file, duration: pr.duration, width: pr.video?.width ?? null, height: pr.video?.height ?? null, fps: pr.video?.fps ?? null }, o.origin ?? null, { id: o.id, createdAt: o.createdAt });
-  /** Runs one stage; on failure its codes are skipped with the reason instead of losing the report. */
+  const b = new ReportBuilder({ kind: o.spec ? "generation" : "file", path: file, duration: pr.duration, width: pr.video?.width ?? null, height: pr.video?.height ?? null, fps: pr.video?.fps ?? null }, o.origin ?? null, { id: o.id, createdAt: o.createdAt });
+  let broken = false;
+  /**
+   * Runs one stage; on failure its codes are skipped with the reason instead of losing the report. For a
+   * generation, data the decoder cannot read (FFprobe could) is a broken delivery: D4.broken-file, once.
+   */
   const stage = async (codes: string[], fn: () => Promise<void> | void) => {
     try {
       await fn();
     } catch (e) {
       if (o.signal?.aborted) throw e;
+      if (o.strict && isEnvironmentFault(e)) throw e;
+      if (o.spec && isFileFault(e) && !broken && b.applies("D4.broken-file")) {
+        broken = true;
+        b.add("D4.broken-file", [{ time: null, measured: `файл не декодируется: ${why(e)}`, confidence: 0.95 }]);
+      }
       for (const c of codes) b.skip(c, "error", why(e));
     }
   };
   let cutTimes = o.cuts ?? null;
+  // D5 (an empty picture) is a question for visual generations only: a voice or a music track has no frame to be empty
+  const d5 = !!o.spec && o.origin === "generated" && isVisualKind(o.spec.kind);
+  if (o.spec) {
+    if (b.applies("D4.wrong-format")) {
+      b.ran("D4.wrong-format");
+      for (const { slug, hit } of formatHits(pr, o.spec)) b.add(`D4.${slug}`, [hit]);
+    }
+  } else if (o.origin === "generated") b.skip("D4.wrong-format", "no-input", "нет заказа генерации (длительность, размер): сверять не с чем");
   if (pr.video) {
     const video = pr.video;
-    await stage(["D1.black-frames", "D2.frozen-frames", "D3.flashing", "K10.black-bars", "K10.fps-judder"], async () => {
+    await stage(["D1.black-frames", "D2.frozen-frames", "D3.flashing", "K10.black-bars", "K10.fps-judder", "M11.strobing", ...(d5 ? ["D5.empty-frame"] : [])], async () => {
       const v = await scanVideo(file, video.fps, o);
       if (!cutTimes) cutTimes = findCuts(v);
+      // D5 (an even fill instead of a picture) says it for the whole clip: no black or frozen frames on top.
+      // An even fill is the technical defect; a nearly even one (D5.near-empty) goes to the blind judge first.
+      const empty = d5 && b.applies("D5.empty-frame") ? emptyFrames(v) : [];
+      if (d5) b.add("D5.empty-frame", empty.filter((h) => h.extra?.even !== false).map(toCore));
+      const near = empty.filter((h) => h.extra?.even === false);
+      if (near.length) b.add("D5.near-empty", near.map(toCore));
+      if (empty.length) {
+        for (const c of ["D1.black-frames", "D2.frozen-frames", "D3.flashing", "K10.black-bars", "K10.fps-judder", "M11.strobing"]) b.skip(c, "no-input", "картинки нет: ровная заливка (D5)");
+        return;
+      }
       // black frames inside a flashing stretch are its dark half: D3 says it once
       const flashing = flashes(v);
       const inFlashing = (h: Hit) => flashing.some((x) => h.time[0] >= x.time[0] - 0.05 && h.time[1] <= x.time[1] + 0.1);
@@ -58,6 +99,7 @@ export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Pro
       if (b.applies("D3.flashing")) b.add("D3.flashing", flashing.map(toCore));
       if (b.applies("K10.black-bars")) b.add("K10.black-bars", blackBars(v).map(toCore));
       if (b.applies("K10.fps-judder")) b.add("K10.fps-judder", fpsJudder(v).map(toCore));
+      if (b.applies("M11.strobing")) b.add("M11.strobing", strobing(v, video).map(toCore));
     });
     const wantSoft = b.applies("K10.soft-upscale");
     const wantBand = b.applies("M12.banding");
@@ -68,14 +110,13 @@ export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Pro
         if (wantBand) b.add("M12.banding", bandingHits(d, pr.duration).map(toCore));
       });
     }
-    b.skip("M11.strobing", "not-implemented", "скорость элементов по пикселям — после карты анимаций для кода моушна");
   } else b.skip("D1.black-frames", "no-input", "в файле нет видео");
   if (pr.audio) {
     await stage(["Z6.clipping", "Z4.loudness-jump", "Z5.digital-silence", "Z7.click-at-cut", "IS8.level-jump", "T2.cut-off-beat"], async () => {
       const a = await decodeAudio(file, o);
       const l = await loudness(file, o);
       const c = scanClipping(a.samples, a.rate);
-      const z6 = clipping(c, l.truePeak);
+      const z6 = clipping(c, l.truePeak, clipStretches(c, a.samples, a.rate));
       if (b.applies("Z6.clipping")) {
         b.add("Z6.clipping", z6.clip.map(toCore));
         b.add("Z6.true-peak", z6.peak.map(toCore));

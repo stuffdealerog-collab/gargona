@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Разметка пар — Взгляд мастера</title>
+<!--
+  Labelling form for minimal pairs (plan 18 E1.5; note 17 §10.3). Static and offline: open index.html from
+  the bundle folder (make-bundle.mjs puts bundle.js and items/ next to it). Answers stay in this browser
+  (localStorage) until «Скачать ответы» saves labels-<name>.json (schema: labels.schema.json).
+-->
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1f23; --muted: #626770; --line: #d9d6cf;
+    --accent: #2f5d8a; --accent-ink: #ffffff; --pick: #e7eef6; --warn: #9a3b2e; --ui: rgba(200, 40, 40, 0.28);
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15171b; --panel: #1e2126; --ink: #e9e7e2; --muted: #9aa0a8; --line: #343840; --accent: #7fa8d1; --accent-ink: #10141a; --pick: #24303d; --warn: #e08b7c; --ui: rgba(230, 70, 70, 0.32); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .grow { flex: 1; }
+  .progress { color: var(--muted); font-variant-numeric: tabular-nums; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+  .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .sides { grid-template-columns: 1fr; } }
+  .side h2 { margin: 0 0 8px; font-size: 15px; letter-spacing: 0.04em; }
+  .media { position: relative; background: #0d0e10; border-radius: 6px; overflow: hidden; display: flex; justify-content: center; }
+  .media video, .media img { display: block; max-width: 100%; max-height: 62vh; }
+  .stills { display: grid; gap: 8px; }
+  .still-cap { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .ui-mask { position: absolute; background: var(--ui); outline: 1px dashed rgba(255, 255, 255, 0.5); pointer-events: none; }
+  pre.cues { margin: 0; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; font: 14px/1.6 ui-monospace, Consolas, monospace; min-height: 120px; }
+  .q { font-weight: 600; margin: 0 0 12px; }
+  .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .choice { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px; padding: 8px 16px; cursor: pointer; font: inherit; }
+  .choice[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .choice kbd { font: 12px ui-monospace, monospace; opacity: 0.7; margin-left: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 16px; }
+  .chip { border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: 13px/1.4 inherit; }
+  .chip[aria-pressed="true"] { background: var(--pick); border-color: var(--accent); }
+  label.row { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
+  textarea, input[type="text"], select { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  textarea { min-height: 60px; resize: vertical; }
+  .nav { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 8px; }
+  button.primary, button.plain { font: inherit; border-radius: 8px; padding: 9px 18px; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); }
+  button.plain { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .muted { color: var(--muted); }
+  .warn { color: var(--warn); }
+  .toggle { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; margin-top: 8px; }
+  ol.list { padding-left: 20px; }
+  .grid-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; margin-top: 12px; }
+  .dot { border: 1px solid var(--line); border-radius: 6px; padding: 6px 0; text-align: center; cursor: pointer; background: var(--panel); color: var(--ink); font: 13px/1 inherit; }
+  .dot.done { background: var(--pick); border-color: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Разметка минимальных пар</h1>
+  <span class="grow"></span>
+  <span class="progress" id="progress"></span>
+</header>
+<main>
+  <section id="start" class="card">
+    <h2 style="margin-top:0">Перед началом</h2>
+    <p>В каждой паре — один и тот же ролик (кадры или субтитры) в двух вариантах, <b>A</b> и <b>B</b>. В одном из них может быть внесён брак: чёрные кадры, хрип звука, текст за краем кадра, ошибка в узбекском и т. п. А может быть так, что оба варианта нормальные — тогда ответ «одинаково».</p>
+    <ol class="list">
+      <li>Смотрите ролики со звуком, в наушниках, если можете. Пересматривайте сколько нужно.</li>
+      <li>Выберите: <b>A</b>, <b>B</b>, <b>одинаково</b> (разницы нет или брак в обоих) или <b>не могу сказать</b>.</li>
+      <li>Если видите брак — отметьте, какой он (можно несколько). Это помогает, но не обязательно.</li>
+      <li>Не ищите подсказок в именах файлов: варианты перемешаны.</li>
+    </ol>
+    <p class="muted">Клавиши: <kbd>1</kbd> A, <kbd>2</kbd> B, <kbd>3</kbd> одинаково, <kbd>0</kbd> не могу сказать, <kbd>→</kbd> дальше, <kbd>←</kbd> назад. Ответы сохраняются в этом браузере; в конце скачайте файл и отправьте его.</p>
+    <label class="row" for="name">Ваше имя (латиницей или кириллицей)</label>
+    <input type="text" id="name" autocomplete="off">
+    <label class="row" for="role">Кто вы в этой разметке</label>
+    <select id="role">
+      <option value="editor">Монтажёр</option>
+      <option value="owner">Владелец</option>
+      <option value="other">Другое</option>
+    </select>
+    <div class="nav" style="margin-top:16px">
+      <span class="muted" id="bundleInfo"></span>
+      <span>
+        <button class="plain" id="importBtn" type="button">Продолжить из файла…</button>
+        <button class="primary" id="startBtn" type="button">Начать</button>
+      </span>
+    </div>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
+    <p class="warn" id="startErr" hidden></p>
+  </section>
+
+  <section id="item" hidden>
+    <div class="card">
+      <p class="q" id="question"></p>
+      <div class="sides">
+        <div class="side"><h2>A</h2><div id="sideA"></div></div>
+        <div class="side"><h2>B</h2><div id="sideB"></div></div>
+      </div>
+      <label class="toggle" id="uiToggleWrap" hidden><input type="checkbox" id="uiToggle" checked> показать, где интерфейс площадки закрывает кадр</label>
+    </div>
+    <div class="card">
+      <p class="q">В каком варианте брак?</p>
+      <div class="choices" role="group" aria-label="Ответ">
+        <button class="choice" data-answer="A" type="button">A<kbd>1</kbd></button>
+        <button class="choice" data-answer="B" type="button">B<kbd>2</kbd></button>
+        <button class="choice" data-answer="same" type="button">Одинаково<kbd>3</kbd></button>
+        <button class="choice" data-answer="unsure" type="button">Не могу сказать<kbd>0</kbd></button>
+      </div>
+      <p class="q" style="margin-bottom:0">Какой брак? <span class="muted" style="font-weight:400">(необязательно)</span></p>
+      <div class="chips" id="codes"></div>
+      <label class="row" for="confidence">Насколько вы уверены</label>
+      <select id="confidence">
+        <option value="3">Уверен</option>
+        <option value="2" selected>Скорее да</option>
+        <option value="1">Наугад</option>
+      </select>
+      <label class="row" for="comment">Комментарий</label>
+      <textarea id="comment" placeholder="Что именно заметили, где (секунда), почему"></textarea>
+      <div class="nav">
+        <button class="plain" id="prevBtn" type="button">← Назад</button>
+        <button class="plain" id="overviewBtn" type="button">Все пары</button>
+        <button class="primary" id="nextBtn" type="button">Дальше →</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="overview" class="card" hidden>
+    <h2 style="margin-top:0">Все пары</h2>
+    <p class="muted" id="overviewInfo"></p>
+    <div class="grid-items" id="dots"></div>
+    <div class="nav" style="margin-top:16px">
+      <button class="plain" id="backBtn" type="button">Вернуться к паре</button>
+      <button class="primary" id="saveBtn" type="button">Скачать ответы</button>
+    </div>
+  </section>
+</main>
+<script src="bundle.js"></script>
+<script>
+(function () {
+  "use strict";
+  var B = window.BUNDLE;
+  var $ = function (id) { return document.getElementById(id); };
+  if (!B || !B.items || !B.items.length) {
+    $("startErr").hidden = false;
+    $("startErr").textContent = "Не найден bundle.js рядом с этой страницей: откройте index.html из папки разметки.";
+    $("startBtn").disabled = true;
+    return;
+  }
+  var KEY = "gargona-labels:" + B.id;
+  var state = { name: "", role: "editor", started: null, answers: {}, at: 0 };
+  try { var saved = JSON.parse(localStorage.getItem(KEY) || "null"); if (saved && saved.answers) state = saved; } catch (e) { /* private window: answers live until the tab closes */ }
+  var shownAt = 0;
+  var placers = []; // overlay positions of the current item, redone on resize and on the toggle
+  $("bundleInfo").textContent = B.items.length + " пар · набор " + B.id;
+  $("name").value = state.name || "";
+  $("role").value = state.role || "editor";
+
+  function persist() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } }
+  function answered() { return B.items.filter(function (it) { var a = state.answers[it.id]; return a && a.answer; }).length; }
+  function progress() { $("progress").textContent = answered() + " из " + B.items.length + " отвечено"; }
+
+  function el(tag, attrs, text) {
+    var e = document.createElement(tag);
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function overlay(box, item, img) {
+    var masks = item.platform && B.platformUi ? B.platformUi[item.platform] : null;
+    if (!masks) return;
+    $("uiToggleWrap").hidden = false;
+    masks.forEach(function (m) {
+      var d = el("div", { "class": "ui-mask" });
+      d.dataset.ui = "1";
+      box.appendChild(d);
+      var place = function () {
+        var r = img.getBoundingClientRect(), p = box.getBoundingClientRect();
+        d.style.left = (r.left - p.left + m[0] * r.width) + "px";
+        d.style.top = (r.top - p.top + m[1] * r.height) + "px";
+        d.style.width = (m[2] * r.width) + "px";
+        d.style.height = (m[3] * r.height) + "px";
+        d.hidden = !$("uiToggle").checked;
+      };
+      img.addEventListener("load", place);
+      placers.push(place);
+      place();
+    });
+  }
+  function renderSide(host, item, side) {
+    host.textContent = "";
+    if (item.kind === "video") {
+      var box = el("div", { "class": "media" });
+      var v = el("video", { controls: "", preload: "metadata", src: side.files[0] });
+      box.appendChild(v);
+      host.appendChild(box);
+    } else if (item.kind === "text") {
+      host.appendChild(el("pre", { "class": "cues" }, side.text || ""));
+    } else {
+      var wrap = el("div", { "class": "stills" });
+      side.files.forEach(function (f, i) {
+        var b = el("div", { "class": "media" });
+        var img = el("img", { src: f, alt: "кадр " + (side.times ? side.times[i] + " с" : "") });
+        b.appendChild(img);
+        wrap.appendChild(b);
+        wrap.appendChild(el("div", { "class": "still-cap" }, "кадр на " + (side.times ? side.times[i] : "?") + " с"));
+        overlay(b, item, img);
+      });
+      host.appendChild(wrap);
+    }
+  }
+  function current() { return B.items[state.at]; }
+  function record() {
+    var it = current();
+    var a = state.answers[it.id] || (state.answers[it.id] = { answer: null, codes: [], confidence: 2, comment: "", seconds: 0 });
+    a.confidence = Number($("confidence").value);
+    a.comment = $("comment").value;
+    if (shownAt) { a.seconds = Math.round((a.seconds || 0) + (Date.now() - shownAt) / 1000); shownAt = Date.now(); }
+    persist();
+    progress();
+  }
+  function show(i) {
+    if (shownAt) record();
+    state.at = Math.max(0, Math.min(B.items.length - 1, i));
+    var it = current();
+    var a = state.answers[it.id] || {};
+    $("uiToggleWrap").hidden = true;
+    placers = [];
+    $("question").textContent = it.n + ". " + it.question;
+    renderSide($("sideA"), it, it.a);
+    renderSide($("sideB"), it, it.b);
+    Array.prototype.forEach.call(document.querySelectorAll(".choice"), function (b) { b.setAttribute("aria-pressed", String(b.dataset.answer === a.answer)); });
+    var chips = $("codes");
+    chips.textContent = "";
+    B.codes.forEach(function (c) {
+      var ch = el("button", { "class": "chip", type: "button", "aria-pressed": String((a.codes || []).indexOf(c.code) >= 0) }, c.title);
+      ch.addEventListener("click", function () {
+        var rec = state.answers[it.id] || (state.answers[it.id] = { answer: null, codes: [], confidence: 2, comment: "", seconds: 0 });
+        var k = rec.codes.indexOf(c.code);
+        if (k >= 0) rec.codes.splice(k, 1); else rec.codes.push(c.code);
+        ch.setAttribute("aria-pressed", String(k < 0));
+        persist();
+      });
+      chips.appendChild(ch);
+    });
+    $("confidence").value = String(a.confidence || 2);
+    $("comment").value = a.comment || "";
+    $("prevBtn").disabled = state.at === 0;
+    $("nextBtn").textContent = state.at === B.items.length - 1 ? "К списку и сохранению →" : "Дальше →";
+    $("item").hidden = false;
+    $("overview").hidden = true;
+    shownAt = Date.now();
+    persist();
+    progress();
+    window.scrollTo(0, 0);
+  }
+  function choose(answer) {
+    var it = current();
+    var a = state.answers[it.id] || (state.answers[it.id] = { answer: null, codes: [], confidence: 2, comment: "", seconds: 0 });
+    a.answer = answer;
+    Array.prototype.forEach.call(document.querySelectorAll(".choice"), function (b) { b.setAttribute("aria-pressed", String(b.dataset.answer === answer)); });
+    record();
+  }
+  function overview() {
+    if (shownAt) record();
+    shownAt = 0;
+    var dots = $("dots");
+    dots.textContent = "";
+    B.items.forEach(function (it, i) {
+      var a = state.answers[it.id];
+      var d = el("button", { "class": "dot" + (a && a.answer ? " done" : ""), type: "button", title: a && a.answer ? "отвечено" : "нет ответа" }, String(it.n));
+      d.addEventListener("click", function () { show(i); });
+      dots.appendChild(d);
+    });
+    var left = B.items.length - answered();
+    $("overviewInfo").textContent = left ? "Без ответа: " + left + ". Можно сохранить и так, а потом продолжить из файла." : "Ответы есть на все пары. Скачайте файл и отправьте его.";
+    $("item").hidden = true;
+    $("overview").hidden = false;
+  }
+  function save() {
+    var out = {
+      schema: "gargona.craft-labels/1",
+      bundle: B.id,
+      labeller: state.name,
+      role: state.role,
+      started: state.started,
+      saved: new Date().toISOString(),
+      answers: {},
+    };
+    B.items.forEach(function (it) {
+      var a = state.answers[it.id];
+      if (a && a.answer) out.answers[it.id] = { answer: a.answer, codes: a.codes || [], confidence: a.confidence || 2, comment: a.comment || "", seconds: a.seconds || 0 };
+    });
+    var blob = new Blob([JSON.stringify(out, null, 1)], { type: "application/json" });
+    var link = el("a", { href: URL.createObjectURL(blob), download: "labels-" + (state.name || "noname").replace(/[^\wА-Яа-яЁё-]+/g, "_") + "-" + B.id + ".json" });
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(function () { URL.revokeObjectURL(link.href); link.remove(); }, 1000);
+  }
+
+  var replace = function () { placers.forEach(function (p) { p(); }); };
+  window.addEventListener("resize", replace);
+  $("uiToggle").addEventListener("change", replace);
+  $("startBtn").addEventListener("click", function () {
+    var n = $("name").value.trim();
+    if (!n) { $("startErr").hidden = false; $("startErr").textContent = "Напишите имя: по нему ответы отличаются друг от друга."; return; }
+    state.name = n;
+    state.role = $("role").value;
+    state.started = state.started || new Date().toISOString();
+    $("start").hidden = true;
+    show(state.at || 0);
+  });
+  $("importBtn").addEventListener("click", function () { $("importFile").click(); });
+  $("importFile").addEventListener("change", function () {
+    var f = this.files && this.files[0];
+    if (!f) return;
+    f.text().then(function (txt) {
+      var j = JSON.parse(txt);
+      if (j.schema !== "gargona.craft-labels/1" || j.bundle !== B.id) throw new Error("это файл другого набора");
+      state.name = j.labeller || state.name;
+      state.role = j.role || state.role;
+      state.started = j.started || state.started;
+      state.answers = j.answers || {};
+      $("name").value = state.name;
+      $("role").value = state.role;
+      persist();
+      progress();
+      $("startErr").hidden = false;
+      $("startErr").textContent = "Загружено ответов: " + Object.keys(state.answers).length + ". Нажмите «Начать».";
+    }).catch(function (e) { $("startErr").hidden = false; $("startErr").textContent = "Не получилось прочитать файл: " + e.message; });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll(".choice"), function (b) { b.addEventListener("click", function () { choose(b.dataset.answer); }); });
+  $("prevBtn").addEventListener("click", function () { show(state.at - 1); });
+  $("nextBtn").addEventListener("click", function () { if (state.at === B.items.length - 1) overview(); else show(state.at + 1); });
+  $("overviewBtn").addEventListener("click", overview);
+  $("backBtn").addEventListener("click", function () { show(state.at); });
+  $("saveBtn").addEventListener("click", save);
+  $("comment").addEventListener("input", function () { record(); });
+  $("confidence").addEventListener("change", function () { record(); });
+  document.addEventListener("keydown", function (e) {
+    if ($("item").hidden || /textarea|input|select/i.test(e.target.tagName)) return;
+    var map = { "1": "A", "2": "B", "3": "same", "0": "unsure" };
+    if (map[e.key]) { choose(map[e.key]); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { $("nextBtn").click(); e.preventDefault(); }
+    else if (e.key === "ArrowLeft" && state.at > 0) { show(state.at - 1); e.preventDefault(); }
+  });
+  progress();
+})();
+</script>
+</body>
+</html>

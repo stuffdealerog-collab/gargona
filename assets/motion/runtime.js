@@ -20,7 +20,8 @@
     await gargona.animMap({ frames: { fps, start, end, glyphs } })
       a neutral JSON map (gargona.anim-map/1) of every layer, animated property, start, duration,
       easing and values, from GSAP (calls are noted, not changed), CSS animations and Web
-      Animations; with `frames`, per-frame layer boxes in composition pixels.
+      Animations; with `frames`, per-frame layer boxes in composition pixels; `look`, the style tells
+      (glow, frosted glass, blobs, blur, the ground) read from computed styles at a few times.
     gargona.layerBoxes({ glyphs })   the layer boxes at the current time
 */
 (function () {
@@ -1299,6 +1300,118 @@
     }
     return b;
   }
+  // ---- look: style tells of the cliché motion look (17 §5.5 М4) and the blur that hides strobing (М11).
+  // Read-only computed styles, merged (largest value) over a few sampled times.
+  function px(s) { var v = parseFloat(s); return isFinite(v) ? v : 0; }
+  function blurOf(filter) {
+    var m = String(filter || "").match(/blur\(\s*([\d.]+)px\s*\)/);
+    return m ? Number(m[1]) : 0;
+  }
+  function rgba(s) {
+    var m = String(s || "").match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+%?))?\s*\)/);
+    if (!m) return null;
+    var a = m[4] == null ? 1 : /%$/.test(m[4]) ? parseFloat(m[4]) / 100 : Number(m[4]);
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: a };
+  }
+  function luminance(c) {
+    function ch(v) { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+  }
+  // A glow is a shadow with a wide blur in a colour that is not a dark drop shadow (light or saturated).
+  function glowOf(shadows) {
+    var best = 0, s = String(shadows || "");
+    if (!s || s === "none") return 0;
+    var parts = s.split(/,(?![^(]*\))/);
+    for (var i = 0; i < parts.length; i++) {
+      var c = rgba(parts[i]);
+      var nums = parts[i].replace(/rgba?\([^)]*\)/, "").match(/-?[\d.]+px/g) || [];
+      var blur = nums.length >= 3 ? px(nums[2]) : 0;
+      if (!c || c.a < 0.15 || blur < 4) continue;
+      var max = Math.max(c.r, c.g, c.b), min = Math.min(c.r, c.g, c.b);
+      if (luminance(c) >= 0.25 || max - min >= 80) best = Math.max(best, blur);
+    }
+    return best;
+  }
+  function dropGlowOf(filter) {
+    var best = 0, re = /drop-shadow\(([^()]*(?:\([^)]*\))?[^()]*)\)/g, m;
+    while ((m = re.exec(String(filter || "")))) best = Math.max(best, glowOf(m[1]));
+    return best;
+  }
+  function lookOf(el) {
+    try {
+      var cs = getComputedStyle(el);
+      var bg = rgba(cs.backgroundColor);
+      var r = el.getBoundingClientRect();
+      var radius = px(cs.borderTopLeftRadius);
+      return {
+        blur: round(blurOf(cs.filter), 1),
+        backdrop: round(blurOf(cs.backdropFilter || cs.webkitBackdropFilter), 1),
+        glow: round(Math.max(glowOf(cs.boxShadow), glowOf(cs.textShadow), dropGlowOf(cs.filter)), 1),
+        radial: (String(cs.backgroundImage || "").match(/radial-gradient/g) || []).length,
+        round: r.width > 0 && r.height > 0 && (radius >= 0.5 * Math.min(r.width, r.height) || /%/.test(cs.borderTopLeftRadius) && px(cs.borderTopLeftRadius) >= 50),
+        translucent: !!bg && bg.a > 0.02 && bg.a < 0.9,
+      };
+    } catch (e) { return null; }
+  }
+  function mergeLook(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    return { blur: Math.max(a.blur, b.blur), backdrop: Math.max(a.backdrop, b.backdrop), glow: Math.max(a.glow, b.glow), radial: Math.max(a.radial, b.radial), round: a.round || b.round, translucent: a.translucent || b.translucent };
+  }
+  // The ground under the composition: the last opaque background among html, body and the elements that
+  // cover the frame (in document order). Null for a transparent overlay (the picture under it is unknown).
+  function groundOf() {
+    var found = null, radial = 0;
+    var els = [document.documentElement, document.body];
+    try {
+      Array.prototype.forEach.call(document.body ? document.body.querySelectorAll("*") : [], function (el) {
+        if (els.length > 400) return;
+        var r = el.getBoundingClientRect();
+        if (r.width * r.height >= 0.9 * g.width * g.height) els.push(el);
+      });
+    } catch (e) { /* ignore */ }
+    els.forEach(function (el) {
+      if (!el) return;
+      try {
+        var cs = getComputedStyle(el), c = rgba(cs.backgroundColor);
+        radial += (String(cs.backgroundImage || "").match(/radial-gradient/g) || []).length;
+        if (c && c.a >= 0.9) found = c;
+      } catch (e) { /* ignore */ }
+    });
+    if (!found) return { color: null, luminance: null, radial: radial };
+    function hex(v) { return ("0" + Math.round(v).toString(16)).slice(-2); }
+    return { color: "#" + hex(found.r) + hex(found.g) + hex(found.b), luminance: round(luminance(found), 4), radial: radial };
+  }
+  function sampleLook(m) {
+    m.layers.forEach(function (l) {
+      var el = m._layerEl.get(l.id);
+      if (el) l.look = mergeLook(l.look || null, lookOf(el));
+    });
+    // decoration that is not a layer (a blurred blob, a glow behind the title): elements with a tell
+    var decor = (m.look && m.look.decor) || [];
+    try {
+      var all = document.body ? document.body.querySelectorAll("*") : [];
+      for (var i = 0; i < all.length && i < 2000; i++) {
+        var el = all[i];
+        if (m._layerOf.has(el) || TEXT_SKIP[el.tagName]) continue;
+        var k = lookOf(el);
+        if (!k || !(k.glow >= 4 || k.backdrop >= 4 || k.radial || (k.round && k.blur >= 8))) continue;
+        var sel = cssPath(el), box = boxOf(el), hit = null;
+        for (var d = 0; d < decor.length; d++) if (decor[d].selector === sel) hit = decor[d];
+        if (hit) { hit.look = mergeLook(hit.look, k); if (!hit.box && box) hit.box = box; }
+        else if (decor.length < 40) decor.push({ selector: sel, look: k, box: box });
+      }
+    } catch (e) { /* ignore */ }
+    var gr = groundOf();
+    var prev = m.look && m.look.ground;
+    // the darkest opaque ground seen (a scene that starts light and turns dark is a dark scene too)
+    var pick = !prev || (gr.luminance != null && (prev.luminance == null || gr.luminance < prev.luminance)) ? gr : prev;
+    m.look = {
+      ground: { color: pick.color, luminance: pick.luminance, radial: Math.max(gr.radial, prev ? prev.radial : 0) },
+      decor: decor,
+      times: ((m.look && m.look.times) || []).concat([round(t, 4)]),
+    };
+  }
   function inLayer(m, el) {
     for (var e = el; e && e.nodeType === 1; e = e.parentElement) if (m._layerOf.has(e)) return true;
     return false;
@@ -1365,6 +1478,9 @@
         if (m._layerEl.has(lid) && !fr.boxes[lid]) fr.boxes[lid] = times.slice(0, k).map(function () { return null; });
       }
       var now = boxesNow(m, !!opt.glyphs);
+      // style tells at five times spread over the window (start, quarters, end)
+      var n = times.length - 1;
+      if (k === 0 || k === n || (n >= 4 && (k === Math.round(n / 4) || k === Math.round(n / 2) || k === Math.round((3 * n) / 4)))) sampleLook(m);
       Object.keys(fr.boxes).forEach(function (id) {
         var x = now[id];
         fr.boxes[id].push(x ? x.box : null);
@@ -1415,6 +1531,7 @@
         collectWaapi(m);
         assignKeys(m);
         if (opts.frames) m.frames = await sampleFrames(m, opts.frames === true ? {} : opts.frames);
+        else sampleLook(m);
       } catch (e) {
         m.warnings.push("map incomplete: " + String((e && e.message) || e));
       } finally {

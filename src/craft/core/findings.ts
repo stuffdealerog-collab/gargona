@@ -40,8 +40,17 @@ const WHY: Record<string, string> = {
   "N3.mixed-script": "В одном слове смешаны латиница и кириллица: это ошибка, она ломает поиск и шрифты.",
   "M12.banding": "Ступеньки на тёмном градиенте после сжатия площадкой видны как полосы.",
   "M11.strobing": "Быстрое движение без размытия распадается на отдельные положения — глаз видит стробинг.",
+  "M4.glass-glow": "Тёмный фон со свечением, «каплями» и стеклом — самая частая подача ИИ-моушна: ролик выглядит как шаблон, а не как бренд. Если это выбор бренда — отметьте «Это намеренно».",
+  "D4.wrong-duration": "Клип другой длины, чем заказан: в монтаж он не встанет, а оплачена заказанная длина.",
+  "D4.wrong-size": "Кадр не того размера или пропорций, что заказаны: его придётся кадрировать с потерей картинки.",
+  "D4.wrong-fps": "Частота кадров не та, что заказана: при монтаже движение будет дёргаться.",
+  "D4.wrong-format": "Поставщик вернул не то, что заказано (нет видео или звука): клип нельзя использовать.",
+  "D4.broken-file": "Файл не читается или не декодируется: генерация сорвалась.",
+  "D5.empty-frame": "Вместо картинки ровная заливка: так фильтр поставщика заменяет то, что не пропустил.",
+  "D5.near-empty": "Почти ровная заливка: возможно, фильтр поставщика, а возможно, сцена почти без деталей (туман, светлая стена) — кадры сначала смотрит судья вслепую.",
 };
 
+const REGENERATE: Fix = { label: "Перегенерировать клип (с согласия автора: тратит кредиты)", by: "claude", auto: false, cost: "кредиты генерации" };
 const INTENTIONAL: Fix = { label: "Это намеренно", by: "user", needs_reason: false, remember: ["project", "style"] };
 const FIXES: Record<string, Fix[]> = {
   "D1.black-frames": [{ label: "Вырезать чёрные кадры", by: "engine", tool: "timeline_remove_range", auto: true }],
@@ -70,6 +79,21 @@ const FIXES: Record<string, Fix[]> = {
   "N3.uz-okina": [{ label: "Заменить на ʻ (U+02BB)", by: "engine", auto: true }],
   "N3.mixed-script": [{ label: "Исправить буквы на один алфавит", by: "claude", auto: false }],
   "M12.banding": [{ label: "Добавить лёгкое зерно или дизеринг на тёмный градиент", by: "claude", tool: "motion_update", auto: false }],
+  // The runtime has no shutter-angle blur yet (17 §5.5 М11 fix): until it does, Claude fixes it by hand.
+  "M11.strobing": [
+    { label: "Добавить размытие в движении по направлению шага (угол затвора около 180°)", by: "claude", tool: "motion_update", auto: false },
+    { label: "Растянуть движение, чтобы шаг за кадр стал меньше", by: "claude", tool: "motion_update", auto: false },
+  ],
+  "M4.glass-glow": [{ label: "Оформить по бренд-киту: цвета, фон и фактура бренда вместо свечения и стекла", by: "claude", tool: "motion_update", auto: false }],
+  // A regeneration spends credits: Claude asks the creator. The one free regeneration of §8.1 is not a fix
+  // anyone applies from a report: decideGeneration starts it on the gateway's worker.
+  "D4.wrong-duration": [REGENERATE],
+  "D4.wrong-size": [REGENERATE],
+  "D4.wrong-fps": [REGENERATE],
+  "D4.wrong-format": [REGENERATE],
+  "D4.broken-file": [REGENERATE],
+  "D5.empty-frame": [{ label: "Перегенерировать клип с другим промптом", by: "claude", auto: false }],
+  "D5.near-empty": [{ label: "Перегенерировать клип с другим промптом", by: "claude", auto: false }],
 };
 
 const ORIGIN_RU: Record<Origin, string> = {

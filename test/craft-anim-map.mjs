@@ -126,6 +126,23 @@ try {
   const m14 = full.findings.find((f) => f.code === "M14.text-too-short" && f.layers?.[0] === "title");
   ok(m14 && m14.time[1] - m14.time[0] < 1.7, `template-like: the title is shown ${m14 && (m14.time[1] - m14.time[0]).toFixed(1)} s, under the 1.7 s it needs`);
 
+  // ---------------------------------------------------------------- look: М4 tells and М11 strobing by code
+  const lk = run("look.html", ["--frames", "10", "--duration", "3"]);
+  ok(craft.validateAnimMap(lk).length === 0 && lk.look && lk.look.ground.color === "#0b0d14" && lk.look.ground.luminance < 0.01 && lk.look.times.length === 5, `look: the ground of the composition, sampled at 5 times (${lk.look && lk.look.ground.color})`);
+  const lkL = (id) => lk.layers.find((l) => l.id === id)?.look;
+  ok(lkL("glass")?.backdrop === 20 && lkL("glass")?.translucent && lkL("title")?.glow === 32 && lkL("fly")?.glow === 0, "look: frosted glass (backdrop 20 px, see-through) and a coloured glow (32 px) on the layers that have them");
+  const blobDecor = (lk.look.decor || []).find((d) => d.selector === "#blob");
+  ok(blobDecor && blobDecor.look.radial === 1 && blobDecor.look.round && blobDecor.look.blur === 60, "look: a blurred radial blob that is not a layer is found as decoration");
+  const lkFull = craft.reviewAnimMap(lk, { mode: "full", createdAt: "2026-10-18T00:00:00.000Z" });
+  const m4 = lkFull.findings.find((f) => f.code === "M4.glass-glow");
+  ok(craft.validateReport(lkFull).ok && m4 && m4.severity === "question" && !m4.fixes.some((x) => x.auto) && /тёмный фон/.test(m4.evidence.measured) && /свечение/.test(m4.evidence.measured) && /по центру/.test(m4.evidence.measured) && /капля/.test(m4.evidence.measured), `М4: dark ground, glow, centred glass and a blob together are asked as a question (${m4 && m4.evidence.measured})`);
+  const m11 = lkFull.findings.filter((f) => f.code === "M11.strobing");
+  ok(m11.length === 1 && m11[0].layers[0] === "fly" && m11[0].severity === "major" && m11[0].time[0] >= 0.5 && m11[0].time[1] <= 0.8, `М11: only the card that crosses 1500 px in 0.3 s strobes (${m11.map((f) => f.evidence.measured).join("; ")}); the blurred and the slow one do not`);
+  const lkDef = craft.reviewAnimMap(lk, { createdAt: "2026-10-18T00:00:00.000Z" });
+  ok(!lkDef.findings.some((f) => /^M(4|11)\./.test(f.code)) && lkDef.skipped.some((s) => s.code === "M11.strobing" && s.reason === "not-implemented"), "the default review leaves М4 (style) and М11 by code (no shutter blur in the runtime yet) to the full review, and says so");
+  ok(lkFull.metrics.find((x) => x.id === "motion.look-tells")?.value === 4, "metric motion.look-tells = 4");
+  ok(!quietFull.findings.some((f) => f.code.startsWith("M4")), "basic: no М4 on a transparent overlay without glow or glass");
+
   // ---------------------------------------------------------------- text without the contract
   // the counter's text is written by onUpdate of a root tween: sampled frames must show it
   const cnt = m.layers.find((l) => l.id === "#count");

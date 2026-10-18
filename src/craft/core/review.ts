@@ -6,12 +6,12 @@
  */
 import { appliesTo, codeInfo, type Origin } from "./codes.js";
 import { makeFinding, type Hit } from "./findings.js";
-import { captionLayers, captionsUnderUi, competingMoves, mirroredExits, motionMetrics, overshootBalance, rolesSameTiming, textOutsideFrame, textUnderUi, titleTooShort, visibleTextLayers, type Platform } from "./motion-signals.js";
+import { captionLayers, captionsUnderUi, competingMoves, glassGlow, lookTells, mirroredExits, motionMetrics, overshootBalance, rolesSameTiming, strobingMoves, textOutsideFrame, textUnderUi, titleTooShort, visibleTextLayers, type Platform } from "./motion-signals.js";
 import { finalizeReport, newReport, type CraftReport, type Skipped, type Target } from "./report.js";
 import { parseCues, uzbekText } from "./text-signals.js";
 import type { AnimMap } from "./anim-map.js";
 
-export const SIGNALS_VERSION = "craft-signals/0.1";
+export const SIGNALS_VERSION = "craft-signals/0.2";
 
 export class ReportBuilder {
   readonly report: CraftReport;
@@ -60,7 +60,11 @@ export class ReportBuilder {
 /**
  * Motion composition: defects М8 (text cut by the frame) and Н1 (captions under the platform
  * interface); in a full review also the motion metrics by code М1, М2, М3, М10, М14 (rough norms,
- * "minor" at most). Metrics are attached in both modes.
+ * "minor" at most), М4 (the glass-and-glow look, a question) and М11 (strobing of fast moves).
+ * М11 is a defect, but by code it runs in the full review only until the runtime renders a shutter
+ * blur (the fix of 17 §5.5): flagging every quick entrance in the default review, with slowing down
+ * as the only fix at hand, would teach slow motion everywhere. A rendered file is checked for М11 by
+ * its pixels (reviewMedia). Metrics are attached in both modes.
  */
 export function reviewAnimMap(map: AnimMap, o: { origin?: Origin; platform?: Platform | null; mode?: CraftReport["mode"]; path?: string; id?: string; createdAt?: string } = {}): CraftReport {
   const b = new ReportBuilder({ kind: "motion", path: o.path ?? null, duration: map.composition.duration, width: map.composition.width, height: map.composition.height, fps: map.composition.fps }, o.origin ?? "motion", o);
@@ -91,7 +95,10 @@ export function reviewAnimMap(map: AnimMap, o: { origin?: Origin; platform?: Pla
       b.add("M10.no-overshoot", hits.filter((h) => (h.value ?? 1) < 0.05));
     }
     if (map.frames && b.applies("M14.text-too-short")) b.add("M14.text-too-short", titleTooShort(map));
-  }
+    if (b.applies("M11.strobing")) b.add("M11.strobing", strobingMoves(map));
+    if (!map.look) b.skip("M4.glass-glow", "no-input", "в карте нет стиля слоёв (рантайм до версии с look)");
+    else if (b.applies("M4.glass-glow")) b.add("M4.glass-glow", glassGlow(map));
+  } else b.skip("M11.strobing", "not-implemented", "в рантайме нет размытия по углу затвора: по коду М11 проверяется в полном разборе, по пикселям — в разборе файла");
   const mm = motionMetrics(map);
   const round = (x: number | null) => (x == null ? null : Math.round(x * 1000) / 1000);
   b.report.metrics = [
@@ -100,6 +107,8 @@ export function reviewAnimMap(map: AnimMap, o: { origin?: Origin; platform?: Pla
     { id: "motion.ease-variety", dim: "motion", value: mm.easeVariety },
     { id: "motion.max-simultaneous", dim: "motion", value: mm.maxSimultaneous },
   ];
+  const tells = lookTells(map);
+  if (tells) b.report.metrics.push({ id: "motion.look-tells", dim: "motion", value: [tells.dark, tells.glow.length, tells.glass.length, tells.blob.length].filter(Boolean).length });
   return b.finish();
 }
 

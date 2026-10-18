@@ -8,7 +8,8 @@
 //     [--duration 5] [--params '{"name":"Ann"}'] [--frames 10] [--glyphs] [--at 1.5] [--out map.json]
 //     [--eval "<js expression, awaited, printed instead of the map>"]
 //   npx electron scripts/craft/anim-map.mjs --batch jobs.json
-//     jobs.json: [{ "file", "out", "width", "height", "fps", "duration", "params", "frames", "glyphs" }, ...]
+//     jobs.json: [{ "file", "out", "width", "height", "fps", "duration", "params", "frames", "glyphs",
+//                   "shots": [{ "at": 1.5, "out": "still.png" }], "shotsOnly": false }, ...]
 //
 // --frames N samples layer boxes N times a second; --at seeks there first (the map is taken from any
 // time and puts the composition back where it was).
@@ -58,6 +59,9 @@ const fail = (msg) => {
 // this process is gone, and each run also clears folders earlier runs left behind (whose owner
 // process is gone; a folder without an owner file after an hour) where the temp folder can be listed.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = "true";
+// Windows here are offscreen and never shown (show: false, offscreen rendering); the flag says so to anything
+// this process loads from the app (MotionHost), as for every Electron a test or script starts.
+process.env.GARGONA_OFFSCREEN = "1";
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -201,6 +205,17 @@ app.whenReady().then(async () => {
       await win.loadURL(`gargona://comp/${n}/index.html`);
       await win.webContents.executeJavaScript("window.__gargonaReady ? window.__gargonaReady() : true", true);
       if (j.at != null) await win.webContents.executeJavaScript(`window.__gargonaSeek(${Number(j.at)})`, true);
+      // stills of the composition (labelling bundles): seek, then the offscreen window's own frame as PNG
+      for (const s of j.shots || []) {
+        await win.webContents.executeJavaScript(`window.__gargonaSeek(${Number(s.at)})`, true);
+        await new Promise((r) => setTimeout(r, 60));
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(path.resolve(s.out), img.toPNG());
+      }
+      if (j.shotsOnly) {
+        win.destroy();
+        continue;
+      }
       const frames = j.frames > 0 ? { fps: j.frames, glyphs: !!j.glyphs } : null;
       const expr = j.eval || `window.gargona.animMap(${JSON.stringify({ frames })})`;
       const result = await win.webContents.executeJavaScript(`Promise.resolve(${expr}).then((r) => JSON.stringify(r))`, true);

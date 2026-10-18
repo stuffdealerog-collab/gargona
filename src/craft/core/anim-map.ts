@@ -25,6 +25,34 @@ export interface AnimLayer {
   font: { family: string | null; weight: number | string | null; style: string | null; size: number; letterSpacing: number } | null;
   /** The nearest enclosing layer in the DOM (the layer tree), null at the top. Maps made before it existed leave it out. */
   parent?: string | null;
+  /** Style tells of an element layer (computed style, largest over the sampled times); absent in older maps. */
+  look?: LayerLook | null;
+}
+
+/** What the computed style of a layer shows (17 §5.5: М4 glass and glow, М11 the blur that hides strobing). */
+export interface LayerLook {
+  /** filter: blur() radius, px. */
+  blur: number;
+  /** backdrop-filter: blur() radius, px (frosted glass). */
+  backdrop: number;
+  /** The widest coloured glow (box-shadow, text-shadow, drop-shadow in a light or saturated colour), blur px. */
+  glow: number;
+  /** radial-gradient() layers in its background (blobs, spotlights). */
+  radial: number;
+  /** Corners rounded to a pill or a circle. */
+  round: boolean;
+  /** Its own background is see-through (0.02 < alpha < 0.9): with a backdrop blur, glass. */
+  translucent: boolean;
+}
+
+/** The ground of the composition: the last opaque background of html, body and frame-covering elements. */
+export interface MapLook {
+  /** Darkest opaque ground over the sampled times; color null for a transparent overlay. */
+  ground: { color: string | null; luminance: number | null; radial: number };
+  /** Elements that are not layers but carry a tell (a blurred blob, a glow), up to 40, merged over the times. */
+  decor?: Array<{ selector: string | null; look: LayerLook; box: Box }>;
+  /** Composition times the look was sampled at. */
+  times: number[];
 }
 
 export interface AnimTarget {
@@ -144,6 +172,8 @@ export interface AnimMap {
   labels: Array<{ name: string; time: number; timeline: string }>;
   events: Array<{ time: number; kind: "call"; timeline: string | null }>;
   frames?: AnimFrames;
+  /** Style tells of the whole composition (runtime with the look sampler; absent in older maps). */
+  look?: MapLook;
   warnings: string[];
   truncated: boolean;
 }

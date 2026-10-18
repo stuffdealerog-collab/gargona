@@ -54,28 +54,58 @@ export function scanClipping(samples: Float32Array, rate: number): ClipScan {
   return { peak, pile: hi / Math.max(1, mid), windows };
 }
 
-/** З6. Clipping: the pile-up at a peak on full scale. True peak: over −1 dBTP without clipping. */
-export function clipping(c: ClipScan, truePeak: number | null): { clip: Hit[]; peak: Hit[] } {
-  const clip: Hit[] = [];
-  if (c.peak >= 0.9 && c.pile >= 0.55) {
-    const marked = c.windows.filter((w) => w.near >= 5);
-    // stretches of marked windows, gaps under 150 ms bridged
-    let cur: [number, number] | null = null;
-    const spans: Array<[number, number]> = [];
-    for (const w of marked) {
-      if (cur && w.t - cur[1] < 0.15) cur[1] = w.t + 0.05;
-      else {
-        if (cur) spans.push(cur);
-        cur = [w.t, w.t + 0.05];
+/**
+ * Stretches where the sound reaches the file's peak (50 ms windows with ≥ 5 samples near it, gaps under
+ * 150 ms bridged, ≥ 0.1 s long), each with its own pile-up measured over the stretch. A short clipped
+ * stretch inside a long recording is diluted in the file's pile-up by the loud but clean rest of it
+ * (seed-1 miss X-Z6c-059: speech clipped over 0.66 s, mostly a pause, gave 0.51 for the file and 0.85
+ * for the stretch).
+ */
+export function clipStretches(c: ClipScan, samples: Float32Array, rate: number): Array<{ t0: number; t1: number; pile: number }> {
+  let cur: [number, number] | null = null;
+  const spans: Array<[number, number]> = [];
+  for (const w of c.windows.filter((x) => x.near >= 5)) {
+    if (cur && w.t - cur[1] < 0.15) cur[1] = w.t + 0.05;
+    else {
+      if (cur) spans.push(cur);
+      cur = [w.t, w.t + 0.05];
+    }
+  }
+  if (cur) spans.push(cur);
+  const ceil = Math.min(c.peak, 1);
+  return spans
+    .filter((s) => s[1] - s[0] >= 0.1)
+    .map(([t0, t1]) => {
+      let hi = 0;
+      let mid = 0;
+      const a = Math.max(0, Math.floor(t0 * rate));
+      const b = Math.min(samples.length, Math.ceil(t1 * rate));
+      for (let k = a; k < b; k++) {
+        const x = Math.abs(samples[k]);
+        if (x >= 0.9 * ceil) hi++;
+        else if (x >= 0.7 * ceil && x < 0.8 * ceil) mid++;
       }
-    }
-    if (cur) spans.push(cur);
-    const long = spans.filter((s) => s[1] - s[0] >= 0.1);
-    if (long.length) {
-      const t0 = long[0][0];
-      const t1 = long[long.length - 1][1];
-      clip.push({ time: [t0, t1], value: c.pile, measured: `волна срезана по полной шкале с ${f2(t0)} до ${f2(t1)} с (пик ${f1(db(c.peak))} dBFS, у потолка в ${f2(c.pile)} раза больше отсчётов, чем ниже него)${truePeak != null ? `; true peak ${f1(truePeak)} dBTP` : ""}`, confidence: 0.9 });
-    }
+      return { t0, t1, pile: hi / Math.max(1, mid) };
+    });
+}
+
+/**
+ * З6. Clipping: the pile-up at a peak on full scale, over the whole file (≥ 0.55) or inside one of the
+ * stretches that reach the peak (≥ 0.7; `stretches` from clipStretches). On the seed-0 pairs sound that
+ * peaks over −1 dBFS without clipping stays at ≤ 0.43 for the file and ≤ 0.53 for a stretch, clipped
+ * sound ≥ 1.08 and ≥ 1.42. True peak: over −1 dBTP without clipping.
+ */
+export function clipping(c: ClipScan, truePeak: number | null, stretches: Array<{ t0: number; t1: number; pile: number }> | null = null): { clip: Hit[]; peak: Hit[] } {
+  const clip: Hit[] = [];
+  const spans = stretches ?? clipStretches(c, new Float32Array(0), 1).map((x) => ({ ...x, pile: c.pile }));
+  const global = c.peak >= 0.9 && c.pile >= 0.55;
+  const local = c.peak >= 0.9 ? spans.filter((x) => x.pile >= 0.7) : [];
+  const long = global ? spans : local;
+  if (long.length) {
+    const t0 = long[0].t0;
+    const t1 = long[long.length - 1].t1;
+    const pile = global ? c.pile : Math.max(...local.map((x) => x.pile));
+    clip.push({ time: [t0, t1], value: pile, measured: `волна срезана по полной шкале с ${f2(t0)} до ${f2(t1)} с (пик ${f1(db(c.peak))} dBFS, у потолка в ${f2(pile)} раза больше отсчётов, чем ниже него${global ? "" : " на этом участке"})${truePeak != null ? `; true peak ${f1(truePeak)} dBTP` : ""}`, confidence: 0.9 });
   }
   const peak: Hit[] = [];
   if (!clip.length && truePeak != null && truePeak > -1) {

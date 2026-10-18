@@ -102,6 +102,17 @@ Text that no engine moves and no contract marks is found in the DOM, when the ma
 
 **Frames** (`animMap({ frames })`) — `times` and, per layer, `boxes`: `[x, y, width, height, opacity]` in composition pixels (opacity multiplied up the tree; 0 when hidden), null when not rendered. With `glyphs: true`, per text layer and frame: `chars` (no spaces) and `rects` (4 numbers per glyph) — what М8 «текст за краем», Н6 tracking and Н8 fallback glyphs need.
 
+**Look** (sprint 2: М4 and the blur that hides М11; absent in older maps) — read-only computed styles, merged (largest value) over five sampled times (start, quarters, end of the frames window; the current time without `frames`):
+
+| Field | What |
+|---|---|
+| `layers[].look` | per element layer: `blur` (`filter: blur()` px), `backdrop` (`backdrop-filter: blur()` px — frosted glass), `glow` (widest box-, text- or drop-shadow in a light or saturated colour, blur px), `radial` (radial-gradient layers in its background), `round` (pill or circle corners), `translucent` (own background alpha 0.02–0.9) |
+| `look.ground` | the darkest opaque ground over the times: the last opaque background among `html`, `body` and frame-covering elements (`color`, relative `luminance`, `radial`); `color: null` for a transparent overlay |
+| `look.decor` | up to 40 elements that are not layers but carry a tell (a blurred blob, a glow behind a title): `selector`, `look`, `box` |
+| `look.times` | composition times the look was sampled at |
+
+The judge reads it in `lookTells(map)` / `glassGlow(map)` (М4: two or more of dark ground, coloured glow, frosted glass — in the centre or not —, blob, asked as a question) and in `strobingMoves(map)` (М11: a layer moving faster than 36 px per frame on a 1080p frame for 1.5 frames or more, seen in the frame, with no blur on it or an ancestor — a static CSS blur or a filter animation with a blur at that time). Both run in the full review only (`reviewAnimMap(map, { mode: "full" })`); the decision is in `docs/minimal-pairs.md`.
+
 `craft/core/anim-map.ts` adds `easeAt(map, ease, p)`, `valueAt(map, animation, t)` (repeat and yoyo included) and `layerMotion(map, layer)` (centres and speeds from the boxes).
 
 ## Decisions
@@ -110,3 +121,4 @@ Text that no engine moves and no contract marks is found in the DOM, when the ma
 - Observation through public APIs instead of reading GSAP's PropTweens: survives GSAP updates and works for any CSS property GSAP animates.
 - The runtime keeps finished children on GSAP's global timeline (`autoRemoveChildren = false`): it scrubs that timeline backwards, and a removed tween stayed at its end state (a real rendering bug, `test/craft-anim-map.mjs` covers it). Zero-duration tweens made after the first frame (sets in `onFrame`, delayed calls) are removed once rendered, as GSAP does, so the root timeline does not grow frame after frame (300 seeks: no growth, tested); not after a seek with callbacks suppressed, where a passed delayed call has not fired yet. Cached renders made with the old runtime must be invalidated (handoff: `RUNTIME_VERSION` 5 → 6 in `src/main/motion-host.ts`).
 - Limits: 5 000 animations per map, 5 000 sampled frames, 400 glyphs per layer and frame.
+- The look sampler only reads computed styles; it does not change rendering, so `RUNTIME_VERSION` in `src/main/motion-host.ts` (render cache key) needs no bump for it.

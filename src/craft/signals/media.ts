@@ -2,14 +2,113 @@
  * Media access for the deterministic signals: probe, decoded frames (gray or small RGB), decoded
  * audio and EBU R128 measurements, all through FFmpeg. The app passes its own binaries (findBinaries
  * in src/engine/ffmpeg.ts); standalone tools use GARGONA_FFMPEG / GARGONA_FFPROBE or the PATH.
+ *
+ * Failures are MediaError with a kind that says whose fault it is. Only two kinds are the file's own
+ * (a broken delivery, D4.broken-file of a generation check): `unreadable` — ffprobe ran on an existing,
+ * non-empty, readable regular file and found no usable stream in it — and `undecodable` — ffprobe read
+ * it, the decoder failed on its data. Everything else (no such file, a folder, an empty or locked file,
+ * a tool that is missing, killed, timed out or lacks a decoder or filter) is the environment's: it never
+ * turns into a refund. The split mirrors the gateway's own probe (gateway/src/media/probe.ts:
+ * `unreadable` → broken_file, `unavailable` → settled unmeasured).
  */
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 
 export interface Tools {
   ffmpeg?: string;
   ffprobe?: string;
   signal?: AbortSignal;
+}
+
+export type MediaErrorKind =
+  /** The file is not there. */
+  | "missing"
+  /** A folder, a device, a pipe: not a regular file. */
+  | "not-file"
+  /** 0 bytes: a download that did not happen (the gateway judges an empty provider output itself). */
+  | "empty"
+  /** The file cannot be opened for reading (permissions, a lock). */
+  | "access"
+  /** FFmpeg or FFprobe could not do its job: not found, not allowed to run, killed, no decoder or filter for this input. */
+  | "tool"
+  | "timeout"
+  /** Output over our cap (a pass not meant for a file that long). */
+  | "too-large"
+  /** FFprobe ran on the file and found no usable stream in it. */
+  | "unreadable"
+  /** FFprobe read the file; the decoder failed on its data (or no frame came out of a video stream). */
+  | "undecodable";
+
+export class MediaError extends Error {
+  readonly kind: MediaErrorKind;
+  constructor(kind: MediaErrorKind, message: string) {
+    super(message);
+    this.name = "MediaError";
+    this.kind = kind;
+  }
+}
+
+/** The file itself is broken (not the tools, the path or the time it took). */
+export function isFileFault(e: unknown): boolean {
+  return e instanceof MediaError && (e.kind === "unreadable" || e.kind === "undecodable");
+}
+
+/** A failure of the environment: a missing or locked file, a tool missing, killed or too slow. */
+export function isEnvironmentFault(e: unknown): boolean {
+  return e instanceof MediaError && !isFileFault(e);
+}
+
+/**
+ * The input must be an existing, non-empty, readable regular file before FFmpeg's verdict on it can
+ * mean anything about its data. Throws MediaError (missing | not-file | empty | access).
+ */
+export function checkInputFile(file: string): void {
+  const abs = path.resolve(file);
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(abs);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    throw new MediaError(code === "ENOENT" || code === "ENOTDIR" ? "missing" : "access", `${path.basename(abs)}: ${code === "ENOENT" || code === "ENOTDIR" ? "no such file" : `cannot stat (${code})`}`);
+  }
+  if (!st.isFile()) throw new MediaError("not-file", `${path.basename(abs)}: not a regular file`);
+  if (st.size === 0) throw new MediaError("empty", `${path.basename(abs)}: the file is empty (0 bytes)`);
+  try {
+    fs.accessSync(abs, fs.constants.R_OK);
+  } catch (e) {
+    throw new MediaError("access", `${path.basename(abs)}: cannot be read (${(e as NodeJS.ErrnoException).code})`);
+  }
+}
+
+/** Stderr that blames the machine, not the data: permissions, locks, memory, I/O. */
+const ENV_STDERR = /permission denied|access is denied|operation not permitted|sharing violation|being used by another process|resource temporarily unavailable|cannot allocate memory|out of memory|input\/output error|i\/o error|device or resource busy|no space left/i;
+/** Stderr that blames our build of FFmpeg: a decoder, demuxer or filter it does not have. */
+const TOOL_STDERR = /decoder \(?[\w-]+\)? not found|unknown decoder|no decoder|decoding for stream .* failed.*not implemented|function not implemented|no such filter|unknown filter|filter not found|protocol not found|not compiled|unsupported codec|codec not currently supported/i;
+
+/** Classifies a non-zero exit of FFmpeg or FFprobe that ran on a checked file. */
+function exitError(bin: string, file: string, r: { code: number; signal: NodeJS.Signals | null; stderr: string }, data: "unreadable" | "undecodable", what: string): MediaError {
+  // the last lines say why (FFmpeg logs every bad packet before its verdict)
+  const tail = r.stderr
+    .split(/\r?\n|\r/)
+    .map((l) => l.replace(/^\[[^\]]*@ [0-9a-fx]+\]\s*/i, "").trim())
+    .filter(Boolean)
+    .slice(-2)
+    .join(" | ")
+    .slice(-300);
+  const msg = `${what} ${path.basename(file)} failed: ${tail || `${path.basename(bin)} exit ${r.code}`}`;
+  if (r.signal || r.code < 0) return new MediaError("tool", `${msg} (${path.basename(bin)} was killed)`);
+  const access = /permission denied|access is denied|sharing violation|being used by another process/i.test(r.stderr);
+  if (access) return new MediaError("access", msg);
+  if (ENV_STDERR.test(r.stderr) || TOOL_STDERR.test(r.stderr)) return new MediaError("tool", msg);
+  return new MediaError(data, msg);
+}
+
+/** A spawn failure (not found, not allowed to run) as MediaError "tool"; an abort stays an abort. */
+function spawnError(bin: string, e: unknown): unknown {
+  const err = e as NodeJS.ErrnoException;
+  if (err?.name === "AbortError") return e;
+  return new MediaError("tool", `${path.basename(bin)} cannot run: ${err?.code || err?.message || String(e)}`);
 }
 
 export function tools(o: Tools = {}): { ffmpeg: string; ffprobe: string } {
@@ -27,27 +126,58 @@ export function input(file: string): string {
   return "file:" + path.resolve(file);
 }
 
-export function run(bin: string, args: string[], o: { signal?: AbortSignal; maxBytes?: number } = {}): Promise<{ stdout: Buffer; stderr: string; code: number }> {
+export interface RunResult {
+  stdout: Buffer;
+  stderr: string;
+  /** Exit code; -1 when the process was killed. */
+  code: number;
+  signal: NodeJS.Signals | null;
+}
+
+/**
+ * One FFmpeg or FFprobe run with its output in memory. Rejects with MediaError "tool" when the binary
+ * cannot run, "too-large" over `maxBytes`, "timeout" after `timeoutMs`; an abort rejects as an abort.
+ */
+export function run(bin: string, args: string[], o: { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { windowsHide: true, signal: o.signal });
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+    let p: ReturnType<typeof spawn>;
+    try {
+      p = spawn(bin, args, { windowsHide: true, signal: o.signal });
+    } catch (e) {
+      reject(spawnError(bin, e));
+      return;
+    }
+    const timer = o.timeoutMs
+      ? setTimeout(() => {
+          p.kill();
+          done(() => reject(new MediaError("timeout", `${path.basename(bin)} did not finish in ${Math.round(o.timeoutMs! / 1000)} s`)));
+        }, o.timeoutMs)
+      : null;
     const out: Buffer[] = [];
     let size = 0;
     let err = "";
-    p.stdout.on("data", (b: Buffer) => {
+    p.stdout!.on("data", (b: Buffer) => {
       size += b.length;
       if (o.maxBytes && size > o.maxBytes) {
         p.kill();
-        reject(new Error(`${path.basename(bin)}: output over ${o.maxBytes} bytes`));
+        done(() => reject(new MediaError("too-large", `${path.basename(bin)}: output over ${o.maxBytes} bytes`)));
         return;
       }
       out.push(b);
     });
-    p.stderr.on("data", (b: Buffer) => {
+    p.stderr!.on("data", (b: Buffer) => {
       err += b.toString("utf8");
       if (err.length > 4_000_000) err = err.slice(-2_000_000);
     });
-    p.on("error", reject);
-    p.on("close", (code) => resolve({ stdout: Buffer.concat(out), stderr: err, code: code ?? -1 }));
+    p.on("error", (e) => done(() => reject(spawnError(bin, e))));
+    p.on("close", (code, signal) => done(() => resolve({ stdout: Buffer.concat(out), stderr: err, code: code ?? -1, signal })));
   });
 }
 
@@ -57,20 +187,36 @@ export interface Probe {
   audio: { rate: number; channels: number } | null;
 }
 
-export async function probe(file: string, o: Tools = {}): Promise<Probe> {
+/** FFprobe's own limit, as the gateway's probe (30 s): a probe that hangs is the environment's fault. */
+export const PROBE_TIMEOUT_MS = 30_000;
+
+/**
+ * Streams and duration of a local file. MediaError kinds: missing | not-file | empty | access (the
+ * file), tool | timeout (FFprobe), unreadable (FFprobe ran and found no usable stream: the file's own fault).
+ */
+export async function probe(file: string, o: Tools & { timeoutMs?: number } = {}): Promise<Probe> {
   const { ffprobe } = tools(o);
-  const r = await run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels", "-of", "json", input(file)], { signal: o.signal });
-  if (r.code !== 0) throw new Error(`ffprobe failed for ${path.basename(file)}: ${r.stderr.trim().slice(0, 300)}`);
-  const j = JSON.parse(r.stdout.toString("utf8"));
+  checkInputFile(file);
+  const r = await run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels:stream_disposition=attached_pic", "-of", "json", input(file)], { signal: o.signal, timeoutMs: o.timeoutMs ?? PROBE_TIMEOUT_MS, maxBytes: 4_000_000 });
+  if (r.code !== 0) throw exitError(ffprobe, file, r, "unreadable", "probing");
+  let j: any;
+  try {
+    j = JSON.parse(r.stdout.toString("utf8"));
+  } catch {
+    throw new MediaError("unreadable", `probing ${path.basename(file)}: FFprobe's answer is not JSON`);
+  }
+  const streams: any[] = Array.isArray(j?.streams) ? j.streams : [];
+  if (!streams.length) throw new MediaError("unreadable", `probing ${path.basename(file)}: no streams in the file`);
   const rate = (s: string) => {
     const [a, b] = String(s || "0/1").split("/").map(Number);
     return b ? a / b : a || 0;
   };
-  const v = (j.streams || []).find((s: any) => s.codec_type === "video");
-  const a = (j.streams || []).find((s: any) => s.codec_type === "audio");
+  // a cover picture inside an audio file is a "video" stream with attached_pic: not a video
+  const v = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
+  const a = streams.find((s) => s.codec_type === "audio");
   return {
     duration: Number(j.format?.duration) || 0,
-    video: v ? { width: v.width, height: v.height, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30 } : null,
+    video: v ? { width: Number(v.width) || 0, height: Number(v.height) || 0, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30 } : null,
     audio: a ? { rate: Number(a.sample_rate) || 48000, channels: Number(a.channels) || 1 } : null,
   };
 }
@@ -118,7 +264,7 @@ export async function decodeFrames(file: string, size: { width: number; height: 
   const h = Math.max(2, Math.round(size.height));
   const ch = o.rgb ? 3 : 1;
   const r = await run(ffmpeg, frameArgs(file, w, h, o), { signal: o.signal, maxBytes: 1_000_000_000 });
-  if (r.code !== 0) throw new Error(`decoding frames of ${path.basename(file)} failed: ${r.stderr.trim().slice(0, 300)}`);
+  if (r.code !== 0) throw exitError(ffmpeg, file, r, "undecodable", "decoding frames of");
   const fsz = w * h * ch;
   const count = Math.floor(r.stdout.length / fsz);
   return { width: w, height: h, channels: ch as 1 | 3, fps: o.fps || 30, count, data: r.stdout, frame: (i: number) => r.stdout.subarray(i * fsz, (i + 1) * fsz) };
@@ -134,13 +280,19 @@ export function streamFrames(file: string, size: { width: number; height: number
   const h = Math.max(2, Math.round(size.height));
   const fsz = w * h * (o.rgb ? 3 : 1);
   return new Promise((resolve, reject) => {
-    const p = spawn(ffmpeg, frameArgs(file, w, h, o), { windowsHide: true, signal: o.signal });
+    let p: ReturnType<typeof spawn>;
+    try {
+      p = spawn(ffmpeg, frameArgs(file, w, h, o), { windowsHide: true, signal: o.signal });
+    } catch (e) {
+      reject(spawnError(ffmpeg, e));
+      return;
+    }
     const buf = Buffer.alloc(fsz);
     let fill = 0;
     let count = 0;
     let failed: unknown = null;
     let err = "";
-    p.stdout.on("data", (chunk: Buffer) => {
+    p.stdout!.on("data", (chunk: Buffer) => {
       if (failed) return;
       let at = 0;
       while (at < chunk.length) {
@@ -160,14 +312,19 @@ export function streamFrames(file: string, size: { width: number; height: number
         }
       }
     });
-    p.stderr.on("data", (b: Buffer) => {
+    p.stderr!.on("data", (b: Buffer) => {
       err += b.toString("utf8");
       if (err.length > 200_000) err = err.slice(-100_000);
     });
-    p.on("error", reject);
-    p.on("close", (code) => {
+    let spawnFailed = false;
+    p.on("error", (e) => {
+      spawnFailed = true;
+      reject(spawnError(ffmpeg, e));
+    });
+    p.on("close", (code, signal) => {
+      if (spawnFailed) return;
       if (failed) reject(failed);
-      else if (code !== 0) reject(new Error(`decoding frames of ${path.basename(file)} failed: ${err.trim().slice(0, 300)}`));
+      else if (code !== 0) reject(exitError(ffmpeg, file, { code: code ?? -1, signal, stderr: err }, "undecodable", "decoding frames of"));
       else resolve({ width: w, height: h, count });
     });
   });
@@ -178,7 +335,7 @@ export async function decodeAudio(file: string, o: Tools & { rate?: number } = {
   const { ffmpeg } = tools(o);
   const rate = o.rate || 48000;
   const r = await run(ffmpeg, ["-v", "error", "-i", input(file), "-vn", "-ac", "1", "-ar", String(rate), "-f", "f32le", "-acodec", "pcm_f32le", "-"], { signal: o.signal, maxBytes: 1_000_000_000 });
-  if (r.code !== 0) throw new Error(`decoding audio of ${path.basename(file)} failed: ${r.stderr.trim().slice(0, 300)}`);
+  if (r.code !== 0) throw exitError(ffmpeg, file, r, "undecodable", "decoding audio of");
   const buf = r.stdout;
   const samples = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + (buf.length - (buf.length % 4))));
   return { rate, samples };
@@ -206,11 +363,17 @@ export function loudness(file: string, o: Tools & { start?: number; end?: number
   const re = /t:\s*([\d.]+)\s+TARGET:[^M]*M:\s*(-?[\d.]+|-inf|nan)\s+S:\s*(-?[\d.]+|-inf|nan)/;
   const offset = o.start ?? 0;
   return new Promise((resolve, reject) => {
-    const p = spawn(ffmpeg, args, { windowsHide: true, signal: o.signal });
+    let p: ReturnType<typeof spawn>;
+    try {
+      p = spawn(ffmpeg, args, { windowsHide: true, signal: o.signal });
+    } catch (e) {
+      reject(spawnError(ffmpeg, e));
+      return;
+    }
     let line = "";
     let tail = "";
-    p.stdout.resume();
-    p.stderr.on("data", (b: Buffer) => {
+    p.stdout!.resume();
+    p.stderr!.on("data", (b: Buffer) => {
       const s = b.toString("utf8");
       tail = (tail + s).slice(-20_000);
       const lines = (line + s).split(/\r?\n|\r/);
@@ -220,11 +383,18 @@ export function loudness(file: string, o: Tools & { start?: number; end?: number
         if (m) frames.push({ t: Number(m[1]) + offset, M: num(m[2]), S: num(m[3]) });
       }
     });
-    p.on("error", reject);
-    p.on("close", (code) => {
+    let spawnFailed = false;
+    p.on("error", (e) => {
+      spawnFailed = true;
+      reject(spawnError(ffmpeg, e));
+    });
+    p.on("close", (code, signal) => {
+      if (spawnFailed) return;
       const m = re.exec(line);
       if (m) frames.push({ t: Number(m[1]) + offset, M: num(m[2]), S: num(m[3]) });
-      if (code !== 0) return reject(new Error(`loudness of ${path.basename(file)} failed: ${tail.trim().slice(-300)}`));
+      // the frame log is verbose: only its last lines say why it failed
+      const last = tail.split(/\r?\n|\r/).filter((l) => !re.test(l)).slice(-6).join("\n");
+      if (code !== 0) return reject(exitError(ffmpeg, file, { code: code ?? -1, signal, stderr: last }, "undecodable", "loudness of"));
       const summary = tail.slice(tail.lastIndexOf("Summary:"));
       const pick = (rx: RegExp) => {
         const x = rx.exec(summary);

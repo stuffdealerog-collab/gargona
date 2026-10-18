@@ -1,6 +1,6 @@
 {
  "schema": "gargona.craft-pairs/1",
- "generator": "make-pairs/2",
+ "generator": "make-pairs/3",
  "seed": null,
  "fps": 30,
  "note": "Minimal pairs: the same clip with and without one defect. Media are built by scripts/craft/make-pairs.mjs into test/fixtures/craft/pairs/ (not committed).",
@@ -2411,6 +2411,62 @@
    "files": {
     "clean": "M8-05/clean.html",
     "defect": "M8-05/defect.html"
+   }
+  },
+  {
+   "id": "M11-04",
+   "code": "M11.strobing",
+   "kind": "motion",
+   "origin": "motion",
+   "title": "map: a card crosses 1500 px in 0.35 s (power2.inOut) without motion blur",
+   "control": false,
+   "params": {
+    "width": 1920,
+    "height": 1080,
+    "duration": 3
+   },
+   "context": {
+    "mode": "full"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "M11.strobing",
+      "time": [
+       0.5,
+       0.85
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "M11-04/clean.html",
+    "defect": "M11-04/defect.html"
+   }
+  },
+  {
+   "id": "M11-C1",
+   "code": "M11.strobing",
+   "kind": "motion",
+   "origin": "motion",
+   "title": "map: the same fast slide with a blur on the card while it moves (mitigated, not a defect)",
+   "control": true,
+   "params": {
+    "width": 1920,
+    "height": 1080,
+    "duration": 3
+   },
+   "context": {
+    "mode": "full"
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "M11-C1/clean.html",
+    "defect": "M11-C1/defect.html"
    }
   },
   {

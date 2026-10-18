@@ -4,7 +4,7 @@
  * Text layers include text the runtime found in the DOM without the layer contract (static titles,
  * captions an onFrame writes). Pure TypeScript.
  */
-import type { AnimMap, Box } from "./anim-map.js";
+import { easeAt, type AnimMap, type Animation, type Box } from "./anim-map.js";
 import type { Hit } from "./findings.js";
 
 export type Platform = "shorts" | "reels" | "tiktok";
@@ -399,4 +399,171 @@ function underUi(map: AnimMap, layers: AnimMap["layers"], o: UnderUiOptions, wha
 function textAt(layer: AnimMap["layers"][number], g: { chars: string } | null | undefined): string | null {
   if (g && g.chars && (!layer.text || layer.text.replace(/\s+/g, "") !== g.chars)) return g.chars;
   return layer.text;
+}
+
+// ---------------------------------------------------------------- М11 strobing and М4 look, by code
+
+/** М11 threshold: px per frame on a 1080p frame (17 §5.5, «около 30–40 px/кадр», a hypothesis). */
+export const STROBE_MAP_PX_1080 = 36;
+const SHIFT_X = new Set(["x", "left", "xPercent"]);
+const SHIFT_Y = new Set(["y", "top", "yPercent"]);
+
+/** Blur on a layer or one of its ancestors at time t: a static CSS blur, or a filter animation with a blur then. */
+function blurredAt(map: AnimMap, layer: string, t: number): boolean {
+  const parent = new Map(map.layers.map((l) => [l.id, l.parent ?? null]));
+  const chain: string[] = [];
+  for (let id: string | null = layer, n = 0; id && n < 64; id = parent.get(id) ?? null, n++) chain.push(id);
+  const px = (v: unknown) => {
+    const m = /blur\(\s*([\d.]+)px/.exec(String(v ?? ""));
+    return m ? Number(m[1]) : 0;
+  };
+  for (const id of chain) {
+    const l = map.layers.find((x) => x.id === id);
+    if (l?.look && l.look.blur >= 2) return true;
+    for (const a of map.animations) {
+      if (a.layer !== id || a.property !== "filter") continue;
+      const end = a.end ?? Infinity;
+      if (t >= a.start - 1e-6 && t <= Math.max(a.start + a.duration, end) + 1e-6 && Math.max(px(a.from), px(a.to)) >= 2) return true;
+    }
+  }
+  return false;
+}
+
+/** Median box of a layer over the sampled frames (null without frames or boxes). */
+function typicalBox(map: AnimMap, layer: string): NonNullable<Box> | null {
+  const list = (map.frames?.boxes[layer] || []).filter((b): b is NonNullable<Box> => !!b && b[2] > 0 && b[3] > 0);
+  if (!list.length) return null;
+  const mid = (k: number) => list.map((b) => b[k]).sort((p, q) => p - q)[Math.floor(list.length / 2)];
+  return [mid(0), mid(1), mid(2), mid(3), mid(4)];
+}
+
+/**
+ * М11 from the code: a layer translated faster than the threshold for 1.5 frames or more, visible in
+ * the frame and with no blur on it (the runtime has no shutter blur yet). The speed comes from the
+ * map's own curve: the steepest stretch of the ease times the distance over the duration. Only the
+ * first cycle of a repeat is looked at.
+ */
+export function strobingMoves(map: AnimMap, o: { threshold?: number } = {}): Hit[] {
+  const thr = o.threshold ?? STROBE_MAP_PX_1080;
+  const { width: W, height: H, fps } = map.composition;
+  const k1080 = 1080 / Math.max(1, Math.min(W, H));
+  const sets = new Map<string, Animation[]>();
+  for (const a of map.animations) {
+    if (a.offClock || a.duration <= 0 || typeof a.from !== "number" || typeof a.to !== "number" || !(SHIFT_X.has(a.property) || SHIFT_Y.has(a.property))) continue;
+    const key = `${a.group}|${a.layer}|${a.start}|${a.duration}`;
+    sets.set(key, [...(sets.get(key) || []), a]);
+  }
+  const out: Hit[] = [];
+  const N = 40;
+  for (const list of sets.values()) {
+    const a0 = list[0];
+    const box = typicalBox(map, a0.layer);
+    if (box && box[2] * box[3] < 0.0005 * W * H) continue; // a speck, not a shape the eye follows
+    const dt = a0.duration / N;
+    const steps: number[] = [];
+    for (let j = 0; j < N; j++) {
+      let vx = 0;
+      let vy = 0;
+      for (const a of list) {
+        const d = ((a.to as number) - (a.from as number)) * (easeAt(map, a.ease, (j + 1) / N) - easeAt(map, a.ease, j / N));
+        const scale = a.property === "xPercent" ? (box ? box[2] / 100 : NaN) : a.property === "yPercent" ? (box ? box[3] / 100 : NaN) : 1;
+        if (!Number.isFinite(scale)) continue;
+        if (SHIFT_X.has(a.property)) vx += d * scale;
+        else vy += d * scale;
+      }
+      steps.push((Math.hypot(vx, vy) / dt / fps) * k1080);
+    }
+    const fast = steps.map((v) => v >= thr);
+    if (fast.filter(Boolean).length * dt < 1.5 / fps) continue;
+    const j0 = fast.indexOf(true);
+    const j1 = fast.lastIndexOf(true);
+    const t0 = a0.start + j0 * dt;
+    const t1 = a0.start + (j1 + 1) * dt;
+    // seen in the frame while it is fast (when the map has frames), and not blurred then
+    const f = map.frames;
+    if (f && f.boxes[a0.layer]) {
+      const seen = f.times.some((t, k) => {
+        if (t < t0 - 0.5 / f.fps || t > t1 + 0.5 / f.fps) return false;
+        const b = f.boxes[a0.layer][k];
+        return !!b && b[4] >= 0.2 && b[0] < W && b[1] < H && b[0] + b[2] > 0 && b[1] + b[3] > 0;
+      });
+      if (!seen) continue;
+    }
+    const mid = a0.start + ((j0 + j1 + 1) / 2) * dt;
+    if (blurredAt(map, a0.layer, mid)) continue;
+    const top = Math.max(...steps);
+    out.push({
+      time: [t0, t1],
+      value: Math.round(top),
+      measured: `слой ${a0.layer} движется до ${Math.round(top)} px за кадр (в пересчёте на кадр 1080p) ${(t1 - t0).toFixed(2)} с без размытия в движении (${a0.ease}, ${a0.duration.toFixed(2)} с; порог гипотезы ${thr} px/кадр)`,
+      confidence: 0.85,
+      layers: [a0.layer],
+      threshold: { low: null, high: thr },
+    });
+  }
+  return withoutContainers(map, out);
+}
+
+export interface LookTells {
+  dark: { color: string; luminance: number } | null;
+  glow: string[];
+  glass: string[];
+  centeredGlass: string[];
+  blob: string[];
+}
+
+/** М4 tells from the map's look: a dark ground, coloured glows, frosted glass (in the centre), blobs. */
+export function lookTells(map: AnimMap): LookTells | null {
+  if (!map.look) return null;
+  const { width: W, height: H } = map.composition;
+  const u = Math.min(W, H) / 1080;
+  const g = map.look.ground;
+  const dark = g.color && g.luminance != null && g.luminance < 0.05 ? { color: g.color, luminance: g.luminance } : null;
+  const glow: string[] = [];
+  const glass: string[] = [];
+  const centeredGlass: string[] = [];
+  const blob: string[] = [];
+  const items = [
+    ...map.layers.map((l) => ({ id: l.id, look: l.look ?? null, box: typicalBox(map, l.id) })),
+    ...(map.look.decor || []).map((d, i) => ({ id: d.selector || `decor${i + 1}`, look: d.look, box: d.box })),
+  ];
+  for (const { id, look: k, box } of items) {
+    if (!k) continue;
+    const area = box ? (box[2] * box[3]) / (W * H) : 0;
+    if (k.glow >= Math.max(12, 12 * u)) glow.push(id);
+    if (k.backdrop >= 4 && k.translucent) {
+      glass.push(id);
+      if (box) {
+        const cx = (box[0] + box[2] / 2) / W;
+        const cy = (box[1] + box[3] / 2) / H;
+        if (cx > 1 / 3 && cx < 2 / 3 && cy > 1 / 3 && cy < 2 / 3) centeredGlass.push(id);
+      }
+    }
+    if ((k.radial >= 1 && area >= 0.05) || (k.round && k.blur >= 20 * u)) blob.push(id);
+  }
+  if (g.radial >= 1 && !blob.length) blob.push("(фон)");
+  return { dark, glow, glass, centeredGlass, blob };
+}
+
+/** М4. Two or more of the tells together: the cliché look of generated motion, asked as a question. */
+export function glassGlow(map: AnimMap): Hit[] {
+  const t = lookTells(map);
+  if (!t) return [];
+  const parts: string[] = [];
+  if (t.dark) parts.push(`тёмный фон (${t.dark.color})`);
+  if (t.glow.length) parts.push(`свечение у ${t.glow.length} ${plural(t.glow.length, "слоя", "слоёв", "слоёв")} (${t.glow.slice(0, 3).join(", ")})`);
+  if (t.glass.length) parts.push(`стекло (backdrop-filter) у ${t.glass.slice(0, 3).join(", ")}${t.centeredGlass.length ? " по центру" : ""}`);
+  if (t.blob.length) parts.push(`«капля» или пятно радиального градиента (${t.blob.slice(0, 3).join(", ")})`);
+  const effects = [t.glow.length, t.glass.length, t.blob.length].filter(Boolean).length;
+  if (parts.length < 2 || !effects) return [];
+  // layers of the map only (decoration outside the layer tree is named in the measurement)
+  const ids = new Set(map.layers.map((l) => l.id));
+  const layers = [...new Set([...t.glow, ...t.glass, ...t.blob])].filter((x) => ids.has(x));
+  return [{ time: null, value: parts.length, measured: `${parts.join(", ")}: набор примет типового ИИ-моушна`, confidence: 0.85, layers: layers.length ? layers : null }];
+}
+
+function plural(n: number, one: string, few: string, many: string): string {
+  const a = n % 10;
+  const b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
 }

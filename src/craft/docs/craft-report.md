@@ -99,6 +99,9 @@ Applicability worth knowing (17 §4.3, §4.7, §5.6, §5.13):
 | З4 loudness jump | style (minor) | minor | minor | minor | minor |
 | Т2 cuts against the beat | minor | minor | minor | off (no source separation) | minor |
 | Н1 captions or text under the platform UI | defect | defect | defect | defect | defect |
+| D4 against the order, D5 empty frame (with a generation spec; D5 only for video and image jobs) | defect (critical) | — | — | defect | — |
+| М11 strobing | — | — | — | question (by pixels; calibrated on synthetic objects only, until live footage is labelled) | defect (major); by code in the full review only |
+| М4 dark ground, glow, blob, glass | — | — | — | question | question |
 
 З4 is style and craft in 17 §5.13 (only the auto-fix list there is objective defects); its threshold is a rough norm, so it stays minor. Severity of external material is capped at minor for every non-defect code, whatever the registry row says.
 
@@ -112,4 +115,6 @@ const report = b.finish();                                         // gates, dim
 validateReport(report);                                            // { ok, problems, warnings }
 ```
 
-`reviewMedia(file, { origin, cuts, beats, voice })` (`src/craft/signals/review.ts`, Node + FFmpeg), `reviewAnimMap(map, { platform })` and `reviewCues(srt, { language })` (pure) produce complete reports; see `minimal-pairs.md` for what they detect and how well.
+D4 slugs: `wrong-duration`, `wrong-size`, `wrong-fps`, `wrong-format`, `broken-file`; their mapping to the gateway's refund codes is in `generation-check.md`. A timeline report (`target.kind: "timeline"`) is merged from its clips' reviews and the render's (`mergeReports`, `src/craft/core/merge.ts`): times in timeline seconds, `layers` name the clip ids.
+
+`reviewMedia(file, { origin, cuts, beats, voice, spec })` (`src/craft/signals/review.ts`, Node + FFmpeg), `reviewAnimMap(map, { platform })` and `reviewCues(srt, { language })` (pure) produce complete reports; see `minimal-pairs.md` for what they detect and how well.

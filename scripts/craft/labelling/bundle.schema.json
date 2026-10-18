@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gargona.uz/schemas/craft-label-bundle-1.json",
+  "title": "gargona.craft-label-bundle/1 and gargona.craft-label-key/1",
+  "description": "A labelling bundle (window.BUNDLE in form/bundle.js: what the labellers see, no answers) and its key (key.json: kept by the owner). Written by make-bundle.mjs.",
+  "oneOf": [{ "$ref": "#/$defs/bundle" }, { "$ref": "#/$defs/key" }],
+  "$defs": {
+    "side": {
+      "type": "object",
+      "required": ["files"],
+      "properties": {
+        "files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Paths relative to the form folder: a video, subtitles, or stills of a composition." },
+        "text": { "type": "string", "description": "Subtitles shown as text (text items)." },
+        "times": { "type": "array", "items": { "type": "number" }, "description": "Composition time of each still (motion items)." }
+      }
+    },
+    "bundle": {
+      "type": "object",
+      "required": ["schema", "id", "created", "items", "codes"],
+      "properties": {
+        "schema": { "const": "gargona.craft-label-bundle/1" },
+        "id": { "type": "string" },
+        "created": { "type": "string", "format": "date-time" },
+        "generator": { "type": "string" },
+        "seed": { "type": "integer" },
+        "codes": { "type": "array", "items": { "type": "object", "required": ["code", "title"], "properties": { "code": { "type": "string" }, "title": { "type": "string" } } } },
+        "platformUi": { "type": ["object", "null"], "description": "Interface areas of vertical platforms as [x, y, w, h] fractions (overlay for motion stills)." },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["n", "id", "kind", "question", "a", "b"],
+            "properties": {
+              "n": { "type": "integer", "minimum": 1 },
+              "id": { "type": "string", "pattern": "^it\\d{2,3}$" },
+              "kind": { "enum": ["video", "motion", "text"] },
+              "question": { "type": "string" },
+              "a": { "$ref": "#/$defs/side" },
+              "b": { "$ref": "#/$defs/side" },
+              "platform": { "enum": ["shorts", "reels", "tiktok", null] },
+              "frame": { "type": ["array", "null"], "items": { "type": "number" } }
+            }
+          }
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "required": ["schema", "bundle", "items"],
+      "properties": {
+        "schema": { "const": "gargona.craft-label-key/1" },
+        "bundle": { "type": "string" },
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["pair", "code", "control", "expect"],
+            "properties": {
+              "pair": { "type": "string", "description": "Minimal pair id (test/fixtures/craft/pairs.json)." },
+              "code": { "type": "string" },
+              "control": { "type": "boolean", "description": "A legitimate variant on the second side: the right answer is «same»." },
+              "defectFile": { "enum": ["A", "B"], "description": "The letter the pair's second file got (the defect, or a control's legitimate variant)." },
+              "defectSide": { "enum": ["A", "B", null] },
+              "expect": { "enum": ["A", "B", "same"] },
+              "title": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
