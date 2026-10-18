@@ -21,6 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Origin } from "../core/codes.js";
 import { findingsToNotes, mergeReports, reportText, type ReportPart } from "../core/merge.js";
+import { noteDrafts, type CraftNoteDraft } from "../core/panel.js";
 import { finalizeReport, newReport, type CraftReport } from "../core/report.js";
 import { reviewMedia } from "./review.js";
 import type { Tools } from "./media.js";
@@ -95,6 +96,11 @@ export interface CraftReviewResult {
   text: string;
   /** Notes to pin on frames (timeline seconds), most severe first. */
   notes: ReturnType<typeof findingsToNotes>;
+  /**
+   * The same notes with the link to their finding (E1.4, core/panel.ts): what notes.add stores so that a
+   * re-check can resolve a fixed note (syncNotes) and the «Брак» panel can find a finding's note.
+   */
+  drafts: CraftNoteDraft[];
 }
 
 const ORIGINS = ["generated", "tts", "live", "imported", "motion"] as const;
@@ -176,7 +182,7 @@ export async function runCraftReview(args: CraftReviewArgs, deps: CraftReviewDep
   } else {
     report = await reviewTimeline(args, deps, tools);
   }
-  return { report, text: reportText(report), notes: findingsToNotes(report) };
+  return { report, text: reportText(report), notes: findingsToNotes(report), drafts: noteDrafts(report) };
 }
 
 async function reviewMediaItem(m: MediaLike, args: CraftReviewArgs, deps: CraftReviewDeps, tools: Tools): Promise<CraftReport> {

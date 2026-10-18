@@ -43,7 +43,7 @@ node scripts/craft/make-pairs.mjs                 # build what is missing or cha
 node scripts/craft/make-pairs.mjs --list          # what is in the set
 node scripts/craft/make-pairs.mjs --extended 60 --codes M11   # one family of seed 0 (tuning) → <os temp>/gargona-craft-pairs-ext/
 node scripts/craft/make-pairs.mjs --clean          # remove the built media of the curated set (the manifest stays)
-node test/craft-pairs.mjs --extended 60 --seed 2  # the held-out count: builds, counts and deletes one family at a time
+node test/craft-pairs.mjs --extended 60 --seed 4  # the held-out count (seeds 0–3 are spent): builds, counts and deletes one family at a time
 node test/craft-pairs.mjs --extended 60 --seed 0 --families M11,M11slow --keep   # tuning on seed 0, media kept
 ```
 
@@ -126,6 +126,12 @@ Families `M11` (an object of 16–80 px at 640×360 or 360×640 crossing across,
 The М11 misses of seed 2 had one cause: the size rule took the object's largest extent in the scan, and the scan of a vertical frame is squeezed vertically, so objects moving down were dropped as «too big for their step». The rule now takes the size along the motion; it was checked on seed 0 and counted on a fresh held-out seed 3. Seed 2 is therefore spent for М11 only; the misses of Н3 and З6 stay as they are for the next calibration round on seed 0.
 
 Shipped templates in the full review (1920×1080 and 1080×1920, default params): no М4; `transition-wipe.html` strobes — its three panels cross the frame at up to 1 170 px per frame (expo.inOut, 0.51 s) with no blur (М11, major, full review only). Defects review of every template: no finding.
+
+### Sprint 3: seed 2 counted again, Н3 in capitals
+
+The whole seed-2 set was counted again with the sprint-3 build (2026-10-18, before the Н3 fix): every code ≥ 99 % — Н3 ʻ 59/60 (X-N3o-016 again), З6 clipping 59/60 (X-Z6c-018 again: the AAC-smoothed flat top of speech pushed 12.4 dB over leaves a pile-up under both thresholds, so only З6 true peak is raised there — the right code id at the right moment, another slug), М11 60/60. One clean side is flagged: **X-M11-047/clean** (the shutter-blurred side) reads as strobing at 0.60–0.73 s and 2.03–2.23 s (blur measured 5–6 px at a step of 56–59 px) — new since the М11 size rule of sprint 2, which was only re-counted on seed 3. М11 is not one of the five stage-0 codes; it goes to the next calibration round on seed 0 with the З6 miss.
+
+Н3 fix: in a word in capitals a correct ʻ after the wrong mark hid it — ʻ (U+02BB) and ʼ (U+02BC) are letters (category Lm), so «every following letter is a capital» failed at the ʻ of «TOʼGʻRI». The rule now lets ʻ and the marks stand inside the rest of a word in capitals. Checked on seeds 0 and 1 and on seed 2 (where the miss was), counted on **seed 3, held out for Н3 (N3o and N3m never counted there before): 120/120, no finding on a clean side**. Seeds 0–3 are now all spent somewhere; the gate count (week 6, `docs/accuracy.md`) takes seed 4.
 
 ### How the extended set lives now
 

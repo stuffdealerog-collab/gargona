@@ -138,6 +138,8 @@ try {
   ok(r.gates[0].status === "fail" && r.gates[0].blocking.includes(black[0].id), "a critical defect of a clip fails the timeline's defects gate");
   const notes = tl.notes;
   ok(notes.length >= 2 && notes[0].severity === "critical" && Math.abs(notes[0].time - 0.5) < 0.05 && /Брак/.test(notes[0].text), "notes for frames: most severe first, at timeline seconds, in an editor's words");
+  const drafts = tl.drafts;
+  ok(drafts.length === notes.length && drafts.every((d) => d.author === "claude" && d.craft.reportId === r.id && r.findings.some((f) => f.id === d.craft.findingId)) && drafts[0].craft.layers.includes("c1") && core.syncNotes([], r).add.length === drafts.length, "the same notes as drafts for notes.add, each linked to its finding and clip (E1.4: a re-check can resolve them)");
 
   // ---------------------------------------------------------------- merge on its own
   const part = (code, time, severity) => {

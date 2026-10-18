@@ -11,7 +11,7 @@
  */
 import { ReportBuilder } from "../core/review.js";
 import type { Origin } from "../core/codes.js";
-import type { CraftReport } from "../core/report.js";
+import { NOTHING_TO_CHECK, type CraftReport } from "../core/report.js";
 import type { Hit as CoreHit } from "../core/findings.js";
 import { formatHits, isVisualKind, type GenSpec } from "../core/generation.js";
 import { decodeAudio, integratedOf, isEnvironmentFault, isFileFault, loudness, probe, type Tools } from "./media.js";
@@ -110,7 +110,7 @@ export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Pro
         if (wantBand) b.add("M12.banding", bandingHits(d, pr.duration).map(toCore));
       });
     }
-  } else b.skip("D1.black-frames", "no-input", "в файле нет видео");
+  } else b.skip("D1.black-frames", "no-input", NOTHING_TO_CHECK.video);
   if (pr.audio) {
     await stage(["Z6.clipping", "Z4.loudness-jump", "Z5.digital-silence", "Z7.click-at-cut", "IS8.level-jump", "T2.cut-off-beat"], async () => {
       const a = await decodeAudio(file, o);
@@ -164,13 +164,13 @@ export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Pro
             b.add("T2.cut-every-beat", t2.everyBeat.map(toCore));
           }
         }
-      } else for (const code of ["Z7.click-at-cut", "IS8.level-jump", "T2.cut-off-beat"]) b.skip(code, "no-input", "в файле нет склеек");
+      } else for (const code of ["Z7.click-at-cut", "IS8.level-jump", "T2.cut-off-beat"]) b.skip(code, "no-input", NOTHING_TO_CHECK.cuts);
       if (b.applies("Z4.loudness-jump")) {
         const inLouderClip = (h: Hit) => louder.some((s) => overlap(h.time, [s.start, s.end]) >= 0.5 * (h.time[1] - h.time[0]));
         b.add("Z4.loudness-jump", loudnessJumps(l).filter((h) => !inLouderClip(h)).map(toCore));
       }
     });
-  } else b.skip("Z6.clipping", "no-input", "в файле нет звука");
+  } else b.skip("Z6.clipping", "no-input", NOTHING_TO_CHECK.audio);
   b.skip("N1.caption-on-face", "not-implemented", "детектор лиц (YuNet) — этап 1");
   return b.finish();
 }

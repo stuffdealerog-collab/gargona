@@ -39,9 +39,10 @@ const SKIP = /https?:\/\/\S+|www\.\S+|\b[\w.-]+@[\w.-]+\.\w+|[@#][\w.]+|\b[\w-]+
  *  oʻ / gʻ before a lower-case letter (an English possessive 's is left alone), gʻ at the end of a
  *  word (togʻ, bogʻ, sogʻ), and both in words written all in capitals (titles, captions in caps:
  *  OʻZBEKISTON, BOʻYLAB, TOGʻ; DOG'S stays). Mixed case after the mark (O'Brien) is a name and stays;
- *  in capitals a name cannot be told apart (O'BRIEN in Uzbek text is flagged). */
+ *  in capitals a name cannot be told apart (O'BRIEN in Uzbek text is flagged). A correct ʻ later in a word in
+ *  capitals does not hide a wrong mark before it (TOʼGʻRI: ʻ U+02BB and ʼ U+02BC are letters, category Lm). */
 const WRONG_OKINA =
-  /([OoGg])(['`‘’ʼ´])(?=[a-zʻ])(?!s\b)|(?<=\p{L})(g)(['`‘’ʼ´])(?![\p{L}ʻ])|(?<!\p{Ll}\p{L}*)([OG])(['`‘’ʼ´])(?=\p{Lu}+(?!\p{L}))(?!S\b)|(?<!\p{Ll}\p{L}*)(?<=\p{Lu})(G)(['`‘’ʼ´])(?![\p{L}ʻ])/gu;
+  /([OoGg])(['`‘’ʼ´])(?=[a-zʻ])(?!s\b)|(?<=\p{L})(g)(['`‘’ʼ´])(?![\p{L}ʻ])|(?<!\p{Ll}\p{L}*)([OG])(['`‘’ʼ´])(?=[\p{Lu}ʻʼ'`‘’´]*\p{Lu}[\p{Lu}ʻʼ'`‘’´]*(?!\p{L}))(?!S\b)|(?<!\p{Ll}\p{L}*)(?<=\p{Lu})(G)(['`‘’ʼ´])(?![\p{L}ʻ])/gu;
 const NAMES: Record<string, string> = { "'": "апостроф U+0027", "`": "обратный апостроф U+0060", "‘": "кавычка ‘ U+2018", "’": "кавычка ’ U+2019", "ʼ": "ʼ U+02BC", "´": "акут ´ U+00B4" };
 const UZ_HINT = /[oOgG]ʻ|\b(?:va|bilan|uchun|emas|bu|biz|siz|ham|lekin|yoki|kerak|yaxshi|salom)\b/i;
 

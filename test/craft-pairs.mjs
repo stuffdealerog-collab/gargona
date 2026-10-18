@@ -5,8 +5,9 @@
 // Every report must be a valid gargona.craft-report/1. Stage-0 acceptance: accuracy ≥ 85 % per code.
 //   node test/craft-pairs.mjs [--only D1,Z6] [--json out.json]
 //   node test/craft-pairs.mjs --extended [60]   the seeded extended set: ≥ 60 pairs per code (acceptance count)
-//   node test/craft-pairs.mjs --extended 60 --seed 2   a held-out extended set (seed 0 is the one thresholds were tuned on;
-//                                                      seed 1 was spent in sprint 1)
+//   node test/craft-pairs.mjs --extended 60 --seed 4   a held-out extended set (seed 0 is the one thresholds were tuned on;
+//                                                      1 was spent in sprint 1, 2 and 3 in sprints 2–3: М11, Н3 —
+//                                                      src/craft/docs/minimal-pairs.md)
 //   --families D1,Z6c     extended: only these generator families;   --keep   keep the extended media afterwards
 // The extended set is generated on demand, one family at a time, into <os temp>/gargona-craft-pairs-ext[-s<S>]/:
 // each family is built, reviewed and its media deleted before the next one (≈ 100–200 MB on disk at a
@@ -196,6 +197,7 @@ ok(pairs.filter((p) => reports.get(`${p.id}/clean`)).every((p) => reports.get(`$
 // a still that may be intended is still seen, and asked about (17 §4.7): a question without an auto-fix
 const stills = pairs.filter((p) => p.control && p.code === "D2.frozen-frames" && reports.get(`${p.id}/defect`));
 if (stills.length) ok(stills.every((p) => reports.get(`${p.id}/defect`).findings.some((f) => f.code === p.code && f.severity === "question" && !f.fixes.some((x) => x.auto))), `a still at the end of motion or of a live edit is asked as a question, never fixed by itself (${stills.map((p) => p.id).join(", ")})`);
-if (jsonOut) fs.writeFileSync(jsonOut, JSON.stringify({ generator: manifest.generator, table, cleanNoise, extras, reports: Object.fromEntries(reports) }, null, 1));
+// seed and size travel with the table: the codes report (scripts/craft/accuracy-report.mjs) only counts a held-out set
+if (jsonOut) fs.writeFileSync(jsonOut, JSON.stringify({ generator: manifest.generator, seed: extended ? (manifest.seed ?? seed) : null, extended: extended || null, families: families ? [...families] : null, only: only ? [...only] : null, table, cleanNoise, extras, reports: Object.fromEntries(reports) }, null, 1));
 console.log(failures ? `\n${failures} failure(s)` : "\nall minimal-pair checks passed");
 process.exit(failures ? 1 : 0);

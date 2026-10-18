@@ -159,5 +159,12 @@ const example = JSON.parse(fs.readFileSync(path.join(root, "test", "fixtures", "
 const ve = c.validateReport(example);
 ok(ve.ok, `the documented example report validates${ve.ok ? "" : `: ${ve.problems.map((p) => `${p.path} ${p.message}`).join("; ")}`}`);
 
+// ---------------------------------------------------------------- Н3: ʻ in Uzbek Latin, words in capitals
+// held-out seed-2 miss X-N3o-016 (sprint 3): «TOʼGʻRI» — a correct ʻ later in a word in capitals hid the
+// wrong ʼ before it (ʻ U+02BB and ʼ U+02BC are letters, category Lm)
+const okina = (text) => c.uzbekText([{ start: 0, end: 2, text }], { language: "uz" }).okina.map((h) => h.value).reduce((a, b) => a + b, 0);
+ok(okina("UCHUN TOʼGʻRI BIZ") === 1 && okina("TOʻGʼRI") === 1 && okina("TOʼGʼRI") === 2 && okina("GʻO'YA") === 1, "a wrong mark in a word in capitals is found whatever follows it (TOʼGʻRI, TOʻGʼRI, TOʼGʼRI, GʻO'YA)");
+ok(okina("TOʻGʻRI OʻZBEKISTON GʻALABA") === 0 && okina("DOG'S") === 0 && okina("O'Brien") === 0 && okina("O'ZBEKISTON BO'YLAB") === 2 && okina("to'g'ri") === 2 && okina("TOGʼ") === 1, "correct ʻ, an English possessive and a mixed-case name stay silent; the old cases still hold");
+
 console.log(failures ? `\n${failures} failure(s)` : "\nall craft-report checks passed");
 process.exit(failures ? 1 : 0);

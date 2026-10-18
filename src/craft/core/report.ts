@@ -150,6 +150,14 @@ export interface Skipped {
   note?: string | null;
 }
 
+/**
+ * Notes of `no-input` skips whose material has nothing for the check: no sound to clip, no picture, no cut.
+ * Not a gap of the check (unlike text the animation map cannot see): the panel may still say «Можно
+ * публиковать» over them. signals/review.ts writes exactly these notes.
+ */
+export const NOTHING_TO_CHECK = { audio: "в файле нет звука", video: "в файле нет видео", cuts: "в файле нет склеек" } as const;
+export const nothingToCheck = (s: Skipped): boolean => s.reason === "no-input" && (Object.values(NOTHING_TO_CHECK) as string[]).includes(String(s.note ?? ""));
+
 export type RubricAnswer = "yes" | "no" | "unsure";
 export interface RubricItem {
   q: number;

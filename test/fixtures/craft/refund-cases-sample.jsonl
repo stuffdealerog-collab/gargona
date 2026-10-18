@@ -1,0 +1,3 @@
+{"jobId":"job-sample-1","gateway":"black_frames","craftCode":"D1.black-frames","action":"regenerate","human":"defect","model":"seedance-2.5","at":"2026-11-24T10:00:00Z","reviewer":"support"}
+{"jobId":"job-sample-2","gateway":"frozen_frames","craftCode":"D2.frozen-frames","action":"refund","human":"not-defect","model":"wan-2.2","at":"2026-11-24T11:30:00Z","reviewer":"support"}
+{"jobId":"job-sample-3","gateway":"flicker","craftCode":"D3.flashing","action":"refund","human":"unsure","model":"veo-3","at":"2026-11-25T09:15:00Z","reviewer":"owner"}

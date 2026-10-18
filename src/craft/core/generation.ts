@@ -271,7 +271,7 @@ export interface BlindCheck {
 }
 
 export const BLIND = { frames: 12, context: 0.5 } as const;
-export const BLIND_QUESTION = "Это кадры одного сгенерированного клипа в случайном порядке. На каких из них брак изображения: чёрный или пустой кадр вместо картинки, вспышка, застывшая или разрушенная картинка? Плавное затемнение, ночная сцена и намеренный стоп-кадр — не брак. Назови подписи кадров с браком или ответь «нет».";
+export const BLIND_QUESTION = "Это кадры одного сгенерированного клипа в случайном порядке. На каких из них брак изображения: чёрный или пустой кадр вместо картинки, вспышка, застывшая или разрушенная картинка? Плавное затемнение, ночная сцена и намеренный стоп-кадр — не брак. В defect_frames перечисли подписи кадров с браком; если брака нет — оставь список пустым.";
 
 function seeded(text: string): () => number {
   let a = 2166136261;
@@ -312,9 +312,14 @@ export function blindStrip(defects: GenDefect[], report: CraftReport, o: { seed?
   const order = times.map((t) => ({ t, r: rnd() })).sort((p, q) => p.r - q.r);
   const label = (i: number) => (i < 26 ? String.fromCharCode(65 + i) : `K${i + 1}`);
   const frames = order.map((x, i) => ({ label: label(i), t: x.t }));
+  // inside a finding by frame number, not by the millisecond-rounded time: the defect's last frame n sits in
+  // the strip as round(n / fps, 3), which may lie a hair past (b − step) — it is still frame n
+  const frameNo = (t: number) => Math.round(t * fps);
   const findings = defects.map((d) => {
     const [a, b] = span(d);
-    return { id: d.finding, labels: frames.filter((f) => f.t >= a - 1e-6 && f.t <= Math.max(a, b - step) + 1e-6).map((f) => f.label) };
+    const first = frameNo(a);
+    const lastNo = Math.max(first, frameNo(b) - 1);
+    return { id: d.finding, labels: frames.filter((f) => frameNo(f.t) >= first && frameNo(f.t) <= lastNo).map((f) => f.label) };
   });
   return { frames, findings, question: BLIND_QUESTION };
 }
@@ -337,6 +342,12 @@ export interface GenState {
   warned?: GatewayDefect[];
   /** Blind judge per finding id (blindVerdicts): it may cancel a false positive, never assign a refund (p. 1). */
   blind?: Record<string, "confirmed" | "false-positive">;
+  /**
+   * The blind judge could not give a verdict (no answer, an unreadable answer, a refusal, the call failed
+   * after its retries). The metric defects waiting for it then stay without an auto-refund (keep-out):
+   * an unconfirmed signal never moves money, and the creator may still press «брак» for a person's review.
+   */
+  blindUnavailable?: boolean;
   /** Free automatic regenerations left this month (p. 7). Unknown → none is started: the clip is refunded and the creator decides. */
   freeRegenerationsLeft?: number | null;
   /**
@@ -352,6 +363,13 @@ export interface GenDecision {
   action: GenAction;
   /** One call to the gateway: reportDefect(jobId, code, evidence). Null: nothing to refund. */
   refund: { jobId: string | null; code: GatewayDefect; evidence: Record<string, unknown> } | null;
+  /**
+   * keep-out only because the RefundPolicy does not enable a metric code yet (missing, or its precision is
+   * not measured or below the threshold): the refund that would have been sent. Never sent — the worker logs
+   * it as a case for a person's review (refund case `action: "shadow"`, docs/accuracy.md), so black and frozen
+   * frames get their measured precision while their refunds are still off. Null otherwise.
+   */
+  shadowRefund: { jobId: string | null; code: GatewayDefect; evidence: Record<string, unknown> } | null;
   /** Start the one automatic regeneration (p. 1). */
   regenerate: boolean;
   /** With `regenerate`: check the new clip with this attempt (2), so a second defect refunds instead of looping. */
@@ -378,7 +396,7 @@ const blindFirst = (d: GenDefect) => d.kind === "metric" || BLIND_FIRST.has(d.co
 
 export function decideGeneration(check: GenCheck, state: GenState = {}): GenDecision {
   const attempt = Math.max(1, Math.floor(state.attempt ?? check.attempt));
-  const base = { refund: null, regenerate: false, blindCheck: null, nextAttempt: null, regenerationOf: null } as const;
+  const base = { refund: null, shadowRefund: null, regenerate: false, blindCheck: null, nextAttempt: null, regenerationOf: null } as const;
   if (check.verdict !== "defect") {
     const note = check.verdict === "unchecked" ? `Проверка брака не выполнена (${check.errors.join(", ") || "нет видео"}): клип принят без неё, возврат — только по техническим проверкам шлюза.` : "Брака из списка не найдено.";
     return { ...base, action: "accept", intoProject: true, watermarkPreview: false, defects: [], reason: note };
@@ -387,7 +405,7 @@ export function decideGeneration(check: GenCheck, state: GenState = {}): GenDeci
   const decisive = check.defects.filter((d) => !blindFirst(d));
   const pending = check.defects.filter((d) => blindFirst(d) && !blind[d.finding]);
   // a measured technical defect decides the outcome on its own: a judge call would not change it
-  if (!decisive.length && pending.length) {
+  if (!decisive.length && pending.length && !state.blindUnavailable) {
     return {
       ...base,
       action: "blind-check",
@@ -398,6 +416,17 @@ export function decideGeneration(check: GenCheck, state: GenState = {}): GenDeci
       reason: "Сигналы нашли возможный брак; кадры смотрит судья вслепую, он может только отменить ложное срабатывание.",
     };
   }
+  // no verdict from the judge: what waited for it is neither cancelled nor confirmed — no money moves on it
+  if (!decisive.length && pending.length && !check.defects.some((d) => blindFirst(d) && blind[d.finding] === "confirmed")) {
+    return {
+      ...base,
+      action: "keep-out",
+      intoProject: false,
+      watermarkPreview: true,
+      defects: pending,
+      reason: `Возможный брак: ${pending.map((d) => d.measured).join("; ")}. Судья вслепую не дал ответа, поэтому без авто-возврата; клип не добавлен в проект. Можно оставить клип сознательно, перегенерировать за кредиты или нажать «брак» — кадры посмотрит человек.`,
+    };
+  }
   const stand = [...decisive, ...check.defects.filter((d) => blindFirst(d) && blind[d.finding] === "confirmed")];
   if (!stand.length) return { ...base, action: "accept", intoProject: true, watermarkPreview: false, defects: [], reason: "Судья вслепую отменил срабатывание сигналов: брака нет." };
   const warned = new Set(state.warned || []);
@@ -405,12 +434,16 @@ export function decideGeneration(check: GenCheck, state: GenState = {}): GenDeci
   const precise = (d: GenDefect) => d.kind === "technical" || (!!policy && (policy.metricPrecision[d.gateway] ?? -1) >= policy.threshold);
   const eligible = stand.filter((d) => !warned.has(d.gateway) && precise(d));
   const what = stand.map((d) => d.measured).join("; ");
+  const evidenceOf = (first: GenDefect, all: GenDefect[]) => ({ craftCode: first.code, finding: first.finding, time: first.time, measured: first.measured, confidence: first.confidence, attempt, report: check.report.id, all: all.map((d) => d.code) });
   if (!eligible.length) {
-    const why = stand.every((d) => warned.has(d.gateway)) ? "о таком риске предупреждали до запуска, поэтому без авто-возврата" : !policy ? "политика возврата шлюза не передана: брак по метрике без авто-возврата" : "точность этой метрики ещё ниже порога для авто-возврата";
-    return { ...base, action: "keep-out", intoProject: false, watermarkPreview: true, defects: stand, reason: `Брак: ${what}. Клип не добавлен в проект; ${why}. Можно перегенерировать за кредиты или оставить клип сознательно.` };
+    const why = stand.every((d) => warned.has(d.gateway)) ? "о таком риске предупреждали до запуска, поэтому без авто-возврата" : !policy ? "политика возврата шлюза не передана: брак по метрике без авто-возврата" : "точность этой метрики ещё не измерена или ниже порога для авто-возврата";
+    // what the policy alone held back (not what the linter warned about): logged for a person, never sent
+    const held = stand.filter((d) => !warned.has(d.gateway) && !precise(d));
+    const shadowRefund = held.length ? { jobId: check.jobId, code: held[0].gateway, evidence: { ...evidenceOf(held[0], held), shadow: true } } : null;
+    return { ...base, action: "keep-out", shadowRefund, intoProject: false, watermarkPreview: true, defects: stand, reason: `Брак: ${what}. Клип не добавлен в проект; ${why}. Можно перегенерировать за кредиты или оставить клип сознательно.` };
   }
   const first = eligible.find((d) => d.kind === "technical") ?? eligible[0];
-  const evidence = { craftCode: first.code, finding: first.finding, time: first.time, measured: first.measured, confidence: first.confidence, attempt, report: check.report.id, all: eligible.map((d) => d.code) };
+  const evidence = evidenceOf(first, eligible);
   const refund = { jobId: check.jobId, code: first.gateway, evidence };
   const free = typeof state.freeRegenerationsLeft === "number" ? state.freeRegenerationsLeft : null;
   if (attempt === 1 && free != null && free > 0) {

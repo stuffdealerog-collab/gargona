@@ -38,7 +38,12 @@ export type MediaErrorKind =
   /** FFprobe ran on the file and found no usable stream in it. */
   | "unreadable"
   /** FFprobe read the file; the decoder failed on its data (or no frame came out of a video stream). */
-  | "undecodable";
+  | "undecodable"
+  /**
+   * A frame asked for by time or number did not come out (the strip of the blind judge, signals/blind.ts).
+   * Never the file's fault: the check before it already decoded the file, so this is no verdict, not a refund.
+   */
+  | "no-frame";
 
 export class MediaError extends Error {
   readonly kind: MediaErrorKind;
@@ -183,7 +188,11 @@ export function run(bin: string, args: string[], o: { signal?: AbortSignal; maxB
 
 export interface Probe {
   duration: number;
-  video: { width: number; height: number; fps: number } | null;
+  /**
+   * `duration` and `frames` of the video stream itself when the container says so (an audio track may run
+   * longer than the picture: the container's duration is then past the last frame).
+   */
+  video: { width: number; height: number; fps: number; duration?: number | null; frames?: number | null } | null;
   audio: { rate: number; channels: number } | null;
 }
 
@@ -197,7 +206,7 @@ export const PROBE_TIMEOUT_MS = 30_000;
 export async function probe(file: string, o: Tools & { timeoutMs?: number } = {}): Promise<Probe> {
   const { ffprobe } = tools(o);
   checkInputFile(file);
-  const r = await run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels:stream_disposition=attached_pic", "-of", "json", input(file)], { signal: o.signal, timeoutMs: o.timeoutMs ?? PROBE_TIMEOUT_MS, maxBytes: 4_000_000 });
+  const r = await run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,duration,nb_frames:stream_disposition=attached_pic", "-of", "json", input(file)], { signal: o.signal, timeoutMs: o.timeoutMs ?? PROBE_TIMEOUT_MS, maxBytes: 4_000_000 });
   if (r.code !== 0) throw exitError(ffprobe, file, r, "unreadable", "probing");
   let j: any;
   try {
@@ -216,7 +225,7 @@ export async function probe(file: string, o: Tools & { timeoutMs?: number } = {}
   const a = streams.find((s) => s.codec_type === "audio");
   return {
     duration: Number(j.format?.duration) || 0,
-    video: v ? { width: Number(v.width) || 0, height: Number(v.height) || 0, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30 } : null,
+    video: v ? { width: Number(v.width) || 0, height: Number(v.height) || 0, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30, duration: Number(v.duration) > 0 ? Number(v.duration) : null, frames: Number.isInteger(Number(v.nb_frames)) && Number(v.nb_frames) > 0 ? Number(v.nb_frames) : null } : null,
     audio: a ? { rate: Number(a.sample_rate) || 48000, channels: Number(a.channels) || 1 } : null,
   };
 }
