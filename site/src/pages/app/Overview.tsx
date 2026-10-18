@@ -15,7 +15,7 @@ import { useConfig } from "../../lib/config.tsx";
 import { api, ApiError } from "../../lib/api.ts";
 import { useSession } from "../../lib/session.tsx";
 import type { CheckoutView } from "../../shared/api-types.ts";
-import { AppCard, DevicesCard, IdentitiesCard, KeyCard, PaymentsCard, StatusBanners, SubscriptionCard } from "./parts.tsx";
+import { AppCard, CountryCard, DevicesCard, IdentitiesCard, KeyCard, PaymentsCard, StatusBanners, SubscriptionCard } from "./parts.tsx";
 import { planName, shortDate } from "./model.ts";
 
 const POLL_MS = 2000;
@@ -118,6 +118,7 @@ export default function Overview() {
         <KeyCard className="m-span-12" />
         <PaymentsCard className="m-span-7" limit={4} />
         <IdentitiesCard me={me} config={config} className="m-span-5" />
+        <CountryCard me={me} className="m-span-12" onChanged={() => void refresh()} />
       </div>
     </div>
   );

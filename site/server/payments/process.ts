@@ -2,6 +2,11 @@
  * Apply a verified NormalizedEvent: idempotent by (provider, eventId) in webhook_events and by
  * (provider, paymentRef) in payments; access is granted only from verified events (a "success"
  * return page is never proof of payment). Entitlements are recomputed after every change.
+ * A payment for one of our orders must carry the order's amount and currency (24 §3.3): anything
+ * else is refused (PaymentMismatchError, recorded in webhook_events and audit_log, alarm upstream).
+ * A refusal is final, not a temporary error: a redelivery of the same event is refused again but not
+ * journaled or alarmed twice (`firstRefusal`). The row stays unprocessed, so the event can still be
+ * applied if the provider's own answer changes (lava.top re-reads the invoice).
  */
 import { isPaidPlanId, isPlanId, type PlanId } from "../../src/config/plans.ts";
 import { tx } from "../db/index.ts";
@@ -15,7 +20,8 @@ import {
   type SubscriptionRow,
 } from "../domain/entitlements.ts";
 import { findOrCreateUserByIdentity, getUser, normalizeEmail } from "../domain/users.ts";
-import { WebhookPayloadError } from "../lib/errors.ts";
+import { PaymentMismatchError, WebhookPayloadError } from "../lib/errors.ts";
+import type { ProviderId } from "../../src/shared/api-types.ts";
 import type { NormalizedEvent } from "./types.ts";
 
 type D = Pick<BaseDeps, "db" | "now" | "config" | "log">;
@@ -38,14 +44,30 @@ interface CheckoutRow {
 }
 
 const MAX_RAW = 64 * 1024;
+/** webhook_events.error of a refused payment; a redelivery that finds it is not journaled or alarmed again. */
+export const MISMATCH_ERROR_PREFIX = "payment mismatch: ";
+
+/** Journal a refusal: audit once per event, mark the error so later deliveries know. Inside a transaction. */
+function noteMismatch(
+  deps: D,
+  provider: string,
+  eventId: string,
+  kind: string | null,
+  err: PaymentMismatchError,
+  previousError: string | null | undefined,
+): string {
+  err.firstRefusal = !previousError?.startsWith(MISMATCH_ERROR_PREFIX);
+  if (err.firstRefusal) audit(deps, "payment.mismatch", { target: eventId, meta: { provider, ...(kind ? { kind } : {}), ...err.details } });
+  return `${MISMATCH_ERROR_PREFIX}${err.message}`.slice(0, 500);
+}
 
 export function processEvent(deps: D, event: NormalizedEvent, rawBody: string | null = null): ProcessResult {
   const now = deps.now();
   let failure: unknown = null;
   const result = tx(deps.db, (): ProcessResult => {
     const existing = deps.db
-      .prepare("SELECT id, processed_at FROM webhook_events WHERE provider = ? AND event_id = ?")
-      .get(event.provider, event.eventId) as { id: number; processed_at: number | null } | undefined;
+      .prepare("SELECT id, processed_at, error FROM webhook_events WHERE provider = ? AND event_id = ?")
+      .get(event.provider, event.eventId) as { id: number; processed_at: number | null; error: string | null } | undefined;
     if (existing?.processed_at) return { status: "duplicate", userId: null };
     const rowId =
       existing?.id ??
@@ -69,14 +91,58 @@ export function processEvent(deps: D, event: NormalizedEvent, rawBody: string | 
         kind: event.kind,
         reason: String((err as Error)?.message ?? err).slice(0, 300),
       });
-      deps.db
-        .prepare("UPDATE webhook_events SET error = ? WHERE id = ?")
-        .run(String((err as Error)?.message ?? err).slice(0, 500), rowId);
+      // outside the rolled-back savepoint: the refusal itself stays in the journal (once per event)
+      const message =
+        err instanceof PaymentMismatchError
+          ? noteMismatch(deps, event.provider, event.eventId, event.kind, err, existing?.error)
+          : String((err as Error)?.message ?? err).slice(0, 500);
+      deps.db.prepare("UPDATE webhook_events SET error = ? WHERE id = ?").run(message, rowId);
       return { status: "processed", userId: null };
     }
   });
   if (failure) throw failure;
   return result;
+}
+
+/**
+ * A refusal found before the event could be normalized (lava.top: the API's amount or currency differs
+ * from the checkout). Journaled exactly like processEvent's own refusals: one unprocessed
+ * webhook_events row, one payment.mismatch audit row; `err.firstRefusal` tells the caller whether to alarm.
+ */
+export function journalRefusal(deps: D, provider: ProviderId, err: PaymentMismatchError, eventId: string, rawBody: string | null): void {
+  tx(deps.db, () => {
+    const existing = deps.db
+      .prepare("SELECT id, processed_at, error FROM webhook_events WHERE provider = ? AND event_id = ?")
+      .get(provider, eventId) as { id: number; processed_at: number | null; error: string | null } | undefined;
+    if (existing?.processed_at) {
+      // already applied once; a later contradiction is logged by the caller, the journal keeps the result
+      err.firstRefusal = false;
+      return;
+    }
+    const message = noteMismatch(deps, provider, eventId, null, err, existing?.error);
+    if (existing) deps.db.prepare("UPDATE webhook_events SET error = ? WHERE id = ?").run(message, existing.id);
+    else {
+      deps.db
+        .prepare("INSERT INTO webhook_events (provider, event_id, received_at, signature_ok, raw_body, error) VALUES (?, ?, ?, 1, ?, ?)")
+        .run(provider, eventId, deps.now(), rawBody ? rawBody.slice(0, MAX_RAW) : null, message);
+    }
+  });
+}
+
+/**
+ * An authentic payment update we do not fulfil (Stars while STARS_ENABLED is off): stored with its
+ * reason and never applied, so the owner can still reconcile it and refund it (refundStarPayment).
+ * Returns false when this event is already in the journal (no second alarm).
+ */
+export function journalUnfulfilled(deps: D, event: NormalizedEvent, reason: string, rawBody: string | null): boolean {
+  const res = deps.db
+    .prepare(
+      `INSERT INTO webhook_events (provider, event_id, received_at, signature_ok, raw_body, error) VALUES (?, ?, ?, 1, ?, ?)
+       ON CONFLICT(provider, event_id) DO NOTHING`,
+    )
+    .run(event.provider, event.eventId, deps.now(), rawBody ? rawBody.slice(0, MAX_RAW) : null, reason);
+  if (res.changes) audit(deps, "payment.not_fulfilled", { target: event.eventId, meta: { provider: event.provider, kind: event.kind, reason } });
+  return res.changes > 0;
 }
 
 function findCheckout(deps: D, event: NormalizedEvent): CheckoutRow | null {
@@ -115,6 +181,27 @@ function resolveUser(deps: D, event: NormalizedEvent, checkout: CheckoutRow | nu
   throw new WebhookPayloadError("event has no user reference");
 }
 
+/**
+ * The money must match the order. First payments of a checkout always; renewals only where the
+ * provider charges renewals at the first price (`renewalAmountFixed`: Telegram Stars subscriptions) —
+ * elsewhere a renewal may legitimately cost something else after a price change.
+ */
+function verifyAmount(event: NormalizedEvent, checkout: CheckoutRow | null): void {
+  if (!checkout) return;
+  if (event.kind === "subscription_renewed" && !event.renewalAmountFixed) return;
+  const details = {
+    checkout: checkout.id,
+    expected: `${checkout.amount_minor} ${checkout.currency}`,
+    got: `${event.amount ?? "?"} ${event.currency ?? "?"}`,
+  };
+  if (event.amount == null || event.currency == null) {
+    if (event.amountRequired) throw new PaymentMismatchError("payment has no amount", details);
+    return;
+  }
+  if (event.currency.toUpperCase() !== checkout.currency.toUpperCase()) throw new PaymentMismatchError("currency differs from the order", details);
+  if (event.amount !== checkout.amount_minor) throw new PaymentMismatchError("amount differs from the order", details);
+}
+
 /** The subscription a completed checkout created (through its first payment), if any. */
 function checkoutSubscriptionId(deps: D, checkoutId: string): number | null {
   const row = deps.db
@@ -141,6 +228,7 @@ function apply(deps: D, event: NormalizedEvent): { userId: number; subscription:
         .get(event.provider, paymentRef) as { id: number; status: string } | undefined;
       if (known && (known.status === "paid" || known.status === "refunded")) return { userId, subscription: null };
       const subRef = event.subscriptionRef ?? paymentRef;
+      verifyAmount(event, checkout);
       if (checkout?.status === "completed") {
         // A completed checkout grants once. Later money for it is only a renewal of the very
         // subscription that checkout created; anything else (another plan, another subscription)

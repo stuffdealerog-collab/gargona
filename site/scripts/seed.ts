@@ -4,8 +4,12 @@
  *
  *   --subscription   give the test user a paid Pro month through the MockProvider pipeline
  *   --trial          start the 7-day trial instead
- *   --keys N         create N licence keys (printed once)
- *   --reset          delete the local database first (refused in production)
+ *   --keys N         create N (≤ 50) licence keys (printed once)
+ *   --reset          delete the local database first
+ *
+ * In production every one of these is refused, --force or not (К0-0: nothing but the owner's admin
+ * grants access). --subscription would book a fake mock payment into the revenue, and the test user's
+ * Telegram id 100000001 may well belong to a real person.
  */
 import fs from "node:fs";
 import { createLicenceKeys } from "../server/domain/keys.ts";
@@ -32,6 +36,16 @@ if (opts.reset) {
 }
 
 const deps = await cliDeps();
+const grants = (["subscription", "trial", "keys"] as const).filter((k) => opts[k]);
+if (deps.config.isProd && grants.length) {
+  // К0-0: no script grants access on a real server, --force or not (keys: npm run grants:create)
+  console.error(
+    `Refused in production: --${grants.join(", --")} would grant access without the owner (К0-0). ` +
+      "Licence keys: npm run grants:create (approved by the owner in /admin).",
+  );
+  deps.db.close();
+  process.exit(2);
+}
 if (deps.config.isProd && !opts.force) {
   console.error("The seed creates test users. Refusing in production (pass --force if you really mean it).");
   process.exit(1);
@@ -83,7 +97,7 @@ if (opts.subscription) {
 
 const n = Number(opts.keys ?? 0);
 if (n > 0) {
-  const keys = createLicenceKeys(deps, { count: Math.min(n, 200), days: 30, plan: "pro_month", note: "seed", createdBy: admin.user.id });
+  const keys = createLicenceKeys(deps, { count: Math.min(n, 50), days: 30, plan: "pro_month", note: "seed", createdBy: admin.user.id });
   console.log(`\nLicence keys (30 days each, shown once):\n${keys.join("\n")}`);
 }
 deps.db.close();

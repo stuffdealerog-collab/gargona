@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDeps } from "../server/app.ts";
-import { ConfigError, loadConfig } from "../server/config.ts";
+import { ConfigError, configSecrets, loadConfig } from "../server/config.ts";
 import type { Deps } from "../server/deps.ts";
 import { createLogger } from "../server/lib/log.ts";
 
@@ -14,7 +14,8 @@ export async function cliDeps(): Promise<Deps> {
   if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
   try {
     const config = loadConfig(process.env, ROOT);
-    return await createDeps({ config, log: createLogger("warn") });
+    // the same secret filter as the server (К0-0): CLI output ends up in `docker compose logs` too
+    return await createDeps({ config, log: createLogger("warn", undefined, { secrets: configSecrets(config) }) });
   } catch (err) {
     if (err instanceof ConfigError) {
       console.error(err.message);

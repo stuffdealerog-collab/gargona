@@ -2,7 +2,7 @@
  * Cards of the member area, shared by Обзор and the section pages. Every action talks to the real
  * API; every string comes from the dictionaries. Islands: --bg-1, --r-l, hairline ring (§8.3).
  */
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { isPaidPlanId, PLANS, PRICES_ARE_PLACEHOLDERS, type PaidPlanId } from "../../config/plans.ts";
 import { ErrorNote, Notice, Slit } from "../../components/Feedback.tsx";
@@ -16,6 +16,7 @@ import { api } from "../../lib/api.ts";
 import { useCurrency, usePrice } from "../../lib/pricing.ts";
 import { useApi } from "../../lib/useApi.ts";
 import { formatLicenceKeyInput, normalizeLicenceKey } from "../../shared/codes.ts";
+import { countryOptions } from "../../shared/countries.ts";
 import type {
   DeviceView,
   EntitlementView,
@@ -916,6 +917,80 @@ export function PlansCard({ me, className = "" }: { me: MeResponse; className?: 
         {t("member.billing.allPlans")}
         <IconArrowRight size={14} />
       </Link>
+    </Card>
+  );
+}
+
+// ── declared country (R0.2) ───────────────────────────────────────────────────
+
+/**
+ * Country of residence: what it is for (payment method, currency, tax) is said next to the picker;
+ * it never changes what the member can use.
+ */
+export function CountryCard({ me, onChanged, className = "" }: { me: MeResponse; onChanged: () => void; className?: string }) {
+  const { t, locale } = useI18n();
+  const options = useMemo(() => countryOptions(locale), [locale]);
+  const current = me.user.declaredCountry ?? "";
+  const [value, setValue] = useState(current);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => setValue(current), [current]);
+  const dirty = value !== current;
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api<MeResponse>("/api/me", { method: "PATCH", json: { declaredCountry: value || null } });
+      setSaved(true);
+      onChanged();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title={t("member.country.title")} className={className}>
+      <form className="m-inline-form" onSubmit={save}>
+        <label className="sr-only" htmlFor="m-country">
+          {t("member.country.title")}
+        </label>
+        <div className="m-inline-form__row">
+          <select
+            id="m-country"
+            className="input"
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setSaved(false);
+            }}
+            aria-describedby="m-country-why"
+          >
+            <option value="">{t("member.country.none")}</option>
+            {options.map((o) => (
+              <option key={o.code} value={o.code}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+          <button type="submit" className="btn btn--secondary" disabled={!dirty || busy} aria-busy={busy}>
+            {t("member.country.save")}
+          </button>
+        </div>
+        <p id="m-country-why" className="m-meta">
+          {t("member.country.text")}
+        </p>
+        {saved && !dirty && (
+          <p className="m-meta" role="status">
+            <IconCheck size={14} /> {t("member.country.saved")}
+          </p>
+        )}
+        <ErrorNote error={error} />
+      </form>
     </Card>
   );
 }

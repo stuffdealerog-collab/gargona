@@ -257,4 +257,94 @@ ALTER TABLE devices ADD COLUMN relinked_at INTEGER;
 CREATE INDEX devices_prev_refresh ON devices(prev_refresh_token_hash);
 `,
   },
+  {
+    version: 4,
+    name: "k0_waitlist_country",
+    // К0-0 and R0.2 / E8.7 (Obsidian «24 Кабинет, оплата и ключи» §5.2, §8; «23 Пользователи из России»
+    // §3.1, §3.9; «04 Экономика» §15):
+    // - grant_batches: codes made outside the admin (the CLI) wait in 'pending_approval' and do not
+    //   activate until the owner approves them in the admin. Column names follow the §5.2 sketch so
+    //   К0a can extend this table (recipients, credits, reserves) instead of replacing it.
+    // - license_keys.batch_id: NULL for codes the admin issued directly (capped, К0-0).
+    // - users.declared_country: the country the member says they live in, for routing and tax only;
+    //   it never switches features off (owner decision 18.10).
+    // - waitlist: one row per sign-up. Russia and Belarus: no e-mail is ever stored (152-FZ), only the
+    //   country, the date and the answer to the price question.
+    // - price_survey: Van Westendorp answers; tied to a waitlist row only while that sign-up's ticket
+    //   can still change its answer (24 h), then unlinked with the time rounded to the day
+    //   (domain/waitlist.ts unlinkExpiredSurveyAnswers): no answer stays traceable to an e-mail.
+    sql: /* sql */ `
+CREATE TABLE grant_batches (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT    NOT NULL DEFAULT 'licence' CHECK (kind IN ('licence','credits','beta','founders','ru_tester')),
+  plan        TEXT    NOT NULL,
+  access_days INTEGER NOT NULL CHECK (access_days > 0),
+  code_count  INTEGER NOT NULL CHECK (code_count > 0),
+  redeem_by   INTEGER NOT NULL,
+  series      TEXT    NOT NULL,
+  purpose     TEXT    NOT NULL CHECK (purpose IN ('tester','friend','partner','blogger','compensation','giveaway','other')),
+  note        TEXT,
+  status      TEXT    NOT NULL CHECK (status IN ('pending_approval','active','paused','revoked','expired')),
+  created_by  TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  approved_at INTEGER,
+  revoked_at  INTEGER
+);
+ALTER TABLE license_keys ADD COLUMN batch_id INTEGER REFERENCES grant_batches(id);
+CREATE INDEX license_keys_batch ON license_keys(batch_id);
+CREATE INDEX license_keys_created ON license_keys(created_at);
+
+ALTER TABLE users ADD COLUMN declared_country TEXT;
+ALTER TABLE users ADD COLUMN declared_country_at INTEGER;
+
+CREATE TABLE waitlist (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  country            TEXT    NOT NULL,
+  email              TEXT    UNIQUE,
+  locale             TEXT    NOT NULL CHECK (locale IN ('ru','uz','en')),
+  role               TEXT    CHECK (role IN ('editor','creator','smm','other')),
+  has_claude         TEXT    CHECK (has_claude IN ('yes','no','unsure')),
+  quick_price        TEXT    CHECK (quick_price IN ('1200','1600','1950','no')),
+  source             TEXT,
+  survey_ticket_hash TEXT    UNIQUE,
+  CHECK (email IS NULL OR country NOT IN ('RU','BY'))
+);
+CREATE INDEX waitlist_country ON waitlist(country);
+
+CREATE TABLE price_survey (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at    INTEGER NOT NULL,
+  waitlist_id   INTEGER UNIQUE REFERENCES waitlist(id) ON DELETE SET NULL,
+  country       TEXT    NOT NULL,
+  locale        TEXT    NOT NULL,
+  role          TEXT,
+  has_claude    TEXT,
+  product       TEXT    NOT NULL CHECK (product IN ('studio','cloud')),
+  currency      TEXT    NOT NULL CHECK (currency IN ('USD','UZS','RUB')),
+  too_cheap     INTEGER NOT NULL CHECK (too_cheap >= 0),
+  cheap         INTEGER NOT NULL CHECK (cheap >= too_cheap),
+  expensive     INTEGER NOT NULL CHECK (expensive >= cheap),
+  too_expensive INTEGER NOT NULL CHECK (too_expensive >= expensive)
+);
+`,
+  },
+  {
+    version: 5,
+    name: "app_flags",
+    // The app's server switches (note 22 §4.9): one row, changed only from the admin.
+    sql: /* sql */ `
+CREATE TABLE app_flags (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  youtube     INTEGER NOT NULL DEFAULT 1 CHECK (youtube IN (0, 1)),
+  reason      TEXT,
+  min_version TEXT,
+  telegram_ai INTEGER NOT NULL DEFAULT 0 CHECK (telegram_ai IN (0, 1)),
+  updated_at  INTEGER NOT NULL
+);
+INSERT INTO app_flags (id, youtube, reason, min_version, telegram_ai, updated_at) VALUES (1, 1, NULL, '0.2.0', 0, 0);
+`,
+  },
 ];

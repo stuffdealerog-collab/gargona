@@ -6,10 +6,12 @@
  * - CSRF: cookies are SameSite=Lax, and every state-changing cookie-authenticated request must be
  *   same-origin (Origin / Sec-Fetch-Site) and JSON. Webhooks and the desktop-app endpoints do not use
  *   cookies and are exempt.
+ * - The admin answers only from the admin network (adminNetworkGate).
  */
 import type { MiddlewareHandler } from "hono";
 import type { Config } from "./config.ts";
 import { HttpError } from "./lib/errors.ts";
+import { isLoopbackIp } from "./lib/net.ts";
 import type { AppEnv } from "./http.ts";
 
 export function buildCsp(config: Config, scriptHashes: string[], styleHashes: string[] = []): string {
@@ -51,6 +53,32 @@ export function securityHeaders(config: Config, getScriptHashes: () => string[])
       h.set("Cache-Control", "no-store");
       h.delete("X-Powered-By");
     }
+  };
+}
+
+/**
+ * Admin network gate (24 §4.13, К0-0): /admin and /api/admin/* answer 404 unless the client comes
+ * from ADMIN_ALLOWED_NETS (the WireGuard subnet). Caddy has the same rule; this one keeps the admin
+ * closed if the proxy rule is lost. Without a configured network the admin is closed for everyone in
+ * production and open only to loopback (and in-process test requests) elsewhere.
+ */
+export function adminNetworkAllowed(config: Pick<Config, "adminNets" | "isProd">, ip: string): boolean {
+  if (config.adminNets.entries.length) return config.adminNets.has(ip);
+  if (config.isProd) return false;
+  return isLoopbackIp(ip) || ip === "local";
+}
+
+const ADMIN_PATH = /^\/(?:api\/)?admin(?:\/|$)/;
+
+export function isAdminPath(path: string): boolean {
+  return ADMIN_PATH.test(path);
+}
+
+export function adminNetworkGate(config: Config): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!isAdminPath(c.req.path) || adminNetworkAllowed(config, c.get("ip"))) return next();
+    if (c.req.path.startsWith("/api/")) throw new HttpError(404, "not_found");
+    return c.text("Not Found", 404);
   };
 }
 

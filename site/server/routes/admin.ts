@@ -1,22 +1,65 @@
-/** Minimal admin API. Admins = users whose Telegram id is in ADMIN_TELEGRAM_IDS (or users.is_admin). */
+/**
+ * Minimal admin API. Admins = users whose Telegram id is in ADMIN_TELEGRAM_IDS (or users.is_admin),
+ * and every /api/admin/* request must come from the admin network (security.ts, adminNetworkGate).
+ * Issuing access (К0-0): direct keys ≤ 50 × ≤ 90 days within the site-wide caps; CLI batches wait for
+ * approval here. Passkey per operation and the hash-chained journal come with К0b.
+ */
 import type { Hono } from "hono";
 import { z } from "zod";
-import { isPaidPlanId } from "../../src/config/plans.ts";
+import { isPaidPlanId, type PlanId } from "../../src/config/plans.ts";
 import { maskLicenceKey } from "../../src/shared/codes.ts";
 import type {
+  AdminBatchRow,
   AdminCreateKeysResponse,
+  AdminIssueLimits,
   AdminKeyRow,
   AdminPaymentRow,
   AdminStats,
   AdminUserRow,
+  AdminWaitlistSummary,
   AdminWebhookRow,
+  AppFlags,
   PaymentView,
 } from "../../src/shared/api-types.ts";
-import type { Deps } from "../deps.ts";
+import { DAY_MS, type Deps } from "../deps.ts";
+import { readAppFlags, setAppFlags, VERSION_RE } from "../domain/app-flags.ts";
 import { entitlementView } from "../domain/entitlements.ts";
-import { createLicenceKeys, revokeKey } from "../domain/keys.ts";
+import {
+  approveBatch,
+  getBatchSummary,
+  ISSUE_CAP_30_DAYS,
+  ISSUE_CAP_DAY,
+  issuedSince,
+  issueKeys,
+  listBatches,
+  MAX_KEY_DAYS,
+  MAX_KEYS_PER_ISSUE,
+  revokeBatch,
+  revokeKey,
+  type BatchSummary,
+} from "../domain/keys.ts";
+import { surveyCsv, waitlistCsv, waitlistSummary } from "../domain/waitlist.ts";
+import { HttpError } from "../lib/errors.ts";
 import { RULES } from "../lib/ratelimit.ts";
 import { jsonBody, queryParams, rateLimit, requireAdmin, type AppEnv } from "../http.ts";
+
+function batchView(b: BatchSummary): AdminBatchRow {
+  return {
+    id: b.id,
+    series: b.series,
+    purpose: b.purpose,
+    plan: b.plan as PlanId,
+    days: b.access_days,
+    count: b.code_count,
+    redeemed: b.redeemed,
+    status: b.status,
+    createdBy: b.created_by,
+    createdAt: new Date(b.created_at).toISOString(),
+    redeemBy: new Date(b.redeem_by).toISOString(),
+    approvedAt: b.approved_at ? new Date(b.approved_at).toISOString() : null,
+    note: b.note,
+  };
+}
 
 const page = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -40,7 +83,13 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
       paymentsPaid: one("SELECT COUNT(*) AS n FROM payments WHERE status = 'paid'"),
       revenue: revenue.map((r) => ({ currency: r.currency, amountMinor: r.amount })),
       devices: one("SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL"),
-      keysUnused: one("SELECT COUNT(*) AS n FROM license_keys WHERE redeemed_at IS NULL AND revoked_at IS NULL"),
+      keysUnused: one(
+        `SELECT COUNT(*) AS n FROM license_keys k LEFT JOIN grant_batches b ON b.id = k.batch_id
+         WHERE k.redeemed_at IS NULL AND k.revoked_at IS NULL AND (k.batch_id IS NULL OR (b.status = 'active' AND b.redeem_by >= ?))`,
+        now,
+      ),
+      waitlist: one("SELECT COUNT(*) AS n FROM waitlist"),
+      batchesPending: one("SELECT COUNT(*) AS n FROM grant_batches WHERE status = 'pending_approval' AND redeem_by > ?", now),
     } satisfies AdminStats);
   });
 
@@ -116,7 +165,12 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
   app.get("/api/admin/keys", (c) => {
     requireAdmin(deps, c);
     const { limit, offset } = queryParams(c, page);
-    const rows = deps.db.prepare("SELECT * FROM license_keys ORDER BY id DESC LIMIT ? OFFSET ?").all(limit, offset) as Array<{
+    const rows = deps.db
+      .prepare(
+        `SELECT k.*, b.status AS batch_status FROM license_keys k LEFT JOIN grant_batches b ON b.id = k.batch_id
+         ORDER BY k.id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(limit, offset) as Array<{
       id: number;
       code_last4: string;
       plan: AdminKeyRow["plan"];
@@ -126,6 +180,8 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
       redeemed_at: number | null;
       redeemed_by: number | null;
       revoked_at: number | null;
+      batch_id: number | null;
+      batch_status: AdminKeyRow["batchStatus"];
     }>;
     return c.json(
       rows.map(
@@ -139,31 +195,112 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
           redeemedAt: iso(k.redeemed_at),
           redeemedBy: k.redeemed_by,
           revokedAt: iso(k.revoked_at),
+          batchId: k.batch_id,
+          batchStatus: k.batch_status ?? null,
         }),
       ),
     );
   });
 
+  app.get("/api/admin/keys/limits", (c) => {
+    requireAdmin(deps, c);
+    const now = deps.now();
+    return c.json({
+      maxCount: MAX_KEYS_PER_ISSUE,
+      maxDays: MAX_KEY_DAYS,
+      capDay: ISSUE_CAP_DAY,
+      cap30Days: ISSUE_CAP_30_DAYS,
+      issuedDay: issuedSince(deps, now - DAY_MS),
+      issued30Days: issuedSince(deps, now - 30 * DAY_MS),
+    } satisfies AdminIssueLimits);
+  });
+
+  // Old direct issue, capped by К0-0 (≤ 50 keys × ≤ 90 days, 50 a day, 200 in 30 days). К0a replaces
+  // it with batches that carry a series, a purpose and an activation deadline.
   app.post("/api/admin/keys", async (c) => {
     const adminId = requireAdmin(deps, c);
     rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
     const body = await jsonBody(
       c,
       z.object({
-        count: z.number().int().min(1).max(200),
-        days: z.number().int().min(1).max(3660),
+        count: z.number().int().min(1).max(MAX_KEYS_PER_ISSUE),
+        days: z.number().int().min(1).max(MAX_KEY_DAYS),
         plan: z.string().optional(),
         note: z.string().trim().max(200).optional(),
       }),
     );
-    const keys = createLicenceKeys(deps, {
+    const keys = issueKeys(deps, {
       count: body.count,
       days: body.days,
       plan: body.plan && isPaidPlanId(body.plan) ? body.plan : "pro_month",
       note: body.note ?? null,
-      createdBy: adminId,
+      adminId,
     });
+    c.header("Deprecation", "true");
     return c.json({ keys } satisfies AdminCreateKeysResponse);
+  });
+
+  // ── CLI batches: inactive until the owner approves them here ─────────────────
+  app.get("/api/admin/batches", (c) => {
+    requireAdmin(deps, c);
+    return c.json(listBatches(deps).map(batchView));
+  });
+
+  app.post("/api/admin/batches/:id/approve", (c) => {
+    const adminId = requireAdmin(deps, c);
+    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) throw new HttpError(404, "not_found");
+    approveBatch(deps, id, adminId);
+    // built from this batch itself: listBatches holds only the newest ones
+    return c.json(batchView(getBatchSummary(deps, id)!));
+  });
+
+  app.post("/api/admin/batches/:id/revoke", (c) => {
+    const adminId = requireAdmin(deps, c);
+    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) throw new HttpError(404, "not_found");
+    revokeBatch(deps, id, adminId);
+    return c.json(batchView(getBatchSummary(deps, id)!));
+  });
+
+  // ── the app's server switches (note 22 §4.9): YouTube functions, minimum version, Telegram data for Claude ──
+  app.get("/api/admin/app-flags", (c) => {
+    requireAdmin(deps, c);
+    return c.json(readAppFlags(deps) satisfies AppFlags);
+  });
+
+  app.patch("/api/admin/app-flags", async (c) => {
+    const adminId = requireAdmin(deps, c);
+    rateLimit(deps, RULES.adminWrite, `admin:${adminId}`);
+    const body = await jsonBody(
+      c,
+      z.object({
+        youtube: z.boolean().optional(),
+        reason: z.string().max(300).nullable().optional(),
+        minVersion: z.string().regex(VERSION_RE).nullable().optional(),
+        telegramAi: z.boolean().optional(),
+      }),
+    );
+    return c.json(setAppFlags(deps, body, adminId) satisfies AppFlags);
+  });
+
+  // ── waitlist and price survey (E8.7, R0.2) ───────────────────────────────────
+  app.get("/api/admin/waitlist", (c) => {
+    requireAdmin(deps, c);
+    return c.json(waitlistSummary(deps) satisfies AdminWaitlistSummary);
+  });
+
+  app.get("/api/admin/waitlist/export", (c) => {
+    requireAdmin(deps, c);
+    const kind = c.req.query("kind") === "survey" ? "survey" : "entries";
+    const body = kind === "survey" ? surveyCsv(deps) : waitlistCsv(deps);
+    const stamp = new Date(deps.now()).toISOString().slice(0, 10);
+    return c.body(body, 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="gargona-${kind === "survey" ? "price-survey" : "waitlist"}-${stamp}.csv"`,
+    });
   });
 
   app.post("/api/admin/keys/:id/revoke", (c) => {

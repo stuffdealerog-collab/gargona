@@ -1,0 +1,11 @@
+# /etc/systemd/system/gargona-backup.timer — daily at 03:30 server time (sudo systemctl enable --now gargona-backup.timer).
+[Unit]
+Description=Daily Gargona site backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

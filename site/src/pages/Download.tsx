@@ -73,6 +73,9 @@ export default function Download() {
                 <div className="mk-download__soon">
                   <p className="mk-h3">{t("download.soonTitle")}</p>
                   <p className="mk-body">{config?.channelUrl ? t("download.soonChannel") : t("download.soonText")}</p>
+                  <Link className="btn btn--primary btn--xl" to="/waitlist">
+                    {t("waitlist.cta")}
+                  </Link>
                   {config?.channelUrl && (
                     <a className="btn btn--secondary btn--xl" href={config.channelUrl} target="_blank" rel="noopener noreferrer">
                       {t("footer.channel")}

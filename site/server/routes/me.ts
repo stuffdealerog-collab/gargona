@@ -23,12 +23,18 @@ import {
   updateSubscriptionStatus,
   type SubscriptionRow,
 } from "../domain/entitlements.ts";
-import { cleanName, getUser, identityViews, isAdmin, setUserLocale } from "../domain/users.ts";
+import { cleanName, getUser, identityViews, isAdmin, setDeclaredCountry, setUserLocale } from "../domain/users.ts";
+import { isCountryCode } from "../../src/shared/countries.ts";
+import { adminNetworkAllowed } from "../security.ts";
 import { HttpError } from "../lib/errors.ts";
 import { RULES } from "../lib/ratelimit.ts";
 import { jsonBody, rateLimit, requireUser, type AppEnv } from "../http.ts";
 
-export function buildMe(deps: Deps, userId: number): MeResponse {
+/**
+ * `ip` (the request's client address) hides the admin entry outside the admin network, where /admin
+ * answers 404 anyway (security.ts). Without it (internal callers) the plain admin check is used.
+ */
+export function buildMe(deps: Deps, userId: number, ip?: string): MeResponse {
   const user = getUser(deps, userId);
   if (!user) throw new HttpError(401, "unauthorized");
   const keys = deps.db
@@ -41,8 +47,9 @@ export function buildMe(deps: Deps, userId: number): MeResponse {
       displayName: user.display_name || "—",
       locale: user.locale,
       createdAt: new Date(user.created_at).toISOString(),
-      isAdmin: isAdmin(deps, userId),
+      isAdmin: isAdmin(deps, userId) && (ip === undefined || adminNetworkAllowed(deps.config, ip)),
       identities: identityViews(deps, userId),
+      declaredCountry: user.declared_country,
     },
     entitlement: entitlementView(deps, userId),
     subscription: subscriptionView(
@@ -83,7 +90,7 @@ export function paymentViews(deps: Deps, userId: number): PaymentView[] {
 }
 
 export function meRoutes(app: Hono<AppEnv>, deps: Deps): void {
-  app.get("/api/me", (c) => c.json(buildMe(deps, requireUser(c))));
+  app.get("/api/me", (c) => c.json(buildMe(deps, requireUser(c), c.get("ip"))));
 
   app.patch("/api/me", async (c) => {
     const userId = requireUser(c);
@@ -93,11 +100,26 @@ export function meRoutes(app: Hono<AppEnv>, deps: Deps): void {
         // same cleaning as on sign-up: no control, zero-width or bidi-override characters
         displayName: z.string().max(200).transform((v) => cleanName(v)).pipe(z.string().min(1)).optional(),
         locale: z.string().optional(),
+        // R0.2: ISO 3166-1 alpha-2 or null to clear
+        declaredCountry: z
+          .string()
+          .trim()
+          .toUpperCase()
+          .refine(isCountryCode, "ISO 3166-1 alpha-2")
+          .nullable()
+          .optional(),
       }),
     );
     if (body.displayName) deps.db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(body.displayName, userId);
     if (body.locale && isLocale(body.locale)) setUserLocale(deps, userId, body.locale);
-    return c.json(buildMe(deps, userId));
+    if (body.declaredCountry !== undefined) {
+      const before = getUser(deps, userId)?.declared_country ?? null;
+      if (before !== body.declaredCountry) {
+        setDeclaredCountry(deps, userId, body.declaredCountry);
+        audit(deps, "user.country_declared", { actor: userId, meta: { country: body.declaredCountry } });
+      }
+    }
+    return c.json(buildMe(deps, userId, c.get("ip")));
   });
 
   app.get("/api/me/devices", (c) => c.json(listDevices(deps, requireUser(c))));

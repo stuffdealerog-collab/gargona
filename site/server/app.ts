@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
-import type { Config } from "./config.ts";
+import { configSecrets, type Config } from "./config.ts";
 import { openDb, type DB } from "./db/index.ts";
 import type { BaseDeps, Deps } from "./deps.ts";
 import { readSession } from "./auth/session.ts";
@@ -23,7 +23,8 @@ import { deviceRoutes } from "./routes/device.ts";
 import { meRoutes } from "./routes/me.ts";
 import { paymentRoutes } from "./routes/payments.ts";
 import { publicConfig, publicRoutes } from "./routes/public.ts";
-import { csrfGuard, securityHeaders } from "./security.ts";
+import { waitlistRoutes } from "./routes/waitlist.ts";
+import { adminNetworkGate, csrfGuard, securityHeaders } from "./security.ts";
 import type { StaticSite } from "./static.ts";
 import { createTelegramClient, type TelegramClient } from "./telegram/client.ts";
 
@@ -42,7 +43,7 @@ export interface CreateDepsOptions {
 
 export async function createDeps(opts: CreateDepsOptions): Promise<Deps> {
   const { config } = opts;
-  const log = opts.log ?? createLogger(config.LOG_LEVEL);
+  const log = opts.log ?? createLogger(config.LOG_LEVEL, undefined, { secrets: configSecrets(config) });
   const now = opts.now ?? Date.now;
   const fetchImpl = opts.fetch ?? fetch;
   const db = opts.db ?? openDb(config.dbFile);
@@ -92,6 +93,7 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
     }
     await next();
   });
+  app.use("*", adminNetworkGate(deps.config));
   app.use("/api/*", async (c, next) => {
     if (c.req.path.startsWith("/api/webhooks/") || c.req.path === "/api/telegram/webhook") return next();
     return bodyLimit({ maxSize: 64 * 1024, onError: (cc) => cc.json({ error: "payload_too_large" }, 413) })(c, next);
@@ -103,6 +105,7 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
   meRoutes(app, deps);
   paymentRoutes(app, deps, selfRequest);
   deviceRoutes(app, deps);
+  waitlistRoutes(app, deps);
   adminRoutes(app, deps);
 
   app.all("/api/*", () => {

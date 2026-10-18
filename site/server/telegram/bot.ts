@@ -6,7 +6,8 @@
  *   /start buy, /buy      Stars invoice for Pro · month (30-day Stars subscription)
  *   /status, /help
  *   pre_checkout_query     validates our Stars invoice payload
- *   successful_payment / refunded_payment → payments/process.ts
+ *   successful_payment / refunded_payment → payments/process.ts (the amount must match the order;
+ *                          while STARS_ENABLED is off a payment update is journaled but not fulfilled — К0-0)
  * Replies use the user's Telegram language_code (ru / uz / en).
  */
 import { PLANS, type PaidPlanId } from "../../src/config/plans.ts";
@@ -19,8 +20,9 @@ import { approveDeviceLink, denyDeviceLink, findLinkByUserCode } from "../domain
 import { entitlementState, getEntitlement } from "../domain/entitlements.ts";
 import { findIdentity, findOrCreateUserByIdentity, linkIdentity, setUserLocale } from "../domain/users.ts";
 import { uuid } from "../lib/crypto.ts";
-import { HttpError } from "../lib/errors.ts";
-import { processEvent } from "../payments/process.ts";
+import { sendAlert } from "../lib/alerts.ts";
+import { HttpError, PaymentMismatchError } from "../lib/errors.ts";
+import { journalUnfulfilled, processEvent } from "../payments/process.ts";
 import { STARS_PAYLOAD_PREFIX, STARS_SUBSCRIPTION_PERIOD, starsEventFromUpdate } from "../payments/stars.ts";
 import { escapeHtml, type TgCallbackQuery, type TgMessage, type TgPreCheckoutQuery, type TgUpdate, type TgUser } from "./client.ts";
 import { botLocale, botText } from "./messages.ts";
@@ -28,6 +30,15 @@ import { botLocale, botText } from "./messages.ts";
 export async function handleBotUpdate(deps: Deps, update: TgUpdate): Promise<void> {
   if (!deps.telegram) return;
   const payment = starsEventFromUpdate(update);
+  if (payment && payment.kind !== "refunded" && !deps.providers.get("stars")) {
+    // К0-0: Stars are off, so no invoice of ours can have been paid; a payment update now is forged
+    // (someone has the webhook secret) or left over (a renewal of an old Stars subscription). Nothing is
+    // granted, but the update is kept in webhook_events so the charge can be reconciled and refunded.
+    if (journalUnfulfilled(deps, payment, "stars_disabled", JSON.stringify(update))) {
+      void sendAlert(deps, "Stars payment update while Stars are disabled: not fulfilled", { eventId: payment.eventId });
+    }
+    return;
+  }
   if (payment) return handlePayment(deps, update, payment);
   if (update.pre_checkout_query) return handlePreCheckout(deps, update.pre_checkout_query);
   if (update.callback_query) {
@@ -255,7 +266,15 @@ async function handlePayment(deps: Deps, update: TgUpdate, event: NonNullable<Re
   const from = msg.from!;
   const locale = botLocale(from.language_code);
   const t = botText(locale);
-  const result = processEvent(deps, event, JSON.stringify(update));
+  let result;
+  try {
+    result = processEvent(deps, event, JSON.stringify(update));
+  } catch (err) {
+    if (err instanceof PaymentMismatchError && err.firstRefusal) {
+      void sendAlert(deps, "Stars payment does not match its order: refused", { eventId: event.eventId, ...err.details });
+    }
+    throw err;
+  }
   if (result.status === "duplicate" || !result.userId) return;
   const ent = getEntitlement(deps, result.userId);
   const date = ent ? createFormatters(locale).date(ent.period_end) : "";

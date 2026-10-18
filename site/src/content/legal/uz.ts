@@ -97,7 +97,7 @@ export const legalUz: LegalSet = {
         title: "Foydalanuvchi materiallari",
         body: [
           "Loyihalar va media fayllar Foydalanuvchining qurilmasida saqlanadi. Ijrochi Foydalanuvchi materiallari va uning ishi natijalariga hech qanday huquq olmaydi.",
-          "Gargona begona roliklardan kadrlarni emas, usullarni oladi: uchinchi tomon materiallari loyihaga faqat Foydalanuvchining qarori bilan tushadi va ulardan foydalanish uchun Foydalanuvchi javob beradi.",
+          "Uchinchi tomon materiallari (begona roliklar, musiqa, tasvirlar) loyihaga faqat Foydalanuvchining qarori bilan tushadi. Ulardan foydalanish uchun Foydalanuvchining oʻzi javob beradi va ularga huquqi borligini kafolatlaydi. Begona YouTube roligi uchun Gargona uning faylini olmaydi, balki rasmiy pleerga havola-belgi qoʻyadi.",
         ],
       },
       {
@@ -168,6 +168,9 @@ export const legalUz: LegalSet = {
               "agar koʻrsatgan boʻlsangiz, email — havola orqali kirish va cheklar uchun;",
               "obuna va toʻlovlar haqidagi maʼlumotlar: tarif, summa, holat va toʻlov raqami, karta maʼlumotlarisiz;",
               "qurilmalar haqidagi maʼlumotlar: kompyuter nomi, tizim, ilova versiyasi va qurilmaning texnik identifikatori;",
+              "agar kabinetda koʻrsatgan boʻlsangiz, yashash mamlakati — toʻlov usuli, valyuta va soliqni taklif qilish uchun; dastur imkoniyatlari unga bogʻliq emas;",
+              "kutish roʻyxati maʼlumotlari: mamlakat, til, rol, oʻz Claude obunangiz bor-yoʻqligi, narx haqidagi javob, havoladagi manba belgisi (src) va beta hamda savdo boshlanishi haqidagi xat uchun email. Agar Rossiya yoki Belarusni tanlagan boʻlsangiz, email va boshqa kontaktlarni saqlamaymiz — faqat mamlakat va javoblarni;",
+              "narx soʻrovnomasi javoblari (toʻrtta narx) — ism va kontaktlarsiz: kutish roʻyxatidagi yozuv bilan bogʻlanish 24 soatdan keyin oʻchiriladi, javob vaqti kungacha yaxlitlanadi;",
               "texnik maʼlumotlar: IP-manzil, brauzer turi va soʻrovlar vaqti — xavfsizlik jurnallarida;",
               "tanlangan interfeys tili.",
             ],
@@ -197,6 +200,7 @@ export const legalUz: LegalSet = {
               "qurilmalaringizga litsenziya berish va uni tekshirish uchun;",
               "toʻlovni qabul qilish, cheklar yuborish va qonun talablarini bajarish uchun;",
               "xizmatni suiisteʼmollardan himoya qilish uchun;",
+              "sizni betaga taklif qilish va qanday narxlar hamda tariflar kerakligini bilish uchun (kutish roʻyxati va narx soʻrovnomasi);",
               "qoʻllab-quvvatlash xizmatiga kelgan murojaatlarga javob berish uchun.",
             ],
           },
@@ -230,6 +234,7 @@ export const legalUz: LegalSet = {
         body: [
           "Maʼlumotlar [provayder, mamlakat] serverida saqlanadi. [Agar operator Rossiya Federatsiyasida boʻlsa: RF fuqarolari maʼlumotlarining dastlabki yozuvi RF hududidagi bazada yuritiladi.]",
           "Hisob maʼlumotlari hisob mavjud ekan saqlanadi. Toʻlovlar haqidagi maʼlumotlar — qonun talab qilgan muddatda ([muddat]). Xavfsizlik jurnallari — [90] kungacha.",
+          "Kutish roʻyxati yozuvlari savdo boshlanguncha va undan keyin yana [6 oy] saqlanadi, soʻng oʻchiriladi. Yozuvingizni oldinroq qoʻllab-quvvatlash xizmati orqali oʻchirishingiz mumkin. Narx soʻrovnomasi javoblari kontaktlar bilan bogʻlanmagan va umumiy hisobotda saqlanadi.",
         ],
       },
       {

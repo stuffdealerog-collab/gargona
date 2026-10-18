@@ -5,11 +5,14 @@
  * Publisher: ARTIFICIUM (always in capitals, in every language).
  */
 import { uzMarketing } from "./marketing/uz.ts";
+import { uzWaitlist } from "./waitlist/uz.ts";
 import type { CoreDict } from "./types.ts";
 
 export const uz: CoreDict = {
   // marketing pages: src/i18n/marketing/uz.ts
   ...uzMarketing,
+  // waitlist: src/i18n/waitlist/uz.ts
+  ...uzWaitlist,
   // meta
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — Claude montaj qiladigan studiya",
@@ -354,4 +357,8 @@ export const uz: CoreDict = {
   "err.key_invalid": "Kalit mos kelmadi — belgilarni tekshiring yoki Telegram orqali kiring.",
   "err.key_used": "Bu kalit allaqachon faollashtirilgan.",
   "err.admin_only": "Bu boʻlim faqat administratorlar uchun.",
+  "err.grant_cap": "Berish chegarasi oshdi: bir davrda {limit} tadan koʻp kod berilmaydi. Kuting yoki kamroq bering.",
+  "err.batch_not_pending": "Bu partiyani endi tasdiqlab boʻlmaydi: u tasdiqlangan, rad etilgan yoki muddati oʻtgan.",
+  "err.survey_ticket_invalid": "Soʻrovnoma havolasi eskirgan. Kutish roʻyxatiga qaytadan yoziling.",
+  "err.prices_out_of_order": "Narxlar oʻsish tartibida boʻlsin: «juda arzon» ≤ «foydali» ≤ «qimmat» ≤ «juda qimmat».",
 };

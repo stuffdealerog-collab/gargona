@@ -19,6 +19,9 @@ export interface UserRow {
   country: string | null;
   is_admin: number;
   trial_used_at: number | null;
+  /** Declared country of residence (ISO 3166-1 alpha-2): payment route and tax only (R0.2). */
+  declared_country: string | null;
+  declared_country_at: number | null;
 }
 
 export interface IdentityRow {
@@ -224,4 +227,12 @@ export function identityViews(deps: Pick<BaseDeps, "db">, userId: number): Ident
 
 export function setUserLocale(deps: Pick<BaseDeps, "db">, userId: number, locale: string): void {
   if (isLocale(locale)) deps.db.prepare("UPDATE users SET locale = ? WHERE id = ?").run(locale, userId);
+}
+
+/**
+ * Declared country of residence (R0.2): picks the payment route, currency and tax; never switches
+ * features off (owner decision 18.10.2026). Only the code and the date are kept. null clears it.
+ */
+export function setDeclaredCountry(deps: Pick<BaseDeps, "db" | "now">, userId: number, country: string | null): void {
+  deps.db.prepare("UPDATE users SET declared_country = ?, declared_country_at = ? WHERE id = ?").run(country, country ? deps.now() : null, userId);
 }

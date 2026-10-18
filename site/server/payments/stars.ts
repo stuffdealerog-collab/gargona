@@ -7,6 +7,9 @@
  *   authenticated by the X-Telegram-Bot-Api-Secret-Token header set with setWebhook.
  *   Renewals come with is_recurring=true and the same invoice payload.
  * - Refund: message.refunded_payment.  Cancel: editUserStarSubscription(is_canceled=true).
+ * - Safety (24 §3.3, К0-0): total_amount and currency must equal the order (process.ts), a payment
+ *   update is not fulfilled while STARS_ENABLED is off (bot.ts), and production refuses STARS_ENABLED
+ *   until the charge is also re-checked with getStarTransactions (config.ts).
  */
 import { PLANS, type PaidPlanId } from "../../src/config/plans.ts";
 import type { BaseDeps } from "../deps.ts";
@@ -33,6 +36,7 @@ export function starsEventFromUpdate(update: TgUpdate): NormalizedEvent | null {
   const sp = msg.successful_payment;
   if (sp) {
     if (sp.currency !== "XTR") return null;
+    if (!Number.isInteger(sp.total_amount) || sp.total_amount <= 0) throw new WebhookPayloadError("payment has no amount");
     const checkoutId = sp.invoice_payload.startsWith(STARS_PAYLOAD_PREFIX) ? sp.invoice_payload.slice(STARS_PAYLOAD_PREFIX.length) : null;
     if (!checkoutId) throw new WebhookPayloadError("unknown invoice payload");
     const recurring = Boolean(sp.subscription_expiration_date);
@@ -51,6 +55,9 @@ export function starsEventFromUpdate(update: TgUpdate): NormalizedEvent | null {
       renews: recurring,
       // editUserStarSubscription identifies the subscription by its first payment's charge id
       subscriptionMeta: recurring && !renewal ? { tgUserId: msg.from.id, chargeId: sp.telegram_payment_charge_id } : undefined,
+      // 24 §3.3: total_amount and currency must equal our order, renewals included
+      amountRequired: true,
+      renewalAmountFixed: true,
       raw: update,
     };
   }

@@ -1,6 +1,9 @@
 /**
- * «Изучает ваш канал»: the research ledger (Claude reading a channel) and the Style Dossier card
- * (DESIGN.md §5.4). Plays once when it scrolls into view; reduced motion shows the finished card.
+ * «Изучает ваш канал»: the research ledger and the Style Dossier card (DESIGN.md §5.4). YouTube
+ * variant C (Obsidian «22 Импорт с YouTube» §4.8): the owner's own channel after a Google sign-in,
+ * their own videos and files — never someone else's channel by link; Telegram post formats are counted
+ * by code, Claude gets only the format the person picked («16 Понимание трендов» §4.6).
+ * Plays once when it scrolls into view; reduced motion shows the finished card.
  */
 import { useEffect, useState } from "react";
 import { useI18n } from "../../i18n/index.tsx";

@@ -77,3 +77,38 @@ test("pricing config: yearly is cheaper than 12 monthly payments in every curren
     assert.ok((PLANS.pro_year.prices?.[c] ?? 0) < (PLANS.pro_month.prices?.[c] ?? 0) * 12, `${c} yearly < 12 × monthly`);
   }
 });
+
+test("YouTube variant C (22 §4.8): no text promises downloading or watching someone else's videos, in any language", () => {
+  // what the site used to say, and the phrases the plan bans in every text of the site and the founder ads
+  const BANNED: RegExp[] = [
+    /скача\w*\s+(?:\S+\s+){0,2}(?:ролик|видео|фрагмент|с\s+YouTube)/i,
+    /(?:ролик|видео|фрагмент|YouTube)\S*\s+(?:\S+\s+){0,2}скача/i,
+    /фрагменты из любых роликов/i,
+    /ссылк\S* на (?:канал|ролик)\S* в YouTube/i,
+    /посмотрит последние ролики|смотрю ролики|прочитает посты|читаю посты/i,
+    /download\w*\s+(?:\S+\s+){0,2}(?:videos?|clips?|footage|from\s+YouTube)/i,
+    /(?:videos?|clips?|YouTube)\s+(?:\S+\s+){0,2}download/i,
+    /from any YouTube video|link to your YouTube|watches the latest videos|watching videos|reading posts/i,
+    /(?:rolik|video|YouTube)\S*\s+(?:\S+\s+){0,2}yuklab/i,
+    /yuklab\s+ol\S*\s+(?:\S+\s+){0,2}(?:rolik|video|YouTube)/i,
+    /kanal havolasini bering|soʻnggi roliklarni koʻradi|roliklarni koʻryapman|postlarni oʻqi/i,
+  ];
+  const texts = (l: (typeof LOCALES)[number]) => [
+    ...Object.entries(DICTS[l]).map(([k, v]) => [k, typeof v === "string" ? v : Object.values(v).join(" | ")] as const),
+    ...LEGAL_DOCS.map((doc) => [`legal.${doc}`, JSON.stringify(LEGAL[l][doc])] as const),
+  ];
+  for (const l of LOCALES) {
+    for (const [k, v] of texts(l)) {
+      for (const re of BANNED) assert.ok(!re.test(v), `${l}.${k} matches ${re}: ${v.slice(0, 160)}`);
+    }
+    // the channel study is about the person's own channel after a Google sign-in, by their own files
+    assert.match(String(DICTS[l]["home.dossier.lead"]), /Google/, `${l}: dossier lead names the Google sign-in`);
+  }
+  assert.match(String(DICTS.ru["home.dossier.lead"]), /после входа через Google, по вашим роликам и файлам/);
+  assert.deepEqual(
+    (["dossier.ledger.1", "dossier.ledger.2", "dossier.ledger.3", "dossier.ledger.4"] as const).map((k) => DICTS.ru[k]),
+    ["Подключил канал", "Читаю список роликов", "Разбираю ваши файлы", "Считаю ритм монтажа"],
+  );
+  // Telegram numbers are counted by code; Claude never gets the posts (16 §4.6)
+  for (const l of LOCALES) assert.match(String(DICTS[l]["dossier.ledger.6"]), /Claude/, `${l}: the Telegram line says Claude is not the one counting`);
+});

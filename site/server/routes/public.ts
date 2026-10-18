@@ -5,6 +5,7 @@ import { PRICES_ARE_PLACEHOLDERS } from "../../src/config/plans.ts";
 import { DEFAULT_LOCALE } from "../../src/i18n/locales.ts";
 import type { PublicConfig, ReleaseInfo } from "../../src/shared/api-types.ts";
 import type { Deps } from "../deps.ts";
+import { readAppFlags } from "../domain/app-flags.ts";
 import { publicKeyResponse } from "../domain/licence.ts";
 import { robotsTxt, sitemapXml } from "../html.ts";
 import type { AppEnv } from "../http.ts";
@@ -70,6 +71,8 @@ export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
   app.get("/api/release", (c) => c.json(readRelease(deps)));
   app.get("/api/license/public-key", (c) => c.json(publicKeyResponse(deps)));
   app.get("/api/license/jwks.json", (c) => c.json({ keys: [deps.licenceKeys.publicJwk] }));
+  // The app's server switches for an app without a licence (a licensed one gets them with /api/license).
+  app.get("/api/app/flags", (c) => c.json({ flags: readAppFlags(deps) }));
   app.get("/sitemap.xml", (c) => c.body(sitemapXml(deps.config.publicOrigin), 200, { "Content-Type": "application/xml; charset=utf-8" }));
   app.get("/robots.txt", (c) => c.text(robotsTxt(deps.config.publicOrigin)));
 }

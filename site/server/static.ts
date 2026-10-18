@@ -75,6 +75,7 @@ function pageSources(pathname: string): { pages: string[]; member: boolean } {
   if (p === "/activate") return { pages: ["src/pages/Activate.tsx"], member: true };
   if (p.startsWith("/checkout/")) return { pages: ["src/pages/Checkout.tsx"], member: true };
   if (p.startsWith("/legal/")) return { pages: ["src/pages/Legal.tsx"], member: false };
+  if (p === "/waitlist") return { pages: ["src/pages/Waitlist.tsx"], member: false };
   const app: Record<string, string> = {
     "/app": "src/pages/app/Overview.tsx",
     "/app/download": "src/pages/app/AppDownload.tsx",

@@ -94,7 +94,7 @@ export const legalEn: LegalSet = {
         title: "User materials",
         body: [
           "Projects and media files are stored on the User's device. The Provider acquires no rights to the User's materials or the results of their work.",
-          "Gargona borrows techniques from other people's videos, not footage: third-party material enters a project only by the User's decision, and the User is responsible for using it.",
+          "Third-party material (other people's videos, music, images) enters a project only by the User's decision. The User alone is responsible for using it and warrants holding the rights to it. For someone else's YouTube video Gargona places a link marker to the official player instead of taking its file.",
         ],
       },
       {
@@ -165,6 +165,9 @@ export const legalEn: LegalSet = {
               "your email, if you add one, for sign-in links and receipts;",
               "subscription and payment details: plan, amount, status and payment ID, without card details;",
               "device details: computer name, operating system, app version and a technical device ID;",
+              "your country of residence, if you set it in your account, to offer a payment method, currency and tax; the app's features do not depend on it;",
+              "waitlist data: country, language, role, whether you have your own Claude subscription, your price answer, the source tag from the link (src) and an email for the beta and launch letter. If you chose Russia or Belarus, we store no email or other contact, only the country and your answers;",
+              "price survey answers (four prices), without a name or contact: the link to the waitlist entry is removed after 24 hours and the answer time is rounded to the day;",
               "technical data: IP address, browser type and request times, in security logs;",
               "your chosen interface language.",
             ],
@@ -194,6 +197,7 @@ export const legalEn: LegalSet = {
               "to issue and check the licence on your devices;",
               "to take payments, send receipts and meet legal requirements;",
               "to protect the service from abuse;",
+              "to invite you to the beta and learn which prices and plans are needed (the waitlist and the price survey);",
               "to answer support requests.",
             ],
           },
@@ -227,6 +231,7 @@ export const legalEn: LegalSet = {
         body: [
           "Data is stored on a server at [provider, country]. [If the operator is in Russia: data of Russian citizens is first recorded in a database located in Russia.]",
           "Account data is kept while the account exists. Payment records are kept as long as the law requires ([period]). Security logs are kept for up to [90] days.",
+          "Waitlist entries are kept until sales start and [6 months] after, then deleted. You can have your entry deleted earlier through support. Price survey answers are not linked to any contact and are kept in the overall summary.",
         ],
       },
       {

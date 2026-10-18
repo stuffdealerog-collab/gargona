@@ -9,7 +9,9 @@ Spec: `../docs/DESIGN.md` §8 (site), §3 (tokens), §5.13 (app activation), §7
 - Локально всё работает без настоящих ключей: `npm install`, `npm run dev`, откройте http://localhost:5173 → «Войти как тестовый пользователь» → «Тарифы» → тестовая оплата → кабинет. Платёж проходит через подписанный вебхук, как у настоящего провайдера.
 - Цены в `src/config/plans.ts` — **примеры**. Поставьте свои, затем `PRICES_ARE_PLACEHOLDERS = false`.
 - Ссылка на канал, бот, способы оплаты включаются переменными в `.env` (образец — `.env.example`, там описана каждая переменная). Без ключей способ оплаты скрыт.
-- Ключи `GRG-XXXX-XXXX-XXXX`: `npm run keys:create -- --count 5 --days 30` или раздел «Админка» (ваш Telegram ID в `ADMIN_TELEGRAM_IDS`).
+- Ключи `GRG-XXXX-XXXX-XXXX` выдаёте только вы (К0-0): раздел «Админка» — только через туннель WireGuard (`ADMIN_ALLOWED_NETS`), не больше 50 ключей по 90 дней за раз, 50 в сутки и 200 за 30 дней. `npm run grants:create -- --count 5 --days 30 --series "…" --purpose tester` делает партию, которая не работает, пока вы не подтвердите её в «Админка → Партии». Старый `keys:create` убран.
+- Лист ожидания с опросом о цене — `/waitlist` (страна обязательна; из России и Беларуси почту не храним). Сводка, точки Ван Вестендорпа и выгрузка CSV — «Админка → Лист ожидания». Страну проживания участник указывает и в кабинете; функции от неё не зависят.
+- Выкладка на VPS по шагам, туннель, SSH, копии и тревоги — `deploy/README.md` (ничего не развёрнуто).
 - Публикация: VPS + Docker Compose + Caddy (раздел «Deploy»). Cloudflare-прокси и Vercel для российской аудитории не подходят.
 - Юридические тексты на сайте — черновики, их утверждаете вы.
 
@@ -48,8 +50,9 @@ site/
     payments/             types (PaymentProvider), process (idempotent apply), mock, tribute, lava, stars, cryptopay
     telegram/             Bot API client, bot handler, ru/uz/en bot messages
     routes/               public, auth, me, payments (checkout + webhooks), device, admin
-  scripts/                dev.mjs, seed.ts, keys-create.ts, telegram-setup.ts, backup.ts
-  test/                   node:test suites (flow, webhooks, providers, keys, devices, auth, security, hardening, i18n, marketing)
+  scripts/                dev.mjs, seed.ts, grants-create.ts, keys-create.ts (retired: refuses), telegram-setup.ts, alert-test.ts, backup*.ts
+  deploy/                 VPS kit: production .env template, WireGuard, SSH hardening, backup timer, runbook (deploy/README.md)
+  test/                   node:test suites (flow, webhooks, providers, keys, devices, auth, security, hardening, i18n, marketing, k0, waitlist, backup)
   dist/, dist-ssr/        build output: the SPA, and the prerender bundle the server imports
 ```
 `*` = shell placeholder that the page design work replaces.
@@ -82,14 +85,16 @@ Other commands:
 
 | Command | What it does |
 |---|---|
-| `npm run seed -- --subscription --keys 3` | test user (Telegram id 100000001) + admin user; `--subscription` gives a paid Pro month, `--trial` the trial, `--keys N` prints N keys, `--reset` deletes the local DB first |
-| `npm run keys:create -- --count 5 --days 30 [--plan pro_month] [--note "…"]` | create licence keys (printed once; only HMACs are stored) |
+| `npm run seed -- --subscription --keys 3` | test user (Telegram id 100000001) + admin user; `--subscription` gives a paid Pro month, `--trial` the trial, `--keys N` prints N keys, `--reset` deletes the local DB first. In production every one of these is refused, `--force` or not |
+| `npm run grants:create -- --count 5 --days 30 --series "…" --purpose tester [--plan pro_month] [--redeem-within 30] [--note "…"]` | a batch of licence codes in `pending_approval`: printed once, **inactive until the owner approves the batch in /admin → Партии** (≤ 50 codes × ≤ 90 days; approval applies the caps 50/day, 200/30 days). `keys:create` is retired and refuses |
+| `npm run alert:test` | send a test alarm to `ALERT_EMAIL` through `SMTP_URL` |
+| `npm run backup:keygen -- --out <dir>` / `npm run backup:decrypt -- --key … --in …` | on the owner's PC: the backup key pair (public line for `.env`) / open and integrity-check an encrypted backup. The key passphrase comes from `BACKUP_KEY_PASSPHRASE`, not from the command line (shell history) |
 | `npm test` | all tests (in-memory DB, fake clock, fake provider HTTP, fake Telegram) |
 | `npm run typecheck` | SPA + server/scripts/tests (a missing dictionary key fails here) |
 | `npm run build` | typecheck + `vite build` → `dist/` + `npm run build:ssr` → `dist-ssr/entry-prerender.js` (prerender of /, /pricing, /download) |
 | `npm start` | production-like single process (set `PUBLIC_URL=http://localhost:8787` locally) |
 | `npm run telegram:setup` | after deploy: register the bot webhook (with secret) and /start /status /buy /help in ru/uz/en |
-| `npm run backup [-- --out dir]` | consistent SQLite backup (keeps 14) |
+| `npm run backup [-- --out dir]` | consistent SQLite backup with `PRAGMA integrity_check`; encrypted (`.sqlite.enc`, plaintext removed) when `BACKUP_PUBLIC_KEY` is set; keeps 14; the last line is `FILE=<this run's copy>`; in production without the key it exits 2 |
 | `npm run og [-- ru uz en] [-- --out dir]` | regenerate the link-preview images `public/og-{ru,uz,en}.png` (1200×630: Coil + wordmark, «ARTIFICIUM» from `brand.publisher`, `brand.line`, `brand.tagline`, site fonts and tokens). Renders offscreen with Electron from the parent repo (`../node_modules/electron`, or `ELECTRON_PATH`); nothing is shown on screen |
 
 ## For page work (conventions)
@@ -131,8 +136,10 @@ Errors are `{"error":"<code>", ...}` (`src/shared/errors.ts`); the SPA translate
 | `POST /api/telegram/webhook` | Telegram | bot updates + Stars payments (secret-token header) |
 | `POST /api/device/start`, `GET /api/device/poll`, `POST /api/device/redeem`, `POST /api/device/release` (alias `DELETE /api/devices/:id`) | desktop app | linking, key-only activation, sign-out |
 | `GET /api/device/lookup`, `POST /api/device/confirm`, `POST /api/device/deny` | session | /activate page |
-| `GET /api/license` (Bearer refresh token), `GET /api/license/public-key`, `/jwks.json` | desktop app | licence JWT + key |
-| `GET/POST /api/admin/*` | admins | stats, users, payments, keys, webhooks |
+| `GET /api/license` (Bearer refresh token), `GET /api/license/public-key`, `/jwks.json` | desktop app | licence JWT + key; the licence answer also carries `flags` |
+| `GET /api/app/flags` | desktop app without a licence (at start, then daily) | the app's server switches `{youtube, reason, minVersion, telegramAi}` (note 22 §4.9); the app writes them to `feature-flags.json` |
+| `POST /api/waitlist` `{country, email?, consent?, role?, hasClaude?, quickPrice?, source?}`, `POST /api/waitlist/survey` `{ticket, currency, tooCheap, cheap, expensive, tooExpensive}` | public | waitlist with the declared country (RU/BY: no contact stored) and the Van Westendorp survey (one per sign-up, ticket 24 h) |
+| `GET/POST /api/admin/*` | admins **from `ADMIN_ALLOWED_NETS` only** (404 elsewhere) | stats, users, payments, keys (`POST` ≤ 50 × ≤ 90 days, caps), `keys/limits`, `batches` (+ `/:id/approve`, `/:id/revoke`), `waitlist` (summary + Van Westendorp points), `waitlist/export?kind=entries|survey` (CSV), webhooks, `app-flags` (`GET`, `PATCH` the app's server switches; audited) |
 
 ### Desktop app contract (DESIGN.md §5.13)
 
@@ -162,7 +169,8 @@ The types and paths live in `src/shared/api-types.ts` («Desktop app contract»,
 | `/app/devices`, `/app/billing`, `/app/download`, `/app/help` | devices and linking by code; subscription, plans, access keys, payment history; installer and steps; FAQ and support contacts (only those configured). |
 | `/activate?code=` | confirm a desktop link: shows computer, system and version first; success flips the member card in. Signed out → sign in and come back with the same code. |
 | `/checkout/:plan` | plan, price (RUB/UZS/USD), renewal terms next to the button, enabled methods → the provider page (the local mock page in development). `/checkout/trial` starts the trial. |
-| `/admin` | for `ADMIN_TELEGRAM_IDS`: summary, keys (create: shown once; revoke), users, payments, provider notifications. |
+| `/admin` | for `ADMIN_TELEGRAM_IDS`, from the admin network only: summary, keys (create within the caps: shown once; revoke), batches (approve / reject CLI batches), users, payments, waitlist (counts, RU/BY price answers, Van Westendorp table, CSV), provider notifications. |
+| `/waitlist` | public: country (honest wording; RU/BY without e-mail), role, own Claude, then four optional price questions. `?src=` tags the source. |
 
 - Strings: `src/i18n/member/{ru,uz,en}.ts` (loaded with the member pages; typed by `MemberDict`, same typecheck guarantees).
 - After a provider redirect (`/app?paid=1&checkout=<id>`) the page polls `GET /api/checkout/:id`: «Оплата прошла» only when that checkout is completed, a failure notice when it failed.
@@ -182,7 +190,7 @@ The types and paths live in `src/shared/api-types.ts` («Desktop app contract»,
 
 | Route | What |
 |---|---|
-| `/` | Hero «Много голов. Один взгляд.» with an animated mock of the app window (the snake uncoils from the G mark, gazes at the frame, cuts three pauses, inks captions, coils back; 22 s loop). Then «Claude работает у вас на глазах» (`#how`: strike, carry, gaze loops), «Головы» (crown + heads), «Изучает ваш канал» (Style Dossier), «Правки по кадру» (notes flow), «Вместо пяти вкладок», pricing, FAQ, closing call to action. |
+| `/` | Hero «Много голов. Один взгляд.» with an animated mock of the app window (the snake uncoils from the G mark, gazes at the frame, cuts three pauses, inks captions, coils back; 22 s loop). Then «Claude работает у вас на глазах» (`#how`: strike, carry, gaze loops), «Головы» (crown + heads), «Изучает ваш канал» (Style Dossier: the owner's own channel after a Google sign-in, own videos and files; Telegram formats counted by code — YouTube variant C, Obsidian «22» §4.8), «Правки по кадру» (notes flow), «Вместо пяти вкладок», pricing, FAQ, closing call to action. |
 | `/pricing` | Monthly / yearly toggle, trial and Pro cards, RUB / UZS / USD, «мы не продаём кредиты», feature matrix (`#compare`), how payment works, payment questions. `?cancelled=1` shows the cancelled notice. |
 | `/download` | Installer from `release.json` (`RELEASE_FILE`): version, date, size, SHA-256 with copy, «Что нового» per language; steps after installing. Without a release: «Сборка скоро появится» and «Наш Telegram-канал» (if `TELEGRAM_CHANNEL_URL` is set). |
 | `/legal/offer`, `/legal/privacy`, `/legal/refunds` | Trilingual **drafts** with a draft notice; text in `[square brackets]` is highlighted for the owner to fill in. |
@@ -229,29 +237,36 @@ Later options from the research (not built): Robokassa / Prodamus once the owner
 - Headers: strict CSP (`'self'`, inline scripts only by hash), `frame-ancestors 'none'`, nosniff, Referrer-Policy, COOP/CORP, Permissions-Policy, HSTS in production over https.
 - Production refuses `MOCK_AUTH`/`MOCK_PAYMENTS`, plain-http `PUBLIC_URL`, and a bot token without a webhook secret. The mocks are also refused unless `HOST` is loopback and `PUBLIC_URL` is localhost (whatever `NODE_ENV` says), and a test login can never take over a Telegram id that a real sign-in created.
 - Prerendered pages keep the strict CSP: the markup's style attributes are moved into one `<style>` block allowed by its sha256 for that response.
-- Personal data kept to the minimum: Telegram id/username/name, optional email. No phone numbers, no card data.
+- Personal data kept to the minimum: Telegram id/username/name, optional email. No phone numbers, no card data. Waitlist sign-ups from Russia and Belarus store no contact at all (country, date, price answer); a price-survey answer is cut from its sign-up when the 24-hour ticket expires (time rounded to the day); the declared country is stored for payment routing and tax and never limits features.
+- **К0-0** (Obsidian «24 Кабинет, оплата и ключи» §8): `/admin` and `/api/admin/*` answer 404 outside `ADMIN_ALLOWED_NETS` (the site checks it and so does Caddy; empty = closed for everyone in production). Direct key issue ≤ 50 × ≤ 90 days per call within 50 a day / 200 in 30 days; CLI batches stay invalid until approved in the admin; no script mints working keys or grants access (`keys:create` retired; `seed --keys/--subscription/--trial` refused in production). `ADMIN_ALLOWED_NETS` is space-separated: Caddy reads the same list, and the site refuses commas.
+- Payments must match their order: a first payment (and, for Stars, every renewal) whose amount or currency differs from the checkout is refused, journaled (`payment.mismatch`) and raises an alarm — once per event, however often the provider or Telegram redelivers it (Telegram gets 200, lava.top's API-side mismatch is a 400 like the others). While `STARS_ENABLED` is off, a Stars payment update is journaled (`stars_disabled`, for reconciliation and refunds) and never fulfilled; production refuses `STARS_ENABLED=1` until `getStarTransactions` re-checks each charge.
+- Logs: secret values from the config (bot token, webhook secret, provider keys, SMTP password, the licence signing key; in the CLI scripts too) and anything shaped like a secret (bot tokens, Bearer tokens, `deviceCode=`/`token=` in URLs, licence keys) are cut from every log line; Caddy's access log drops the webhook secret and key headers, payment signatures, Referer and secret query parameters.
+- Alarms (`ALERT_EMAIL`, separate mailbox): payment/order mismatches and Stars updates while Stars are off. `npm run alert:test` checks the channel.
 
 ## Deploy (VPS + Docker Compose + Caddy) — documented, not executed
 
 Why: Russian ISPs throttle Cloudflare-proxied sites and some Vercel IPs (research §C2). If the data operator is in Russia (152-FZ), use a VPS in Russia (Timeweb Cloud, Selectel); otherwise EU or Kazakhstan, and check reachability from RU and UZ.
 
+The full step-by-step runbook (VPS, SSH by key only, updates, firewall, WireGuard for the admin, first start, encrypted backups with a systemd timer, alarm mailbox, the К0-0 acceptance checklist) is **`deploy/README.md`**. In short:
+
 ```bash
-# on the VPS (Docker + compose plugin installed), DNS A record → VPS IP
+# on the VPS (Docker + compose plugin installed, "userland-proxy": false), DNS A record → VPS IP (no AAAA before step 5б of the runbook)
 git clone <repo> && cd gargona/site
-cp .env.example .env
-#   NODE_ENV=production  PUBLIC_URL=https://your-domain  MOCK_AUTH=0  MOCK_PAYMENTS=0
-#   + bot / provider keys, ADMIN_TELEGRAM_IDS, TELEGRAM_CHANNEL_URL
-echo "SITE_DOMAIN=your-domain" >> .env
+cp deploy/env.production.example .env && chmod 600 .env
+#   SITE_DOMAIN, PUBLIC_URL=https://your-domain, ADMIN_TELEGRAM_IDS, ADMIN_ALLOWED_NETS (WireGuard subnet),
+#   ALERT_EMAIL + SMTP_URL, BACKUP_PUBLIC_KEY, bot / provider keys
 mkdir -p downloads
 docker compose up -d --build             # build runs typecheck + tests
 docker compose logs -f site
 docker compose exec site npm run telegram:setup
-docker compose exec site npm run keys:create -- --count 5 --days 30
+docker compose exec site npm run alert:test
+docker compose exec site npm run grants:create -- --count 5 --days 30 --series "Тестеры, волна 1" --purpose tester
+#   → approve the batch in /admin → Партии, through the tunnel
 ```
 
-- Data lives in the `site-data` volume (`/data`: SQLite + `keys/`). **Back up `keys/` once** (losing the Ed25519 key forces every app to fetch a new public key) and the database regularly: `docker compose exec site npm run backup` (cron daily), copy `/data/backups` off the server.
-- Update: `git pull && docker compose up -d --build`.
-- Caddy issues TLS automatically, compresses responses, serves `/downloads/*`, and passes the real client IP (`TRUST_PROXY=1`).
+- Data lives in the `site-data` volume (`/data`: SQLite + `keys/`). **Store `keys/` once, offline and encrypted** (two USB sticks; losing the Ed25519 key forces every app to fetch a new public key). Database: `deploy/backup.sh` via `deploy/systemd/gargona-backup.timer` makes an integrity-checked copy, encrypted with `BACKUP_PUBLIC_KEY`, and ships only the encrypted file this run made — without the key the unit fails instead of shipping an old copy; the owner restores with `npm run backup:decrypt`.
+- Update: `git pull && docker compose up -d --build`. Caddy runs on an exact image version (`docker-compose.yml`); bump it by hand.
+- Caddy issues TLS automatically, compresses responses, serves `/downloads/*`, passes the real client IP (`TRUST_PROXY=1`), answers 404 for the admin outside `ADMIN_ALLOWED_NETS`, accepts the Telegram webhook only from Telegram's networks and filters secrets out of its access log.
 
 ## Placeholders and owner decisions
 

@@ -12,7 +12,9 @@
  *     - success: status COMPLETED; the first payment's amount and currency must equal the checkout's;
  *     - failed: status FAILED;  cancelled: subscriptionStatus CANCELLED (or cancelledAt set).
  *   A mismatch is logged and refused, so a leaked webhook key cannot attach a cheap contract to a
- *   yearly checkout or invent a cancellation.
+ *   yearly checkout or invent a cancellation. A COMPLETED invoice of our checkout whose amount or
+ *   currency differs from the checkout is a PaymentMismatchError (24 §3.3): refused with 400,
+ *   journaled once in webhook_events and audit_log, and the owner is alarmed.
  * - Refunds and chargebacks carry no contract id, so the API cannot confirm them. One is applied only
  *   to the single paid lava.top payment with the same buyer email, amount and currency; anything else
  *   (no match, several matches, a partial refund) is logged for the owner and ignored.
@@ -22,7 +24,7 @@ import { z } from "zod";
 import { PLANS, type Currency, type PaidPlanId } from "../../src/config/plans.ts";
 import type { BaseDeps } from "../deps.ts";
 import { safeEqual } from "../lib/crypto.ts";
-import { HttpError, WebhookAuthError, WebhookPayloadError } from "../lib/errors.ts";
+import { HttpError, PaymentMismatchError, WebhookAuthError, WebhookPayloadError } from "../lib/errors.ts";
 import type { NormalizedEvent, PaymentProvider } from "./types.ts";
 
 const PERIODICITY: Record<PaidPlanId, string> = {
@@ -107,6 +109,21 @@ export function createLavaProvider(deps: Pick<BaseDeps, "config" | "fetch" | "lo
   function mismatch(reason: string, meta: Record<string, unknown> = {}): never {
     deps.log.warn("lava.top webhook refused", { reason, ...meta });
     throw new WebhookAuthError(`lava.top: ${reason}`);
+  }
+
+  /** The API confirms a payment for our checkout, but not the checkout's money: a final refusal with an alarm. */
+  function moneyMismatch(
+    reason: string,
+    eventId: string,
+    checkout: LavaCheckoutRow,
+    got: { amount: number | null; currency: string | null },
+  ): never {
+    deps.log.warn("lava.top payment refused", { reason, eventId, checkout: checkout.id });
+    throw new PaymentMismatchError(
+      `lava.top: ${reason}`,
+      { checkout: checkout.id, expected: `${checkout.amount_minor} ${checkout.currency}`, got: `${got.amount ?? "?"} ${got.currency ?? "?"}` },
+      eventId,
+    );
   }
 
   /** Our checkout behind a contract, as the API reports it (root = the first contract of a subscription). */
@@ -263,14 +280,14 @@ export function createLavaProvider(deps: Pick<BaseDeps, "config" | "fetch" | "lo
       const apiAmount = toMinor(invoice.receipt?.amount);
       const apiCurrency = invoice.receipt?.currency ? String(invoice.receipt.currency).toUpperCase() : null;
       const email = invoice.buyer?.email ?? e.buyer?.email ?? null;
+      const eventId = `${e.eventType}:${e.contractId}`;
 
       if (kind === "payment_succeeded" || kind === "subscription_renewed") {
         if (status !== "COMPLETED") mismatch("invoice is not COMPLETED", { contractId: e.contractId, status });
-        if (apiCurrency && apiCurrency !== checkout.currency.toUpperCase()) {
-          mismatch("currency differs from the checkout", { contractId: e.contractId, checkout: checkout.id });
-        }
+        const got = { amount: apiAmount, currency: apiCurrency };
+        if (apiCurrency && apiCurrency !== checkout.currency.toUpperCase()) moneyMismatch("currency differs from the checkout", eventId, checkout, got);
         if (!apiParent && (apiAmount == null || apiAmount !== checkout.amount_minor)) {
-          mismatch("amount differs from the checkout", { contractId: e.contractId, checkout: checkout.id, apiAmount });
+          moneyMismatch("amount differs from the checkout", eventId, checkout, got);
         }
       } else if (kind === "payment_failed") {
         if (status !== "FAILED" && String(invoice.subscriptionStatus ?? "").toUpperCase() !== "FAILED") {
@@ -284,7 +301,7 @@ export function createLavaProvider(deps: Pick<BaseDeps, "config" | "fetch" | "lo
       const expiresAt = invoice.subscriptionDetails?.expiredAt ?? e.willExpireAt ?? null;
       return {
         provider: "lava",
-        eventId: `${e.eventType}:${e.contractId}`,
+        eventId,
         kind,
         userRef: { checkoutId: checkout.id, checkoutRef: root, email },
         plan: null,

@@ -1,8 +1,9 @@
-# Production on a VPS: Caddy (automatic HTTPS) in front of the Node site.
+# Production on a VPS: Caddy (automatic HTTPS) in front of the Node site. Full runbook: deploy/README.md.
 # Do NOT put Cloudflare's proxy in front: Russian ISPs throttle Cloudflare (docs/research/site-payments.md §C2).
-#   cp .env.example .env    # fill in PUBLIC_URL=https://your-domain and the provider keys
-#   echo "SITE_DOMAIN=your-domain" >> .env
+#   cp deploy/env.production.example .env   # fill in the domain, keys, ADMIN_ALLOWED_NETS (WireGuard subnet)
 #   docker compose up -d --build
+# The app port is never published: only Caddy listens on 80/443. Membership in the docker group equals
+# root on this host — keep it to the owner (24 §4.13).
 services:
   site:
     build: .
@@ -14,16 +15,24 @@ services:
       PORT: "8787"
       DATA_DIR: /data
       TRUST_PROXY: "1"
+      # the site checks the admin network itself too (server/security.ts); same list as Caddy below
+      ADMIN_ALLOWED_NETS: ${ADMIN_ALLOWED_NETS:-}
     volumes:
       - site-data:/data
     expose:
       - "8787"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
   caddy:
-    image: caddy:2
+    # exact version (24 §4.13); check https://github.com/caddyserver/caddy/releases for a newer patch
+    # release before deploying and update here, not to a floating tag
+    image: caddy:2.10.2
     restart: unless-stopped
     depends_on:
       - site
@@ -33,11 +42,20 @@ services:
       - "443:443/udp"
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in .env}
+      # admin network: WireGuard subnet; empty → loopback only → the admin is closed for everyone
+      ADMIN_NETS: ${ADMIN_ALLOWED_NETS:-127.0.0.1/32}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./downloads:/srv/downloads:ro
       - caddy-data:/data
       - caddy-config:/config
+    # the official image needs only to bind 80/443; everything else is dropped (like the site)
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }

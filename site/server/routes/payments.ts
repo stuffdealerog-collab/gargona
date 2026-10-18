@@ -9,11 +9,12 @@ import { audit } from "../domain/audit.ts";
 import { getEntitlement } from "../domain/entitlements.ts";
 import { emailOf, getUser, telegramIdOf } from "../domain/users.ts";
 import { randomToken, uuid } from "../lib/crypto.ts";
-import { HttpError, WebhookAuthError, WebhookPayloadError } from "../lib/errors.ts";
+import { sendAlert } from "../lib/alerts.ts";
+import { HttpError, PaymentMismatchError, WebhookAuthError, WebhookPayloadError } from "../lib/errors.ts";
 import { RULES } from "../lib/ratelimit.ts";
 import { jsonBody, rateLimit, requireUser, type AppEnv } from "../http.ts";
 import { MOCK_SIGNATURE_HEADER, mockSecret, signMockWebhook, type MockEvent } from "../payments/mock.ts";
-import { processEvent } from "../payments/process.ts";
+import { journalRefusal, processEvent } from "../payments/process.ts";
 import { verifyTelegramSecret } from "../payments/stars.ts";
 import type { NormalizedEvent } from "../payments/types.ts";
 import type { TgUpdate } from "../telegram/client.ts";
@@ -150,6 +151,15 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
     try {
       event = await provider.verifyWebhook(raw, c.req.raw.headers);
     } catch (err) {
+      if (err instanceof PaymentMismatchError && err.eventId) {
+        // the provider's own API contradicts the order (lava.top): a final refusal, journaled once
+        journalRefusal(deps, provider.id, err, err.eventId, raw);
+        if (err.firstRefusal) {
+          void sendAlert(deps, "Payment does not match its order: refused", { provider: id, eventId: err.eventId, ...err.details });
+        }
+        deps.log.warn("webhook refused: payment does not match its order", { provider: id, reason: err.message, repeat: !err.firstRefusal });
+        throw new HttpError(400, "webhook_invalid");
+      }
       if (err instanceof WebhookAuthError) {
         deps.log.warn("webhook rejected", { provider: id, reason: err.message, ip: c.get("ip") });
         throw new HttpError(401, "bad_signature");
@@ -161,7 +171,16 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
       throw err;
     }
     if (!event) return c.json({ ok: true, ignored: true });
-    const result = processEvent(deps, event, raw);
+    let result;
+    try {
+      result = processEvent(deps, event, raw);
+    } catch (err) {
+      // a redelivery of an already refused event is refused again, without a second alarm
+      if (err instanceof PaymentMismatchError && err.firstRefusal) {
+        void sendAlert(deps, "Payment does not match its order: refused", { provider: id, eventId: event.eventId, ...err.details });
+      }
+      throw err;
+    }
     if (result.status === "processed") void notifyPaid(deps, result.userId, event.kind);
     return c.json({ ok: true, duplicate: result.status === "duplicate" });
   });
@@ -183,7 +202,11 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
     try {
       await handleBotUpdate(deps, update);
     } catch (err) {
-      // Payment updates must be retried by Telegram; anything else is acknowledged to avoid loops.
+      // A refused payment (amount or currency differs from the order) is final: it is already in
+      // webhook_events and audit_log and the owner was alarmed once. Acknowledge it, or Telegram keeps
+      // redelivering it for up to a day.
+      if (err instanceof PaymentMismatchError) return c.json({ ok: true, refused: true });
+      // Other failures of payment updates must be retried by Telegram; anything else is acknowledged to avoid loops.
       if (update.message?.successful_payment || update.message?.refunded_payment) throw err;
       deps.log.error("bot update failed", { error: String(err) });
     }

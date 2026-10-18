@@ -1,0 +1,54 @@
+/*
+ * /waitlist: the focused-page frame (focus.css) plus radio chips, the consent row, the price inputs
+ * and the honeypot. Tokens only (DESIGN.md §3, §4).
+ */
+.wl-page { max-width: calc(640px + 2 * var(--site-gutter)); }
+.wl-eyebrow { color: var(--text-3); font: 600 12px/16px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; }
+.wl-form, .wl-survey { gap: var(--sp-6); }
+.wl-optional { color: var(--text-3); font-weight: 450; }
+.wl-tight { margin-top: calc(-1 * var(--sp-4)); }
+
+.wl-fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.wl-fieldset > legend { padding: 0; margin-bottom: 8px; }
+.wl-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.wl-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  background: var(--bg-2);
+  box-shadow: 0 0 0 1px var(--line-2);
+  color: var(--text-2);
+  font: 500 14px/20px var(--font-ui);
+  cursor: pointer;
+  transition: box-shadow var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.wl-chip:hover { box-shadow: 0 0 0 1px var(--line-3); color: var(--text-1); }
+.wl-chip input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.wl-chip:has(input:checked) { box-shadow: 0 0 0 1.5px var(--select); color: var(--text-1); background: var(--bg-3); }
+.wl-chip:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+
+.wl-consent { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; color: var(--text-2); font: 450 14px/20px var(--font-ui); cursor: pointer; }
+.wl-consent input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.wl-consent a { color: var(--text-1); }
+
+.wl-done { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
+.wl-done__icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--r-l); background: var(--bg-2); color: var(--ok); }
+.wl-done .f-text { margin-top: 4px; }
+.wl-channel { margin-top: var(--sp-3); }
+
+.wl-survey__head { display: grid; gap: 6px; }
+.wl-survey__currency { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.wl-questions { display: grid; gap: var(--sp-5); margin: 0; padding-left: 20px; }
+.wl-questions > li::marker { color: var(--text-3); font: 600 13px/18px var(--font-ui); }
+.wl-question { font: 550 15px/22px var(--font-ui); color: var(--text-1); }
+.wl-amount { display: grid; grid-template-columns: minmax(0, 200px) auto; gap: var(--sp-3); align-items: center; }
+.wl-amount__unit { color: var(--text-3); font: 450 13px/18px var(--font-ui); }
+@media (max-width: 480px) {
+  .wl-amount { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+
+/* honeypot: off-screen, not display:none (some bots skip hidden inputs) */
+.wl-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }

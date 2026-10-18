@@ -1,0 +1,12 @@
+# WireGuard on the owner's device (WireGuard app for Windows / Android / iOS → Import tunnel).
+# Only the admin traffic goes through the tunnel (AllowedIPs = the tunnel subnet), everything else as usual.
+
+[Interface]
+Address = 10.66.66.2/32
+PrivateKey = <contents of the owner's private key>
+
+[Peer]
+PublicKey = <contents of server.pub>
+Endpoint = <VPS public IP>:51820
+AllowedIPs = 10.66.66.1/32
+PersistentKeepalive = 25

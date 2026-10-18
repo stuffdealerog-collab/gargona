@@ -6,6 +6,7 @@
  * Isomorphic module.
  */
 import { ruMarketing } from "./marketing/ru.ts";
+import { ruWaitlist } from "./waitlist/ru.ts";
 
 /**
  * Core + marketing strings: loaded for every page. The member area strings (кабинет, вход, привязка,
@@ -14,6 +15,8 @@ import { ruMarketing } from "./marketing/ru.ts";
 export const ru = {
   // marketing pages (/, /pricing, /download, /legal): src/i18n/marketing/*.ts
   ...ruMarketing,
+  // waitlist and price survey (/waitlist): src/i18n/waitlist/*.ts
+  ...ruWaitlist,
   // ── meta (HTML head; the server also uses these for link previews) ──────────
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — студия, где монтирует Claude",
@@ -356,4 +359,8 @@ export const ru = {
   "err.key_invalid": "Ключ не подошёл — проверьте символы или войдите через Telegram.",
   "err.key_used": "Этот ключ уже активирован.",
   "err.admin_only": "Раздел только для администраторов.",
+  "err.grant_cap": "Превышен потолок выдачи: не больше {limit} кодов за период. Подождите или выдайте меньше.",
+  "err.batch_not_pending": "Эту партию уже нельзя подтвердить: она подтверждена, отклонена или истекла.",
+  "err.survey_ticket_invalid": "Ссылка на опрос устарела. Запишитесь в лист ожидания ещё раз.",
+  "err.prices_out_of_order": "Цены должны идти по возрастанию: «слишком дёшево» ≤ «выгодно» ≤ «дорого» ≤ «слишком дорого».",
 } as const;

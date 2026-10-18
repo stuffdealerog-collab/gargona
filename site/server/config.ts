@@ -5,6 +5,7 @@
  */
 import path from "node:path";
 import { z } from "zod";
+import { parseNetList, type NetList } from "./lib/net.ts";
 
 const flag = z
   .string()
@@ -38,6 +39,16 @@ const schema = z.object({
   TRIAL_DAYS: intIn(7, 0, 90),
   /** Start the trial automatically when a user with no history links a first device. */
   TRIAL_ON_FIRST_DEVICE: z.string().optional().transform((v) => v !== "0" && v?.toLowerCase() !== "false"),
+
+  /**
+   * Networks that may open /admin and /api/admin/* (24 §4.13): the WireGuard subnet, e.g.
+   * "10.66.66.0/24". Empty: closed for everyone in production, loopback only in development.
+   */
+  ADMIN_ALLOWED_NETS: z.string().optional(),
+  /** Separate mailbox for alarms (24 §4.11): a payment that does not match its order, test alerts. */
+  ALERT_EMAIL: opt.pipe(z.string().email().nullable()),
+  /** Public key (PEM, "\n" for newlines, or a file path) that encrypts backups (scripts/backup.ts). */
+  BACKUP_PUBLIC_KEY: opt,
 
   ADMIN_TELEGRAM_IDS: z
     .string()
@@ -97,6 +108,8 @@ export type Env = z.infer<typeof schema>;
 
 export interface Config extends Env {
   isProd: boolean;
+  /** Parsed ADMIN_ALLOWED_NETS. */
+  adminNets: NetList;
   isTest: boolean;
   publicOrigin: string;
   dataDir: string;
@@ -111,6 +124,37 @@ export interface Config extends Env {
 }
 
 export class ConfigError extends Error {}
+
+/** Secret values the logger cuts from every line (server/lib/log.ts). */
+export function configSecrets(c: Env): string[] {
+  const out = [
+    c.APP_SECRET,
+    c.TELEGRAM_BOT_TOKEN,
+    c.TELEGRAM_WEBHOOK_SECRET,
+    c.TELEGRAM_OIDC_CLIENT_SECRET,
+    c.TRIBUTE_API_KEY,
+    c.LAVA_API_KEY,
+    c.LAVA_WEBHOOK_KEY,
+    c.CRYPTOPAY_TOKEN,
+    c.MOCK_WEBHOOK_SECRET,
+  ];
+  if (c.SMTP_URL) {
+    try {
+      out.push(decodeURIComponent(new URL(c.SMTP_URL).password) || null);
+    } catch {
+      out.push(c.SMTP_URL);
+    }
+  }
+  if (c.LICENCE_PRIVATE_KEY_PEM) {
+    // the whole value and every base64 line of its body: a log line may carry the key in either form
+    out.push(c.LICENCE_PRIVATE_KEY_PEM);
+    for (const line of c.LICENCE_PRIVATE_KEY_PEM.split(/\\n|\r?\n/)) {
+      const l = line.trim();
+      if (l.length > 16 && !l.startsWith("-----")) out.push(l);
+    }
+  }
+  return out.filter((s): s is string => typeof s === "string" && s.length >= 6);
+}
 
 /** localhost, 127.0.0.0/8, ::1 (with or without brackets), *.localhost. */
 export function isLoopbackHost(host: string): boolean {
@@ -146,7 +190,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (!secureCookies) problems.push("PUBLIC_URL must be https:// in production");
     if (e.TELEGRAM_BOT_TOKEN && !e.TELEGRAM_WEBHOOK_SECRET)
       problems.push("TELEGRAM_WEBHOOK_SECRET is required when TELEGRAM_BOT_TOKEN is set");
+    // 24 §3.3 / §4.13: a Stars payment is proven only by the static webhook secret, and the charge is
+    // not yet re-checked with getStarTransactions. Until it is, Stars stay off on a real server.
+    if (e.STARS_ENABLED)
+      problems.push("STARS_ENABLED must stay off in production until Stars charges are re-checked with getStarTransactions (24 §3.3)");
     if (problems.length) throw new ConfigError(`Unsafe production config:\n  ${problems.join("\n  ")}`);
+  }
+
+  let adminNets: NetList;
+  try {
+    adminNets = parseNetList(e.ADMIN_ALLOWED_NETS ?? "");
+  } catch (err) {
+    throw new ConfigError(`Invalid environment:\n  ADMIN_ALLOWED_NETS: ${(err as Error).message}`);
   }
 
   const dataDir = path.resolve(rootDir, e.DATA_DIR);
@@ -158,6 +213,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     ...e,
     isProd,
+    adminNets,
     isTest: e.NODE_ENV === "test",
     publicOrigin: publicUrl.origin,
     dataDir,

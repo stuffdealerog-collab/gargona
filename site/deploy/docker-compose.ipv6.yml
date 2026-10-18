@@ -1,0 +1,13 @@
+# Optional IPv6 for the site's containers (deploy/README.md, step 5б). Use it only together with
+# "ipv6": true, "ip6tables": true and "userland-proxy": false in /etc/docker/daemon.json, by adding
+#   COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.ipv6.yml
+# to .env. Without it IPv6 visitors reach Caddy through Docker's proxy from one gateway address, the
+# site sees a single IP for all of them and every rate limit trips for everyone at once — so the AAAA
+# record is published only after this file is in use and step 7 shows the real client address.
+networks:
+  default:
+    enable_ipv6: true
+    ipam:
+      config:
+        # unique local range for the container network; Docker still allocates the IPv4 subnet itself
+        - subnet: fd00:6772:6731::/64

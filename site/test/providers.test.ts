@@ -162,6 +162,7 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
     LAVA_WEBHOOK_KEY: "lava_webhook_key_test",
     LAVA_OFFER_PRO_MONTH: OFFER,
     SESSION_TTL_DAYS: "365",
+    ALERT_EMAIL: "alerts@example.com",
   });
   const CONTRACT = "c5a0cacc-3453-44b0-9532-aa492f1ba191";
   const RENEWAL = "d41db415-ad71-4f2a-8d8c-27eefee91e66";
@@ -224,9 +225,29 @@ test("lava.top: invoice creation, API-key webhook, every event re-read from the 
   api[CHEAP] = { id: CHEAP, status: "COMPLETED", receipt: { amount: 10, currency: "RUB" }, buyer: { email: "buyer@example.com" } };
   assert.equal((await send(purchase("payment.success", CHEAP, { clientUtm: { utm_content: co.body.checkoutId } }))).status, 401);
   // …nor can the real contract with a different amount than the checkout
+  // …nor can the real contract with a different amount than the checkout: the API itself contradicts
+  // the order, so it is a payment mismatch (24 §3.3): 400, journaled once, the owner alarmed once
   api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 10, currency: "RUB" } };
-  assert.equal((await send(success)).status, 401, "amount must match the checkout");
+  const cheap = await send(success);
+  assert.equal(cheap.status, 400, "amount must match the checkout");
+  assert.equal(cheap.body.error, "webhook_invalid");
+  assert.equal((await send(success)).status, 400, "a retry is refused again");
   assert.equal((await h.json("/api/me")).body.entitlement.state, "none");
+  await new Promise((r) => setImmediate(r));
+  const journal = h.deps.db.prepare("SELECT target, meta_json FROM audit_log WHERE action = 'payment.mismatch'").all() as Array<{ target: string; meta_json: string }>;
+  assert.equal(journal.length, 1, "one payment.mismatch row per event");
+  assert.equal(journal[0].target, `payment.success:${CONTRACT}`);
+  assert.match(journal[0].meta_json, /"expected":"99000 RUB","got":"1000 RUB"/);
+  assert.equal(h.mails.filter((m) => m.to === "alerts@example.com" && /does not match its order/.test(m.subject)).length, 1);
+  const refused = h.deps.db.prepare("SELECT error, processed_at FROM webhook_events WHERE provider = 'lava' AND event_id = ?").get(`payment.success:${CONTRACT}`) as {
+    error: string;
+    processed_at: number | null;
+  };
+  assert.match(refused.error, /^payment mismatch: lava\.top: amount differs from the checkout/);
+  assert.equal(refused.processed_at, null);
+  // a currency other than the checkout's is the same refusal
+  api[CONTRACT] = { ...first, status: "COMPLETED", receipt: { amount: 990, currency: "USD" } };
+  assert.equal((await send(purchase("payment.success", CONTRACT, { currency: "USD" }))).status, 400);
 
   api[CONTRACT] = { ...first, status: "COMPLETED" };
   const basic = `Basic ${Buffer.from("lava:lava_webhook_key_test").toString("base64")}`;

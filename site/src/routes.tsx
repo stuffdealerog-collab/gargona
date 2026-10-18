@@ -37,6 +37,7 @@ const Activate = page(() => import("./pages/Activate.tsx"), member);
 const Checkout = page(() => import("./pages/Checkout.tsx"), member);
 const MockPay = page(() => import("./pages/MockPay.tsx"), member);
 const Legal = page(() => import("./pages/Legal.tsx"));
+const Waitlist = page(() => import("./pages/Waitlist.tsx"));
 const NotFound = page(() => import("./pages/NotFound.tsx"));
 
 const MemberLayout = page(() => import("./pages/app/MemberLayout.tsx"), member);
@@ -64,6 +65,7 @@ export const routes: RouteObject[] = [
       { path: "/checkout/:plan", element: <Checkout /> },
       { path: "/mock-pay/:checkoutId", element: <MockPay /> },
       { path: "/legal/:doc", element: <Legal /> },
+      { path: "/waitlist", element: <Waitlist /> },
       { path: "*", element: <NotFound /> },
     ],
   },
@@ -95,6 +97,7 @@ const PAGES_BY_PATH: Array<[RegExp, PageComponent[]]> = [
   [/^\/checkout\/[^/]+\/?$/, [Checkout]],
   [/^\/mock-pay\/[^/]+\/?$/, [MockPay]],
   [/^\/legal\/[^/]+\/?$/, [Legal]],
+  [/^\/waitlist\/?$/, [Waitlist]],
   [/^\/app\/?$/, [MemberLayout, Overview]],
   [/^\/app\/download\/?$/, [MemberLayout, AppDownload]],
   [/^\/app\/devices\/?$/, [MemberLayout, Devices]],

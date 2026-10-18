@@ -19,9 +19,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "seed": "node scripts/seed.ts",
-    "keys:create": "node scripts/keys-create.ts",
+    "grants:create": "node scripts/grants-create.ts",
     "telegram:setup": "node scripts/telegram-setup.ts",
+    "alert:test": "node scripts/alert-test.ts",
     "backup": "node scripts/backup.ts",
+    "backup:keygen": "node scripts/backup-keygen.ts",
+    "backup:decrypt": "node scripts/backup-decrypt.ts",
     "og": "node scripts/og-images.mjs"
   },
   "dependencies": {

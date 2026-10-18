@@ -433,6 +433,8 @@
 
 /* ── admin console ─────────────────────────────────────────────────────── */
 .a-tabs { flex-wrap: wrap; }
+.a-check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; color: var(--text-1); cursor: pointer; }
+.a-check input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
 .a-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
@@ -457,6 +459,9 @@
   letter-spacing: .04em;
 }
 .a-event { font-size: 12px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+/* batch row actions (approve / reject) stay on one line; the table scrolls instead */
+.a-row-actions { display: flex; gap: 8px; flex-wrap: nowrap; white-space: nowrap; }
+.a-nowrap { white-space: nowrap; }
 
 /* payments table → stacked rows on phones */
 @media (max-width: 640px) {

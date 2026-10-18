@@ -33,6 +33,9 @@ export const RULES = {
   authStart: { limit: 30, windowMs: 10 * 60_000 },
   checkout: { limit: 20, windowMs: 10 * 60_000 },
   adminWrite: { limit: 60, windowMs: 10 * 60_000 },
+  // public waitlist and survey, per IP: generous for CGNAT, enough to slow a script down
+  waitlist: { limit: 30, windowMs: 60 * 60_000 },
+  waitlistSurvey: { limit: 60, windowMs: 60 * 60_000 },
 } satisfies Record<string, LimitRule>;
 
 export type RuleName = keyof typeof RULES;

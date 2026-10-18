@@ -21,3 +21,21 @@ export class HttpError extends Error {
 export class WebhookAuthError extends Error {}
 /** Authentic but malformed webhook (→ 400 webhook_invalid). */
 export class WebhookPayloadError extends Error {}
+
+/**
+ * A payment whose amount or currency differs from the order it claims to pay (24 §3.3): refused, and
+ * the owner is alarmed — it means a forged event or a provider-side price change. The refusal is final:
+ * it is journaled and alarmed once per event (payments/process.ts), however often the provider retries.
+ */
+export class PaymentMismatchError extends WebhookPayloadError {
+  readonly details: Record<string, unknown>;
+  /** The refused event, when the mismatch is found before a NormalizedEvent exists (lava.top re-check). */
+  readonly eventId: string | null;
+  /** Set by the journal: false when this event had already been refused, so nobody is alarmed twice. */
+  firstRefusal = true;
+  constructor(message: string, details: Record<string, unknown>, eventId: string | null = null) {
+    super(message);
+    this.details = details;
+    this.eventId = eventId;
+  }
+}

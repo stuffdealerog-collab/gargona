@@ -58,6 +58,11 @@ export const ERROR_CODES = [
   "key_used",
   // admin
   "admin_only",
+  "grant_cap",
+  "batch_not_pending",
+  // waitlist and price survey
+  "survey_ticket_invalid",
+  "prices_out_of_order",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

@@ -24,6 +24,7 @@ export function Footer() {
           <Link to="/legal/refunds">{t("footer.refunds")}</Link>
         </nav>
         <div className="site-footer__links">
+          <Link to="/waitlist">{t("footer.waitlist")}</Link>
           {config?.channelUrl && (
             <a href={config.channelUrl} target="_blank" rel="noopener noreferrer">
               {t("footer.channel")}

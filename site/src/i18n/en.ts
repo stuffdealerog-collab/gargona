@@ -1,10 +1,13 @@
 /** English dictionary. Publisher: ARTIFICIUM. Same keys as ru.ts (enforced by `Dict`). */
 import { enMarketing } from "./marketing/en.ts";
+import { enWaitlist } from "./waitlist/en.ts";
 import type { CoreDict } from "./types.ts";
 
 export const en: CoreDict = {
   // marketing pages: src/i18n/marketing/en.ts
   ...enMarketing,
+  // waitlist: src/i18n/waitlist/en.ts
+  ...enWaitlist,
   // meta
   "meta.siteName": "Gargona",
   "meta.home.title": "Gargona — the studio where Claude edits",
@@ -347,4 +350,8 @@ export const en: CoreDict = {
   "err.key_invalid": "That key didn't work. Check the characters or sign in with Telegram.",
   "err.key_used": "This key has already been activated.",
   "err.admin_only": "Admins only.",
+  "err.grant_cap": "Issuing cap reached: no more than {limit} codes per period. Wait or issue fewer.",
+  "err.batch_not_pending": "This batch can no longer be approved: it was approved, rejected or has expired.",
+  "err.survey_ticket_invalid": "The survey link has expired. Join the waitlist again.",
+  "err.prices_out_of_order": "Prices must go up: «too cheap» ≤ «a bargain» ≤ «expensive» ≤ «too expensive».",
 };

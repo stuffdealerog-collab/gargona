@@ -1,0 +1,13 @@
+# /etc/systemd/system/gargona-backup.service — runs deploy/backup.sh once (the timer triggers it).
+[Unit]
+Description=Gargona site: encrypted database backup
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=SITE_DIR=/opt/gargona/site
+Environment=BACKUP_LOCAL_DIR=/var/backups/gargona
+# Environment=BACKUP_RCLONE_REMOTE=b2:gargona-backups
+ExecStart=/opt/gargona/site/deploy/backup.sh
+Nice=10

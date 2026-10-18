@@ -14,6 +14,8 @@
 .mk-legal__docs a:hover { color: var(--text-1); background: var(--bg-2); }
 .mk-legal__docs a[aria-current="page"] { background: var(--bg-4); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--line-1), var(--hi); }
 .mk-legal__head .mk-page__title { margin-top: clamp(28px, 4vw, 44px); }
+/* «конфиденциальности» is one long word: on a phone the title shrinks to fit instead of scrolling sideways */
+@media (max-width: 560px) { .mk-legal__head .mk-page__title { font-size: clamp(22px, 6.6vw, 36px); overflow-wrap: anywhere; } }
 .mk-legal__date { margin-top: var(--sp-5); }
 .mk-legal__draft { margin-top: var(--sp-6); max-width: 720px; }
 

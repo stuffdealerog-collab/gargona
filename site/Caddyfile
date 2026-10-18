@@ -1,8 +1,43 @@
-# Caddy: TLS certificates (Let's Encrypt / ZeroSSL) are issued and renewed automatically.
-# SITE_DOMAIN comes from .env through docker-compose.yml.
+# Caddy in front of the Gargona site: automatic TLS (Let's Encrypt / ZeroSSL), compression,
+# /downloads, and the К0-0 rules (Obsidian «24 Кабинет, оплата и ключи» §4.13):
+#   - /admin, /admin/* and /api/admin/* answer 404 unless the client is on the admin network
+#     (WireGuard). ADMIN_NETS comes from ADMIN_ALLOWED_NETS in .env (space-separated CIDRs);
+#     unset → 127.0.0.1/32 only → closed for everyone until the tunnel is set up. The site checks
+#     the same list itself (server/security.ts), so losing this rule does not open the admin.
+#   - the Telegram webhook path accepts only Telegram's networks (core.telegram.org/bots/webhooks);
+#     a 403 there in the log is an alarm, not noise.
+#   - the access log drops secrets: the webhook secret and provider key headers, payment signatures,
+#     the Referer (it can carry a sign-in link) and secret query parameters. Caddy already leaves out
+#     Cookie, Set-Cookie, Authorization and Proxy-Authorization.
+# SITE_DOMAIN and ADMIN_NETS come from .env through docker-compose.yml. Check after editing:
+#   docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile
+
+(secret_free_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Telegram-Bot-Api-Secret-Token delete
+				request>headers>X-Api-Key delete
+				request>headers>Trbt-Signature delete
+				request>headers>Crypto-Pay-Api-Signature delete
+				request>headers>X-Mock-Signature delete
+				request>headers>Referer delete
+				request>uri query {
+					delete deviceCode
+					delete token
+					delete code
+					delete state
+				}
+			}
+		}
+	}
+}
 
 {$SITE_DOMAIN} {
 	encode zstd gzip
+	import secret_free_log
 
 	# Windows installers: put files into ./downloads next to docker-compose.yml.
 	# release.json "url" then points to https://<domain>/downloads/<file>.
@@ -12,17 +47,29 @@
 		file_server
 	}
 
+	@admin_outside {
+		path /admin /admin/* /api/admin/*
+		not remote_ip {$ADMIN_NETS:127.0.0.1/32}
+	}
+	handle @admin_outside {
+		respond 404
+	}
+
+	@tg_webhook_foreign {
+		path /api/telegram/webhook
+		not remote_ip 149.154.160.0/20 91.108.4.0/22
+	}
+	handle @tg_webhook_foreign {
+		respond 403
+	}
+
 	handle {
 		# Caddy replaces any client-sent X-Forwarded-For with the real client IP (TRUST_PROXY=1 uses it).
 		reverse_proxy site:8787
 	}
-
-	log {
-		output stdout
-		format console
-	}
 }
 
 www.{$SITE_DOMAIN} {
+	import secret_free_log
 	redir https://{$SITE_DOMAIN}{uri} permanent
 }

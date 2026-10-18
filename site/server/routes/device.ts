@@ -14,6 +14,7 @@ import type {
   LicenceResponse,
 } from "../../src/shared/api-types.ts";
 import type { Deps } from "../deps.ts";
+import { readAppFlags } from "../domain/app-flags.ts";
 import {
   activeDeviceCount,
   approveDeviceLink,
@@ -191,7 +192,7 @@ export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
     const device = authenticateDevice(deps, bearer(c), c.req.header("x-app-version") ?? null);
     const licence = await issueLicence(deps, device);
     const refreshToken = rotateRefreshToken(deps, device);
-    return c.json({ ...licence, refreshToken } satisfies LicenceResponse);
+    return c.json({ ...licence, refreshToken, flags: readAppFlags(deps) } satisfies LicenceResponse);
   });
 
   // ── app: sign out this computer ──────────────────────────────────────────────

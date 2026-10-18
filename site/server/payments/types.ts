@@ -50,6 +50,10 @@ export interface NormalizedEvent {
   renews: boolean;
   /** Stored on the subscription row (e.g. what is needed to cancel it later). */
   subscriptionMeta?: Record<string, unknown>;
+  /** The provider always reports the paid amount: an event without one is refused (Stars). */
+  amountRequired?: boolean;
+  /** Renewals are charged at the first payment's price, so they must match the order too (Stars). */
+  renewalAmountFixed?: boolean;
   raw: unknown;
 }
 

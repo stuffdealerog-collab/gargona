@@ -1,0 +1,22 @@
+# WireGuard on the VPS: the admin network (Obsidian «24 Кабинет» §4.13, К0-0).
+# /etc/wireguard/wg0.conf, mode 600. Keys: `wg genkey | tee server.key | wg pubkey > server.pub`
+# (on the VPS) and the same on the owner's device. Private keys never leave their machine.
+#   sudo systemctl enable --now wg-quick@wg0
+#   sudo ufw allow 51820/udp
+# The admin is then reachable only at https://10.66.66.1 … through the tunnel (see README, step 7).
+
+[Interface]
+Address = 10.66.66.1/24
+ListenPort = 51820
+PrivateKey = <contents of server.key>
+# no forwarding: the tunnel only reaches this server, it is not a VPN to the internet
+
+[Peer]
+# owner — laptop
+PublicKey = <owner laptop public key>
+AllowedIPs = 10.66.66.2/32
+
+# [Peer]
+# # owner — phone (passkey device later, К0b)
+# PublicKey = <owner phone public key>
+# AllowedIPs = 10.66.66.3/32
