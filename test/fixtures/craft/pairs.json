@@ -1096,6 +1096,444 @@
    }
   },
   {
+   "id": "Z7-05",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "tone spliced 12 ms after the cut",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "spliceOffsetMs": 12
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       2.992,
+       3.032
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-05/clean.mp4",
+    "defect": "Z7-05/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-06",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "tone spliced 20 ms before the cut",
+   "control": false,
+   "params": {
+    "base": "life",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "spliceOffsetMs": -20
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       2.96,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-06/clean.mp4",
+    "defect": "Z7-06/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-07",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "audio cut one frame after the picture (an L cut by a frame)",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "spliceOffsetMs": 33
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       3.013,
+       3.053
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-07/clean.mp4",
+    "defect": "Z7-07/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-08",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "audio cut one frame before the picture (a J cut by a frame)",
+   "control": false,
+   "params": {
+    "base": "pattern",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "spliceOffsetMs": -33
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       2.947,
+       2.987
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-08/clean.mp4",
+    "defect": "Z7-08/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-09",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "tone spliced 38 ms after the cut",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "spliceOffsetMs": 38
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       3.018,
+       3.058
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-09/clean.mp4",
+    "defect": "Z7-09/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-10",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "shot change found in the picture, the sound spliced on it",
+   "control": false,
+   "params": {
+    "bases": [
+     "scene",
+     "fractal"
+    ],
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       2.98,
+       3.02
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-10/clean.mp4",
+    "defect": "Z7-10/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-11",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "two cuts: the first crossfaded, a click at the second",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15
+   },
+   "context": {
+    "cuts": [
+     2,
+     4
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       3.98,
+       4.02
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-11/clean.mp4",
+    "defect": "Z7-11/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-12",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "a tone starts at its crest out of silence on the cut",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       2.98,
+       3.02
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-12/clean.mp4",
+    "defect": "Z7-12/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-C1",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "a noise burst (snare) starts on the cut over a continuous tone",
+   "control": true,
+   "params": {
+    "base": "pattern",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "Z7-C1/clean.mp4",
+    "defect": "Z7-C1/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-C2",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "a hi-hat 25 ms after the cut over a continuous tone",
+   "control": true,
+   "params": {
+    "base": "life",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "onsetMs": 25
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "Z7-C2/clean.mp4",
+    "defect": "Z7-C2/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-C3",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "a plosive («п», a noise burst, then the vowel) 20 ms before the cut",
+   "control": true,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "onsetMs": -20
+   },
+   "context": {
+    "cuts": [
+     3
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "Z7-C3/clean.mp4",
+    "defect": "Z7-C3/defect.mp4"
+   }
+  },
+  {
+   "id": "Z7-13",
+   "code": "Z7.click-at-cut",
+   "kind": "video",
+   "origin": "live",
+   "title": "two cuts 60 ms apart, the sound spliced between them (one click, reported once)",
+   "control": false,
+   "params": {
+    "base": "life",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 6,
+    "crossfadeMs": 15,
+    "reportOnce": true
+   },
+   "context": {
+    "cuts": [
+     3,
+     3.06
+    ]
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "Z7.click-at-cut",
+      "time": [
+       3.01,
+       3.05
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "Z7-13/clean.mp4",
+    "defect": "Z7-13/defect.mp4"
+   }
+  },
+  {
    "id": "Z5-01",
    "code": "Z5.digital-silence",
    "kind": "video",
@@ -1340,6 +1778,1122 @@
    "files": {
     "clean": "K10-04/clean.mp4",
     "defect": "K10-04/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-12",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 4:3 shot pillarboxed in the middle of a 16:9 edit",
+   "control": false,
+   "params": {
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "shots": [
+     {
+      "base": "pattern",
+      "start": 0,
+      "end": 1,
+      "picture": null
+     },
+     {
+      "base": "life",
+      "start": 1,
+      "end": 2,
+      "picture": [
+       480,
+       360
+      ]
+     },
+     {
+      "base": "pattern",
+      "start": 2,
+      "end": 3,
+      "picture": null
+     }
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       1,
+       2
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-12/clean.mp4",
+    "defect": "K10-12/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-13",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a scope (2.39:1) shot letterboxed, then a full-frame shot",
+   "control": false,
+   "params": {
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "shots": [
+     {
+      "base": "scene",
+      "start": 0,
+      "end": 1.5,
+      "picture": [
+       640,
+       268
+      ]
+     },
+     {
+      "base": "fractal",
+      "start": 1.5,
+      "end": 3,
+      "picture": null
+     }
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       0,
+       1.5
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-13/clean.mp4",
+    "defect": "K10-13/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-14",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "vertical edit: the last shot is horizontal, letterboxed",
+   "control": false,
+   "params": {
+    "size": [
+     360,
+     640
+    ],
+    "duration": 3,
+    "shots": [
+     {
+      "base": "life",
+      "start": 0,
+      "end": 1.5,
+      "picture": null
+     },
+     {
+      "base": "pattern",
+      "start": 1.5,
+      "end": 3,
+      "picture": [
+       360,
+       202
+      ]
+     }
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       1.5,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-14/clean.mp4",
+    "defect": "K10-14/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-15",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a shot shrunk into the middle with bars on every side",
+   "control": false,
+   "params": {
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "shots": [
+     {
+      "base": "fractal",
+      "start": 0,
+      "end": 1,
+      "picture": null
+     },
+     {
+      "base": "scene",
+      "start": 1,
+      "end": 2,
+      "picture": [
+       480,
+       270
+      ]
+     },
+     {
+      "base": "fractal",
+      "start": 2,
+      "end": 3,
+      "picture": null
+     }
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       1,
+       2
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-15/clean.mp4",
+    "defect": "K10-15/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-16",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "three shots, the middle one 4:3 pillarboxed",
+   "control": false,
+   "params": {
+    "size": [
+     640,
+     360
+    ],
+    "duration": 4,
+    "shots": [
+     {
+      "base": "pattern",
+      "start": 0,
+      "end": 1.3,
+      "picture": null
+     },
+     {
+      "base": "scene",
+      "start": 1.3,
+      "end": 2.7,
+      "picture": [
+       480,
+       360
+      ]
+     },
+     {
+      "base": "life",
+      "start": 2.7,
+      "end": 4,
+      "picture": null
+     }
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       1.3,
+       2.7
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-16/clean.mp4",
+    "defect": "K10-16/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-17",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a vertical (9:16) picture pillarboxed in a 16:9 frame",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "picture": [
+     202,
+     360
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-17/clean.mp4",
+    "defect": "K10-17/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-18",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a square picture letterboxed in a 9:16 frame",
+   "control": false,
+   "params": {
+    "base": "pattern",
+    "size": [
+     360,
+     640
+    ],
+    "duration": 3,
+    "picture": [
+     360,
+     360
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-18/clean.mp4",
+    "defect": "K10-18/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-19",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 3:5 render padded to 9:16 (20 px bars)",
+   "control": false,
+   "params": {
+    "base": "life",
+    "size": [
+     360,
+     640
+    ],
+    "duration": 3,
+    "picture": [
+     360,
+     600
+    ]
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.black-bars",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-19/clean.mp4",
+    "defect": "K10-19/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C1",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "the top and bottom fade smoothly to black (a vignette, no hard edge)",
+   "control": true,
+   "params": {
+    "base": "pattern",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "fade": 0.18
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C1/clean.mp4",
+    "defect": "K10-C1/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C2",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a black band across the top only (a night sky over a horizon)",
+   "control": true,
+   "params": {
+    "base": "life",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "band": 60
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C2/clean.mp4",
+    "defect": "K10-C2/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C9",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a bright picture with a vignette to black at the top and bottom (steep, but a ramp, not a flat bar)",
+   "control": true,
+   "params": {
+    "base": "pattern",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "fade": 0.18,
+    "gain": 1.5
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C9/clean.mp4",
+    "defect": "K10-C9/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C7",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a dip to black (0.5 s out, 0.5 s in) over a vignette: a transition, not bars",
+   "control": true,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "fade": 0.18,
+    "dip": 0.5
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C7/clean.mp4",
+    "defect": "K10-C7/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C8",
+   "code": "K10.black-bars",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a low-key night shot: a near-black sky above and a dark field below, the light in between",
+   "control": true,
+   "params": {
+    "base": "scene",
+    "size": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "sky": 0.3,
+    "ground": 0.26
+   },
+   "context": {},
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C8/clean.mp4",
+    "defect": "K10-C8/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-20",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 16:9 render for Shorts",
+   "control": false,
+   "params": {
+    "base": "pattern",
+    "platform": "shorts",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     640,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "shorts"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-20/clean.mp4",
+    "defect": "K10-20/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-21",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 16:9 render for Reels",
+   "control": false,
+   "params": {
+    "base": "life",
+    "platform": "reels",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     640,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "reels"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-21/clean.mp4",
+    "defect": "K10-21/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-22",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 4:3 render for TikTok",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "platform": "tiktok",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     480,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "tiktok"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-22/clean.mp4",
+    "defect": "K10-22/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-23",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a square render for Shorts",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "platform": "shorts",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     360,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "shorts"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-23/clean.mp4",
+    "defect": "K10-23/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-24",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 4:5 feed post delivered as a Reel",
+   "control": false,
+   "params": {
+    "base": "pattern",
+    "platform": "reels",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     360,
+     450
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "reels"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-24/clean.mp4",
+    "defect": "K10-24/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-25",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 3:4 render for TikTok",
+   "control": false,
+   "params": {
+    "base": "life",
+    "platform": "tiktok",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     360,
+     480
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "tiktok"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-25/clean.mp4",
+    "defect": "K10-25/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-26",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a vertical render for a YouTube video",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "platform": "youtube",
+    "size": [
+     640,
+     360
+    ],
+    "wrong": [
+     360,
+     640
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "youtube"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-26/clean.mp4",
+    "defect": "K10-26/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-27",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 4:3 render for YouTube",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "platform": "youtube",
+    "size": [
+     640,
+     360
+    ],
+    "wrong": [
+     480,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "youtube"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-27/clean.mp4",
+    "defect": "K10-27/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-28",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 5:8 render for Shorts",
+   "control": false,
+   "params": {
+    "base": "pattern",
+    "platform": "shorts",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     400,
+     640
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "shorts"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-28/clean.mp4",
+    "defect": "K10-28/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-29",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 4:3 render for Reels",
+   "control": false,
+   "params": {
+    "base": "scene",
+    "platform": "reels",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     640,
+     480
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "reels"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-29/clean.mp4",
+    "defect": "K10-29/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-30",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a square render for YouTube",
+   "control": false,
+   "params": {
+    "base": "life",
+    "platform": "youtube",
+    "size": [
+     640,
+     360
+    ],
+    "wrong": [
+     360,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "youtube"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-30/clean.mp4",
+    "defect": "K10-30/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-31",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "a 16:9 render for TikTok",
+   "control": false,
+   "params": {
+    "base": "fractal",
+    "platform": "tiktok",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     640,
+     360
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "tiktok"
+   },
+   "expected": {
+    "clean": [],
+    "defect": [
+     {
+      "code": "K10.aspect-mismatch",
+      "time": [
+       0,
+       3
+      ]
+     }
+    ]
+   },
+   "files": {
+    "clean": "K10-31/clean.mp4",
+    "defect": "K10-31/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C3",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "scope (2.39:1) for YouTube: the player letterboxes it, a choice",
+   "control": true,
+   "params": {
+    "base": "scene",
+    "platform": "youtube",
+    "size": [
+     640,
+     360
+    ],
+    "wrong": [
+     640,
+     268
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "youtube"
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C3/clean.mp4",
+    "defect": "K10-C3/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C4",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "368×640 for Shorts: a provider's size within 3 % of 9:16",
+   "control": true,
+   "params": {
+    "base": "pattern",
+    "platform": "shorts",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     368,
+     640
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "shorts"
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C4/clean.mp4",
+    "defect": "K10-C4/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C5",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "generated",
+   "title": "640×352 for YouTube: a size divisible by 16, within 3 % of 16:9",
+   "control": true,
+   "params": {
+    "base": "life",
+    "platform": "youtube",
+    "size": [
+     640,
+     360
+    ],
+    "wrong": [
+     640,
+     352
+    ],
+    "duration": 3
+   },
+   "context": {
+    "platform": "youtube"
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C5/clean.mp4",
+    "defect": "K10-C5/defect.mp4"
+   }
+  },
+  {
+   "id": "K10-C6",
+   "code": "K10.aspect-mismatch",
+   "kind": "video",
+   "origin": "live",
+   "title": "a phone clip coded 640×360 with a 90° turn: shown 9:16",
+   "control": true,
+   "params": {
+    "base": "fractal",
+    "platform": "reels",
+    "size": [
+     360,
+     640
+    ],
+    "wrong": [
+     640,
+     360
+    ],
+    "duration": 3,
+    "rotate": 90
+   },
+   "context": {
+    "platform": "reels"
+   },
+   "expected": {
+    "clean": [],
+    "defect": []
+   },
+   "files": {
+    "clean": "K10-C6/clean.mp4",
+    "defect": "K10-C6/defect.mp4"
    }
   },
   {

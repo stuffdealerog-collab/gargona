@@ -308,5 +308,32 @@ const u = c.usefulness([
 ok(u.n === 5 && u.share === 0.4 && u.gate === true && u.byCode.D1.share === 1 && u.byCode.M4.accepted === 0, `share of accepted notes ${u.share} against the stage-0 bar ${c.USEFULNESS_GATE.stage0}`);
 ok(c.usefulness([]).share === null && c.usefulness([]).gate === null, "no events: no share, no verdict");
 
+// ---------------------------------------------------------------- the E1.8 codes in the panel: З7 near a cut, К10 bars of one shot, К10 format
+{
+  const fmt = c.aspectMismatch({ width: 1920, height: 1080 }, "shorts", 12);
+  const r = partReport("live", "r-e18", (b) => {
+    b.add("Z7.click-at-cut", [{ time: [3.028, 3.038], value: 30, measured: "скачок волны 0.240 в 33 мс после склейки 3.000 с — в 30 раз больше звука вокруг: слышен щелчок", confidence: 0.85 }]);
+    b.add("K10.black-bars", [{ time: [1, 2], value: 0.25, measured: "чёрные полосы слева и справа с 1.00 по 2.00 с: картинка этого плана занимает 75 % × 100 % кадра", confidence: 0.9, region: { x: 0.125, y: 0, w: 0.75, h: 1 } }]);
+    b.add("K10.aspect-mismatch", [fmt]);
+  });
+  ok(valid(r) && fmt && /16:9 \(1920×1080\).*YouTube Shorts.*9:16/.test(fmt.measured), `a 16:9 frame for Shorts: «${fmt?.measured}»`);
+  const p = c.buildPanel(r);
+  const item = (code) => p.items.find((i) => i.code === code);
+  const [z7, bars, aspect] = ["Z7.click-at-cut", "K10.black-bars", "K10.aspect-mismatch"].map(item);
+  ok(z7 && z7.codeRu === "З7" && z7.severity === "major" && z7.actions.some((a) => a.id === "fix" && a.by === "engine" && a.auto), "З7 near a cut shows in the panel with the engine's crossfade (no question)");
+  ok(bars && bars.codeRu === "К10" && bars.time?.[0] === 1 && bars.region?.w === 0.75 && bars.actions.some((a) => a.id === "fix" && a.by === "engine"), "К10 bars of one shot show with their time and the picture's region");
+  ok(aspect && aspect.codeRu === "К10" && aspect.severity === "major" && /на весь экран/.test(aspect.why) && aspect.actions.some((a) => a.id === "fix" && a.by === "claude" && a.tool === "project_settings" && !a.auto), "К10 format shows with why and a reframe by Claude that asks first (never automatic)");
+  ok(p.status === "attention" && p.headline === "3 важных замечания", `three major defects, none critical: «${p.headline}»`);
+  // no platform: the format check is «nothing to check», never a gap of the defects check
+  const noPlatform = partReport("live", "r-e18-clean", (b) => {
+    b.add("Z7.click-at-cut", []);
+    b.add("K10.black-bars", []);
+    b.skip("K10.aspect-mismatch", "no-input", c.NOTHING_TO_CHECK.platform);
+  });
+  ok(c.buildPanel(noPlatform).headline === "Можно публиковать", "a review without a platform may still say «Можно публиковать» (format: nothing to compare against)");
+  ok(c.aspectMismatch({ width: 640, height: 268 }, "youtube", 3) === null && c.aspectMismatch({ width: 368, height: 640 }, "shorts", 3) === null && c.aspectMismatch({ width: 1080, height: 1350 }, "reels", 3) !== null, "scope for YouTube and a provider's 368×640 pass; 4:5 for Reels does not");
+  ok(c.targetPlatform("YouTube Shorts") === "shorts" && c.targetPlatform("instagram_reels") === "reels" && c.targetPlatform("vk") === null, "platform names as callers give them");
+}
+
 console.log(failures ? `\n${failures} failure(s)` : "\nall panel checks passed");
 process.exit(failures ? 1 : 0);

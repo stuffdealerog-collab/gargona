@@ -5,9 +5,13 @@
 // Every report must be a valid gargona.craft-report/1. Stage-0 acceptance: accuracy ≥ 85 % per code.
 //   node test/craft-pairs.mjs [--only D1,Z6] [--json out.json]
 //   node test/craft-pairs.mjs --extended [60]   the seeded extended set: ≥ 60 pairs per code (acceptance count)
-//   node test/craft-pairs.mjs --extended 60 --seed 4   a held-out extended set (seed 0 is the one thresholds were tuned on;
-//                                                      1 was spent in sprint 1, 2 and 3 in sprints 2–3: М11, Н3 —
-//                                                      src/craft/docs/minimal-pairs.md)
+//   node test/craft-pairs.mjs --extended 60 --seed 4 --held-out-ok 4   a held-out extended set (seed 0 is the one
+//                                                      thresholds were tuned on; 1 was spent in sprint 1, 2 and 3 in
+//                                                      sprints 2–3: М11, Н3 — src/craft/docs/minimal-pairs.md). A seed
+//                                                      that is not in NOT_HELD_OUT (src/craft/core/accuracy.ts) is
+//                                                      single-use (G4's measurement, only after the owner's «да»): it
+//                                                      runs only when named again with --held-out-ok <seed> (or
+//                                                      GARGONA_HELD_OUT_OK=<seed>); otherwise exit 2, nothing built
 //   --families D1,Z6c     extended: only these generator families;   --keep   keep the extended media afterwards
 // The extended set is generated on demand, one family at a time, into <os temp>/gargona-craft-pairs-ext[-s<S>]/:
 // each family is built, reviewed and its media deleted before the next one (≈ 100–200 MB on disk at a
@@ -29,6 +33,14 @@ const seed = args.includes("--seed") ? Math.max(0, Math.floor(Number(args[args.i
 const families = args.includes("--families") ? new Set(args[args.indexOf("--families") + 1].split(",")) : null;
 const keep = args.includes("--keep");
 const core = loadCraft("core/index.js");
+// a held-out seed is spent by looking at it: refused unless named twice, with a banner when it runs
+const heldOut = extended > 0 && !core.NOT_HELD_OUT.includes(seed);
+const heldOutOk = args.includes("--held-out-ok") ? args[args.indexOf("--held-out-ok") + 1] : process.env.GARGONA_HELD_OUT_OK;
+if (heldOut && String(heldOutOk ?? "").trim() !== String(seed)) {
+  console.log(`✗ seed ${seed} is held out (spent seeds, NOT_HELD_OUT: ${core.NOT_HELD_OUT.join(", ")}) and single-use: it is G4's measurement, run only after the owner's «да». Run it with --held-out-ok ${seed} (or GARGONA_HELD_OUT_OK=${seed}), then add ${seed} to NOT_HELD_OUT (src/craft/core/accuracy.ts). Nothing was built or run.`);
+  process.exit(2);
+}
+if (heldOut) console.log(`!!! SINGLE-USE — ОДНОРАЗОВО: seed ${seed} is held out and this run spends it. Afterwards add ${seed} to NOT_HELD_OUT (src/craft/core/accuracy.ts) before any threshold change; the next held-out seed is ${seed + 1}.`);
 const { reviewMedia } = loadCraft("signals/review.js");
 const fixtures = path.join(root, "test", "fixtures", "craft");
 const pairsDir = extended ? path.join(os.tmpdir(), `gargona-craft-pairs-ext${seed ? `-s${seed}` : ""}`) : path.join(fixtures, "pairs");
@@ -42,7 +54,7 @@ const ok = (cond, msg) => {
 // generators side by side (the extended set is about a thousand pairs); each builds only what is missing
 const shards = extended ? Math.max(2, Math.min(8, os.cpus().length >> 2)) : 1;
 async function build(codes) {
-  const extra = extended ? ["--extended", String(extended), "--seed", String(seed)] : [];
+  const extra = extended ? ["--extended", String(extended), "--seed", String(seed), ...(heldOut ? ["--held-out-ok", String(seed)] : [])] : [];
   if (codes) extra.push("--codes", codes);
   const n = codes === "-" ? 1 : shards;
   const errs = await Promise.all(Array.from({ length: n }, (_, k) => new Promise((resolve) => {
@@ -82,7 +94,7 @@ for (const [fam, group] of groups) {
   const videoJobs = group.filter((p) => p.kind === "video").flatMap((p) => ["clean", "defect"].map((side) => ({ p, side })));
   await pool(videoJobs, Math.max(2, Math.min(6, os.cpus().length >> 2)), async ({ p, side }) => {
     try {
-      const r = await reviewMedia(path.join(pairsDir, p.files[side]), { origin: p.origin, cuts: p.context.cuts ?? null, beats: p.context.beats ?? null, id: `${p.id}-${side}`, ...fixed });
+      const r = await reviewMedia(path.join(pairsDir, p.files[side]), { origin: p.origin, cuts: p.context.cuts ?? null, beats: p.context.beats ?? null, platform: p.context.platform ?? null, id: `${p.id}-${side}`, ...fixed });
       reports.set(`${p.id}/${side}`, r);
     } catch (e) {
       ok(false, `${p.id} ${side}: review failed: ${e.message}`);
@@ -189,6 +201,9 @@ for (const row of table) {
   }
   ok(row.accuracy >= 0.85, `${row.code}: accuracy ${(row.accuracy * 100).toFixed(0)} % ≥ 85 % on ${row.n} pair(s)${row.misses.length ? ` — ${row.misses.join("; ")}` : ""}`);
 }
+// one defect, one finding: a click both cut windows see is reported once (params.reportOnce)
+const once = pairs.filter((p) => p.params?.reportOnce && reports.get(`${p.id}/defect`));
+if (once.length) ok(once.every((p) => counted(reports.get(`${p.id}/defect`)).filter((f) => f.code === p.code).length === 1), `one defect seen from two cuts is one finding (${once.map((p) => `${p.id}: ${counted(reports.get(`${p.id}/defect`)).filter((f) => f.code === p.code).length}`).join(", ")})`);
 ok(!cleanNoise.length, `clean sides and controls carry no findings at all${cleanNoise.length ? `:\n    ${cleanNoise.join("\n    ")}` : ""}`);
 if (extras.length) console.log(`  related codes on defect sides (not errors):\n    ${extras.join("\n    ")}`);
 const gateOk = pairs.filter((p) => !p.control && reports.get(`${p.id}/defect`)?.findings.some((f) => f.code === p.code && f.severity === "critical")).every((p) => reports.get(`${p.id}/defect`).gates[0].status === "fail");

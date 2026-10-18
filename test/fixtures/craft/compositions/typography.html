@@ -1,0 +1,54 @@
+<!--
+  Typography (E18.2, test/craft-typography.mjs), 1920×1080, every case a layer of its own:
+  - Н8: "LatinOnly" is Arial limited to U+0000–00FF (unicode-range), so ʻ (U+02BB) and Cyrillic fall back;
+    "WideArial" is the whole Arial (an emoji and ★ next to it come from other fonts by design: not flagged);
+    NoSuchFontXYZ is not there at all; a generic family is never checked.
+  - Н6: AVATAR at 150 px kerned, with font-kerning: none, split into letters (inline-block spans, the way
+    split-text animations do it), small (20 px, not display size), a letter left 30 px off its place,
+    letters that fly in (CSS animation, 0–0.5 s) and then stand still (only the rest counts), and lowercase
+    source shown uppercase by text-transform (measured as shown: kerned, not flagged).
+  - Н9: lines broken with <br>: «в» and «bilan» at a line end (hits), «в» and «togʻ» elsewhere (none).
+  - Н7: "WideArial" declares one face (400, normal): bold 700 and italic are faked by the browser (hits);
+    500 is not bold, font-synthesis: none fakes nothing, "TwoFaces" declares a 700 and an italic face, and
+    the system Arial's faces cannot be listed (none of these flagged).
+-->
+<style>
+  @font-face { font-family: "LatinOnly"; src: local("Arial"); unicode-range: U+0000-00FF; }
+  @font-face { font-family: "WideArial"; src: local("Arial"); }
+  @font-face { font-family: "TwoFaces"; src: local("Arial"); font-weight: 400; }
+  @font-face { font-family: "TwoFaces"; src: local("Arial Bold"), local("Arial-BoldMT"); font-weight: 700; }
+  @font-face { font-family: "TwoFaces"; src: local("Arial Italic"), local("Arial-ItalicMT"); font-weight: 400; font-style: italic; }
+  body { margin: 0; color: #fff; background: #15171c; font-family: "WideArial", sans-serif; }
+  [data-layer] { position: absolute; white-space: nowrap; }
+  .big { font-size: 150px; line-height: 1; }
+  .mid { font-size: 56px; line-height: 1.2; }
+  .split > span { display: inline-block; }
+  @keyframes fly { from { transform: translate(40px, 60px); } to { transform: none; } }
+  .fly > span { display: inline-block; animation: fly 0.5s ease-out both; }
+</style>
+<div data-layer="uz-bad" class="mid" style="left: 40px; top: 20px; font-family: 'LatinOnly', sans-serif">Oʻzbek tili</div>
+<div data-layer="ru-bad" class="mid" style="left: 640px; top: 20px; font-family: 'LatinOnly', sans-serif">Жаркое лето</div>
+<div data-layer="uz-good" class="mid" style="left: 1240px; top: 20px">Oʻzbek tili 🔥 ★</div>
+<div data-layer="ru-good" class="mid" style="left: 40px; top: 110px">Жаркое лето</div>
+<div data-layer="nofont" class="mid" style="left: 640px; top: 110px; font-family: 'NoSuchFontXYZ', sans-serif">Missing font</div>
+<div data-layer="generic" class="mid" style="left: 1240px; top: 110px; font-family: sans-serif">Oʻzbek generic</div>
+
+<div data-layer="kern-good" class="big" style="left: 40px; top: 200px">AVATAR</div>
+<div data-layer="kern-none" class="big" style="left: 700px; top: 200px; font-kerning: none">AVATAR</div>
+<div data-layer="kern-split" class="big split" style="left: 1300px; top: 200px"><span>A</span><span>V</span><span>A</span><span>T</span><span>A</span><span>R</span></div>
+<div data-layer="kern-upper" class="big" style="left: 1300px; top: 400px; text-transform: uppercase">avatar</div>
+<div data-layer="kern-small" style="left: 40px; top: 370px; font-size: 20px; font-kerning: none">AVATAR small</div>
+<div data-layer="kern-hole" class="big split" style="left: 40px; top: 400px"><span>H</span><span>O</span><span style="transform: translateX(30px)">L</span><span>E</span></div>
+<div data-layer="kern-anim" class="big fly" style="left: 700px; top: 400px"><span>H</span><span style="animation-delay: 0.1s">O</span><span style="animation-delay: 0.2s">M</span><span style="animation-delay: 0.3s">E</span></div>
+
+<div data-layer="hang-ru" class="mid" style="left: 40px; top: 600px">Мы едем в<br>Ташкент</div>
+<div data-layer="hang-ru-ok" class="mid" style="left: 640px; top: 600px">Мы едем<br>в Ташкент</div>
+<div data-layer="hang-uz" class="mid" style="left: 40px; top: 780px">Oʻzbekiston bilan<br>Tojikiston</div>
+<div data-layer="hang-uz-ok" class="mid" style="left: 640px; top: 780px">Bugun togʻ<br>yoʻli ochiq</div>
+
+<div data-layer="syn-bold" class="mid" style="left: 1240px; top: 600px; font-weight: 700">Fake bold</div>
+<div data-layer="syn-italic" class="mid" style="left: 1240px; top: 690px; font-style: italic">Fake italic</div>
+<div data-layer="syn-semi" class="mid" style="left: 1240px; top: 780px; font-weight: 500">Medium</div>
+<div data-layer="syn-off" class="mid" style="left: 40px; top: 960px; font-weight: 700; font-synthesis: none">No synthesis</div>
+<div data-layer="real-faces" class="mid" style="left: 640px; top: 960px; font-family: 'TwoFaces'; font-weight: 700"><span>Real bold</span> <i style="font-weight: 400">real italic</i></div>
+<div data-layer="sys-bold" class="mid" style="left: 1240px; top: 960px; font-family: Arial, sans-serif; font-weight: 700">System bold</div>

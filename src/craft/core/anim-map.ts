@@ -158,6 +158,47 @@ export interface AnimFrames {
   glyphs: Record<string, Array<{ chars: string; rects: number[] } | null>> | null;
 }
 
+/**
+ * What the runtime measured of one text a text layer showed (17 §5.9 Н6, Н8, Н9; E18.2). Facts only:
+ * core/typography.ts decides.
+ */
+export interface TypeSample {
+  layer: string;
+  /** The text, whitespace collapsed, up to 200 characters. */
+  text: string;
+  /** First and last composition time this text was on the layer (to = last sampled frame + one frame). */
+  from: number;
+  to: number;
+  /** Characters a font of the layer lacks (drawn by a fallback font), per primary family; `all` when every
+   *  character of that font's text falls back (the font itself is missing). Generic families are not checked. */
+  missing: Array<{ family: string; chars: string; all?: boolean }>;
+  /** Н7: a bold or italic the browser fakes because the web font family declares no such face (`bold`: a
+   *  weight ≥ 600 asked, the matched faces stop under 600; `slant`: italic asked, no italic or oblique face).
+   *  `faces` lists what the family declares. Absent when nothing is faked; system fonts are not judged. */
+  synthetic?: Array<{ family: string; weight: number; italic: boolean; bold: boolean; slant: boolean; faces: string }>;
+  /** The layout once the text stood still (glyph rects equal on two frames in a row); null until then
+   *  and in maps without frames. */
+  rest: TypeRest | null;
+}
+
+export interface TypeRest {
+  /** Composition time of the measurement. */
+  at: number;
+  /** Rendered font size of the layer, px (computed size × the layer's scale on screen). */
+  size: number;
+  /** Rendered lines, words separated by one space. */
+  lines: string[];
+  /** All letter pairs within a word and a line and one font: [pair, kerning the font has (em), how far the
+   *  pair sits from where the font with its kerning and letter-spacing puts it (em)]. Up to 160 pairs. */
+  pairs: Array<[string, number, number]>;
+}
+
+export interface MapTypography {
+  samples: TypeSample[];
+  /** More texts than the sampler keeps (300). */
+  truncated?: boolean;
+}
+
 export interface AnimMap {
   schema: typeof ANIM_MAP_SCHEMA;
   composition: { width: number; height: number; fps: number; duration: number };
@@ -174,6 +215,8 @@ export interface AnimMap {
   frames?: AnimFrames;
   /** Style tells of the whole composition (runtime with the look sampler; absent in older maps). */
   look?: MapLook;
+  /** Typography facts per text layer and text (runtime with the type sampler, E18.2; absent in older maps). */
+  typography?: MapTypography;
   warnings: string[];
   truncated: boolean;
 }
@@ -229,6 +272,18 @@ export function validateAnimMap(input: unknown): string[] {
         if (!Array.isArray(list) || list.length !== f.times.length) out.push(`frames.boxes.${id}: one box per time`);
         else if (!list.every((b) => b === null || (Array.isArray(b) && b.length === 5 && b.every(isNum)))) out.push(`frames.boxes.${id}: [x, y, w, h, opacity] or null`);
       }
+  }
+  if (m.typography != null) {
+    const ty = m.typography as any;
+    if (!isObj(ty) || !Array.isArray(ty.samples)) out.push("typography: { samples[] }");
+    else
+      ty.samples.forEach((s: any, i: number) => {
+        const p = `typography.samples[${i}]`;
+        if (!isObj(s) || !layers.has(s.layer) || typeof s.text !== "string" || !isNum(s.from) || !isNum(s.to) || !Array.isArray(s.missing)) out.push(`${p}: { layer, text, from, to, missing[], rest }`);
+        else if (s.rest != null && (!isObj(s.rest) || !isNum(s.rest.at) || !isNum(s.rest.size) || !Array.isArray(s.rest.lines) || !Array.isArray(s.rest.pairs))) out.push(`${p}.rest: { at, size, lines[], pairs[] }`);
+        else if (s.rest && !s.rest.pairs.every((x: any) => Array.isArray(x) && x.length === 3 && typeof x[0] === "string" && isNum(x[1]) && isNum(x[2]))) out.push(`${p}.rest.pairs: [pair, kern, shift]`);
+        else if (s.synthetic != null && (!Array.isArray(s.synthetic) || !s.synthetic.every((x: any) => isObj(x) && typeof x.family === "string" && isNum(x.weight) && typeof x.bold === "boolean" && typeof x.slant === "boolean"))) out.push(`${p}.synthetic: [{ family, weight, italic, bold, slant, faces }]`);
+      });
   }
   return out;
 }

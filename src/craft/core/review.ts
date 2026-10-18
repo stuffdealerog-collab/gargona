@@ -9,6 +9,8 @@ import { makeFinding, type Hit } from "./findings.js";
 import { captionLayers, captionsUnderUi, competingMoves, glassGlow, lookTells, mirroredExits, motionMetrics, overshootBalance, rolesSameTiming, strobingMoves, textOutsideFrame, textUnderUi, titleTooShort, visibleTextLayers, type Platform } from "./motion-signals.js";
 import { finalizeReport, newReport, type CraftReport, type Skipped, type Target } from "./report.js";
 import { parseCues, uzbekText } from "./text-signals.js";
+import { fallbackGlyphs, hangingInCues, hangingInLayers, kerningOutliers, readingTime, syntheticStyles, typographyAtRest } from "./typography.js";
+import { aspectMismatch } from "./formats.js";
 import type { AnimMap } from "./anim-map.js";
 
 export const SIGNALS_VERSION = "craft-signals/0.2";
@@ -85,6 +87,36 @@ export function reviewAnimMap(map: AnimMap, o: { origin?: Origin; platform?: Pla
     }
   }
   b.skip("N1.caption-on-face", "not-implemented", "детектор лиц (YuNet) — этап 1");
+  // E18.2 typography: Н8 and Н7 (defects) in both modes, Н6 and Н9 (style) in the full review; Н10 not yet
+  if (!map.typography || !map.typography.samples.length) {
+    const note = !map.typography ? "в карте нет типографики (рантайм до E18.2)" : "карта не видит текста: текст на canvas, в WebGL или в картинке не меряется";
+    b.skip("N8.fallback-glyph", "no-input", note);
+    b.skip("N7.synthetic-style", "no-input", note);
+  } else {
+    if (b.applies("N8.fallback-glyph")) {
+      const hits = fallbackGlyphs(map);
+      b.add("N8.fallback-glyph", hits.glyphs);
+      b.add("N8.font-missing", hits.fonts);
+    }
+    if (b.applies("N7.synthetic-style")) b.add("N7.synthetic-style", syntheticStyles(map));
+  }
+  if (o.mode === "full") b.skip("N10.type-scale", "not-implemented", "шкала кеглей и сетка выравнивания (Н10) — не реализовано: нужен разбор всех текстовых слоёв проекта, отложено после E18.2");
+  if (o.mode === "full" && map.typography?.samples.length) {
+    if (!typographyAtRest(map)) {
+      const note = "текст не стоял на месте два кадра подряд или карта без кадров с глифами (animMap({ frames: { glyphs: true } }))";
+      b.skip("N6.kerning-outlier", "no-input", note);
+      b.skip("N9.hanging-preposition", "no-input", note);
+    } else {
+      if (b.applies("N6.kerning-outlier")) b.add("N6.kerning-outlier", kerningOutliers(map));
+      if (b.applies("N9.hanging-preposition")) b.add("N9.hanging-preposition", hangingInLayers(map));
+    }
+  }
+  // К10: the composition's frame against the platform's format (only when the platform is known)
+  if (o.platform && b.applies("K10.aspect-mismatch")) {
+    b.ran("K10.aspect-mismatch");
+    const hit = aspectMismatch(map.composition, o.platform, map.composition.duration);
+    if (hit) b.add("K10.aspect-mismatch", [hit]);
+  }
   if (o.mode === "full") {
     if (b.applies("M1.roles-same-speed")) b.add("M1.roles-same-speed", rolesSameTiming(map));
     if (b.applies("M2.mirrored-exit")) b.add("M2.mirrored-exit", mirroredExits(map));
@@ -112,13 +144,19 @@ export function reviewAnimMap(map: AnimMap, o: { origin?: Origin; platform?: Pla
   return b.finish();
 }
 
-/** Captions or on-screen text (SRT, WebVTT or plain): Н3. */
-export function reviewCues(src: string, o: { language?: string | null; origin?: Origin; path?: string; id?: string; createdAt?: string } = {}): CraftReport {
+/** Captions or on-screen text (SRT, WebVTT or plain): Н3; in the full review also Н4 (reading time per
+ *  caption at the language's speed) and Н9 (a line ending with a hanging preposition or conjunction). */
+export function reviewCues(src: string, o: { language?: string | null; origin?: Origin; mode?: CraftReport["mode"]; path?: string; id?: string; createdAt?: string } = {}): CraftReport {
   const cues = parseCues(src);
   const end = cues.reduce((m, c) => (Number.isFinite(c.end) ? Math.max(m, c.end) : m), 0);
   const b = new ReportBuilder({ kind: "text", path: o.path ?? null, duration: end || null }, o.origin ?? null, o);
   const r = uzbekText(cues, { language: o.language });
   if (b.applies("N3.uz-okina")) b.add("N3.uz-okina", r.okina);
   if (b.applies("N3.mixed-script")) b.add("N3.mixed-script", r.mixed);
+  if (o.mode === "full") {
+    if (!cues.some((c) => Number.isFinite(c.start))) b.skip("N4.text-too-short", "no-input", "у текста нет времени показа (не SRT и не WebVTT)");
+    else if (b.applies("N4.text-too-short")) b.add("N4.text-too-short", readingTime(cues, { language: o.language }));
+    if (b.applies("N9.hanging-preposition")) b.add("N9.hanging-preposition", hangingInCues(cues, { language: o.language }));
+  }
   return b.finish();
 }

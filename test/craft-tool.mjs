@@ -141,6 +141,29 @@ try {
   const drafts = tl.drafts;
   ok(drafts.length === notes.length && drafts.every((d) => d.author === "claude" && d.craft.reportId === r.id && r.findings.some((f) => f.id === d.craft.findingId)) && drafts[0].craft.layers.includes("c1") && core.syncNotes([], r).add.length === drafts.length, "the same notes as drafts for notes.add, each linked to its finding and clip (E1.4: a re-check can resolve them)");
 
+  // ---------------------------------------------------------------- the target platform (К10 aspect-mismatch, E1.8)
+  ok(shape.safeParse({ target: "timeline", platform: "shorts" }).success && !shape.safeParse({ platform: "myspace" }).success && tool.CRAFT_REVIEW_TOOL.inputSchema.properties.platform.enum.join() === "shorts,reels,tiktok,youtube", "craft_review takes a platform (shorts, reels, tiktok, youtube) and refuses others");
+  const fmtOf = (rep) => rep.findings.filter((f) => f.code === "K10.aspect-mismatch");
+  const tlShorts = await tool.runCraftReview({ target: "timeline", platform: "shorts" }, { project, originOf, createdAt });
+  const tlYt = await tool.runCraftReview({ target: "timeline", platform: "youtube" }, { project, originOf, createdAt });
+  ok(fmtOf(tlShorts.report).length === 1 && fmtOf(tlShorts.report)[0].severity === "major" && /9:16/.test(fmtOf(tlShorts.report)[0].evidence.measured) && !fmtOf(tlYt.report).length && core.validateReport(tlShorts.report).ok, "no render: the project's own 640×360 frame is checked against the platform (a defect for Shorts, fine for YouTube), once");
+  const tlNone = await tool.runCraftReview({ target: "timeline" }, { project, originOf, createdAt });
+  ok(!fmtOf(tlNone.report).length && !tlNone.report.findings.some((f) => /^K10\.aspect/.test(f.code)), "no platform: no format finding");
+  const tlRender = await tool.runCraftReview({ target: "timeline", platform: "reels" }, { project, originOf, createdAt, renderTimeline: async () => render });
+  ok(fmtOf(tlRender.report).length === 1 && fmtOf(tlRender.report)[0].evidence.measured.includes("640×360"), "with a render: the render's frame is checked (once, not again from the project)");
+  const m1 = await tool.runCraftReview({ mediaId: "m2", platform: "shorts" }, { project, originOf, createdAt });
+  ok(!fmtOf(m1.report).length, "a single media item is not checked against the platform (a source clip is reframed in the edit)");
+  // a phone clip coded 640×360 with a 90° turn is shown 360×640
+  const coded = path.join(proj, "phone-coded.mp4");
+  const phone = path.join(proj, "phone.mp4");
+  ff(["-f", "lavfi", "-i", "mandelbrot=size=640x360:rate=30,trim=duration=2", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", coded]);
+  ff(["-display_rotation", "90", "-i", coded, "-c", "copy", phone]);
+  const asReels = await tool.runCraftReview({ path: phone, origin: "live", platform: "reels" }, { project, createdAt, allowPath: policy });
+  const asYt = await tool.runCraftReview({ path: phone, origin: "live", platform: "youtube" }, { project, createdAt, allowPath: policy });
+  ok(!fmtOf(asReels.report).length && fmtOf(asYt.report).length === 1 && /360×640/.test(fmtOf(asYt.report)[0].evidence.measured), "target=file: the frame as shown (a 90° turn of a phone clip) is what is checked — 9:16 for Reels, not 16:9 for YouTube");
+  const noPlat = await tool.runCraftReview({ path: phone, origin: "live" }, { project, createdAt, allowPath: policy });
+  ok(noPlat.report.skipped.some((s) => s.code === "K10.aspect-mismatch" && core.nothingToCheck(s)) && core.buildPanel(noPlat.report).status !== "unchecked", "target=file without a platform: the format check is «nothing to check» and leaves the review complete");
+
   // ---------------------------------------------------------------- merge on its own
   const part = (code, time, severity) => {
     const rep = core.newReport({ kind: "file", duration: 10 }, { createdAt });

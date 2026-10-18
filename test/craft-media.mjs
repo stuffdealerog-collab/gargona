@@ -85,6 +85,17 @@ try {
   const s2 = (await media.loudness(two, { start: 3, end: 6 })).integrated;
   ok(Math.abs(a1 - s1) < 0.5 && Math.abs(a2 - s2) < 0.5 && Math.abs(a1 - a2 - 9) < 0.6, `clip loudness from the file's frame log matches FFmpeg per clip (${a1.toFixed(1)} / ${s1.toFixed(1)}, ${a2.toFixed(1)} / ${s2.toFixed(1)} LUFS)`);
 
+  // ---------------------------------------------------------------- З7: one click seen from two cuts is one finding
+  {
+    const rate = 48000;
+    const s = new Float32Array(rate * 2);
+    const at = Math.round(1.03 * rate);
+    for (let i = 0; i < s.length; i++) s[i] = i < at ? 0.3 * Math.sin((2 * Math.PI * 220 * i) / rate) : 0.25 * Math.cos((2 * Math.PI * 330 * (i - at)) / rate) * (Math.sin((2 * Math.PI * 220 * at) / rate) >= 0 ? -1 : 1);
+    const two = audio.clicksAt(s, rate, [1.06, 1.0]);
+    const one = audio.clicksAt(s, rate, [1.0]);
+    ok(two.length === 1 && one.length === 1 && Math.abs(two[0].time[0] + 0.005 - 1.03) < 0.001, `З7: two cuts 60 ms apart around one splice report it once (${two.length} finding(s), at ${two[0]?.time[0]?.toFixed(3)} s)`);
+  }
+
   // ---------------------------------------------------------------- Т2: the phase of all cuts
   const beatsAt = Array.from({ length: 11 }, (_, k) => k * 0.5);
   const onBeat = [1, 1.5, 2.5, 3, 3.5, 4.5];

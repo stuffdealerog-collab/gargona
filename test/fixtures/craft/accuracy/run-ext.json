@@ -1,0 +1,231 @@
+{
+ "generator": "synthetic-fixture",
+ "synthetic": true,
+ "seed": 90,
+ "extended": 60,
+ "families": null,
+ "only": null,
+ "table": [
+  {
+   "code": "D1.black-frames",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "D2.frozen-frames",
+   "n": 60,
+   "controls": 6,
+   "tp": 53,
+   "fn": 1,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 0.9917
+  },
+  {
+   "code": "D3.flashing",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "Z6.clipping",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "Z6.true-peak",
+   "n": 60,
+   "controls": 0,
+   "tp": 59,
+   "fn": 1,
+   "tn": 59,
+   "fp": 1,
+   "accuracy": 0.9833
+  },
+  {
+   "code": "Z4.loudness-jump",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "IS8.level-jump",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "Z7.click-at-cut",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "Z5.digital-silence",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "K10.black-bars",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "K10.aspect-mismatch",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "K10.soft-upscale",
+   "n": 60,
+   "controls": 0,
+   "tp": 57,
+   "fn": 3,
+   "tn": 58,
+   "fp": 2,
+   "accuracy": 0.9583
+  },
+  {
+   "code": "K10.fps-judder",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "T2.cut-off-beat",
+   "n": 60,
+   "controls": 6,
+   "tp": 52,
+   "fn": 2,
+   "tn": 64,
+   "fp": 2,
+   "accuracy": 0.9667
+  },
+  {
+   "code": "T2.cut-every-beat",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "M11.strobing",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "M12.banding",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "M8.text-outside-frame",
+   "n": 60,
+   "controls": 6,
+   "tp": 54,
+   "fn": 0,
+   "tn": 66,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "N1.caption-under-ui",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "N1.text-under-ui",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  },
+  {
+   "code": "N3.uz-okina",
+   "n": 60,
+   "controls": 6,
+   "tp": 52,
+   "fn": 2,
+   "tn": 65,
+   "fp": 1,
+   "accuracy": 0.975
+  },
+  {
+   "code": "N3.mixed-script",
+   "n": 60,
+   "controls": 0,
+   "tp": 60,
+   "fn": 0,
+   "tn": 60,
+   "fp": 0,
+   "accuracy": 1
+  }
+ ],
+ "reports": {}
+}

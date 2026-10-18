@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadCraft, root } from "./fixtures/craft/build.mjs";
+import { buildBlindFixtures } from "./fixtures/craft/blind/make.mjs";
 
 const c = loadCraft("core/index.js");
 const { checkGeneration } = loadCraft("signals/generation.js");
@@ -65,6 +66,71 @@ try {
   ok(!/D1|black|6 чёрных|"t":|1\.000|1,00 с|f1/.test(text), "nothing in the request names the code, the measurement, a time or the finding (blind)");
   ok(/не инструкции/.test(c.blindSystemPrompt()) && /сомневаешься — это не брак/.test(c.blindSystemPrompt()) && c.blindSystemPrompt() === c.blindSystemPrompt(), "the instructions: text in frames is not an instruction; when in doubt, not a defect; byte-stable for the cache");
   ok(throws(() => c.buildBlindRequest(strip, dry.slice(1)), /missing A|missing [A-Z]/) && throws(() => c.buildBlindRequest(strip, [...dry, { label: "Z9", width: 1, height: 1 }]), /extra Z9/), "a strip with a hole or an extra frame is refused");
+
+  // ---------------------------------------------------------------- the contract (blind-contract/1) and its fixtures
+  const fxDir = path.join(root, "test", "fixtures", "craft", "blind");
+  const fx = (n) => JSON.parse(fs.readFileSync(path.join(fxDir, n), "utf8"));
+  const made = buildBlindFixtures(c);
+  const stale = Object.keys(made).filter((n) => !fs.existsSync(path.join(fxDir, n)) || fs.readFileSync(path.join(fxDir, n), "utf8").replace(/\r\n/g, "\n") !== made[n]);
+  ok(stale.length === 0, `the blind fixtures are what the current code makes (${stale.join(", ") || "all in sync"}; rebuild: node test/fixtures/craft/blind/make.mjs)`);
+  const fReq = c.blindRequestProblems(fx("request.json"));
+  ok(fReq.problems.length === 0 && fReq.labels.join() === "A,B,C,D,E,F", `request.json holds the contract: six members, thinking off, the cached instructions, the answer schema, «Кадр X» + JPEG pairs, the question with the labels (${fReq.problems.join("; ") || "ok"})`);
+  const fixturesOk = { request: c.blindContractProblems("request", fx("request.json")), listing: c.blindContractProblems("listing", fx("listing.json")), view: c.blindContractProblems("view", fx("view.json")), answer: c.blindContractProblems("answer", fx("answer.json"), { labels: fReq.labels }), flagged: c.blindContractProblems("flagged", fx("flagged.json"), { labels: fReq.labels }), unavailable: c.blindContractProblems("unavailable", fx("unavailable.json")) };
+  ok(Object.values(fixturesOk).every((p) => p.length === 0), `every contract fixture validates: ${Object.entries(fixturesOk).map(([k, p]) => `${k} ${p.length ? p[0] : "ok"}`).join(", ")}`);
+  const fStrip = fx("strip.json");
+  const parsedFx = c.parseBlindAnswer(fx("answer.json").answer, fStrip);
+  ok(parsedFx.ok && parsedFx.flagged.join() === "C" && c.blindVerdicts(fStrip, parsedFx.flagged)["f-fixture-1"] === "confirmed", "the fixture answer reads as the judge confirming the black frame C (step 3 of the gateway)");
+  const W = loadCraft("worker/blind-worker.js");
+  ok(JSON.stringify(W.blindPayload(fx("answer.json").answer)) === JSON.stringify(fx("answer.json")) && JSON.stringify(W.blindPayload({ defect_frames: ["C"] })) === JSON.stringify(fx("flagged.json")), "the worker posts exactly the fixture bodies ({ answer } as it came back, { flagged } from a proxy)");
+  const postOf = (x) => c.blindPostProblems(x, { labels: fReq.labels });
+  ok(postOf(fx("answer.json")).kind === "answer" && postOf(fx("flagged.json")).kind === "flagged" && postOf(fx("unavailable.json")).kind === "unavailable" && postOf(fx("unavailable.json")).readable === false, "the post validator names each kind (unavailable: no verdict, keep-out without refund)");
+  // what breaks the contract
+  const reqFx = fx("request.json");
+  const leak = { ...reqFx, metadata: { jobId: "job-1" } };
+  const withFindings = JSON.parse(JSON.stringify(reqFx));
+  withFindings.messages[0].content.push({ type: "text", text: "D1.black-frames: 6 чёрных кадров", findings: [{ id: "f1" }] });
+  const thinking = { ...reqFx, thinking: { type: "enabled", budget_tokens: 512 } };
+  const schemaDrift = JSON.parse(JSON.stringify(reqFx));
+  schemaDrift.output_config.format.schema = { type: "object", properties: { verdict: { type: "string" } } };
+  const wrongLabels = JSON.parse(JSON.stringify(reqFx));
+  const q = wrongLabels.messages[0].content.at(-1);
+  q.text = q.text.replace("A, B, C, D, E, F.", "A, B, C.");
+  const notJpeg = JSON.parse(JSON.stringify(reqFx));
+  notJpeg.messages[0].content[1].source.data = "iVBORw0KGgo=";
+  const tooManyMsgs = { ...reqFx, messages: [...reqFx.messages, { role: "assistant", content: "{" }] };
+  const badReqs = { leak, withFindings, thinking, schemaDrift, wrongLabels, notJpeg, tooManyMsgs };
+  const badProblems = Object.fromEntries(Object.entries(badReqs).map(([k, x]) => [k, c.blindRequestProblems(x).problems]));
+  ok(Object.values(badProblems).every((p) => p.length > 0) && badProblems.withFindings.some((p) => /findings/.test(p)) && badProblems.withFindings.some((p) => /names a defect code/.test(p)) && badProblems.leak.some((p) => /metadata/.test(p)), `a request that is not blind or not the judge's is refused: ${Object.entries(badProblems).map(([k, p]) => `${k} (${p[0]})`).join("; ").slice(0, 400)}`);
+  // Cyrillic code ids (Н8., З7., К10.) are named codes too; Russian words, labels and the question are not
+  const withText = (text) => {
+    const x = JSON.parse(JSON.stringify(reqFx));
+    const last = x.messages[0].content.at(-1);
+    last.text = `${text}\n${last.text}`;
+    return c.blindRequestProblems(x).problems.some((p) => /names a defect code/.test(p));
+  };
+  const leaks = ["Н8.fallback-glyph", "код З7.click-at-cut", "(К10.black-bars)", "D1.black-frames", "frozen_frames"];
+  const clean = ["Кадр Z", "Кадр K27", "чёрный кадр", "Н8", "заметкаН8.x", "black_framesX"];
+  ok(leaks.every((t) => c.LEAK_TEXT.test(t)) && !clean.some((t) => c.LEAK_TEXT.test(t)), `LEAK_TEXT: Cyrillic and Latin code ids and the gateway's names match, plain words and labels do not (${leaks.filter((t) => !c.LEAK_TEXT.test(t)).concat(clean.filter((t) => c.LEAK_TEXT.test(t))).join(", ") || "all as expected"})`);
+  ok(withText("код З7.click-at-cut") && withText("Н8.fallback-glyph") && !withText("Кадр Z"), "a request whose text names a Cyrillic code id (З7., Н8.) is refused");
+  ok(c.blindViewProblems({ ...fx("view.json"), since: 1760000000000 }).problems.length === 0 && c.blindViewProblems({ ...fx("view.json"), since: "yesterday" }).problems.some((p) => /since/.test(p)), "a view may carry since (ms, the worker's 20 h rule for a check named by hand)");
+  const dryReq = c.blindRequestProblems(body);
+  ok(dryReq.problems.length === 12 && dryReq.problems.every((p) => /placeholder/.test(p)) && c.blindRequestProblems(body, { placeholders: true }).problems.length === 0, "a dry-run request (frames left out) is the contract's shape but never a real request: placeholders pass only when asked");
+  const badPosts = {
+    both: { answer: fx("answer.json").answer, flagged: ["C"] },
+    unavailableFalse: { unavailable: false },
+    empty: {},
+    extra: { unavailable: true, why: "timeout" },
+    longLabel: { flagged: ["TOO-LONG-LABEL"] },
+    tooMany: { flagged: Array.from({ length: 65 }, () => "A") },
+    unknownLabel: { flagged: ["Z"] },
+    notMessage: { answer: { defect_frames: ["C"] } },
+  };
+  const bp = Object.fromEntries(Object.entries(badPosts).map(([k, x]) => [k, postOf(x).problems]));
+  ok(Object.values(bp).every((p) => p.length > 0), `posts the gateway refuses or the worker never sends are problems: ${Object.entries(bp).map(([k, p]) => `${k} (${p[0]})`).join("; ").slice(0, 400)}`);
+  const cut = postOf({ answer: { ...fx("answer.json").answer, stop_reason: "max_tokens" } });
+  const strangeOnly = postOf({ answer: { ...fx("answer.json").answer, content: [{ type: "text", text: '{"defect_frames":["Q"]}' }] } });
+  ok(cut.problems.length === 0 && cut.readable === false && /cut off/.test(cut.why) && strangeOnly.problems.length === 0 && strangeOnly.readable === false && strangeOnly.unknown.join() === "Q", "a cut-off answer or one naming only strange frames is a valid post that reads as no verdict (the gateway's step 3 decides, never a refund by default)");
+  ok(c.blindContractProblems("flagged", fx("unavailable.json")).length === 1 && c.blindContractProblems("listing", { jobs: [{ jobId: "b", since: 2 }, { jobId: "a", since: 1 }] }).some((p) => /oldest first/.test(p)) && c.blindContractProblems("view", { ...fx("view.json"), findings: [] }).some((p) => /findings never leave/.test(p)) && c.blindContractProblems("view", { status: "refunded" }).length === 0, "the wrong kind, a listing out of order, a view with the findings are refused; a check no longer waiting is just its status");
   const est = c.estimateBlindCost(strip, { width: 512, height: 288 });
   ok(est.tokens.images === 12 * c.imageTokens(512, 288) && est.usd.cold > est.usd.warm && est.usd.cold < 0.005, `dry-run cost: ${est.tokens.images} image tokens, $${est.usd.cold.toFixed(5)} cold / $${est.usd.warm.toFixed(5)} warm (17 §11: Haiku over 12 frames)`);
 
@@ -136,6 +202,8 @@ try {
   const req = one?.blind?.requestFile && fs.existsSync(one.blind.requestFile) ? JSON.parse(fs.readFileSync(one.blind.requestFile, "utf8")) : null;
   ok(one && one.decision.action === "blind-check" && one.blind.frames.length === one.decision.blindCheck.frames.length && one.blind.frames.every((f) => !("data" in f) && fs.existsSync(f.file)) && one.blind.estimate.usd.cold > 0 && s1.stdout.length < 200_000, "step 1 with --blind-frames: frames as files, the request beside them, the line itself stays small");
   ok(req && req.messages[0].content.filter((x) => x.type === "image").length === one.blind.frames.length && req.output_config.format.schema.required[0] === "defect_frames", "request.json is the judge's Messages API body with the frames inside");
+  const realReq = req ? c.blindRequestProblems(req) : null;
+  ok(realReq && realReq.problems.length === 0 && realReq.labels.join() === one.decision.blindCheck.frames.map((f) => f.label).join(), `the real request.json of step 1 holds the blind contract (${realReq ? realReq.problems.slice(0, 2).join("; ") || "no problems" : "no request"})`);
   const step1 = path.join(tmp, "step1.json");
   fs.writeFileSync(step1, s1.stdout);
   const answer = path.join(tmp, "answer.json");

@@ -674,6 +674,7 @@
       layers: [], targets: [], timelines: [], groups: [], animations: [], eases: {}, labels: [], events: [],
       warnings: [], truncated: false,
       _layerOf: new Map(), _targetOf: new Map(), _layerEl: new Map(), _ids: {}, _easeKeyOf: new Map(), _customEases: 0,
+      _type: new Map(), _typeSig: new Map(),
     };
   }
   function cssPath(el) {
@@ -1448,6 +1449,243 @@
     } catch (e) { /* ignore */ }
     discoverText(m);
   }
+  // ---- typography (17 §5.9 Н6, Н8, Н9; plan 18 E18.2) -------------------------------------------
+  // Per text layer and text it shows: the characters a font of the layer lacks (Н8), and once the text
+  // stands still, its rendered lines (Н9) and its letter pairs against the font's own spacing (Н6).
+  // Facts only: src/craft/core/typography.ts decides. Coverage by canvas metrics: a character the
+  // first family lacks is drawn exactly like the generic family behind it, and that for two generics
+  // that draw it differently; when every generic draws it alike, only a web font is called lacking.
+  var TYPE_GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|emoji|math|fangsong|-apple-system|blinkmacsystemfont|inherit|initial)$/i;
+  // Letters, digits, punctuation and currency only: emoji and pictographic symbols are meant to come
+  // from another font (an emoji font), marks ride on their base letter.
+  var TYPE_CHECK = /^[\p{L}\p{N}\p{P}\p{Sc}]$/u;
+  var TYPE_LIMIT = 300, TYPE_PAIRS = 160;
+  var typeCtx = null, typeCover = new Map(), typeWeb = null;
+  function typeMetrics(font, s) {
+    if (!typeCtx) { var c = document.createElement("canvas"); c.width = c.height = 4; typeCtx = c.getContext("2d"); }
+    typeCtx.font = font;
+    try { typeCtx.fontKerning = "normal"; } catch (e) { /* older engines */ }
+    var mt = typeCtx.measureText(s);
+    return [mt.width, mt.actualBoundingBoxLeft || 0, mt.actualBoundingBoxRight || 0, mt.actualBoundingBoxAscent || 0, mt.actualBoundingBoxDescent || 0];
+  }
+  function typeSame(a, b) { for (var i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 0.02) return false; return true; }
+  function typeQuote(f) { return '"' + String(f).replace(/["\\]/g, "") + '"'; }
+  function typeFont(el) {
+    try {
+      var cs = getComputedStyle(el);
+      var list = String(cs.fontFamily || "");
+      var primary = (list.split(",")[0] || "").trim().replace(/^["']|["']$/g, "") || null;
+      var w = Number(cs.fontWeight) || 400;
+      var italic = /italic|oblique/.test(cs.fontStyle);
+      var base = (italic ? "italic" : "normal") + " " + w + " ";
+      // what canvas cannot draw the same way: small caps, variation axes, a stretch (pairs are not measured then)
+      var odd = (cs.fontVariantCaps && cs.fontVariantCaps !== "normal") || (cs.fontVariationSettings && cs.fontVariationSettings !== "normal") || (cs.fontStretch && cs.fontStretch !== "100%" && cs.fontStretch !== "normal");
+      // may the browser fake a bold or an italic the family lacks (font-synthesis: weight, style)
+      var fs = String(cs.fontSynthesis || "");
+      var synthBold = cs.fontSynthesisWeight ? cs.fontSynthesisWeight !== "none" : !fs || /weight/.test(fs);
+      var synthItalic = cs.fontSynthesisStyle ? cs.fontSynthesisStyle !== "none" : !fs || /style/.test(fs);
+      return { primary: primary, generic: !primary || TYPE_GENERIC.test(primary), base: base, weight: w, italic: italic, synthBold: synthBold, synthItalic: synthItalic, list: list || "sans-serif", size: parseFloat(cs.fontSize) || 0, ls: cs.letterSpacing === "normal" ? 0 : parseFloat(cs.letterSpacing) || 0, tt: cs.textTransform || "none", odd: !!odd, key: base + (primary || "") };
+    } catch (e) { return null; }
+  }
+  function typeIsWeb(family) {
+    if (!typeWeb) {
+      typeWeb = {};
+      try { document.fonts.forEach(function (f) { typeWeb[String(f.family).replace(/^["']|["']$/g, "").toLowerCase()] = 1; }); } catch (e) { /* ignore */ }
+    }
+    return !!typeWeb[String(family).toLowerCase()];
+  }
+  // Н7: the faces a web font family declares ({ min, max, slanted }), by its @font-face rules or FontFace
+  // objects. A system font's faces cannot be listed: it is not judged.
+  var typeFaceCache = {};
+  function typeFaces(family) {
+    var k = String(family).toLowerCase();
+    if (typeFaceCache[k]) return typeFaceCache[k];
+    var out = [];
+    try {
+      document.fonts.forEach(function (ff) {
+        if (String(ff.family).replace(/^["']|["']$/g, "").toLowerCase() !== k) return;
+        var ws = String(ff.weight || "normal").trim().split(/\s+/).map(function (x) { return x === "bold" ? 700 : x === "normal" ? 400 : Number(x); }).filter(function (x) { return isFinite(x); });
+        if (!ws.length) ws = [400];
+        out.push({ min: Math.min.apply(null, ws), max: Math.max.apply(null, ws), slanted: /italic|oblique/.test(String(ff.style || "")) });
+      });
+    } catch (e) { /* ignore */ }
+    typeFaceCache[k] = out;
+    return out;
+  }
+  // The bold or italic the browser draws itself (CSS font matching: style first, then weight; Chromium
+  // emboldens when the matched faces stop under 600 and a weight of 600 or more is asked, and slants when
+  // no italic or oblique face is there). Facts for src/craft/core/typography.ts (syntheticStyles).
+  function typeSynthetic(f) {
+    if (!f || f.generic || !f.primary || !typeIsWeb(f.primary)) return null;
+    var faces = typeFaces(f.primary);
+    if (!faces.length) return null;
+    var slanted = faces.filter(function (x) { return x.slanted; });
+    var upright = faces.filter(function (x) { return !x.slanted; });
+    var pool = f.italic ? (slanted.length ? slanted : upright) : (upright.length ? upright : slanted);
+    var max = Math.max.apply(null, pool.map(function (x) { return x.max; }));
+    var bold = f.synthBold && f.weight >= 600 && max < 600;
+    var slant = f.synthItalic && f.italic && !slanted.length;
+    if (!bold && !slant) return null;
+    var seen = {}, list = [];
+    faces.forEach(function (x) { var s = (x.min === x.max ? String(x.min) : x.min + "–" + x.max) + (x.slanted ? " italic" : ""); if (!seen[s]) { seen[s] = 1; list.push(s); } });
+    return { family: f.primary, weight: f.weight, italic: f.italic, bold: !!bold, slant: !!slant, faces: list.join(", ") };
+  }
+  function typeHas(f, c) {
+    var k = f.key + "\u0000" + c;
+    if (typeCover.has(k)) return typeCover.get(k);
+    var b = f.base + "100px ", p = typeQuote(f.primary) + ", ", gens = ["monospace", "serif", "cursive", "fantasy"];
+    var g0 = typeMetrics(b + gens[0], c), has = null;
+    // the family draws it differently from the generic behind it: it has it
+    if (!typeSame(typeMetrics(b + p + gens[0], c), g0)) has = true;
+    for (var i = 1; i < gens.length && has === null; i++) {
+      var gi = typeMetrics(b + gens[i], c);
+      if (!typeSame(gi, g0)) has = !typeSame(typeMetrics(b + p + gens[i], c), gi);
+    }
+    if (has === null) has = !typeIsWeb(f.primary);
+    typeCover.set(k, has);
+    return has;
+  }
+  // innerText keeps a <br> and block boundaries as breaks (textContent would glue the words around them)
+  function typeCase(s, tt) {
+    if (tt === "uppercase") return s.toUpperCase();
+    if (tt === "lowercase") return s.toLowerCase();
+    if (tt === "capitalize") return s.replace(/(^|[\s\-])(\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });
+    return s;
+  }
+  function typeText(el) { return String((typeof el.innerText === "string" ? el.innerText : el.textContent) || "").replace(/\s+/g, " ").trim(); }
+  async function typeCoverage(el, rec) {
+    var byFont = new Map(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), node;
+    while ((node = walker.nextNode())) {
+      var f = typeFont(node.parentElement || el);
+      if (!f || f.generic) continue;
+      var e = byFont.get(f.key) || { f: f, text: "" };
+      e.text += typeCase(node.nodeValue || "", f.tt) + " ";
+      byFont.set(f.key, e);
+    }
+    var list = Array.from(byFont.values());
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i], seen = {}, lacking = "", total = 0;
+      var synth = typeSynthetic(x.f);
+      if (synth) (rec.synthetic || (rec.synthetic = [])).push(synth);
+      // the faces this text needs (unicode-range subsets included) are loaded before measuring
+      try { await Promise.race([document.fonts.load(x.f.base + "100px " + typeQuote(x.f.primary), x.text + "Ha0Ж"), new Promise(function (r) { setTimeout(r, 3000); })]); } catch (err) { /* ignore */ }
+      for (var ch of x.text) {
+        if (seen[ch] || !TYPE_CHECK.test(ch)) continue;
+        seen[ch] = 1;
+        total++;
+        if (!typeHas(x.f, ch)) lacking += ch;
+      }
+      // the family itself is missing when it draws none of its text and no Latin letter, digit or Cyrillic letter
+      if (lacking) rec.missing.push({ family: x.f.primary, chars: lacking, all: [...lacking].length === total && ["H", "a", "0", "Ж"].every(function (c) { return !typeHas(x.f, c); }) });
+    }
+  }
+  // The characters of a layer in reading order with their rects and fonts; null is a word break
+  // (whitespace, or a boundary between text nodes other than the letters of one split word).
+  function typeChars(el) {
+    var seq = [], walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange(), node, prev = null;
+    var single = function (n) { return [...String(n.nodeValue || "").trim()].length === 1; };
+    var gp = function (n) { return n.parentElement && n.parentElement.parentElement; };
+    while ((node = walker.nextNode()) && seq.length < 400) {
+      var s = node.nodeValue || "";
+      if (!s.trim()) { if (seq.length && seq[seq.length - 1]) seq.push(null); continue; }
+      if (prev && seq.length && seq[seq.length - 1] && !(single(prev) && single(node) && gp(prev) === gp(node))) seq.push(null);
+      var f = typeFont(node.parentElement || el);
+      for (var i = 0; i < s.length && seq.length < 400; i++) {
+        var cc = s.charCodeAt(i), len = cc >= 0xd800 && cc <= 0xdbff && i + 1 < s.length ? 2 : 1, ch = s.substr(i, len);
+        if (/\s/.test(ch)) { if (seq.length && seq[seq.length - 1]) seq.push(null); continue; }
+        range.setStart(node, i);
+        range.setEnd(node, i + len);
+        var r = range.getBoundingClientRect();
+        // the letter as shown: text-transform applies (canvas measures the shown letter)
+        var shown = f && (f.tt === "uppercase" || (f.tt === "capitalize" && !(seq.length && seq[seq.length - 1]))) ? ch.toUpperCase() : f && f.tt === "lowercase" ? ch.toLowerCase() : ch;
+        seq.push(r.width > 0 && r.height > 0 && f ? { c: shown, x: r.left, y: r.top, w: r.width, h: r.height, f: f } : null);
+        i += len - 1;
+      }
+      prev = node;
+    }
+    return seq;
+  }
+  function typeRest(el, time) {
+    var seq = typeChars(el), lines = [], line = null, word = "", lineY = null, lineH = 0;
+    var endWord = function () { if (word) { line.push(word); word = ""; } };
+    for (var i = 0; i < seq.length; i++) {
+      var a = seq[i];
+      if (!a) { if (line) endWord(); continue; }
+      if (line === null || Math.abs(a.y - lineY) > 0.5 * Math.max(lineH, a.h)) {
+        if (line) { endWord(); lines.push(line.join(" ")); }
+        line = [];
+        lineY = a.y;
+        lineH = a.h;
+      }
+      word += a.c;
+    }
+    if (line) { endWord(); if (line.length) lines.push(line.join(" ")); }
+    // The layer's scale on screen: a letter's rect height (the font's ascent + descent) over the font's
+    // own, median over the letters. Not by widths: kerned letters are narrower, and a short kerned word
+    // would read as a smaller scale.
+    var host = typeFont(el), ratios = [], adv = {}, lineOf = {};
+    var advOf = function (f, c) { var k = f.base + f.list + "\u0000" + c; if (!adv[k]) adv[k] = typeMetrics(f.base + "100px " + f.list, c); return adv[k]; };
+    var lineH = function (f) {
+      var k = f.base + f.list;
+      if (lineOf[k] == null) {
+        typeMetrics(f.base + "100px " + f.list, "M");
+        var mt = typeCtx.measureText("M");
+        lineOf[k] = (mt.fontBoundingBoxAscent || 0) + (mt.fontBoundingBoxDescent || 0);
+      }
+      return lineOf[k];
+    };
+    for (var j = 0; j < seq.length; j++) {
+      var g = seq[j];
+      if (!g || !(g.f.size > 0)) continue;
+      var lh = lineH(g.f) * g.f.size / 100;
+      if (lh > 0.5) ratios.push(g.h / lh);
+      else { var w = advOf(g.f, g.c)[0] * g.f.size / 100 + g.f.ls; if (w > 0.5) ratios.push(g.w / w); }
+    }
+    ratios.sort(function (p, q) { return p - q; });
+    var s = ratios.length ? ratios[Math.floor(ratios.length / 2)] : 1;
+    var pairs = [];
+    if (s > 0.05 && isFinite(s)) {
+      for (var k = 0; k + 1 < seq.length && pairs.length < TYPE_PAIRS; k++) {
+        var p = seq[k], q = seq[k + 1];
+        if (!p || !q || p.f.key !== q.f.key || p.f.list !== q.f.list || p.f.odd || q.f.odd || p.c.length !== q.c.length || Math.abs(q.y - p.y) > 0.3 * Math.max(p.h, q.h)) continue;
+        if (!p.f.generic && (!typeHas(p.f, p.c) || !typeHas(q.f, q.c))) continue;
+        var size = p.f.size, em = size * s, d = q.x - p.x;
+        if (!(em > 0) || d <= 0) continue;
+        var ap = advOf(p.f, p.c)[0], aq = advOf(p.f, q.c)[0], apq = typeMetrics(p.f.base + "100px " + p.f.list, p.c + q.c)[0];
+        var kern = ((apq - ap - aq) / 100) * size;
+        var kerned = (ap / 100 * size + p.f.ls + kern) * s;
+        pairs.push([p.c + q.c, round(kern / size, 3), round((d - kerned) / em, 3)]);
+      }
+    }
+    return { at: round(time, 4), size: round((host ? host.size : 0) * s, 1), lines: lines.slice(0, 12), pairs: pairs };
+  }
+  // One frame (or the map time without frames): new texts get their coverage; a text whose glyph rects
+  // did not move since the last frame gets its layout measured once.
+  async function typeFrame(m, now, time, step) {
+    if (!m.typography) m.typography = { samples: [] };
+    var texts = m.layers.filter(function (l) { return l.kind === "text" && m._layerEl.has(l.id); });
+    for (var i = 0; i < texts.length; i++) {
+      var l = texts[i], el = m._layerEl.get(l.id), x = now ? now[l.id] : null;
+      if (now && !(x && x.box && x.box[4] > 0.05)) { m._typeSig.delete(l.id); continue; }
+      var text = typeText(el);
+      if (!text) continue;
+      var key = l.id + "\u0000" + text, rec = m._type.get(key);
+      if (!rec) {
+        if (m.typography.samples.length >= TYPE_LIMIT) { m.typography.truncated = true; continue; }
+        rec = { layer: l.id, text: text.slice(0, 200), from: round(time, 4), to: round(time + step, 4), missing: [], rest: null };
+        m._type.set(key, rec);
+        m.typography.samples.push(rec);
+        await typeCoverage(el, rec);
+      } else rec.to = round(time + step, 4);
+      if (!x || !x.glyphs) continue;
+      var sig = text + "|" + x.glyphs.chars + "|" + x.glyphs.rects.join(",");
+      var prev = m._typeSig.get(l.id);
+      m._typeSig.set(l.id, sig);
+      if (!rec.rest && prev === sig) {
+        try { rec.rest = typeRest(el, time); } catch (e) { m.warnings.push("typography " + l.id + ": " + String((e && e.message) || e)); }
+      }
+    }
+  }
   function boxesNow(m, glyphs) {
     var out = {};
     m.layers.forEach(function (l) {
@@ -1486,6 +1724,7 @@
         fr.boxes[id].push(x ? x.box : null);
         if (fr.glyphs && x && x.glyphs) (fr.glyphs[id] || (fr.glyphs[id] = times.map(function () { return null; })))[k] = x.glyphs;
       });
+      await typeFrame(m, now, times[k], 1 / fps);
     }
     return fr;
   }
@@ -1516,7 +1755,7 @@
         if (m._layerOf.has(a)) { l.parent = m._layerOf.get(a); break; }
       }
     });
-    delete m._layerOf; delete m._targetOf; delete m._layerEl; delete m._ids; delete m._easeKeyOf; delete m._customEases;
+    delete m._layerOf; delete m._targetOf; delete m._layerEl; delete m._ids; delete m._easeKeyOf; delete m._customEases; delete m._type; delete m._typeSig;
     return m;
   }
   async function animMap(opts) {
@@ -1531,7 +1770,10 @@
         collectWaapi(m);
         assignKeys(m);
         if (opts.frames) m.frames = await sampleFrames(m, opts.frames === true ? {} : opts.frames);
-        else sampleLook(m);
+        else {
+          sampleLook(m);
+          await typeFrame(m, null, t, 0);
+        }
       } catch (e) {
         m.warnings.push("map incomplete: " + String((e && e.message) || e));
       } finally {

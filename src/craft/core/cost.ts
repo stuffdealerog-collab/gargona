@@ -15,10 +15,11 @@ import { RUBRIC_V1, RUBRIC_VERSION } from "./codes.js";
 import type { CraftReport } from "./report.js";
 
 export const PRICE_DATE = "2026-10-06";
-export type JudgeModel = "claude-haiku-5-5" | "claude-sonnet-5-5" | "claude-opus-5-5";
+/** Model ids the judges may name (prices below). The judge v1 call itself goes through `JudgeModel` (judge.ts). */
+export type JudgeModelId = "claude-haiku-5-5" | "claude-sonnet-5-5" | "claude-opus-5-5";
 
 /** USD per million tokens. Haiku 5.5 prices hold for prompts up to 100k tokens ($0.50 / $2.50 beyond). */
-export const PRICES: Readonly<Record<JudgeModel, { input: number; output: number; cacheRead: number; longInput?: number; longOutput?: number; longFrom?: number }>> = {
+export const PRICES: Readonly<Record<JudgeModelId, { input: number; output: number; cacheRead: number; longInput?: number; longOutput?: number; longFrom?: number }>> = {
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, longInput: 0.5, longOutput: 2.5, longFrom: 100_000 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.2 },
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
@@ -47,7 +48,7 @@ export interface CostParts {
 }
 
 /** USD of one answer from its usage. Cache writes without a TTL breakdown count as 5-minute writes. */
-export function usageCost(u: ApiUsage, model: JudgeModel, o: { batch?: boolean } = {}): CostParts {
+export function usageCost(u: ApiUsage, model: JudgeModelId, o: { batch?: boolean } = {}): CostParts {
   const p = PRICES[model];
   if (!p) throw new Error(`no price for ${model}`);
   const write5 = u.cache_creation?.ephemeral_5m_input_tokens ?? null;
@@ -101,7 +102,7 @@ export const JUDGE_ANSWER_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          q: { type: "integer" },
+          q: { type: "integer", enum: RUBRIC_V1.map((r) => r.q) },
           answer: { type: "string", enum: ["yes", "no", "unsure"] },
           evidence: {
             type: "object",
@@ -144,10 +145,14 @@ export interface JudgeImage {
   label: string;
   /** base64 JPEG for a real request; left out in a dry run (the size is enough to count). */
   data?: string | null;
+  /** Composition times of the frames it shows, in order (a renderer needs them; judge v1 plans set them). */
+  at?: number[];
+  /** The part of the frame a crop shows (fractions of the frame). */
+  region?: { x: number; y: number; w: number; h: number } | null;
 }
 
 export interface JudgePlan {
-  model: JudgeModel;
+  model: JudgeModelId;
   effort: "low" | "medium" | "high";
   /** 5m inside an editing session, 1h for batches of reviews (17 §11). */
   ttl: "5m" | "1h";
@@ -157,6 +162,9 @@ export interface JudgePlan {
   transcript: string;
   maxTokens: number;
   brief?: string | null;
+  /** Judge v1: the rubric questions this call asks, in the order asked (17 §6.8: shuffled; cached
+   *  answers left out). Absent: all of them, as the system prompt lists them. */
+  questions?: number[] | null;
 }
 
 /** Tags around material that is data (17 §9.5): what is written inside may not close or open them. */
@@ -175,6 +183,7 @@ export function buildJudgeRequest(plan: JudgePlan): Record<string, unknown> {
     content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: im.data ?? `<${im.kind} ${im.width}x${im.height}>` } });
   }
   content.push({ type: "text", text: [dataBlock("brief", plan.brief || "не дан"), dataBlock("signals", plan.metrics || "нет"), dataBlock("transcript", plan.transcript || "речи нет")].join("\n\n") });
+  if (plan.questions?.length) content.push({ type: "text", text: questionsLine(plan.questions) });
   return {
     model: plan.model,
     max_tokens: plan.maxTokens,
@@ -196,6 +205,11 @@ export interface TokenEstimate {
   byKind: Record<JudgeImage["kind"], number>;
 }
 
+/** The order line of a judge v1 call: which rubric questions to answer, in that order. */
+export function questionsLine(questions: number[]): string {
+  return `Ответь только на эти вопросы рубрики, в этом порядке: ${questions.join(", ")}. На остальные не отвечай.`;
+}
+
 /** Tokens of a request body built by buildJudgeRequest (dry run: images by size, text by rule of thumb). */
 export function estimateRequest(plan: JudgePlan): TokenEstimate {
   const byKind = { sheet: 0, cut: 0, crop: 0 };
@@ -205,6 +219,7 @@ export function estimateRequest(plan: JudgePlan): TokenEstimate {
     text += textTokens(im.label) + 4;
   }
   text += textTokens(plan.metrics) + textTokens(plan.transcript) + textTokens(plan.brief || "") + 60; // + the data tags
+  if (plan.questions?.length) text += textTokens(questionsLine(plan.questions)) + 4;
   // the schema rides along with the system prompt in the cached prefix
   const cached = textTokens(judgeSystemPrompt()) + textTokens(JSON.stringify(JUDGE_ANSWER_SCHEMA)) + 60;
   const images = byKind.sheet + byKind.cut + byKind.crop;

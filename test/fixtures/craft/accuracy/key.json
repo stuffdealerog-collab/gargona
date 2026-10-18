@@ -1,0 +1,367 @@
+{
+ "schema": "gargona.craft-label-key/1",
+ "bundle": "synthetic-fixture-40",
+ "synthetic": true,
+ "items": {
+  "it01": {
+   "pair": "D1-01",
+   "code": "D1.black-frames",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "1 black frame(s) from frame 45"
+  },
+  "it02": {
+   "pair": "K10-01",
+   "code": "K10.black-bars",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "letterbox: 16:9 frame with 2.37:1 picture"
+  },
+  "it03": {
+   "pair": "D1-02",
+   "code": "D1.black-frames",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "3 black frame(s) from frame 40"
+  },
+  "it04": {
+   "pair": "N3-03",
+   "code": "N3.uz-okina",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "oʻqish written with a left quote (U+2018)"
+  },
+  "it05": {
+   "pair": "N1-03",
+   "code": "N1.caption-under-ui",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "caption in the top bar"
+  },
+  "it06": {
+   "pair": "N1-04",
+   "code": "N1.caption-under-ui",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "caption under the description"
+  },
+  "it07": {
+   "pair": "Z6-01",
+   "code": "Z6.clipping",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "music pushed 12 dB into hard clipping for 1 s"
+  },
+  "it08": {
+   "pair": "T2-01",
+   "code": "T2.cut-off-beat",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "every cut 4 frames after the beat"
+  },
+  "it09": {
+   "pair": "N1-02",
+   "code": "N1.caption-under-ui",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "caption under the right-hand button rail"
+  },
+  "it10": {
+   "pair": "Z6-04",
+   "code": "Z6.true-peak",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "music at about −0.3 dBFS sample peak (true peak over −1 dBTP), no clipping"
+  },
+  "it11": {
+   "pair": "D2-04",
+   "code": "D2.frozen-frames",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "20 frozen frames from frame 70"
+  },
+  "it12": {
+   "pair": "M8-05",
+   "code": "M8.text-outside-frame",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "static <h1> without data-layer or id, past the right edge"
+  },
+  "it13": {
+   "pair": "D2-C2",
+   "code": "D2.frozen-frames",
+   "control": true,
+   "defectFile": "A",
+   "defectSide": null,
+   "expect": "same",
+   "title": "live edit ending on a freeze frame for 1 s (a decision: question, not a defect)"
+  },
+  "it14": {
+   "pair": "N1-05",
+   "code": "N1.text-under-ui",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "captions template: full-width captions run under the Shorts button rail"
+  },
+  "it15": {
+   "pair": "M8-02",
+   "code": "M8.text-outside-frame",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "vertical: title below the bottom edge"
+  },
+  "it16": {
+   "pair": "M8-04",
+   "code": "M8.text-outside-frame",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "slides in and stops half outside"
+  },
+  "it17": {
+   "pair": "M11-01",
+   "code": "M11.strobing",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "white box crossing the frame in 0.3 s"
+  },
+  "it18": {
+   "pair": "M8-01",
+   "code": "M8.text-outside-frame",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "title placed past the right edge"
+  },
+  "it19": {
+   "pair": "D2-02",
+   "code": "D2.frozen-frames",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "15 frozen frames from frame 30"
+  },
+  "it20": {
+   "pair": "D2-03",
+   "code": "D2.frozen-frames",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "30 frozen frames from frame 20"
+  },
+  "it21": {
+   "pair": "Z6-03",
+   "code": "Z6.clipping",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "speech clipped all through"
+  },
+  "it22": {
+   "pair": "D2-01",
+   "code": "D2.frozen-frames",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "8 frozen frames from frame 40"
+  },
+  "it23": {
+   "pair": "M8-03",
+   "code": "M8.text-outside-frame",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "a long line that does not fit and does not wrap"
+  },
+  "it24": {
+   "pair": "N3-01",
+   "code": "N3.uz-okina",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "Oʻzbekiston written with a plain apostrophe (U+0027)"
+  },
+  "it25": {
+   "pair": "D1-C1",
+   "code": "D1.black-frames",
+   "control": true,
+   "defectFile": "B",
+   "defectSide": null,
+   "expect": "same",
+   "title": "dip to black in the middle (fade out, 5 black frames, fade in): a transition"
+  },
+  "it26": {
+   "pair": "N3-04",
+   "code": "N3.mixed-script",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "Latin word with a Cyrillic suffix"
+  },
+  "it27": {
+   "pair": "N3-C1",
+   "code": "N3.uz-okina",
+   "control": true,
+   "defectFile": "A",
+   "defectSide": null,
+   "expect": "same",
+   "title": "an apostrophe inside a URL and an English name stays (not a defect)"
+  },
+  "it28": {
+   "pair": "IS8-01",
+   "code": "IS8.level-jump",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "second clip 9 dB quieter"
+  },
+  "it29": {
+   "pair": "D3-01",
+   "code": "D3.flashing",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "5 Hz white flashes for 1 s"
+  },
+  "it30": {
+   "pair": "D1-04",
+   "code": "D1.black-frames",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "6 black frame(s) at the start"
+  },
+  "it31": {
+   "pair": "D2-C1",
+   "code": "D2.frozen-frames",
+   "control": true,
+   "defectFile": "B",
+   "defectSide": null,
+   "expect": "same",
+   "title": "motion: the title holds for the last second (a decision: question, not a defect)"
+  },
+  "it32": {
+   "pair": "N3-02",
+   "code": "N3.uz-okina",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "gʻoya written with a backtick (U+0060)"
+  },
+  "it33": {
+   "pair": "Z6-02",
+   "code": "Z6.clipping",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "louder music pushed 6 dB into hard clipping for 2 s"
+  },
+  "it34": {
+   "pair": "Z5-01",
+   "code": "Z5.digital-silence",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "zeros from 2 to 2.6 s inside speech"
+  },
+  "it35": {
+   "pair": "N1-01",
+   "code": "N1.caption-under-ui",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "caption in the bottom band under the title and buttons"
+  },
+  "it36": {
+   "pair": "N3-05",
+   "code": "N3.uz-okina",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "a title in capitals: O'ZBEKISTON BO'YLAB with plain apostrophes"
+  },
+  "it37": {
+   "pair": "Z7-01",
+   "code": "Z7.click-at-cut",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "tone 220 → 330 Hz spliced at the peak"
+  },
+  "it38": {
+   "pair": "Z4-01",
+   "code": "Z4.loudness-jump",
+   "control": false,
+   "defectFile": "A",
+   "defectSide": "A",
+   "expect": "A",
+   "title": "music 11 dB louder for 1.5 s"
+  },
+  "it39": {
+   "pair": "D1-03",
+   "code": "D1.black-frames",
+   "control": false,
+   "defectFile": "B",
+   "defectSide": "B",
+   "expect": "B",
+   "title": "10 black frame(s) from frame 30"
+  },
+  "it40": {
+   "pair": "M8-C1",
+   "code": "M8.text-outside-frame",
+   "control": true,
+   "defectFile": "A",
+   "defectSide": null,
+   "expect": "same",
+   "title": "entrance from off-screen (passes the edge, rests inside): not a defect"
+  }
+ }
+}

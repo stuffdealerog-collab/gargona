@@ -23,6 +23,8 @@ import type { Origin } from "../core/codes.js";
 import { findingsToNotes, mergeReports, reportText, type ReportPart } from "../core/merge.js";
 import { noteDrafts, type CraftNoteDraft } from "../core/panel.js";
 import { finalizeReport, newReport, type CraftReport } from "../core/report.js";
+import { ReportBuilder } from "../core/review.js";
+import { aspectMismatch, targetPlatform } from "../core/formats.js";
 import { reviewMedia } from "./review.js";
 import type { Tools } from "./media.js";
 
@@ -88,6 +90,12 @@ export interface CraftReviewArgs {
   path?: string;
   origin?: Origin | null;
   mode?: "defects-only" | "full";
+  /**
+   * Where the video goes (shorts, reels, tiktok, youtube): the frame of a file or of the project (its render
+   * when the host renders one) is checked against the platform's format (К10 aspect-mismatch). Not for a
+   * single media item: a source clip is reframed in the edit.
+   */
+  platform?: string | null;
 }
 
 export interface CraftReviewResult {
@@ -109,7 +117,7 @@ const ORIGINS = ["generated", "tts", "live", "imported", "motion"] as const;
 export const CRAFT_REVIEW_TOOL = {
   name: "craft_review",
   description:
-    "Check footage for objective defects with Gargona's craft judge «Взгляд мастера» (deterministic signals, no model call, free): black or frozen frames, flashes, clipping and true peak, loudness jumps, voice level between clips, clicks at cuts, digital silence, black bars, soft upscale, frame-rate judder, cuts against the beat, banding, strobing of fast motion. target=media (one media item), timeline (every clip, findings in timeline seconds with clip ids) or file (inside the project). Findings carry a measurement, why it matters and a fix; «critical» means the video is not ready. Fix what is a defect; ask the creator about questions (they may be intended).",
+    "Check footage for objective defects with Gargona's craft judge «Взгляд мастера» (deterministic signals, no model call, free): black or frozen frames, flashes, clipping and true peak, loudness jumps, voice level between clips, clicks at cuts, digital silence, black bars (whole clip or one shot), soft upscale, frame-rate judder, cuts against the beat, banding, strobing of fast motion; with a platform, the frame against its full-screen format. target=media (one media item), timeline (every clip, findings in timeline seconds with clip ids) or file (inside the project). Findings carry a measurement, why it matters and a fix; «critical» means the video is not ready. Fix what is a defect; ask the creator about questions (they may be intended).",
   inputSchema: {
     type: "object",
     properties: {
@@ -118,6 +126,7 @@ export const CRAFT_REVIEW_TOOL = {
       path: { type: "string", description: "Absolute path of a file inside the project for target=file" },
       origin: { type: "string", enum: [...ORIGINS], description: "Where the material comes from, used only when the project's decision log does not know it (generated, tts, live, imported, motion); ignored for target=timeline" },
       mode: { type: "string", enum: ["defects-only", "full"], description: "defects-only (default) or full" },
+      platform: { type: "string", enum: ["shorts", "reels", "tiktok", "youtube"], description: "Where the video goes: checks the frame of the timeline or file against the platform's full-screen format (9:16 for shorts, reels, tiktok; 16:9 for youtube). Not used for target=media" },
     },
     additionalProperties: false,
   },
@@ -131,6 +140,7 @@ export function craftReviewShape(z: any): Record<string, unknown> {
     path: z.string().optional().describe(CRAFT_REVIEW_TOOL.inputSchema.properties.path.description),
     origin: z.enum([...ORIGINS]).optional().describe(CRAFT_REVIEW_TOOL.inputSchema.properties.origin.description),
     mode: z.enum(["defects-only", "full"]).optional().describe(CRAFT_REVIEW_TOOL.inputSchema.properties.mode.description),
+    platform: z.enum(["shorts", "reels", "tiktok", "youtube"]).optional().describe(CRAFT_REVIEW_TOOL.inputSchema.properties.platform.description),
   };
 }
 
@@ -174,7 +184,7 @@ export async function runCraftReview(args: CraftReviewArgs, deps: CraftReviewDep
     if (!deps.allowPath) throw new Error("craft_review: this file is outside the project (only project files are reviewed)");
     const abs = realFile(args.path);
     if (!deps.allowPath(abs)) throw new Error("craft_review: this file is outside the project (only project files are reviewed)");
-    report = await reviewMedia(abs, { ...tools, origin: args.origin ?? null, createdAt: deps.createdAt });
+    report = await reviewMedia(abs, { ...tools, origin: args.origin ?? null, platform: args.platform ?? null, createdAt: deps.createdAt });
   } else if (target === "media") {
     const m = deps.project?.media.find((x) => x.id === args.mediaId);
     if (!m) throw new Error(`craft_review: no media ${args.mediaId} in the project`);
@@ -228,6 +238,7 @@ export async function reviewTimeline(args: CraftReviewArgs, deps: CraftReviewDep
     const speed = c.speed || 1;
     parts.push({ report: r, layer: c.id, place: { start: c.start, duration: c.duration, speed, source: { start: c.inPoint, end: c.inPoint + c.duration * speed } } });
   }
+  let rendered = false;
   if (deps.renderTimeline) {
     const file = await deps.renderTimeline();
     if (file) {
@@ -245,9 +256,19 @@ export async function reviewTimeline(args: CraftReviewArgs, deps: CraftReviewDep
         for (const b of a?.beats?.beats || []) if (b >= c.inPoint && b <= c.inPoint + c.duration * (c.speed || 1)) beats.push(toTl(b));
       }
       // our own edit: cuts are decisions of the project, its sound checks apply in full (origin of an edit: live)
-      const r = await reviewMedia(file, { ...tools, origin: "live", cuts, voice: voice.length ? voice : null, beats: beats.length ? beats.sort((x, y) => x - y) : null, createdAt: deps.createdAt, id: "cr-render" });
+      const r = await reviewMedia(file, { ...tools, origin: "live", cuts, voice: voice.length ? voice : null, beats: beats.length ? beats.sort((x, y) => x - y) : null, platform: args.platform ?? null, createdAt: deps.createdAt, id: "cr-render" });
       parts.push({ report: r, layer: null, place: null });
+      rendered = true;
     }
+  }
+  // К10: without a render, the project's own frame against the platform
+  const platform = targetPlatform(args.platform);
+  if (platform && !rendered && p.width > 0 && p.height > 0) {
+    const b = new ReportBuilder({ kind: "timeline", duration: end, width: p.width, height: p.height, fps: p.fps }, "live", { createdAt: deps.createdAt, id: "cr-format" });
+    b.ran("K10.aspect-mismatch");
+    const hit = aspectMismatch({ width: p.width, height: p.height }, platform, end);
+    if (hit) b.add("K10.aspect-mismatch", [hit]);
+    parts.push({ report: b.finish(), layer: null, place: null });
   }
   return mergeReports({ kind: "timeline", duration: end, width: p.width, height: p.height, fps: p.fps }, parts, { createdAt: deps.createdAt, mode: args.mode ?? "defects-only" });
 }

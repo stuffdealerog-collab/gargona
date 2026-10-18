@@ -5,7 +5,7 @@
 // (a cut 2 frames before the beat, an entrance from off-screen, a URL with an apostrophe).
 //
 //   node scripts/craft/make-pairs.mjs [--out test/fixtures/craft/pairs] [--only D1-01,Z6-02] [--force] [--list] [--clean]
-//   node scripts/craft/make-pairs.mjs --extended 60 [--codes D1,D2,Z6,N3,M8,N1] [--seed 1]
+//   node scripts/craft/make-pairs.mjs --extended 60 [--codes D1,D2,Z6,N3,M8,N1] [--seed 1] [--held-out-ok S]
 //
 // Writes <out>/<id>/{clean,defect}.{mp4,html,srt} and the manifest test/fixtures/craft/pairs.json
 // (deterministic: the same content on every run). Media are not committed (.gitignore); the manifest is.
@@ -13,7 +13,9 @@
 // words) for the stage-0 acceptance count (≥ 60 pairs per code, 17 §13), into <os temp>/gargona-craft-pairs-ext/
 // with its own manifest there (about 1.5 GB at N = 60: kept out of the repository folder). --seed S mixes
 // S into every family's seed: seed 0 (the default) is the set the thresholds were tuned on, any other
-// seed gives a held-out set nobody looked at (<os temp>/gargona-craft-pairs-ext-s<S>/).
+// seed gives a held-out set nobody looked at (<os temp>/gargona-craft-pairs-ext-s<S>/). A seed not in
+// NOT_HELD_OUT (src/craft/core/accuracy.ts) is single-use: built only with --held-out-ok <S> (or
+// GARGONA_HELD_OUT_OK=<S>; test/craft-pairs.mjs passes it on once it was named there), otherwise exit 2.
 // A pair is rebuilt when its definition changes (a stamp next to its files), so old media never pass
 // for a new definition.
 // FFmpeg: GARGONA_FFMPEG or ffmpeg on PATH. Nothing leaves the machine.
@@ -30,6 +32,18 @@ const flag = (n) => args.includes(n);
 const value = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const EXTENDED = flag("--extended") ? Math.max(1, Number(value("--extended", 60)) || 60) : 0;
 const SEED = Math.max(0, Math.floor(Number(value("--seed", 0)) || 0));
+// spent seeds as the source lists them (no build needed here); 0–3 when the list cannot be read
+const SPENT = (() => {
+  try {
+    const m = /export const NOT_HELD_OUT = \[([\d,\s]*)\]/.exec(fs.readFileSync(path.join(root, "src", "craft", "core", "accuracy.ts"), "utf8"));
+    if (m) return m[1].split(",").map((x) => Number(x.trim())).filter(Number.isFinite);
+  } catch {}
+  return [0, 1, 2, 3];
+})();
+if (EXTENDED && !SPENT.includes(SEED) && String(value("--held-out-ok", process.env.GARGONA_HELD_OUT_OK ?? "")).trim() !== String(SEED)) {
+  console.error(`seed ${SEED} is held out (spent: ${SPENT.join(", ")}) and single-use: build it only with --held-out-ok ${SEED} (G4, after the owner's «да»)`);
+  process.exit(2);
+}
 const CODES = value("--codes", "") ? new Set(value("--codes", "").split(",")) : null;
 const OUT = path.resolve(value("--out", EXTENDED ? path.join(os.tmpdir(), `gargona-craft-pairs-ext${SEED ? `-s${SEED}` : ""}`) : path.join(root, "test", "fixtures", "craft", "pairs")));
 const MANIFEST = EXTENDED ? path.join(OUT, "manifest.json") : path.join(root, "test", "fixtures", "craft", "pairs.json");
@@ -287,6 +301,110 @@ add({
     build: (side, file) => encode(file, { d, inputs: [VIDEO[BASES[(i + 2) % 4]](...LAND, d), `aevalsrc='${side === "defect" ? hard : soft}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
   });
 });
+// Z7 (E1.8): the splice off the cut time the project knows — a frame-quantized cut, a one-frame L or J cut,
+// a codec's offset (CLICK_WINDOW_MS) — and cuts the review finds in the picture. The tone after the splice
+// starts at its crest against the wave before it (a jump of at least its amplitude); the clean side
+// crossfades the same splice over 15 ms.
+/** A 0.25-amplitude tone of `f` Hz from `s` on that starts at the crest opposite to the sound before it there (`aAt`). */
+const splice = (aAt, f, s) => `0.25*sin(2*PI*${f}*(t-${s})${aAt >= 0 ? "-" : "+"}PI/2)`;
+const spliced = (a, b, s, hard) => (hard ? `if(lt(t,${s}),${a},${b})` : `(1-clip((t-${s})/0.015,0,1))*(${a})+clip((t-${s})/0.015,0,1)*(${b})`);
+[
+  [220, 330, 0.012, "tone spliced 12 ms after the cut"],
+  [196, 262, -0.02, "tone spliced 20 ms before the cut"],
+  [247, 370, 0.033, "audio cut one frame after the picture (an L cut by a frame)"],
+  [175, 233, -0.033, "audio cut one frame before the picture (a J cut by a frame)"],
+  [208, 311, 0.038, "tone spliced 38 ms after the cut"],
+].forEach(([fa, fb, off, title], i) => {
+  const d = 6, cut = 3, s = Math.round((cut + off) * 1000) / 1000;
+  const a = `0.3*sin(2*PI*${fa}*t)`;
+  const b = splice(0.3 * Math.sin(2 * Math.PI * fa * s), fb, s);
+  const base = BASES[(i + 1) % 4];
+  add({
+    id: `Z7-${pad2(i + 5)}`, code: "Z7.click-at-cut", kind: "video", origin: "live", title, control: false,
+    params: { base, size: LAND, duration: d, crossfadeMs: 15, spliceOffsetMs: Math.round(off * 1000) },
+    context: { cuts: [cut] },
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [s - 0.02, s + 0.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO[base](...LAND, d), `aevalsrc='${spliced(a, b, s, side === "defect")}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+});
+{
+  // no cut times from the project: the cut is found in the picture (two shots), the sound spliced on it
+  const d = 6, s = 3;
+  const a = "0.3*sin(2*PI*230*t)";
+  const b = splice(0.3 * Math.sin(2 * Math.PI * 230 * s), 345, s);
+  add({
+    id: "Z7-10", code: "Z7.click-at-cut", kind: "video", origin: "live", title: "shot change found in the picture, the sound spliced on it", control: false,
+    params: { bases: ["scene", "fractal"], size: LAND, duration: d, crossfadeMs: 15 },
+    context: {},
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [s - 0.02, s + 0.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO.scene(...LAND, 3), VIDEO.fractal(...LAND, 3), `aevalsrc='${spliced(a, b, s, side === "defect")}':s=48000:d=${d}`], graph: `[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]anull[a]` }),
+  });
+}
+{
+  // two cuts: the first crossfaded on both sides, the click only at the second
+  const d = 6;
+  const a = "0.3*sin(2*PI*180*t)";
+  const m = splice(0.3 * Math.sin(2 * Math.PI * 180 * 2), 240, 2);
+  const mAt = 0.25 * Math.sin(2 * Math.PI * 240 * (4 - 2) + (0.3 * Math.sin(2 * Math.PI * 180 * 2) >= 0 ? -Math.PI / 2 : Math.PI / 2));
+  const c = splice(mAt, 300, 4);
+  add({
+    id: "Z7-11", code: "Z7.click-at-cut", kind: "video", origin: "live", title: "two cuts: the first crossfaded, a click at the second", control: false,
+    params: { base: "fractal", size: LAND, duration: d, crossfadeMs: 15 },
+    context: { cuts: [2, 4] },
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [3.98, 4.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO.fractal(...LAND, d), `aevalsrc='${spliced(spliced(a, m, 2, false), c, 4, side === "defect")}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+}
+{
+  // a sustained tone that starts at its crest out of silence on the cut (the clean side fades it in over 15 ms)
+  const d = 6, s = 3;
+  const b = "0.3*cos(2*PI*200*(t-3))";
+  add({
+    id: "Z7-12", code: "Z7.click-at-cut", kind: "video", origin: "live", title: "a tone starts at its crest out of silence on the cut", control: false,
+    params: { base: "scene", size: LAND, duration: d, crossfadeMs: 15 },
+    context: { cuts: [s] },
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [s - 0.02, s + 0.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO.scene(...LAND, d), `aevalsrc='${spliced("0", b, s, side === "defect")}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+}
+// Z7 control: a snare (a noise burst) that starts on the cut over a tone that runs through it — a new sound
+// that keeps changing after the cut, not a click
+add({
+  id: "Z7-C1", code: "Z7.click-at-cut", kind: "video", origin: "live", title: "a noise burst (snare) starts on the cut over a continuous tone", control: true,
+  params: { base: "pattern", size: LAND, duration: 6 },
+  context: { cuts: [3] },
+  expected: { clean: [], defect: [] },
+  build: (side, file) => encode(file, { d: 6, inputs: [VIDEO.pattern(...LAND, 6), `aevalsrc='0.2*sin(2*PI*220*t)${side === "defect" ? "+if(gte(t,3),0.35*(2*random(0)-1)*exp(-(t-3)*25),0)" : ""}':s=48000:d=6`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+});
+// Z7 controls for the ±40 ms window (sprint 4 review): a hi-hat 25 ms after the cut, and a plosive (a burst of
+// noise, then the vowel fading in) 20 ms before it, over a tone that runs through — onsets inside the window
+// that keep changing after them, not a splice
+[
+  ["Z7-C2", "life", 3.025, "a hi-hat 25 ms after the cut over a continuous tone", (s) => `if(gte(t,${s}),0.3*(2*random(0)-1)*exp(-(t-${s})*90),0)`],
+  ["Z7-C3", "scene", 2.98, "a plosive («п», a noise burst, then the vowel) 20 ms before the cut", (s) => `if(gte(t,${s}),0.3*(2*random(0)-1)*exp(-(t-${s})*200)+gte(t,${s}+0.012)*0.25*(1-exp(-(t-${s}-0.012)*400))*(sin(2*PI*140*(t-${s}))+0.4*sin(2*PI*280*(t-${s}))),0)`],
+].forEach(([id, base, s, title, onset]) => {
+  add({
+    id, code: "Z7.click-at-cut", kind: "video", origin: "live", title, control: true,
+    params: { base, size: LAND, duration: 6, onsetMs: Math.round((s - 3) * 1000) },
+    context: { cuts: [3] },
+    expected: { clean: [], defect: [] },
+    build: (side, file) => encode(file, { d: 6, inputs: [VIDEO[base](...LAND, 6), `aevalsrc='0.2*sin(2*PI*196*t)${side === "defect" ? `+${onset(s)}` : ""}':s=48000:d=6`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+});
+{
+  // two cuts 60 ms apart (a two-frame shot) with the splice between them: both windows see the one click,
+  // reported once (params.reportOnce: test/craft-pairs.mjs counts the findings)
+  const d = 6, s = 3.03;
+  const a = "0.3*sin(2*PI*240*t)";
+  const b = splice(0.3 * Math.sin(2 * Math.PI * 240 * s), 360, s);
+  add({
+    id: "Z7-13", code: "Z7.click-at-cut", kind: "video", origin: "live", title: "two cuts 60 ms apart, the sound spliced between them (one click, reported once)", control: false,
+    params: { base: "life", size: LAND, duration: d, crossfadeMs: 15, reportOnce: true },
+    context: { cuts: [3, 3.06] },
+    expected: { clean: [], defect: [{ code: "Z7.click-at-cut", time: [s - 0.02, s + 0.02] }] },
+    build: (side, file) => encode(file, { d, inputs: [VIDEO.life(...LAND, d), `aevalsrc='${spliced(a, b, s, side === "defect")}':s=48000:d=${d}`], graph: `[0:v]null[v];[1:a]anull[a]` }),
+  });
+}
 // Z5 digital silence inside speech: the room tone replaced by zeros.
 [[2, 2.6], [3.4, 3.8], [1.2, 2.2]].forEach(([s, e], i) => {
   const d = 6;
@@ -312,6 +430,108 @@ add({
     graph: (side) => (side === "defect" ? `[0:v]scale=${pw}:${ph},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
   });
 });
+// K10 black bars (E1.8): bars of one shot inside an edit (an archive 4:3 clip, a horizontal clip in a vertical
+// edit) and more whole-clip shapes. Shots are cut from two bases; on the defect side the barred shot is
+// scaled into the frame with black padding, on the clean side it fills the frame.
+[
+  [LAND, [["pattern", 0, 1], ["life", 1, 2, 480, 360], ["pattern", 2, 3]], 3, [1, 2], "a 4:3 shot pillarboxed in the middle of a 16:9 edit"],
+  [LAND, [["scene", 0, 1.5, 640, 268], ["fractal", 1.5, 3]], 3, [0, 1.5], "a scope (2.39:1) shot letterboxed, then a full-frame shot"],
+  [VERT, [["life", 0, 1.5], ["pattern", 1.5, 3, 360, 202]], 3, [1.5, 3], "vertical edit: the last shot is horizontal, letterboxed"],
+  [LAND, [["fractal", 0, 1], ["scene", 1, 2, 480, 270], ["fractal", 2, 3]], 3, [1, 2], "a shot shrunk into the middle with bars on every side"],
+  [LAND, [["pattern", 0, 1.3], ["scene", 1.3, 2.7, 480, 360], ["life", 2.7, 4]], 4, [1.3, 2.7], "three shots, the middle one 4:3 pillarboxed"],
+].forEach(([size, shots, d, time, title], i) => {
+  const [w, h] = size;
+  const n = shots.length;
+  videoPair(`K10-${pad2(i + 12)}`, "K10.black-bars", title, {
+    size, d, params: { shots: shots.map(([b, s, e, pw, ph]) => ({ base: b, start: s, end: e, picture: pw ? [pw, ph] : null })) }, time,
+    inputs: (side, v) => [...shots.map(([b]) => VIDEO[b](w, h, d)), MUSIC(d)],
+    graph: (side) =>
+      shots.map(([, s, e, pw, ph], k) => `[${k}:v]trim=${s}:${e},setpts=PTS-STARTPTS${pw && side === "defect" ? `,scale=${pw}:${ph},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black` : ""},setsar=1[s${k}]`).join(";") +
+      `;${shots.map((_, k) => `[s${k}]`).join("")}concat=n=${n}:v=1:a=0[v];[${n}:a]anull[a]`,
+  });
+});
+[
+  [LAND, 202, 360, "a vertical (9:16) picture pillarboxed in a 16:9 frame"],
+  [VERT, 360, 360, "a square picture letterboxed in a 9:16 frame"],
+  [VERT, 360, 600, "a 3:5 render padded to 9:16 (20 px bars)"],
+].forEach(([size, pw, ph, title], i) => {
+  const [w, h] = size;
+  videoPair(`K10-${pad2(i + 17)}`, "K10.black-bars", title, {
+    size, base: ["scene", "pattern", "life"][i], params: { picture: [pw, ph] }, time: [0, 3],
+    graph: (side) => (side === "defect" ? `[0:v]scale=${pw}:${ph},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+  });
+});
+// K10 bars controls: a frame that darkens smoothly to black at the top and bottom (a vignette: no hard
+// edge), and a black band on one side only (a night sky above a horizon) are picture, not bars.
+videoPair("K10-C1", "K10.black-bars", "the top and bottom fade smoothly to black (a vignette, no hard edge)", {
+  base: "pattern", control: true, params: { fade: 0.18 },
+  graph: (side) => (side === "defect" ? `[0:v]format=yuv420p,geq=lum='lum(X,Y)*min(1,min(Y,H-1-Y)/(0.18*H))':cb='cb(X,Y)':cr='cr(X,Y)'[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+videoPair("K10-C2", "K10.black-bars", "a black band across the top only (a night sky over a horizon)", {
+  base: "life", control: true, params: { band: 60 },
+  graph: (side) => (side === "defect" ? `[0:v]drawbox=x=0:y=0:w=iw:h=60:color=black:t=fill[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+// K10 bars controls for the per-shot rule (sprint 4 review): a dip to black (0.5 s out, 0.5 s in) over a
+// vignette — the black rows grow and shrink with the fade, never a hard edge — and a low-key night shot whose
+// near-black sky and ground are about as tall as each other, the light in between: picture, not bars.
+const VIGNETTE = "format=yuv420p,geq=lum='lum(X,Y)*min(1,min(Y,H-1-Y)/(0.18*H))':cb='cb(X,Y)':cr='cr(X,Y)'";
+videoPair("K10-C9", "K10.black-bars", "a bright picture with a vignette to black at the top and bottom (steep, but a ramp, not a flat bar)", {
+  base: "pattern", control: true, params: { fade: 0.18, gain: 1.5 },
+  graph: (side) => (side === "defect" ? `[0:v]lutyuv=y='min(235,val*1.5+40)',${VIGNETTE}[v];[1:a]anull[a]` : `[0:v]null[v];[1:a]anull[a]`),
+});
+videoPair("K10-C7", "K10.black-bars", "a dip to black (0.5 s out, 0.5 s in) over a vignette: a transition, not bars", {
+  base: "scene", control: true, params: { fade: 0.18, dip: 0.5 },
+  graph: (side) => `[0:v]${VIGNETTE}${side === "defect" ? ",split[a][b];[a]trim=0:1.5,setpts=PTS-STARTPTS,fade=t=out:st=1.0:d=0.5[x];[b]trim=1.5:3,setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.5[y];[x][y]concat=n=2:v=1:a=0" : ""}[v];[1:a]anull[a]`,
+});
+{
+  const ground = "gt(Y,0.74*H+0.03*H*sin(2*PI*X/(0.45*W)))";
+  videoPair("K10-C8", "K10.black-bars", "a low-key night shot: a near-black sky above and a dark field below, the light in between", {
+    base: "scene", control: true, params: { sky: 0.3, ground: 0.26 },
+    graph: (side) =>
+      side === "defect"
+        ? `[0:v]format=yuv420p,geq=lum='if(lt(Y,0.3*H),14+34*pow(Y/(0.3*H),3),if(${ground},15+3*sin(X*0.7+Y*1.3),0.75*lum(X,Y)))':cb='if(lt(Y,0.3*H),136,if(${ground},128,cb(X,Y)))':cr='if(lt(Y,0.3*H),122,if(${ground},128,cr(X,Y)))'[v];[1:a]anull[a]`
+        : `[0:v]null[v];[1:a]anull[a]`,
+  });
+}
+// K10 aspect-mismatch (E1.8): the frame against the format the target platform shows full screen
+// (core/formats.ts). The clean side is the platform's format, the defect side the same base rendered in
+// another; controls: scope for YouTube (a choice the player letterboxes), provider sizes within 3 %, and a
+// phone clip coded horizontally with a 90° turn (shown 9:16).
+const ASPECT = [
+  ["shorts", VERT, [640, 360], "pattern", "a 16:9 render for Shorts"],
+  ["reels", VERT, [640, 360], "life", "a 16:9 render for Reels"],
+  ["tiktok", VERT, [480, 360], "scene", "a 4:3 render for TikTok"],
+  ["shorts", VERT, [360, 360], "fractal", "a square render for Shorts"],
+  ["reels", VERT, [360, 450], "pattern", "a 4:5 feed post delivered as a Reel"],
+  ["tiktok", VERT, [360, 480], "life", "a 3:4 render for TikTok"],
+  ["youtube", LAND, [360, 640], "scene", "a vertical render for a YouTube video"],
+  ["youtube", LAND, [480, 360], "fractal", "a 4:3 render for YouTube"],
+  ["shorts", VERT, [400, 640], "pattern", "a 5:8 render for Shorts"],
+  ["reels", VERT, [640, 480], "scene", "a 4:3 render for Reels"],
+  ["youtube", LAND, [360, 360], "life", "a square render for YouTube"],
+  ["tiktok", VERT, [640, 360], "fractal", "a 16:9 render for TikTok"],
+];
+const aspectPair = (id, platform, right, wrong, base, title, o = {}) =>
+  add({
+    id, code: "K10.aspect-mismatch", kind: "video", origin: o.origin || "generated", title, control: !!o.control,
+    params: { base, platform, size: right, wrong, duration: 3, ...(o.rotate ? { rotate: o.rotate } : {}) },
+    context: { platform },
+    expected: { clean: [], defect: o.control ? [] : [{ code: "K10.aspect-mismatch", time: [0, 3] }] },
+    build: (side, file) => {
+      const [w, h] = side === "defect" ? wrong : right;
+      if (!o.rotate || side !== "defect") return encode(file, { d: 3, inputs: [VIDEO[base](w, h, 3), MUSIC(3)], graph: `[0:v]null[v];[1:a]anull[a]` });
+      // coded as given, shown turned: the display matrix of a phone's clip (the decoder turns the frames)
+      const coded = `${file}.coded.mp4`;
+      encode(coded, { d: 3, inputs: [VIDEO[base](w, h, 3), MUSIC(3)], graph: `[0:v]null[v];[1:a]anull[a]` });
+      ff(["-display_rotation", String(o.rotate), "-i", coded, "-c", "copy", "-movflags", "+faststart", file], "rotation");
+      if (!recording) fs.rmSync(coded, { force: true });
+    },
+  });
+ASPECT.forEach(([platform, right, wrong, base, title], i) => aspectPair(`K10-${pad2(i + 20)}`, platform, right, wrong, base, title));
+aspectPair("K10-C3", "youtube", LAND, [640, 268], "scene", "scope (2.39:1) for YouTube: the player letterboxes it, a choice", { control: true });
+aspectPair("K10-C4", "shorts", VERT, [368, 640], "pattern", "368×640 for Shorts: a provider's size within 3 % of 9:16", { control: true });
+aspectPair("K10-C5", "youtube", LAND, [640, 352], "life", "640×352 for YouTube: a size divisible by 16, within 3 % of 16:9", { control: true });
+aspectPair("K10-C6", "reels", VERT, [640, 360], "fractal", "a phone clip coded 640×360 with a 90° turn: shown 9:16", { control: true, rotate: 90, origin: "live" });
 // K10 soft upscale: a small render blown up to the frame size.
 [[4, "pattern"], [4, "life"], [3, "fractal"], [4, "scene"]].forEach(([k, base], i) => {
   videoPair(`K10-${pad2(i + 5)}`, "K10.soft-upscale", `${base} rendered at 1/${k} size and upscaled`, {

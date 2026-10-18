@@ -1,0 +1,209 @@
+{
+ "schema": "gargona.craft-labels/1",
+ "bundle": "synthetic-fixture-40",
+ "labeller": "Монтажёр 1 (синтетика)",
+ "role": "editor",
+ "started": "2026-10-18T08:30:00.000Z",
+ "saved": "2026-10-18T09:00:00.000Z",
+ "answers": {
+  "it01": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it02": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it03": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it04": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it05": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it06": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it07": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it08": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it09": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it10": {
+   "answer": "same",
+   "confidence": 2
+  },
+  "it11": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it12": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it13": {
+   "answer": "same",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it14": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it15": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it16": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it17": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it18": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it19": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it20": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it21": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it22": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it23": {
+   "answer": "unsure",
+   "confidence": 1,
+   "comment": "не вижу края"
+  },
+  "it24": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it25": {
+   "answer": "same",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it26": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it27": {
+   "answer": "same",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it28": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it29": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it30": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it31": {
+   "answer": "same",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it32": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it33": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it34": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it35": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it36": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it37": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it38": {
+   "answer": "A",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it39": {
+   "answer": "B",
+   "confidence": 3,
+   "seconds": 20
+  },
+  "it40": {
+   "answer": "same",
+   "confidence": 3,
+   "seconds": 20
+  }
+ }
+}

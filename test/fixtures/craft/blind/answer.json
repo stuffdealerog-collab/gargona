@@ -1,0 +1,22 @@
+{
+ "answer": {
+  "id": "msg_fixture_blind_1",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"defect_frames\":[\"C\"],\"note\":\"Кадр C чёрный, без изображения.\"}"
+   }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+   "input_tokens": 412,
+   "output_tokens": 24,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 1180
+  }
+ }
+}

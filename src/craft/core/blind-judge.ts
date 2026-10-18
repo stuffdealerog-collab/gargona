@@ -16,7 +16,7 @@
  * looked (generation.ts blindStrip). An answer that cannot be read is no verdict: the metric defect then
  * stays without an auto-refund (`blindUnavailable`), never a refund by default.
  */
-import { imageTokens, textTokens, usageCost, type ApiUsage, type JudgeModel } from "./cost.js";
+import { imageTokens, textTokens, usageCost, type ApiUsage, type JudgeModelId } from "./cost.js";
 import { blindVerdicts, decideGeneration, type BlindCheck, type GenCheck, type GenDecision, type GenState } from "./generation.js";
 
 export const BLIND_JUDGE_VERSION = "blind-judge/1";
@@ -55,7 +55,7 @@ export interface BlindImage {
 }
 
 export interface BlindPlan {
-  model: JudgeModel;
+  model: JudgeModelId;
   effort: "low" | "medium";
   maxTokens: number;
   ttl: "5m" | "1h";
@@ -141,6 +141,8 @@ function answerJson(raw: unknown): { value?: unknown; error?: string } {
   }
   return x && typeof x === "object" ? { value: x } : { error: "no answer" };
 }
+/** The same reader for the contract validator (blind-contract.ts): the answer's JSON value, or why there is none. */
+export const blindAnswerJson = answerJson;
 
 /**
  * The judge's answer → the labels it named. Labels outside the strip are dropped (and listed): the judge

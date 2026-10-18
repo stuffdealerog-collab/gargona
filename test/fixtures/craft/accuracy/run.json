@@ -1,0 +1,455 @@
+{
+ "generator": "synthetic-fixture",
+ "synthetic": true,
+ "seed": null,
+ "extended": null,
+ "families": null,
+ "only": null,
+ "table": [],
+ "reports": {
+  "D1-01/clean": {
+   "findings": []
+  },
+  "D1-01/defect": {
+   "findings": [
+    {
+     "code": "D1.black-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "K10-01/clean": {
+   "findings": []
+  },
+  "K10-01/defect": {
+   "findings": [
+    {
+     "code": "K10.black-bars",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D1-02/clean": {
+   "findings": []
+  },
+  "D1-02/defect": {
+   "findings": [
+    {
+     "code": "D1.black-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N3-03/clean": {
+   "findings": []
+  },
+  "N3-03/defect": {
+   "findings": []
+  },
+  "N1-03/clean": {
+   "findings": []
+  },
+  "N1-03/defect": {
+   "findings": [
+    {
+     "code": "N1.caption-under-ui",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N1-04/clean": {
+   "findings": []
+  },
+  "N1-04/defect": {
+   "findings": [
+    {
+     "code": "N1.caption-under-ui",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z6-01/clean": {
+   "findings": []
+  },
+  "Z6-01/defect": {
+   "findings": [
+    {
+     "code": "Z6.clipping",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "T2-01/clean": {
+   "findings": []
+  },
+  "T2-01/defect": {
+   "findings": [
+    {
+     "code": "T2.cut-off-beat",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N1-02/clean": {
+   "findings": []
+  },
+  "N1-02/defect": {
+   "findings": [
+    {
+     "code": "N1.caption-under-ui",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z6-04/clean": {
+   "findings": []
+  },
+  "Z6-04/defect": {
+   "findings": [
+    {
+     "code": "Z6.true-peak",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-04/clean": {
+   "findings": []
+  },
+  "D2-04/defect": {
+   "findings": [
+    {
+     "code": "D2.frozen-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-05/clean": {
+   "findings": []
+  },
+  "M8-05/defect": {
+   "findings": [
+    {
+     "code": "M8.text-outside-frame",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-C2/clean": {
+   "findings": []
+  },
+  "D2-C2/defect": {
+   "findings": []
+  },
+  "N1-05/clean": {
+   "findings": []
+  },
+  "N1-05/defect": {
+   "findings": [
+    {
+     "code": "N1.text-under-ui",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-02/clean": {
+   "findings": []
+  },
+  "M8-02/defect": {
+   "findings": [
+    {
+     "code": "M8.text-outside-frame",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-04/clean": {
+   "findings": []
+  },
+  "M8-04/defect": {
+   "findings": [
+    {
+     "code": "M8.text-outside-frame",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M11-01/clean": {
+   "findings": []
+  },
+  "M11-01/defect": {
+   "findings": [
+    {
+     "code": "M11.strobing",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-01/clean": {
+   "findings": []
+  },
+  "M8-01/defect": {
+   "findings": [
+    {
+     "code": "M8.text-outside-frame",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-02/clean": {
+   "findings": []
+  },
+  "D2-02/defect": {
+   "findings": [
+    {
+     "code": "D2.frozen-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-03/clean": {
+   "findings": []
+  },
+  "D2-03/defect": {
+   "findings": [
+    {
+     "code": "D2.frozen-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z6-03/clean": {
+   "findings": []
+  },
+  "Z6-03/defect": {
+   "findings": [
+    {
+     "code": "Z6.clipping",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-01/clean": {
+   "findings": []
+  },
+  "D2-01/defect": {
+   "findings": [
+    {
+     "code": "D2.frozen-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-03/clean": {
+   "findings": []
+  },
+  "M8-03/defect": {
+   "findings": [
+    {
+     "code": "M8.text-outside-frame",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N3-01/clean": {
+   "findings": []
+  },
+  "N3-01/defect": {
+   "findings": [
+    {
+     "code": "N3.uz-okina",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D1-C1/clean": {
+   "findings": []
+  },
+  "D1-C1/defect": {
+   "findings": []
+  },
+  "N3-04/clean": {
+   "findings": []
+  },
+  "N3-04/defect": {
+   "findings": [
+    {
+     "code": "N3.mixed-script",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N3-C1/clean": {
+   "findings": []
+  },
+  "N3-C1/defect": {
+   "findings": []
+  },
+  "IS8-01/clean": {
+   "findings": []
+  },
+  "IS8-01/defect": {
+   "findings": [
+    {
+     "code": "IS8.level-jump",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D3-01/clean": {
+   "findings": []
+  },
+  "D3-01/defect": {
+   "findings": [
+    {
+     "code": "D3.flashing",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D1-04/clean": {
+   "findings": []
+  },
+  "D1-04/defect": {
+   "findings": [
+    {
+     "code": "D1.black-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D2-C1/clean": {
+   "findings": []
+  },
+  "D2-C1/defect": {
+   "findings": []
+  },
+  "N3-02/clean": {
+   "findings": []
+  },
+  "N3-02/defect": {
+   "findings": [
+    {
+     "code": "N3.uz-okina",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z6-02/clean": {
+   "findings": []
+  },
+  "Z6-02/defect": {
+   "findings": [
+    {
+     "code": "Z6.clipping",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z5-01/clean": {
+   "findings": []
+  },
+  "Z5-01/defect": {
+   "findings": [
+    {
+     "code": "Z5.digital-silence",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N1-01/clean": {
+   "findings": []
+  },
+  "N1-01/defect": {
+   "findings": [
+    {
+     "code": "N1.caption-under-ui",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "N3-05/clean": {
+   "findings": []
+  },
+  "N3-05/defect": {
+   "findings": [
+    {
+     "code": "N3.uz-okina",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z7-01/clean": {
+   "findings": []
+  },
+  "Z7-01/defect": {
+   "findings": [
+    {
+     "code": "Z7.click-at-cut",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "Z4-01/clean": {
+   "findings": []
+  },
+  "Z4-01/defect": {
+   "findings": [
+    {
+     "code": "Z4.loudness-jump",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "D1-03/clean": {
+   "findings": []
+  },
+  "D1-03/defect": {
+   "findings": [
+    {
+     "code": "D1.black-frames",
+     "severity": "major",
+     "judgement": "defect"
+    }
+   ]
+  },
+  "M8-C1/clean": {
+   "findings": []
+  },
+  "M8-C1/defect": {
+   "findings": []
+  }
+ }
+}

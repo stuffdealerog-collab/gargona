@@ -13,6 +13,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { loadCraft, root } from "./fixtures/craft/build.mjs";
+import { buildAccuracyFixtures } from "./fixtures/craft/accuracy/make.mjs";
 
 const c = loadCraft("core/index.js");
 const { detectorAnswers: formDetector } = await import(pathToFileURL(path.join(root, "scripts", "craft", "labelling", "agreement.mjs")).href);
@@ -171,9 +172,10 @@ ok(failN1.codes.find((x) => x.group === "N1").verdict === "fail" && /верхн�
   for (const grp of ["N1", "N3"]) agree.groups.push({ group: grp, title: grp, codes: [grp], stage0: true, items: 4, controls: 0, vsKey: c.rate(4, 4), vsHumans: c.rate(4, 4), humansVsKey: c.rate(4, 4), confusion: { tp: 4, fn: 0, fp: 0, tn: 0, wrongSide: 0, basis: "humans" }, pass: true });
   const passAll = c.codesReport({ pairs: { ...heldOut, table: goodTable }, accuracy: agree, refunds: cases, createdAt });
   ok(passAll.verdict.codes === "pass" && passAll.codes.every((x) => x.verdict === "pass") && /^Все 5 кодов брака проходят/.test(passAll.verdict.summary), "five codes passing on held-out pairs and with people: «проходят»");
-  // the pairs seed black and frozen frames once D1+D2 passes G4; people-checked cases override them
+  // the pairs show black and frozen frames once D1+D2 passes G4, but enable nothing: a code enters the
+  // policy only with ≥ 30 resolved cases (binding G4 rule, sprint 4)
   const seeded = c.codesReport({ pairs: { ...heldOut, table: goodTable }, accuracy: agree, createdAt });
-  ok(seeded.policy.codes.black_frames.source === "pairs" && seeded.policy.codes.black_frames.enabled && near(seeded.policy.metricPrecision.black_frames, 90 / 92) && seeded.policy.codes.frozen_frames.source === "pairs" && near(seeded.policy.metricPrecision.frozen_frames, 60 / 64) && seeded.verdict.refunds === "pending", `D1+D2 passed G4: the pairs seed the RefundPolicy (${JSON.stringify(seeded.policy.metricPrecision)}), the refund verdict still waits for people-checked cases`);
+  ok(seeded.policy.codes.black_frames.source === "pairs" && !seeded.policy.codes.black_frames.enabled && near(seeded.policy.codes.black_frames.precision, 90 / 92) && seeded.policy.codes.frozen_frames.source === "pairs" && near(seeded.policy.codes.frozen_frames.precision, 60 / 64) && Object.keys(seeded.policy.metricPrecision).length === 0 && seeded.env === "GATEWAY_REFUND_METRICS=" && /not enough cases/.test(seeded.policy.codes.black_frames.why) && seeded.verdict.refunds === "pending", `D1+D2 passed G4: the held-out pairs are shown (${seeded.policy.codes.black_frames.precision}, ${seeded.policy.codes.frozen_frames.precision}) but enable nothing without ≥ 30 resolved cases`);
   ok(passAll.policy.codes.black_frames.source === "cases" && passAll.policy.codes.frozen_frames.source === "cases" && !passAll.policy.codes.frozen_frames.enabled && !("frozen_frames" in passAll.policy.metricPrecision), "cases settle a code once it has ≥ 30: frozen frames at 34/40 stay off despite the pairs");
   ok(Object.keys(allGood.policy.metricPrecision).length === 0 && !allGood.policy.codes.black_frames.enabled && /G4/.test(allGood.policy.codes.black_frames.why), "before people agree on D1+D2 the pairs enable nothing");
   ok(Object.keys(c.codesReport({ pairs: { ...heldOut, table: goodTable, seed: 2 }, accuracy: agree, createdAt }).policy.metricPrecision).length === 0, "a spent seed seeds nothing");
@@ -205,6 +207,108 @@ ok(failN1.codes.find((x) => x.group === "N1").verdict === "fail" && /верхн�
   const res2 = cli("--out", pendingOut, "--key", path.join(tmp, "key.json"), "--detector", path.join(tmp, "run.json"));
   ok(res2.status === 0 && JSON.parse(fs.readFileSync(path.join(pendingOut, "accuracy.json"), "utf8")).status === "labels-pending" && /ответов людей нет/.test(fs.readFileSync(path.join(pendingOut, "accuracy.md"), "utf8")), "CLI: before the editors answer, the report says the labels are pending");
   ok(cli("--pairs", path.join(tmp, "run-ext.json")).status === 2 && cli("--out", out, "--labels", "x.json").status === 2 && cli("--out", out, "--bogus").status === 2 && cli("--out", out, "--pairs", f("notrun.json", { a: 1 })).status === 2, "CLI: --out required, --labels need --key, unknown options and a file that is not a run are refused");
+  ok(cr.synthetic === null && !/СИНТЕТИКА/.test(fs.readFileSync(path.join(out, "codes-report.md"), "utf8")) && !/^SYNTHETIC/.test(res.stdout), "real inputs: no synthetic mark");
+  const ready = Object.fromEntries(cr.readiness.map((x) => [x.what, x]));
+  ok(ready.pairs.ok && ready.refunds.ok && !ready.labels.ok && /в ключе 10 пар, а не 40/.test(ready.labels.detail), `readiness: the held-out run and 124 cases are ready; a 10-pair key is not the 40-pair set («${ready.labels.detail.slice(0, 60)}…»)`);
+  ok(cr.notes.some((n) => /Зерно 4 потрачено/.test(n) && /NOT_HELD_OUT/.test(n) && /зерно 5/.test(n)), "a real held-out run says its seed is spent now (add it to NOT_HELD_OUT; the next one is 5)");
+  const partialRun = c.codesReport({ pairs: { ...heldOut, families: ["D1"] }, createdAt }).readiness.find((x) => x.what === "pairs");
+  ok(!partialRun.ok && /неполный прогон/.test(partialRun.detail) && !c.codesReport({ pairs: { ...heldOut, extended: null }, createdAt }).readiness[0].ok, "a partial run (--families) or a run without --extended is not the gate's set");
+  ok(c.syntheticReason({ synthetic: true }, "x") && c.syntheticReason({ bundle: "synthetic-x" }, "k") && c.syntheticReason({ generator: "synthetic-fixture" }, "r") && c.syntheticReason({ generator: "make-pairs/3", seed: 4 }, "r") === null && c.syntheticReason({ bundle: "lb-2026-11-01-s1" }, "k") === null, "what marks an input synthetic: a flag, a «synthetic» bundle id, a fixture generator");
+
+  // ---------------------------------------------------------------- the dry run on the fixture labels
+  const fxDir = path.join(root, "test", "fixtures", "craft", "accuracy");
+  const fxMade = buildAccuracyFixtures();
+  const fxStale = Object.keys(fxMade).filter((n) => !fs.existsSync(path.join(fxDir, n)) || fs.readFileSync(path.join(fxDir, n), "utf8").replace(/\r\n/g, "\n") !== fxMade[n]);
+  ok(fxStale.length === 0, `the synthetic fixtures are what make.mjs makes (${fxStale.join(", ") || "in sync"}; rebuild: node test/fixtures/craft/accuracy/make.mjs)`);
+  const dryOut = path.join(tmp, "dry");
+  const dry = cli("--dry-run", "--out", dryOut, "--created", createdAt);
+  const readOut = (d, n) => (fs.existsSync(path.join(d, n)) ? fs.readFileSync(path.join(d, n), "utf8") : "");
+  const dcr = dry.status === 0 ? JSON.parse(readOut(dryOut, "codes-report.json")) : null;
+  const dacc = dry.status === 0 ? JSON.parse(readOut(dryOut, "accuracy.json")) : null;
+  const dmd = readOut(dryOut, "codes-report.md");
+  ok(dry.status === 0 && /^SYNTHETIC/.test(dry.stdout) && dcr.synthetic.reasons.length >= 3 && dacc.synthetic.reasons.length >= 3 && /^# Отчёт по кодам брака этапа 0 — к G4 — СИНТЕТИКА/.test(dmd) && /\n> \*\*СИНТЕТИКА/.test(dmd) && /^# Точность сигналов брака по разметке \(набор synthetic-fixture-40\) — СИНТЕТИКА/.test(readOut(dryOut, "accuracy.md")) && /^СИНТЕТИКА/.test(dcr.verdict.summary), "--dry-run: the report on the fixture labels is produced and marked synthetic everywhere (JSON, Markdown, the first line printed)");
+  ok(dacc.items === 40 && dacc.status === "complete" && dacc.labellers.length === 3 && dacc.groups.filter((g) => g.stage0).length === 5 && dacc.disputed.some((d) => d.pair === "Z6-04") && dacc.disagreements.some((d) => d.pair === "N3-03") && dcr.readiness.every((x) => x.ok), `the dry run walks the real shapes: 40 pairs, three labellers, a disputed pair, a disagreement, every input ready (${dcr.readiness.map((x) => `${x.what} ${x.ok}`).join(", ")})`);
+  ok(dcr.sources.pairs.seed === 90 && dcr.env === "GATEWAY_REFUND_METRICS=black_frames=0.9722" && /# СИНТЕТИКА — не загружать\nGATEWAY_REFUND_METRICS=black_frames=0\.9722/.test(dmd) && /# synthetic, do not load: GATEWAY_REFUND_METRICS=black_frames=0\.9722/.test(dry.stdout) && !dcr.notes.some((n) => /потрачено/.test(n)), "the invented extended run (seed 90, never the real seed 4) spends no seed; the policy line is printed as «do not load»");
+  const bundle = path.join(tmp, "bundle");
+  fs.mkdirSync(bundle);
+  for (const n of ["key.json", "labels-owner.json", "labels-editor-1.json", "labels-editor-2.json"]) fs.copyFileSync(path.join(fxDir, n), path.join(bundle, n));
+  const bOut = path.join(tmp, "bundle-out");
+  const viaBundle = cli("--out", bOut, "--bundle", bundle, "--detector", path.join(fxDir, "run.json"), "--created", createdAt);
+  const bacc = viaBundle.status === 0 ? JSON.parse(readOut(bOut, "accuracy.json")) : null;
+  ok(viaBundle.status === 0 && bacc.status === "complete" && bacc.labellers.length === 3 && bacc.synthetic && /^SYNTHETIC/.test(viaBundle.stdout), "--bundle <folder>: key.json and every labels*.json in it; fixture files mark the report synthetic without --dry-run");
+  const viaPattern = cli("--out", path.join(tmp, "pattern-out"), "--key", path.join(bundle, "key.json"), "--labels", path.join(bundle, "labels-*.json"), "--detector", path.join(fxDir, "run.json"));
+  const viaFolder = cli("--out", path.join(tmp, "folder-out"), "--key", path.join(bundle, "key.json"), "--labels", bundle);
+  ok(viaPattern.status === 0 && JSON.parse(readOut(path.join(tmp, "pattern-out"), "accuracy.json")).labellers.length === 3 && viaFolder.status === 0 && JSON.parse(readOut(path.join(tmp, "folder-out"), "accuracy.json")).labellers.length === 3, "--labels takes a pattern (labels-*.json: PowerShell and cmd do not expand it) or a folder");
+  ok(cli("--out", bOut, "--bundle", bundle, "--key", path.join(bundle, "key.json")).status === 2 && cli("--out", bOut, "--bundle", path.join(bundle, "key.json")).status === 2 && cli("--out", bOut, "--out", bOut).status === 2, "--bundle with --key, a --bundle that is not a folder, an option twice: exit 2");
+
+  // ---------------------------------------------------------------- the refund-policy calculator
+  const tech100 = Array.from({ length: 100 }, (_, i) => ({ jobId: `t${i}`, gateway: i % 2 ? "wrong_duration" : "broken_file", action: "refund", human: "defect" }));
+  const black = (n, bad = 0, from = 0, action = "shadow") => Array.from({ length: n }, (_, i) => ({ jobId: `bk${from + i}`, gateway: "black_frames", action, human: i < bad ? "not-defect" : "defect" }));
+  const few29 = c.refundPolicyFromCases([...tech100, ...black(29)], { createdAt });
+  const b29 = few29.codes.find((x) => x.code === "black_frames");
+  ok(b29.status === "not-enough-cases" && /not enough cases: 29 of 30/.test(b29.why) && few29.env === "GATEWAY_REFUND_METRICS=" && /not enough cases \(29 из 30\)/.test(few29.summary) && /оставить пустым/.test(few29.summary), `29 resolved cases at 100 %: «${b29.why}»; the line stays empty`);
+  const at30 = c.refundPolicyFromCases([...tech100, ...black(15), ...black(15, 0, 15, "refund")], { createdAt });
+  ok(at30.codes.find((x) => x.code === "black_frames").status === "enabled" && at30.env === "GATEWAY_REFUND_METRICS=black_frames=1", `30 resolved cases (shadow and sent): ${at30.env}`);
+  const frozen = (n, bad) => Array.from({ length: n }, (_, i) => ({ jobId: `fz${i}`, gateway: "frozen_frames", action: "shadow", human: i < bad ? "not-defect" : "defect" }));
+  const flick = Array.from({ length: 32 }, (_, i) => ({ jobId: `fl${i}`, gateway: "flicker", action: "shadow", human: i < 6 ? "not-defect" : "defect" }));
+  const mixed = [...tech100, ...black(30, 1), ...frozen(40, 0), ...flick, { jobId: "u1", gateway: "frozen_frames", action: "shadow", human: "unsure" }, { jobId: "x1", gateway: "no_provider", action: "refund", human: "defect" }];
+  const pm = c.refundPolicyFromCases(mixed, { createdAt, current: c.parseRefundMetrics("GATEWAY_REFUND_METRICS=flicker=0.91,black_frames=0.95") });
+  const st = Object.fromEntries(pm.codes.map((x) => [x.code, x.status]));
+  ok(pm.env === "GATEWAY_REFUND_METRICS=black_frames=0.9667,frozen_frames=1" && st.black_frames === "enabled" && st.frozen_frames === "enabled" && st.flicker === "below-threshold" && st.wrong_duration === "technical" && st.no_provider === "not-metric" && pm.codes[0].kind === "metric", `the thresholds met: ${pm.env} (flicker ${st.flicker}, technical codes outside the line)`);
+  ok(JSON.stringify(c.parseRefundMetrics(pm.env)) === JSON.stringify(pm.metricPrecision) && JSON.stringify(pm.changes) === JSON.stringify({ add: ["frozen_frames"], remove: ["flicker"], update: ["black_frames"] }) && pm.cases.unsure === 1, "the line reads back as code=precision pairs; against the running line: add, remove, update");
+  const cr2 = c.codesReport({ refunds: mixed, createdAt });
+  ok(JSON.stringify(cr2.policy.metricPrecision) === JSON.stringify(pm.metricPrecision) && cr2.env === pm.env, "the calculator and the codes report recommend the same line (one rule)");
+  const split = c.refundPolicyFromCases([...tech100, ...black(20, 0, 0, "refund"), ...black(20, 2, 20, "shadow")], { createdAt }).codes.find((x) => x.code === "black_frames");
+  ok(split.sent.n === 20 && split.sent.rate === 1 && split.shadow.n === 20 && split.shadow.rate === 0.9 && split.all.n === 40 && split.all.rate === 0.95 && split.status === "enabled", `sent and shadow apart (${split.sent.rate} on 20, ${split.shadow.rate} on 20); the code's precision over both (${split.all.rate})`);
+  const onlyBlack = c.refundPolicyFromCases(black(40), { createdAt });
+  ok(onlyBlack.codes[0].status === "set-not-ready" && /40 из 100/.test(onlyBlack.codes[0].why) && onlyBlack.env === "GATEWAY_REFUND_METRICS=", "a code ready on its own waits for the whole set (≥ 100 decided cases)");
+  ok(c.refundPolicyFromCases(mixed, { threshold: 0.97 }).env === "GATEWAY_REFUND_METRICS=frozen_frames=1" && c.refundPolicyFromCases([...mixed, { jobId: "bk0", gateway: "black_frames", action: "shadow", human: "unsure" }]).codes.find((x) => x.code === "black_frames").all.n === 29, "a stricter threshold drops a code; the last line for a job wins and «unsure» leaves the count");
+  let threw = 0;
+  for (const v of ["flicker=91", "flicker", "=0.9"]) {
+    try {
+      c.parseRefundMetrics(v);
+    } catch {
+      threw++;
+    }
+  }
+  ok(threw === 3 && Object.keys(c.parseRefundMetrics("")).length === 0 && Object.keys(c.parseRefundMetrics("GATEWAY_REFUND_METRICS=")).length === 0, "a malformed running line is refused; an empty one is no metric refund");
+  const pmd = c.refundPolicyMarkdown(pm);
+  ok(/^# Политика возврата по метрике/.test(pmd) && pmd.includes("```\nGATEWAY_REFUND_METRICS=black_frames=0.9667,frozen_frames=1\n```") && /\| flicker \| метрика \| 32 \|/.test(pmd) && !/СИНТЕТИКА/.test(pmd), "the Markdown for the owner: per code, sent and shadow, the line to set");
+
+  const rp = path.join(root, "scripts", "craft", "refund-policy.mjs");
+  const rEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "GATEWAY_REFUND_THRESHOLD"));
+  const rcli = (a, input, env = {}) => spawnSync(process.execPath, [rp, ...a], { cwd: root, encoding: "utf8", input, env: { ...rEnv, ...env } });
+  const rdry = rcli(["--dry-run"]);
+  ok(rdry.status === 0 && /^SYNTHETIC/.test(rdry.stdout) && /# synthetic, do not load: GATEWAY_REFUND_METRICS=black_frames=0\.9722/.test(rdry.stdout) && /frozen_frames\s+metric\s+not-enough-cases/.test(rdry.stdout), "refund-policy --dry-run: the fixture cases, marked synthetic; frozen frames «not enough cases»");
+  const mixedFile = f("mixed.jsonl", mixed.map((x) => JSON.stringify(x)).join("\n") + "\n{bad\n");
+  const rOut = path.join(tmp, "policy");
+  const rjson = rcli(["--cases", mixedFile, "--json", "--current", "flicker=0.91", "--out", rOut, "--created", createdAt]);
+  const rj = rjson.status === 0 ? JSON.parse(rjson.stdout) : null;
+  ok(rj && rj.schema === c.REFUND_POLICY_SCHEMA && rj.env === pm.env && rj.synthetic === null && rj.changes.remove.join() === "flicker" && /left out: not JSON/.test(rjson.stderr) && fs.existsSync(path.join(rOut, "refund-policy.md")), `refund-policy --cases <file> --json: ${rj?.env}`);
+  const rstdin = rcli(["--cases", "-"], [...tech100, ...black(12)].map((x) => JSON.stringify(x)).join("\n"));
+  ok(rstdin.status === 0 && /black_frames\s+metric\s+not-enough-cases/.test(rstdin.stdout) && /not enough cases: 12 of 30/.test(rstdin.stdout) && /^GATEWAY_REFUND_METRICS=$/m.test(rstdin.stdout), "refund-policy reads stdin (curl … | node …): 12 cases → «not enough cases», an empty line");
+  const utf16 = path.join(tmp, "cases-ps5.jsonl");
+  fs.writeFileSync(utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(mixed.map((x) => JSON.stringify(x)).join("\r\n"), "utf16le")]));
+  const bomFile = f("cases-bom.jsonl", "﻿" + mixed.map((x) => JSON.stringify(x)).join("\n"));
+  const r16 = rcli(["--cases", utf16, "--json"]);
+  const rBom = rcli(["--cases", bomFile, "--json"]);
+  ok(r16.status === 0 && JSON.parse(r16.stdout).env === pm.env && !r16.stderr && rBom.status === 0 && JSON.parse(rBom.stdout).env === pm.env && !rBom.stderr, "a file saved by Windows PowerShell 5 (`>` writes UTF-16LE) or with a UTF-8 BOM reads the same");
+  const rLines = (r) => r.stdout.split(/\r?\n/);
+  const rEnvT = rcli(["--cases", mixedFile, "--json"], undefined, { GATEWAY_REFUND_THRESHOLD: "0.97" });
+  const rArgT = rcli(["--cases", mixedFile, "--threshold", "0.97"], undefined, { GATEWAY_REFUND_THRESHOLD: "0.85" });
+  const rEmptyT = rcli(["--cases", mixedFile, "--threshold", ""], undefined, { GATEWAY_REFUND_THRESHOLD: "0.97" });
+  const envT = rEnvT.status === 0 ? JSON.parse(rEnvT.stdout) : null;
+  ok(envT?.threshold === 0.97 && !/black_frames/.test(envT.env) && /black_frames/.test(pm.env), `refund-policy takes GATEWAY_REFUND_THRESHOLD of its environment by default: a code under it never enters the line (${envT?.env})`);
+  ok(/^threshold 0\.97 \(--threshold\)/.test(rLines(rArgT)[0]) && /^threshold 0\.97 \(GATEWAY_REFUND_THRESHOLD\)/.test(rLines(rEmptyT)[0]) && /^threshold 0\.85 \(default/.test(rLines(rcli(["--cases", mixedFile]))[0]) && /^threshold /.test(rLines(rdry)[1]), "the threshold used and where it came from are printed first (after the SYNTHETIC line); --threshold wins, an empty one is not given");
+  // the held-out seed is single-use: refused unless named twice (nothing built, nothing run)
+  const seedEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "GARGONA_HELD_OUT_OK"));
+  const pairsCli = (a, env = {}) => spawnSync(process.execPath, [path.join(root, "test", "craft-pairs.mjs"), ...a], { cwd: root, encoding: "utf8", env: { ...seedEnv, ...env }, timeout: 120000 });
+  const s5 = pairsCli(["--extended", "60", "--seed", "5", "--families", "D1"]);
+  const s5wrong = pairsCli(["--extended", "60", "--seed", "5", "--families", "D1", "--held-out-ok", "6"], { GARGONA_HELD_OUT_OK: "4" });
+  const mp5 = spawnSync(process.execPath, [path.join(root, "scripts", "craft", "make-pairs.mjs"), "--extended", "2", "--seed", "5", "--codes", "-"], { cwd: root, encoding: "utf8", env: seedEnv });
+  ok(s5.status === 2 && /single-use/.test(s5.stdout) && /--held-out-ok 5/.test(s5.stdout) && s5wrong.status === 2 && mp5.status === 2 && /single-use/.test(mp5.stderr), `a held-out seed (5) is refused without --held-out-ok 5, also with another seed named; make-pairs refuses to build it (${s5.status}, ${s5wrong.status}, ${mp5.status})`);
+  ok(c.NOT_HELD_OUT.join() === "0,1,2,3", "seeds 0–3 are the spent ones (4 is G4's, single-use)");
+  ok(rcli([]).status === 2 && rcli(["--cases"]).status === 2 && rcli(["--cases", mixedFile, "--threshold", "85"]).status === 2 && rcli(["--cases", mixedFile, "--current", "flicker=91"]).status === 2 && rcli(["--cases", mixedFile, "--bogus"]).status === 2 && rcli(["--cases", mixedFile, "--json", "--json"]).status === 2, "refund-policy: no cases, a missing value, a threshold of 85, a bad --current, unknown or repeated options → exit 2");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

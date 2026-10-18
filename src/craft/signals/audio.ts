@@ -247,48 +247,74 @@ export function speechIn(samples: Float32Array, rate: number, start: number, end
 // ---------------------------------------------------------------- clicks, silence
 
 /**
- * З7. A click at a cut: a single jump in the waveform (first difference) far over the sound on both
- * sides. A new sound that starts at the cut (a beat, a consonant) keeps changing after it and is not a click.
+ * Where the splice is looked for around a cut time (ms each side). A cut time is a frame boundary (the
+ * timeline's, or a cut found in the picture: frame-quantized), while the sound may be spliced a frame off
+ * it (a one-frame L or J cut, an audio edit on its own grid, a codec's priming offset): 40 ms is a frame
+ * at 25 fps and more than one at 30.
  */
-export function clicksAt(samples: Float32Array, rate: number, cutTimes: number[]): Hit[] {
+export const CLICK_WINDOW_MS = 40;
+/** The strongest jumps in the window that are tested as the splice (a beat next to the cut may be bigger than the click). */
+const CLICK_CANDIDATES = 6;
+
+/**
+ * З7. A click at a cut: a single jump in the waveform (first difference) far over the sound on both
+ * sides, within CLICK_WINDOW_MS of the cut. A new sound that starts at the cut (a beat, a consonant, a
+ * noise burst) keeps changing after it and is not a click. One finding per cut at most, and one per click:
+ * two cuts closer than two windows (a one-frame shot, a cut found twice) share the click they both see.
+ */
+export function clicksAt(samples: Float32Array, rate: number, cutTimes: number[], o: { windowMs?: number } = {}): Hit[] {
   const out: Hit[] = [];
   const ms = (x: number) => Math.round((x * rate) / 1000);
-  for (const c of cutTimes) {
+  const win = ms(Math.max(10, o.windowMs ?? CLICK_WINDOW_MS));
+  const jump = (i: number) => Math.abs(samples[i] - samples[i - 1]);
+  const seen = new Set<number>();
+  for (const c of [...cutTimes].sort((a, b) => a - b)) {
     const i0 = Math.round(c * rate);
-    let peak = 0;
-    let at = i0;
-    for (let i = Math.max(1, i0 - ms(10)); i < Math.min(samples.length, i0 + ms(10)); i++) {
-      const d = Math.abs(samples[i] - samples[i - 1]);
-      if (d > peak) {
-        peak = d;
-        at = i;
-      }
+    const lo = Math.max(2, i0 - win);
+    const hi = Math.min(samples.length - 1, i0 + win);
+    // local maxima of the jump, strongest first (a click is one sample's jump; its neighbours are smaller)
+    const cand: number[] = [];
+    for (let i = lo; i < hi; i++) {
+      const d = jump(i);
+      if (d >= 0.02 && d >= jump(i - 1) && d > jump(i + 1)) cand.push(i);
     }
-    const rms = (a: number, b: number) => {
-      let s = 0;
-      let n = 0;
-      for (let i = Math.max(1, a); i < Math.min(samples.length, b); i++) {
-        const d = samples[i] - samples[i - 1];
-        s += d * d;
-        n++;
-      }
-      return n ? Math.sqrt(s / n) : 0;
-    };
-    const maxAbs = (a: number, b: number) => {
-      let m = 0;
-      for (let i = Math.max(1, a); i < Math.min(samples.length, b); i++) m = Math.max(m, Math.abs(samples[i] - samples[i - 1]));
-      return m;
-    };
-    const before = rms(at - ms(25), at - ms(3));
-    const after = rms(at + ms(3), at + ms(25));
-    const afterMax = maxAbs(at + ms(3), at + ms(25));
-    const ratio = peak / (Math.max(before, after) + 1e-5);
-    if (peak >= 0.02 && ratio >= 6 && peak >= 2.5 * afterMax) {
-      const t = at / rate;
-      out.push({ time: [t - 0.005, t + 0.005], value: ratio, measured: `скачок волны ${peak.toFixed(3)} на склейке ${c.toFixed(3)} с — в ${ratio.toFixed(0)} раз больше звука вокруг: слышен щелчок`, confidence: 0.85 });
-    }
+    cand.sort((a, b) => jump(b) - jump(a) || Math.abs(a - i0) - Math.abs(b - i0));
+    const at = cand.slice(0, CLICK_CANDIDATES).find((i) => clickAt(samples, rate, i, c) !== null);
+    if (at === undefined || seen.has(at)) continue;
+    seen.add(at);
+    out.push(clickAt(samples, rate, at, c)!);
   }
   return out;
+}
+
+/** Is the jump at sample `at` a click: far over the sound on both sides, and the sound after it does not keep jumping? */
+function clickAt(samples: Float32Array, rate: number, at: number, cut: number): Hit | null {
+  const ms = (x: number) => Math.round((x * rate) / 1000);
+  const peak = Math.abs(samples[at] - samples[at - 1]);
+  const rms = (a: number, b: number) => {
+    let s = 0;
+    let n = 0;
+    for (let i = Math.max(1, a); i < Math.min(samples.length, b); i++) {
+      const d = samples[i] - samples[i - 1];
+      s += d * d;
+      n++;
+    }
+    return n ? Math.sqrt(s / n) : 0;
+  };
+  const maxAbs = (a: number, b: number) => {
+    let m = 0;
+    for (let i = Math.max(1, a); i < Math.min(samples.length, b); i++) m = Math.max(m, Math.abs(samples[i] - samples[i - 1]));
+    return m;
+  };
+  const before = rms(at - ms(25), at - ms(3));
+  const after = rms(at + ms(3), at + ms(25));
+  const afterMax = maxAbs(at + ms(3), at + ms(25));
+  const ratio = peak / (Math.max(before, after) + 1e-5);
+  if (!(peak >= 0.02 && ratio >= 6 && peak >= 2.5 * afterMax)) return null;
+  const t = at / rate;
+  const off = Math.round((t - cut) * 1000);
+  const where = Math.abs(off) >= 3 ? `в ${Math.abs(off)} мс ${off > 0 ? "после" : "до"} склейки ${cut.toFixed(3)} с` : `на склейке ${cut.toFixed(3)} с`;
+  return { time: [t - 0.005, t + 0.005], value: ratio, measured: `скачок волны ${peak.toFixed(3)} ${where} — в ${ratio.toFixed(0)} раз больше звука вокруг: слышен щелчок`, confidence: 0.85 };
 }
 
 /** З5. Digital silence inside sound: ≥ 120 ms of exact zeros with sound (room tone counts) on both sides. */

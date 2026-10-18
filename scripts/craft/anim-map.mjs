@@ -49,6 +49,21 @@ if (!jobs.length || jobs.some((j) => !j.file || !fs.existsSync(j.file))) {
   process.stderr.write("usage: npx electron scripts/craft/anim-map.mjs <composition.html> [--frames 10] [--out map.json] | --batch jobs.json\n");
   process.exit(2);
 }
+// A template's declared params (<script id="gargona-template">) start from their defaults and the given
+// ones override them, as the app does when it places a template (src/main/motion-host.ts): without that a
+// template asks for font-family "undefined" and every glyph of it falls back (Н8).
+for (const j of jobs) {
+  let meta = null;
+  try {
+    const m = /<script[^>]*id=["']gargona-template["'][^>]*>([\s\S]*?)<\/script>/i.exec(fs.readFileSync(j.file, "utf8"));
+    meta = m ? JSON.parse(m[1]) : null;
+  } catch {
+    meta = null;
+  }
+  const defaults = {};
+  for (const [k, d] of Object.entries(meta?.params || {})) if (d && typeof d === "object" && "default" in d) defaults[k] = d.default;
+  j.params = { ...defaults, ...(j.params || {}) };
+}
 const fail = (msg) => {
   process.stderr.write(`anim-map: ${msg}\n`);
   exit(1);

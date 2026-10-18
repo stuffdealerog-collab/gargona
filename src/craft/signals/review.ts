@@ -3,7 +3,8 @@
  * black and frozen frames, flashes, clipping and true peak, loudness jumps, voice level between
  * clips, clicks at cuts, digital silence, black bars, soft upscale, frame-rate judder, cuts against
  * the beat, banding, strobing of fast motion; with a generation spec also the delivered clip against
- * the request (D4) and an empty frame from a provider filter (D5). Checks run only where they apply to the material's origin (17 §4.3); a check
+ * the request (D4) and an empty frame from a provider filter (D5); with a target platform also the frame's
+ * format against it (К10 aspect-mismatch). Checks run only where they apply to the material's origin (17 §4.3); a check
  * that fails (a broken stream, a file too long for a pass) is listed in `skipped` with the reason
  * "error" and the rest of the review goes on.
  *
@@ -14,7 +15,8 @@ import type { Origin } from "../core/codes.js";
 import { NOTHING_TO_CHECK, type CraftReport } from "../core/report.js";
 import type { Hit as CoreHit } from "../core/findings.js";
 import { formatHits, isVisualKind, type GenSpec } from "../core/generation.js";
-import { decodeAudio, integratedOf, isEnvironmentFault, isFileFault, loudness, probe, type Tools } from "./media.js";
+import { aspectMismatch, targetPlatform, type TargetPlatform } from "../core/formats.js";
+import { decodeAudio, displayFrame, integratedOf, isEnvironmentFault, isFileFault, loudness, probe, type Tools } from "./media.js";
 import { bandingHits, blackBars, blackFrames, cuts as findCuts, emptyFrames, flashes, fpsJudder, frozenFrames, scanDetail, scanVideo, softUpscale, strobing, type Hit } from "./video.js";
 import { beats as findBeats, clicksAt, clipStretches, clipping, cutsAgainstBeat, digitalSilence, levelJumps, loudnessJumps, scanClipping, speechIn, T2_MIN_CUTS } from "./audio.js";
 
@@ -27,6 +29,11 @@ export interface MediaReviewOptions extends Tools {
   beats?: number[] | null;
   /** Where the voice is (transcript segments, seconds); a speech-band energy test when left out. */
   voice?: Array<[number, number]> | null;
+  /**
+   * Where the video goes ("shorts", "reels", "tiktok", "youtube"; aliases as core/formats.ts targetPlatform):
+   * turns on К10 aspect-mismatch, the frame against the format the platform shows full screen.
+   */
+  platform?: TargetPlatform | string | null;
   /** What a generation was ordered as (duration, size, fps): turns on D4 and D5 (plan 18 E1.3). */
   spec?: GenSpec | null;
   /**
@@ -76,6 +83,19 @@ export async function reviewMedia(file: string, o: MediaReviewOptions = {}): Pro
       for (const { slug, hit } of formatHits(pr, o.spec)) b.add(`D4.${slug}`, [hit]);
     }
   } else if (o.origin === "generated") b.skip("D4.wrong-format", "no-input", "нет заказа генерации (длительность, размер): сверять не с чем");
+  if (pr.video && b.applies("K10.aspect-mismatch")) {
+    const platform = targetPlatform(o.platform);
+    if (!platform) b.skip("K10.aspect-mismatch", "no-input", o.platform ? `неизвестная площадка «${String(o.platform).slice(0, 40)}»: формат сверять не с чем` : NOTHING_TO_CHECK.platform);
+    else {
+      const video = pr.video;
+      await stage(["K10.aspect-mismatch"], async () => {
+        const shown = await displayFrame(file, video, o);
+        b.ran("K10.aspect-mismatch");
+        const hit = aspectMismatch(shown, platform, pr.duration);
+        if (hit) b.add("K10.aspect-mismatch", [hit]);
+      });
+    }
+  }
   if (pr.video) {
     const video = pr.video;
     await stage(["D1.black-frames", "D2.frozen-frames", "D3.flashing", "K10.black-bars", "K10.fps-judder", "M11.strobing", ...(d5 ? ["D5.empty-frame"] : [])], async () => {

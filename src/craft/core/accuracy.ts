@@ -14,13 +14,22 @@
  *   refundPolicy(...)                      the RefundPolicy the gateway may load: per metric code its precision
  *                                          from people-checked cases, or (black and frozen frames) from the
  *                                          held-out D1/D2 pairs once people agree
- *   codesReport({ pairs, accuracy, refunds })   gargona.craft-codes-report/1 for the G4 meeting
- *   accuracyMarkdown / codesReportMarkdown      the same as text for the owner (Russian)
+ *   codesReport({ pairs, accuracy, refunds })   gargona.craft-codes-report/1 for the G4 meeting, with the
+ *                                          readiness of its inputs (the 40-pair key, three labellers, the
+ *                                          held-out extended run, ≥ 100 cases)
+ *   refundPolicyFromCases(cases)           gargona.craft-refund-policy/1: the gateway's GET /admin/checks/cases
+ *                                          per code (sent and shadow apart), the ≥ 30-case rule and the
+ *                                          recommended GATEWAY_REFUND_METRICS line (scripts/craft/refund-policy.mjs)
+ *   accuracyMarkdown / codesReportMarkdown / refundPolicyMarkdown   the same as text for the owner (Russian)
+ *
+ * Synthetic inputs (the fixtures of test/fixtures/craft/accuracy/, a dry run) mark every report built on
+ * them `synthetic`, with a banner in the Markdown: such a report is never G4 evidence.
  *
  * Until the editors' labels arrive (owner action, plan 18 E1.5), the reports say «разметка не получена»
  * and judge the codes on the minimal pairs alone — synthetic truth, never presented as the people's.
  */
 import { codeInfo } from "./codes.js";
+import { TECHNICAL } from "./generation.js";
 import type { CraftReport } from "./report.js";
 
 export const ACCURACY_SCHEMA = "gargona.craft-accuracy/1" as const;
@@ -78,6 +87,8 @@ const ANSWERS: readonly PairAnswer[] = ["A", "B", "same"];
 export interface LabelKey {
   schema: "gargona.craft-label-key/1";
   bundle: string;
+  /** A fixture key (test/fixtures/craft/accuracy/): every report on it is marked synthetic. */
+  synthetic?: boolean;
   items: Record<string, { pair: string; code: string; control: boolean; expect: PairAnswer; defectFile?: "A" | "B"; defectSide?: "A" | "B" | null; title?: string }>;
 }
 export interface LabelFile {
@@ -94,6 +105,28 @@ export interface PairsRun {
   extended?: number | null;
   table?: Array<{ code: string; n: number; tp: number; fn: number; tn: number; fp: number; controls: number; accuracy?: number; skipped?: boolean }>;
   reports?: Record<string, CraftReport>;
+  /** --families / --only of the run: a partial run (not the full set the gate counts). */
+  families?: string[] | null;
+  only?: string[] | null;
+  /** A fixture run (not made by test/craft-pairs.mjs): every report on it is marked synthetic. */
+  synthetic?: boolean | null;
+}
+
+/** The size of the labelled set (plan 18 E1.5: the owner and two editors label 40 pairs). */
+export const LABEL_SET_SIZE = 40;
+
+/**
+ * Why an input is synthetic, or null for a real one: a file marked `synthetic: true` (runs, keys, refund
+ * case lines), a labelling bundle whose id starts with «synthetic» (the labels' schema has no room for a
+ * flag: the bundle id carries it to key and labels alike), a run whose generator says so.
+ */
+export function syntheticReason(x: unknown, what: string): string | null {
+  const o = x as Record<string, unknown> | null;
+  if (!o || typeof o !== "object") return null;
+  if (o.synthetic === true) return `${what}: помечен как синтетика`;
+  if (typeof o.bundle === "string" && /^synthetic/i.test(o.bundle)) return `${what}: набор ${o.bundle} — синтетический`;
+  if (typeof o.generator === "string" && /synthetic|fixture/i.test(o.generator)) return `${what}: генератор ${o.generator}`;
+  return null;
 }
 
 /** Problems of a key or a labels file (they come from people's computers), empty when it is fine. */
@@ -200,6 +233,8 @@ export interface AccuracyReport {
   /** The people's majority contradicts the pair's truth: the defect is not visible (or the control is), so the pair needs a look. */
   disputed: Array<{ item: string; pair: string; code: string; truth: PairAnswer; majority: PairAnswer }>;
   notes: string[];
+  /** Built on fixture inputs (a dry run): never the people's labels. Absent or null for a real report. */
+  synthetic?: { reasons: string[] } | null;
 }
 
 function confusionOf(truth: PairAnswer, said: PairAnswer, c: AccuracyGroup["confusion"]) {
@@ -220,7 +255,7 @@ function confusionOf(truth: PairAnswer, said: PairAnswer, c: AccuracyGroup["conf
  * and against the people, whether people see the defects, the confusion, disagreements and disputed pairs.
  * `detector` is the judge's answer per item (detectorAnswers); labels of another bundle are left out.
  */
-export function scoreLabelled(key: LabelKey, labelFiles: LabelFile[], detector: Record<string, PairAnswer>, o: { createdAt?: string; minVotes?: number } = {}): AccuracyReport {
+export function scoreLabelled(key: LabelKey, labelFiles: LabelFile[], detector: Record<string, PairAnswer>, o: { createdAt?: string; minVotes?: number; synthetic?: string[] | null } = {}): AccuracyReport {
   const labels = labelFiles.filter((l) => l.bundle === key.bundle);
   const ignored = labelFiles.filter((l) => l.bundle !== key.bundle).map((l) => l.labeller);
   const items = Object.keys(key.items);
@@ -290,6 +325,8 @@ export function scoreLabelled(key: LabelKey, labelFiles: LabelFile[], detector: 
   const missing = items.filter((it) => !detector[it]).length;
   if (missing) notes.push(`У судьи нет ответа на ${missing} из ${items.length} пар (их нет в прогоне минимальных пар).`);
   notes.push(`На 40 размеченных парах кодов по 4–15 пар: это проверка сигналов глазами людей, а не счёт «≥ ${ACCURACY_GATE.minPairs} пар на код» — он идёт по расширенному набору пар.`);
+  const synthetic = o.synthetic?.length ? { reasons: [...o.synthetic] } : null;
+  if (synthetic) notes.unshift(`СИНТЕТИКА: пробный прогон на фикстурах (${synthetic.reasons.join("; ")}). Это не разметка людей и не довод для G4.`);
   return {
     schema: ACCURACY_SCHEMA,
     bundle: key.bundle,
@@ -304,6 +341,7 @@ export function scoreLabelled(key: LabelKey, labelFiles: LabelFile[], detector: 
     disagreements,
     disputed,
     notes,
+    synthetic,
   };
 }
 
@@ -394,32 +432,43 @@ export function scoreRefunds(cases: RefundCase[], o: { threshold?: number } = {}
   return { n: list.length, confirmed, notDefect: decided.length - confirmed, unsure: list.length - decided.length, shadow: decided.filter((c) => c.action === "shadow").length, precision, byGateway, pass, enough, metric, policy: { threshold, metricPrecision } };
 }
 
-/** The metric codes the pairs may seed: D1 → black_frames, D2 → frozen_frames (the stage-0 code D1+D2). */
+/** The metric codes the held-out pairs measure too: D1 → black_frames, D2 → frozen_frames (the stage-0 code D1+D2). */
 export const PAIR_SEEDED: Readonly<Record<string, string>> = { black_frames: "D1", frozen_frames: "D2" };
 
 export interface RefundPolicyReport {
   threshold: number;
-  /** What the gateway loads (GATEWAY refund metrics): code → measured precision. */
+  /** What the gateway loads (GATEWAY_REFUND_METRICS): code → measured precision. */
   metricPrecision: Record<string, number>;
-  /** Per metric code that has any evidence: where its number comes from, or why it stays off. */
+  /**
+   * Per metric code that has any evidence: where its number comes from and why it is on or off. `cases`: the
+   * people-checked cases (≥ 30 decided: they settle it; fewer: «not enough cases»); `pairs`: the held-out
+   * D1/D2 pairs, for information only — never enabled by them.
+   */
   codes: Record<string, { source: "cases" | "pairs" | null; precision: number | null; n: number; lower: number | null; enabled: boolean; why: string }>;
 }
 
 /**
  * The RefundPolicy for the gateway (gateway/src/jobs/service.ts: «measured precision per metric code on the
- * labelled set»). Per metric code: people-checked cases settle it once the code has ≥ 30 decided cases
- * (`scoreRefunds`); before that, black and frozen frames may be seeded from the held-out minimal pairs —
- * only when the D1+D2 code passes the G4 verdict (held-out ≥ 60 pairs at ≥ 85 % and people agree), with the
- * pairs' precision tp / (tp + fp) of that code at the threshold and its Wilson lower bound ≥ 78 % on ≥ 30
- * flagged sides. Every refund of a metric code still needs the blind judge's confirmation (generation.ts).
+ * labelled set»). Binding rule of G4 (sprint 4): a metric code enters the policy only with ≥ 30 resolved
+ * cases — people-checked cases, shadow ones included (`scoreRefunds`: the code's precision at the threshold,
+ * Wilson lower bound ≥ 78 %, and the whole set passing). The held-out minimal pairs of black and frozen
+ * frames are shown beside it (tp / (tp + fp) of the code, once the D1+D2 code passes G4) but enable nothing:
+ * synthetic clips are not the live generations the refunds are paid on. Every refund of a metric code still
+ * needs the blind judge's confirmation (generation.ts).
  */
 export function refundPolicy(input: { refunds?: RefundScore | null; pairs?: PairsRun | null; d1d2?: CodeVerdict["verdict"] | null; threshold?: number }): RefundPolicyReport {
   const threshold = input.threshold ?? input.refunds?.policy.threshold ?? ACCURACY_GATE.refund;
   const codes: RefundPolicyReport["codes"] = {};
   const metricPrecision: Record<string, number> = {};
   for (const [code, m] of Object.entries(input.refunds?.metric ?? {})) {
-    if (!m.decided) continue;
-    codes[code] = { source: "cases", precision: m.rate.rate, n: m.rate.n, lower: m.rate.interval?.[0] ?? null, enabled: m.enabled, why: m.enabled ? `проверенные людьми случаи: ${pct(m.rate.rate, 1)} на ${m.rate.n}` : !input.refunds?.pass ? "весь набор случаев не прошёл (или меньше 100)" : `случаи не дотягивают: ${pct(m.rate.rate, 1)}, нижняя граница ${pct(m.rate.interval?.[0])}` };
+    const why = !m.decided
+      ? `not enough cases: ${m.rate.n} из ${ACCURACY_GATE.refundPerCode} решённых — код остаётся тенью`
+      : m.enabled
+        ? `проверенные людьми случаи: ${pct(m.rate.rate, 1)} на ${m.rate.n}`
+        : !input.refunds?.pass
+          ? "весь набор случаев не прошёл (или меньше 100)"
+          : `случаи не дотягивают: ${pct(m.rate.rate, 1)}, нижняя граница ${pct(m.rate.interval?.[0])}`;
+    codes[code] = { source: "cases", precision: m.rate.rate, n: m.rate.n, lower: m.rate.interval?.[0] ?? null, enabled: m.enabled, why };
     if (m.enabled) metricPrecision[code] = m.rate.rate as number;
   }
   const table = input.pairs?.table ?? [];
@@ -430,18 +479,185 @@ export function refundPolicy(input: { refunds?: RefundScore | null; pairs?: Pair
     const tp = rows.reduce((s, r) => s + r.tp, 0);
     const flagged = tp + rows.reduce((s, r) => s + r.fp, 0);
     const pr = rate(tp, flagged);
-    const ok = input.d1d2 === "pass" && flagged >= ACCURACY_GATE.refundPerCode && (pr.rate ?? 0) >= threshold && !!pr.interval && pr.interval[0] >= ACCURACY_GATE.refundLower;
     codes[code] = {
-      source: ok ? "pairs" : null,
+      source: input.d1d2 === "pass" ? "pairs" : null,
       precision: pr.rate,
       n: flagged,
       lower: pr.interval?.[0] ?? null,
-      enabled: ok,
-      why: ok ? `отложенные пары ${craft}: ${pct(pr.rate, 1)} на ${flagged} найденных сторонах, люди согласны` : input.d1d2 !== "pass" ? `код D1+D2 ещё не прошёл G4 (${input.d1d2 ?? "нет вердикта"}): пары не включают возврат` : `пары ${craft}: ${pct(pr.rate, 1)} на ${flagged}, нижняя граница ${pct(pr.interval?.[0])}`,
+      enabled: false,
+      why: `${input.d1d2 === "pass" ? `отложенные пары ${craft}: ${pct(pr.rate, 1)} на ${flagged} найденных сторонах — справочно` : `код D1+D2 ещё не прошёл G4 (${input.d1d2 ?? "нет вердикта"})`}; not enough cases: случаев нет, в политику код входит только с ≥ ${ACCURACY_GATE.refundPerCode} решёнными случаями`,
     };
-    if (ok) metricPrecision[code] = pr.rate as number;
   }
   return { threshold, metricPrecision, codes };
+}
+
+// ---------------------------------------------------------------- the refund-policy calculator (GATEWAY_REFUND_METRICS)
+
+export const REFUND_POLICY_SCHEMA = "gargona.craft-refund-policy/1" as const;
+
+/**
+ * The gateway's GATEWAY_REFUND_METRICS line for a RefundPolicy (gateway/src/config.ts: "code=precision,…",
+ * each in [0, 1]); codes sorted. An empty value means no metric refund at all — every metric defect stays a
+ * shadow case (the gateway's safe default).
+ */
+export function refundMetricsEnv(metricPrecision: Record<string, number>): string {
+  return `GATEWAY_REFUND_METRICS=${Object.keys(metricPrecision)
+    .sort()
+    .map((k) => `${k}=${metricPrecision[k]}`)
+    .join(",")}`;
+}
+
+/** A GATEWAY_REFUND_METRICS value (with or without the name) → code → precision; throws as the gateway does. */
+export function parseRefundMetrics(v: string | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  const text = String(v ?? "").trim().replace(/^GATEWAY_REFUND_METRICS=/, "");
+  for (const part of text.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const i = part.indexOf("=");
+    if (i <= 0) throw new Error(`GATEWAY_REFUND_METRICS: "${part}" is not code=precision`);
+    const k = part.slice(0, i).trim();
+    const n = Number(part.slice(i + 1).trim());
+    if (!(n >= 0 && n <= 1)) throw new Error(`GATEWAY_REFUND_METRICS: precision of ${k} must be in [0, 1]`);
+    out[k] = n;
+  }
+  return out;
+}
+
+export interface RefundCodeStats {
+  /** The gateway's defect code (the case's `gateway`). */
+  code: string;
+  /** metric: needs a measured precision; technical: refunded as it is; other: not a code the policy knows. */
+  kind: "metric" | "technical" | "other";
+  /** Decided cases (unsure left out), sent and shadow together: the code's measured precision. */
+  all: Rate;
+  /** Decided cases acted on (refund or regenerate). */
+  sent: Rate;
+  /** Decided shadow cases (refunds the policy held back; never sent). */
+  shadow: Rate;
+  unsure: number;
+  /**
+   * enabled: in the recommended line; not-enough-cases: under 30 decided cases; below-threshold: precision
+   * under the threshold or the Wilson lower bound under 78 %; set-not-ready: the code is ready but the whole
+   * set is under 100 decided cases or fails; technical / not-metric: never in the line.
+   */
+  status: "enabled" | "not-enough-cases" | "below-threshold" | "set-not-ready" | "technical" | "not-metric";
+  why: string;
+}
+
+/** gargona.craft-refund-policy/1: what to put into GATEWAY_REFUND_METRICS, from people-checked cases. */
+export interface RefundPolicyCalc {
+  schema: typeof REFUND_POLICY_SCHEMA;
+  createdAt: string;
+  threshold: number;
+  rules: { perCode: number; total: number; lower: number };
+  cases: { jobs: number; decided: number; unsure: number; shadow: number };
+  overall: { all: Rate; sent: Rate; shadow: Rate; pass: boolean | null; why: string };
+  codes: RefundCodeStats[];
+  /** The recommended RefundPolicy.metricPrecision (only enabled metric codes). */
+  metricPrecision: Record<string, number>;
+  /** The recommended line, e.g. "GATEWAY_REFUND_METRICS=black_frames=0.9667". */
+  env: string;
+  /** Against the line the gateway runs now (--current): what to add, remove or update. Null without it. */
+  changes: { add: string[]; remove: string[]; update: string[] } | null;
+  summary: string;
+  synthetic: { reasons: string[] } | null;
+  automatic: true;
+}
+
+/**
+ * The refund-policy calculator over the gateway's GET /admin/checks/cases (one case a job, the last line
+ * wins, «unsure» left out): precision per gateway code with the cases acted on and the shadow ones apart,
+ * and the metric codes that may enter GATEWAY_REFUND_METRICS — ≥ 30 decided cases of the code, precision at
+ * the threshold, Wilson lower bound ≥ 78 %, and the whole set passing (≥ 100 decided cases, ≥ 85 %, lower
+ * bound ≥ 78 %): the same rule as scoreRefunds, so this line and the codes report never disagree.
+ * Technical codes are refunded as they are and never enter the line.
+ */
+export function refundPolicyFromCases(cases: RefundCase[], o: { threshold?: number; current?: Record<string, number> | null; createdAt?: string; synthetic?: string[] | null } = {}): RefundPolicyCalc {
+  const threshold = o.threshold ?? ACCURACY_GATE.refund;
+  const score = scoreRefunds(cases, { threshold });
+  const byJob = new Map<string, RefundCase>();
+  for (const c of cases) byJob.set(c.jobId, c);
+  const list = [...byJob.values()];
+  const decided = list.filter((c) => c.human !== "unsure");
+  const conf = (xs: RefundCase[]) => rate(xs.filter((c) => c.human === "defect").length, xs.length);
+  const isShadow = (c: RefundCase) => c.action === "shadow";
+  const kindOf = (code: string): RefundCodeStats["kind"] => ((METRIC_GATEWAY_CODES as readonly string[]).includes(code) ? "metric" : (TECHNICAL as readonly string[]).includes(code) ? "technical" : "other");
+  const rank = { metric: 0, technical: 1, other: 2 } as const;
+  const codeList = [...new Set(list.map((c) => c.gateway))].sort((a, b) => rank[kindOf(a)] - rank[kindOf(b)] || a.localeCompare(b));
+  const setWhy =
+    score.pass == null
+      ? `весь набор: ${decided.length} из ${ACCURACY_GATE.refundCases} решённых случаев`
+      : score.pass
+        ? `весь набор проходит: ${pct(score.precision.rate, 1)} [${iv(score.precision)}] на ${decided.length}`
+        : `весь набор не проходит: ${pct(score.precision.rate, 1)}, нижняя граница ${pct(score.precision.interval?.[0], 1)} на ${decided.length}`;
+  const codes: RefundCodeStats[] = codeList.map((code) => {
+    const kind = kindOf(code);
+    const mine = decided.filter((c) => c.gateway === code);
+    const all = conf(mine);
+    const st = { code, kind, all, sent: conf(mine.filter((c) => !isShadow(c))), shadow: conf(mine.filter(isShadow)), unsure: list.filter((c) => c.gateway === code && c.human === "unsure").length };
+    if (kind === "technical") return { ...st, status: "technical" as const, why: "технический брак: возврат идёт как есть, точность — справочно" };
+    if (kind === "other") return { ...st, status: "not-metric" as const, why: "не код по метрике шлюза: в GATEWAY_REFUND_METRICS не входит" };
+    const m = score.metric[code];
+    if (all.n < ACCURACY_GATE.refundPerCode) return { ...st, status: "not-enough-cases" as const, why: `not enough cases: ${all.n} of ${ACCURACY_GATE.refundPerCode} resolved — мало случаев, код остаётся тенью` };
+    if ((all.rate as number) < threshold || !all.interval || all.interval[0] < ACCURACY_GATE.refundLower) return { ...st, status: "below-threshold" as const, why: `${pct(all.rate, 1)} [${iv(all)}] на ${all.n}: нужно ≥ ${pct(threshold)} и нижняя граница ≥ ${pct(ACCURACY_GATE.refundLower)}` };
+    if (!m?.enabled) return { ...st, status: "set-not-ready" as const, why: `код готов (${pct(all.rate, 1)} на ${all.n}), но ${setWhy}` };
+    return { ...st, status: "enabled" as const, why: `${pct(all.rate, 1)} [${iv(all)}] на ${all.n} (отправлено ${st.sent.n}, теневых ${st.shadow.n})` };
+  });
+  const metricPrecision = { ...score.policy.metricPrecision };
+  const env = refundMetricsEnv(metricPrecision);
+  let changes: RefundPolicyCalc["changes"] = null;
+  if (o.current) {
+    const cur = o.current;
+    changes = {
+      add: Object.keys(metricPrecision).filter((k) => !(k in cur)).sort(),
+      remove: Object.keys(cur).filter((k) => !(k in metricPrecision)).sort(),
+      update: Object.keys(metricPrecision).filter((k) => k in cur && cur[k] !== metricPrecision[k]).sort(),
+    };
+  }
+  const synthetic = o.synthetic?.length ? { reasons: [...o.synthetic] } : null;
+  const enabled = codes.filter((c) => c.status === "enabled");
+  const waiting = codes.filter((c) => c.kind === "metric" && c.status !== "enabled");
+  const summary = [
+    synthetic ? "СИНТЕТИКА (пробный прогон, не загружать в шлюз)." : "",
+    enabled.length ? `Включить возврат по метрике: ${enabled.map((c) => `${c.code} ${pct(c.all.rate, 1)} на ${c.all.n}`).join(", ")}. Строка: ${env}.` : `Ни один код по метрике не готов: GATEWAY_REFUND_METRICS оставить пустым — возвраты по метрике остаются тенью.`,
+    waiting.length ? `Ждут: ${waiting.map((c) => `${c.code} — ${c.status === "not-enough-cases" ? `not enough cases (${c.all.n} из ${ACCURACY_GATE.refundPerCode})` : c.status === "set-not-ready" ? "ждёт весь набор" : "ниже порога"}`).join("; ")}.` : "",
+    setWhy[0].toUpperCase() + setWhy.slice(1) + ".",
+    changes && (changes.add.length || changes.remove.length || changes.update.length) ? `Против текущей строки: добавить ${changes.add.join(", ") || "—"}, убрать ${changes.remove.join(", ") || "—"}, обновить ${changes.update.join(", ") || "—"}.` : changes ? "Текущая строка уже такая." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    schema: REFUND_POLICY_SCHEMA,
+    createdAt: o.createdAt ?? new Date().toISOString(),
+    threshold,
+    rules: { perCode: ACCURACY_GATE.refundPerCode, total: ACCURACY_GATE.refundCases, lower: ACCURACY_GATE.refundLower },
+    cases: { jobs: list.length, decided: decided.length, unsure: list.length - decided.length, shadow: decided.filter(isShadow).length },
+    overall: { all: score.precision, sent: conf(decided.filter((c) => !isShadow(c))), shadow: conf(decided.filter(isShadow)), pass: score.pass, why: setWhy },
+    codes,
+    metricPrecision,
+    env,
+    changes,
+    summary,
+    synthetic,
+    automatic: true,
+  };
+}
+
+const STATUS_RU: Record<RefundCodeStats["status"], string> = { enabled: "включить", "not-enough-cases": "not enough cases", "below-threshold": "ниже порога", "set-not-ready": "ждёт весь набор", technical: "технический", "not-metric": "не по метрике" };
+
+/** The calculator's result as Markdown for the owner (Russian). */
+export function refundPolicyMarkdown(r: RefundPolicyCalc): string {
+  const L: string[] = [];
+  L.push(`# Политика возврата по метрике — расчёт по проверенным случаям${r.synthetic ? " — СИНТЕТИКА" : ""}`, "");
+  if (r.synthetic) L.push(`> **СИНТЕТИКА — пробный прогон, строку в шлюз не загружать.** ${cell(r.synthetic.reasons.join("; "))}`, "");
+  L.push(`Создан ${r.createdAt}. Автоматический расчёт «Взгляда мастера», решение — за владельцем.`, "", `**Итог.** ${r.summary}`, "");
+  L.push(`Правила: код входит в строку при ≥ ${r.rules.perCode} решённых случаях, точности ≥ ${pct(r.threshold)} и нижней границе Уилсона ≥ ${pct(r.rules.lower)}, и когда весь набор проходит (≥ ${r.rules.total} решённых случаев). «Не уверен» не считается. Теневые случаи (возврат удержан политикой) считаются в точность кода, но показаны отдельно.`, "");
+  L.push(`Случаев ${r.cases.jobs}: решённых ${r.cases.decided} (теневых ${r.cases.shadow}), «не уверен» ${r.cases.unsure}. Весь набор: ${pct(r.overall.all.rate, 1)} [${iv(r.overall.all)}]; отправленные ${pct(r.overall.sent.rate, 1)} на ${r.overall.sent.n}; теневые ${pct(r.overall.shadow.rate, 1)} на ${r.overall.shadow.n}.`, "");
+  L.push("| Код шлюза | Вид | Решено | Точность [95 %] | Отправленные | Теневые | «Не уверен» | Статус | Почему |", "|---|---|---|---|---|---|---|---|---|");
+  for (const c of r.codes) L.push(`| ${cell(c.code)} | ${c.kind === "metric" ? "метрика" : c.kind === "technical" ? "технический" : "—"} | ${c.all.n} | ${pct(c.all.rate, 1)} [${iv(c.all)}] | ${c.sent.n ? `${pct(c.sent.rate, 1)} на ${c.sent.n}` : "—"} | ${c.shadow.n ? `${pct(c.shadow.rate, 1)} на ${c.shadow.n}` : "—"} | ${c.unsure} | **${STATUS_RU[c.status]}** | ${cell(c.why)} |`);
+  if (!r.codes.length) L.push("| — | — | 0 | — | — | — | 0 | — | случаев нет |");
+  L.push("", "Строка для `.env` шлюза (ставит только владелец):", "", "```", ...(r.synthetic ? ["# СИНТЕТИКА — не загружать"] : []), r.env, "```", "");
+  if (r.changes) L.push(`Против текущей строки: добавить ${r.changes.add.join(", ") || "—"}; убрать ${r.changes.remove.join(", ") || "—"}; обновить ${r.changes.update.join(", ") || "—"}.`, "");
+  return L.join("\n");
 }
 
 // ---------------------------------------------------------------- the codes report for G4
@@ -485,7 +701,50 @@ export interface CodesReport {
    */
   verdict: { codes: "pass" | "fail" | "pending"; refunds: "pass" | "fail" | "pending"; summary: string };
   notes: string[];
+  /** Whether the inputs are what the G4 meeting needs: the held-out extended run, the 40-pair key with three labellers, ≥ 100 cases. */
+  readiness: ReadinessCheck[];
+  /** The GATEWAY_REFUND_METRICS line of `policy` (refundMetricsEnv). */
+  env: string;
+  /** Built on fixture inputs (a dry run): never G4 evidence. */
+  synthetic: { reasons: string[] } | null;
   automatic: true;
+}
+
+export interface ReadinessCheck {
+  what: "pairs" | "labels" | "refunds";
+  ok: boolean;
+  detail: string;
+}
+
+/** Are the inputs those of the G4 meeting? Missing parts are not errors: the report says what it waits for. */
+function readinessOf(run: PairsRun | null, heldOut: boolean, acc: AccuracyReport | null, refunds: RefundScore | null): ReadinessCheck[] {
+  const out: ReadinessCheck[] = [];
+  const min = ACCURACY_GATE.minPairs;
+  if (!run) out.push({ what: "pairs", ok: false, detail: "нет прогона расширенного набора (node test/craft-pairs.mjs --extended 60 --seed 4 --held-out-ok 4 --json run-ext.json — только с «да» владельца)" });
+  else {
+    const gaps: string[] = [];
+    if (!heldOut) gaps.push(`зерно ${run.seed ?? "—"} не отложенное`);
+    if (!run.extended || run.extended < min) gaps.push(run.extended ? `по ${run.extended} на семейство (нужно ≥ ${min})` : "не расширенный набор (без --extended)");
+    if (run.families?.length || run.only?.length) gaps.push(`неполный прогон (${run.families?.length ? `--families ${run.families.join(",")}` : `--only ${(run.only ?? []).join(",")}`})`);
+    const table = run.table ?? [];
+    const short = STAGE0_CODES.filter((g) => table.filter((r) => groupOf(r.code) === g.group && !r.skipped).reduce((s, r) => s + r.n, 0) < min).map((g) => g.group);
+    if (short.length) gaps.push(`меньше ${min} пар: ${short.join(", ")}`);
+    out.push({ what: "pairs", ok: !gaps.length, detail: gaps.length ? gaps.join("; ") : `расширенный набор, зерно ${run.seed}, по ${run.extended} на семейство; у всех пяти кодов ≥ ${min} пар` });
+  }
+  if (!acc) out.push({ what: "labels", ok: false, detail: "разметка 40 пар не посчитана (--bundle или --key с --labels)" });
+  else {
+    const gaps: string[] = [];
+    if (acc.items !== LABEL_SET_SIZE) gaps.push(`в ключе ${acc.items} пар, а не ${LABEL_SET_SIZE}`);
+    const absent = STAGE0_CODES.filter((g) => !acc.groups.some((x) => x.group === g.group && x.items > 0)).map((g) => g.group);
+    if (absent.length) gaps.push(`в ключе нет пар кодов ${absent.join(", ")}`);
+    if (acc.status === "labels-pending") gaps.push("ответов людей нет");
+    else if (acc.status === "partial") gaps.push(`ответили ${acc.labellers.map((l) => `${l.name} (${l.role}, ${l.answered}/${acc.items})`).join(", ")}: нужны владелец и два монтажёра, все пары`);
+    if (acc.judged < acc.items) gaps.push(`у судьи нет ответа на ${acc.items - acc.judged} пар (--detector: прогон основного набора)`);
+    out.push({ what: "labels", ok: !gaps.length, detail: gaps.length ? gaps.join("; ") : `${acc.items} пар, ответили ${acc.labellers.length} (владелец и монтажёры), у судьи ответ на все` });
+  }
+  if (!refunds) out.push({ what: "refunds", ok: false, detail: "случаев нет (GET /admin/checks/cases → --refunds)" });
+  else out.push({ what: "refunds", ok: refunds.enough, detail: `${refunds.precision.n} решённых случаев из ${ACCURACY_GATE.refundCases} (теневых ${refunds.shadow}, «не уверен» ${refunds.unsure})` });
+  return out;
 }
 
 /**
@@ -512,7 +771,7 @@ const iv = (r: Rate | null | undefined) => (r?.interval ? `${pct(r.interval[0])}
  * and the people's check on the labelled pairs; the auto-refund decisions checked by people; one verdict
  * line for the G4 meeting. Any part may be missing — the report says what it is waiting for.
  */
-export function codesReport(input: { pairs?: PairsRun | null; accuracy?: AccuracyReport | null; refunds?: RefundCase[] | null; createdAt?: string }): CodesReport {
+export function codesReport(input: { pairs?: PairsRun | null; accuracy?: AccuracyReport | null; refunds?: RefundCase[] | null; createdAt?: string; synthetic?: string[] | null }): CodesReport {
   const run = input.pairs ?? null;
   const seed = run?.seed ?? null;
   const heldOut = !!run && seed != null && !(NOT_HELD_OUT as readonly number[]).includes(seed);
@@ -556,10 +815,12 @@ export function codesReport(input: { pairs?: PairsRun | null; accuracy?: Accurac
   const byCases = Object.entries(refunds?.metric ?? {}).filter(([, m]) => m.enabled).map(([k]) => k);
   const refundVerdict: CodesReport["verdict"]["refunds"] =
     !refunds || refunds.pass == null ? "pending" : !refunds.pass ? "fail" : byCases.length ? "pass" : metricCases.some((m) => m.decided) && metricCases.filter((m) => m.decided).every((m) => !m.enabled) ? "fail" : "pending";
-  const enabledText = Object.keys(policy.metricPrecision).length ? `включены по метрике: ${Object.keys(policy.metricPrecision).map((k) => `${k} (${policy.codes[k]?.source === "pairs" ? "по парам" : "по случаям"})`).join(", ")}` : "ни один код по метрике (чёрные и застывшие кадры) не включён";
+  const enabledText = Object.keys(policy.metricPrecision).length ? `включены по метрике: ${Object.keys(policy.metricPrecision).map((k) => `${k} (по случаям)`).join(", ")}` : "ни один код по метрике (чёрные и застывшие кадры) не включён";
   const passed = codes.filter((c) => c.verdict === "pass").length;
   const waiting = codes.filter((c) => c.verdict === "pending-labels").length;
+  const synthetic = input.synthetic?.length ? { reasons: [...input.synthetic] } : null;
   const summary = [
+    synthetic ? "СИНТЕТИКА (пробный прогон на фикстурах, не для G4)." : "",
     codesVerdict === "pass" ? `Все 5 кодов брака проходят (≥ ${pct(ACCURACY_GATE.perCode)} на ≥ ${ACCURACY_GATE.minPairs} парах и у людей).` : codesVerdict === "fail" ? `Не проходят: ${codes.filter((c) => c.verdict === "fail").map((c) => c.group).join(", ")}.` : `Проходят ${passed} из 5; ждут разметки людей — ${waiting}; остальные — ${codes.filter((c) => c.verdict === "insufficient" || c.verdict === "no-data").map((c) => `${c.group} (${c.why})`).join("; ") || "нет"}.`,
     refundVerdict === "pass"
       ? `Авто-возврат: ${pct(refunds!.precision.rate)} (нижняя граница ${pct(refunds!.precision.interval![0])}) на ${refunds!.precision.n} случаях — проходит; ${enabledText}.`
@@ -568,9 +829,13 @@ export function codesReport(input: { pairs?: PairsRun | null; accuracy?: Accurac
         : refunds?.pass
           ? `Авто-возврат: ${refunds.precision.n} случаев проходят, но ни один код по метрике не подтверждён случаями (нужно ≥ ${ACCURACY_GATE.refundPerCode} на код) — ждём; ${enabledText}.`
           : `Авто-возврат: ${refunds ? `${refunds.precision.n} из ${ACCURACY_GATE.refundCases} проверенных случаев` : "случаев нет"} — ждём; ${enabledText}.`,
-  ].join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
   const notes: string[] = [];
-  if (!run) notes.push("Нет прогона минимальных пар (node test/craft-pairs.mjs --extended 60 --seed 4 --json run.json).");
+  if (synthetic) notes.push(`СИНТЕТИКА: ${synthetic.reasons.join("; ")}. Отчёт проверяет только сборку отчёта; ни вердикты, ни строка политики возврата не довод для G4.`);
+  if (heldOut && !synthetic) notes.push(`Зерно ${seed} потрачено этим прогоном (оно одноразовое): перед любой правкой порогов добавьте ${seed} в NOT_HELD_OUT (src/craft/core/accuracy.ts); следующий отложенный прогон — зерно ${(seed as number) + 1}, тоже только с «да» владельца.`);
+  if (!run) notes.push("Нет прогона минимальных пар (node test/craft-pairs.mjs --extended 60 --seed 4 --held-out-ok 4 --json run.json).");
   else if (!heldOut) notes.push(`Прогон пар с зерном ${seed ?? "—"}: для ворот нужен отложенный набор (зерно ≥ 4: на зерне 0 подбирались пороги, зёрна 1–3 потрачены в спринтах 1–3).`);
   if (!acc) notes.push("Разметка 40 пар не посчитана (scripts/craft/accuracy-report.mjs --key … --labels …).");
   else if (acc.status !== "complete") notes.push(`Разметка 40 пар: ${acc.status === "labels-pending" ? "ответов людей нет" : `ответили ${acc.labellers.length} (нужны владелец и два монтажёра, все пары)`}.`);
@@ -586,6 +851,9 @@ export function codesReport(input: { pairs?: PairsRun | null; accuracy?: Accurac
     policy,
     verdict: { codes: codesVerdict, refunds: refundVerdict, summary },
     notes,
+    readiness: readinessOf(run, heldOut, acc, refunds),
+    env: refundMetricsEnv(policy.metricPrecision),
+    synthetic,
     automatic: true,
   };
 }
@@ -596,7 +864,8 @@ const cell = (s: string) => String(s).replace(/\|/g, "\\|").replace(/\s+/g, " ")
 /** The labelled-pairs report as Markdown for the owner (Russian). */
 export function accuracyMarkdown(a: AccuracyReport): string {
   const L: string[] = [];
-  L.push(`# Точность сигналов брака по разметке (набор ${cell(a.bundle)})`, "");
+  L.push(`# Точность сигналов брака по разметке (набор ${cell(a.bundle)})${a.synthetic ? " — СИНТЕТИКА" : ""}`, "");
+  if (a.synthetic) L.push(`> **СИНТЕТИКА — пробный прогон на фикстурах, не разметка людей и не для G4.** ${cell(a.synthetic.reasons.join("; "))}`, "");
   L.push(`Создан ${a.createdAt}. Статус разметки: **${a.status === "labels-pending" ? "ответов людей нет" : a.status === "partial" ? "частично" : "полностью"}**; разметчиков ${a.labellers.length}; пар ${a.items}, у судьи есть ответ на ${a.judged}.`, "");
   if (a.labellers.length) {
     L.push("| Разметчик | Роль | Ответил | «Не могу сказать» |", "|---|---|---|---|");
@@ -625,10 +894,18 @@ export function accuracyMarkdown(a: AccuracyReport): string {
 export function codesReportMarkdown(r: CodesReport): string {
   const L: string[] = [];
   const p = r.sources.pairs;
-  L.push("# Отчёт по кодам брака этапа 0 — к G4", "", `Создан ${r.createdAt}. Автоматический отчёт «Взгляда мастера», не экспертное заключение.`, "");
+  L.push(`# Отчёт по кодам брака этапа 0 — к G4${r.synthetic ? " — СИНТЕТИКА, пробный прогон" : ""}`, "");
+  if (r.synthetic) L.push(`> **СИНТЕТИКА — пробный прогон на фикстурах, не для G4.** ${cell(r.synthetic.reasons.join("; "))}`, "");
+  L.push(`Создан ${r.createdAt}. Автоматический отчёт «Взгляда мастера», не экспертное заключение.`, "");
   L.push(`**Итог.** ${r.verdict.summary}`, "");
   L.push(`Пороги (17 §13, план 18): каждый код ≥ ${pct(r.thresholds.perCode)} на ≥ ${r.thresholds.minPairs} парах; авто-возврат ≥ ${pct(r.thresholds.refund)} (нижняя граница ≥ ${pct(r.thresholds.refundLower)}) на ≥ ${r.thresholds.refundCases} случаях.`, "");
   L.push(`Источники: пары — ${p ? `${cell(p.generator ?? "?")}, ${p.seed == null ? "основной набор (без зерна)" : `зерно ${p.seed}`}${p.extended ? `, по ${p.extended} на семейство` : ""}, ${p.heldOut ? "отложенный набор" : "**не отложенный набор**"}` : "нет"}; разметка — ${r.sources.labels ? `${cell(r.sources.labels.bundle)}, ${r.sources.labels.status}, разметчиков ${r.sources.labels.labellers}` : "нет"}; случаи возврата — ${r.sources.refunds ? r.sources.refunds.n : "нет"}.`, "");
+  if (r.readiness?.length) {
+    L.push("## Готовность данных к G4", "", "| Что | Готово | Подробно |", "|---|---|---|");
+    const what = { pairs: "Расширенный набор пар", labels: "Разметка 40 пар", refunds: "Случаи возврата" } as const;
+    for (const x of r.readiness) L.push(`| ${what[x.what]} | ${x.ok ? "да" : "нет"} | ${cell(x.detail)} |`);
+    L.push("");
+  }
   L.push("## Пять кодов брака", "", "| Код | Пары: n | Пары: точность [95 %] | Люди: точность судьи | Люди видят брак | Вердикт |", "|---|---|---|---|---|---|");
   const row = (c: CodeVerdict) => `| ${cell(c.group)} — ${cell(c.title)} | ${c.pairs ? `${c.pairs.n} (контр. ${c.pairs.controls})` : "—"} | ${c.pairs ? `${pct(c.pairs.decisions.rate, 1)} [${iv(c.pairs.decisions)}]` : "—"} | ${c.labels?.vsAgreed?.n ? `${pct(c.labels.vsAgreed.rate)} [${iv(c.labels.vsAgreed)}], n ${c.labels.vsAgreed.n}` : "—"} | ${c.labels?.humansVsKey?.n ? `${pct(c.labels.humansVsKey.rate)}, n ${c.labels.humansVsKey.n}` : "—"} | **${VERDICT_RU[c.verdict]}** — ${cell(c.why)} |`;
   for (const c of r.codes) L.push(row(c));
@@ -644,9 +921,10 @@ export function codesReportMarkdown(r: CodesReport): string {
   }
   L.push("## Политика возврата для шлюза", "", "| Код по метрике | Источник | Точность | n | Нижняя граница | Включён | Почему |", "|---|---|---|---|---|---|---|");
   const pc = Object.entries(r.policy.codes);
-  if (pc.length) for (const [k, v] of pc) L.push(`| ${cell(k)} | ${v.source === "cases" ? "случаи" : v.source === "pairs" ? "пары" : "—"} | ${pct(v.precision, 1)} | ${v.n} | ${pct(v.lower, 1)} | ${v.enabled ? "да" : "нет"} | ${cell(v.why)} |`);
+  if (pc.length) for (const [k, v] of pc) L.push(`| ${cell(k)} | ${v.source === "cases" ? "случаи" : v.source === "pairs" ? "пары (справочно)" : "—"} | ${pct(v.precision, 1)} | ${v.n} | ${pct(v.lower, 1)} | ${v.enabled ? "да" : "нет"} | ${cell(v.why)} |`);
   else L.push("| — | — | — | — | — | нет | данных нет |");
   L.push("", "`RefundPolicy` (коды без числа — без авто-возврата; каждый возврат по метрике всё равно подтверждает слепой судья):", "", "```json", JSON.stringify({ threshold: r.policy.threshold, metricPrecision: r.policy.metricPrecision }, null, 1), "```", "");
+  if (r.env) L.push("Строка для `.env` шлюза (ставит только владелец; пустая — возвраты по метрике остаются тенью):", "", "```", ...(r.synthetic ? ["# СИНТЕТИКА — не загружать"] : []), r.env, "```", "");
   if (r.others.length) {
     L.push("## Остальные коды (справочно, в ворота не входят)", "", "| Код | Пары: n | Пары: точность [95 %] | Люди | Вердикт |", "|---|---|---|---|---|");
     for (const c of r.others) L.push(`| ${cell(c.group)} — ${cell(c.title)} | ${c.pairs ? c.pairs.n : "—"} | ${c.pairs ? `${pct(c.pairs.decisions.rate, 1)} [${iv(c.pairs.decisions)}]` : "—"} | ${c.labels?.vsHumans?.n ? `${pct(c.labels.vsHumans.rate)}, n ${c.labels.vsHumans.n}` : "—"} | ${VERDICT_RU[c.verdict]} |`);

@@ -35,6 +35,8 @@ export interface VideoScan {
   red: Float64Array;
   /** Black bar thickness per edge, the thinnest over all frames that are not black (pixels of SCAN). */
   bars: { top: number; bottom: number; left: number; right: number };
+  /** The same per frame (−1 for a black frame, not measured): bars of one shot inside an edit; absent in old scans. */
+  barFrames?: { top: Int16Array; bottom: Int16Array; left: Int16Array; right: Int16Array };
   /** One compact moving object per analysed frame (М11), in pixels of the scan; absent in old scans. */
   strobe?: StrobeSample[];
 }
@@ -100,6 +102,7 @@ class FrameMeasures {
   private prev: Buffer;
   private hasPrev = false;
   private bars: VideoScan["bars"];
+  private barFrames = { top: [] as number[], bottom: [] as number[], left: [] as number[], right: [] as number[] };
   /** The last STROBE.window frames (oldest first), the share of pixels that changed in each and where. */
   private ring: Buffer[] = [];
   private boxes: Array<[number, number, number, number] | null> = [];
@@ -205,20 +208,27 @@ class FrameMeasures {
       };
       // The hard edge may sit between two lines of the scan: the first line that is not black is then a
       // blend of bar and picture (the scaler averages them), so the step is taken over one or two lines.
+      // A bar is also flat: the lines inside it (one away from a possible blend line) do not brighten towards
+      // the picture. A vignette or a graduated filter that reaches black at the frame's edge does, line by
+      // line, and over a bright picture its last step can be as steep as a bar's edge.
       const edge = (line: (k: number) => { black: boolean; mean: number }, from: number, dir: 1 | -1, size: number) => {
         let n = 0;
         while (n < size && line(from + dir * n).black) n++;
         if (!n || n >= size) return n;
         const last = line(from + dir * (n - 1)).mean;
         const step = Math.max(line(from + dir * n).mean - last, n + 1 < size ? line(from + dir * (n + 1)).mean - last : 0);
-        return step >= 10 ? n : 0;
+        if (step < 10) return 0;
+        const ramp = n >= 3 ? line(from + dir * (n - 2)).mean - line(from + dir * (n - 3)).mean : 0;
+        return ramp > Math.max(2, 0.25 * step) ? 0 : n;
       };
+      const e = { top: edge(row, 0, 1, H), bottom: edge(row, H - 1, -1, H), left: edge(col, 0, 1, W), right: edge(col, W - 1, -1, W) };
       const b = this.bars;
-      b.top = Math.min(b.top, edge(row, 0, 1, H));
-      b.bottom = Math.min(b.bottom, edge(row, H - 1, -1, H));
-      b.left = Math.min(b.left, edge(col, 0, 1, W));
-      b.right = Math.min(b.right, edge(col, W - 1, -1, W));
-    }
+      b.top = Math.min(b.top, e.top);
+      b.bottom = Math.min(b.bottom, e.bottom);
+      b.left = Math.min(b.left, e.left);
+      b.right = Math.min(b.right, e.right);
+      for (const k of ["top", "bottom", "left", "right"] as const) this.barFrames[k].push(e[k]);
+    } else for (const k of ["top", "bottom", "left", "right"] as const) this.barFrames[k].push(-1);
   }
   finish(redShares: number[]): VideoScan {
     const N = this.mean.length;
@@ -226,7 +236,9 @@ class FrameMeasures {
     for (let i = 0; i < Math.min(N, redShares.length); i++) red[i] = redShares[i];
     const bars = { ...this.bars };
     if (bars.top === this.H) bars.top = bars.bottom = bars.left = bars.right = 0; // every frame black: no bars to speak of
-    return { fps: this.fps, count: N, width: this.W, height: this.H, mean: Float64Array.from(this.mean), std: Float64Array.from(this.std), range: Float64Array.from(this.range), dark: Float64Array.from(this.dark), diff: Float64Array.from(this.diff), red, bars, strobe: this.strobe };
+    const bf = this.barFrames;
+    const barFrames = { top: Int16Array.from(bf.top), bottom: Int16Array.from(bf.bottom), left: Int16Array.from(bf.left), right: Int16Array.from(bf.right) };
+    return { fps: this.fps, count: N, width: this.W, height: this.H, mean: Float64Array.from(this.mean), std: Float64Array.from(this.std), range: Float64Array.from(this.range), dark: Float64Array.from(this.dark), diff: Float64Array.from(this.diff), red, bars, barFrames, strobe: this.strobe };
   }
 }
 
@@ -624,26 +636,83 @@ export function cuts(v: VideoScan): number[] {
   return out;
 }
 
-/** K10 black bars: the picture does not fill the frame on two opposite sides. */
+/**
+ * Bars of one shot inside an edit (a 4:3 archive clip pillarboxed in 16:9, a horizontal clip letterboxed in a
+ * vertical edit): a run of frames with the same bars on two opposite sides, at least this long. The bars of a
+ * shot are centred (a scaler pads both sides alike): a dark band on one side only, or two of very different
+ * sizes, is picture.
+ */
+export const BAR_SHOT = { minSec: 0.5, minFrames: 8, symmetry: 0.25, jitter: 2 } as const;
+
+const barKind = (letter: boolean, pillar: boolean) => (letter && pillar ? "чёрные поля со всех сторон" : letter ? "чёрные полосы сверху и снизу" : "чёрные полосы слева и справа");
+
+/**
+ * K10 black bars: the picture does not fill the frame on two opposite sides — through the whole clip (the
+ * thinnest bars over every frame), or else in a shot of it (BAR_SHOT), one finding per such shot.
+ */
 export function blackBars(v: VideoScan): Hit[] {
   const { top, bottom, left, right } = v.bars;
   const hMin = Math.max(2, Math.round(0.01 * v.height));
   const wMin = Math.max(2, Math.round(0.01 * v.width));
   const letter = top >= hMin && bottom >= hMin;
   const pillar = left >= wMin && right >= wMin;
-  if (!letter && !pillar) return [];
-  const picW = 1 - (left + right) / v.width;
-  const picH = 1 - (top + bottom) / v.height;
-  const kind = letter && pillar ? "чёрные поля со всех сторон" : letter ? "чёрные полосы сверху и снизу" : "чёрные полосы слева и справа";
-  return [
-    {
-      time: [0, v.count / v.fps],
+  if (letter || pillar) {
+    const picW = 1 - (left + right) / v.width;
+    const picH = 1 - (top + bottom) / v.height;
+    return [
+      {
+        time: [0, v.count / v.fps],
+        value: 1 - picW * picH,
+        measured: `${barKind(letter, pillar)}: картинка занимает ${(picW * 100).toFixed(0)} % × ${(picH * 100).toFixed(0)} % кадра`,
+        confidence: 0.95,
+        extra: { bars: v.bars, region: { x: left / v.width, y: top / v.height, w: picW, h: picH } },
+      },
+    ];
+  }
+  return barredShots(v, hMin, wMin);
+}
+
+type Bars = VideoScan["bars"];
+function barredShots(v: VideoScan, hMin: number, wMin: number): Hit[] {
+  const f = v.barFrames;
+  if (!f) return [];
+  const pair = (a: number, b: number, min: number, size: number) => a >= min && b >= min && a + b < 0.9 * size && Math.abs(a - b) <= Math.max(BAR_SHOT.jitter, BAR_SHOT.symmetry * Math.max(a, b));
+  const shape = (i: number): Bars | null => {
+    if (f.top[i] < 0) return null;
+    const letter = pair(f.top[i], f.bottom[i], hMin, v.height);
+    const pillar = pair(f.left[i], f.right[i], wMin, v.width);
+    if (!letter && !pillar) return null;
+    return { top: letter ? f.top[i] : 0, bottom: letter ? f.bottom[i] : 0, left: pillar ? f.left[i] : 0, right: pillar ? f.right[i] : 0 };
+  };
+  const same = (a: Bars, b: Bars) => (["top", "bottom", "left", "right"] as const).every((k) => Math.abs(a[k] - b[k]) <= BAR_SHOT.jitter);
+  const minLen = Math.max(BAR_SHOT.minFrames, Math.round(BAR_SHOT.minSec * v.fps));
+  const out: Hit[] = [];
+  let run: { first: number; bars: Bars } | null = null;
+  const close = (end: number) => {
+    if (!run || end - run.first < minLen) return;
+    // the run's thinnest bars (the scaler's blend line may come and go)
+    const b = { ...run.bars };
+    for (let i = run.first; i < end; i++) for (const k of ["top", "bottom", "left", "right"] as const) if (b[k]) b[k] = Math.min(b[k], k === "top" ? f.top[i] : k === "bottom" ? f.bottom[i] : k === "left" ? f.left[i] : f.right[i]);
+    const picW = 1 - (b.left + b.right) / v.width;
+    const picH = 1 - (b.top + b.bottom) / v.height;
+    const t0 = run.first / v.fps;
+    const t1 = end / v.fps;
+    out.push({
+      time: [t0, t1],
       value: 1 - picW * picH,
-      measured: `${kind}: картинка занимает ${(picW * 100).toFixed(0)} % × ${(picH * 100).toFixed(0)} % кадра`,
-      confidence: 0.95,
-      extra: { bars: v.bars, region: { x: left / v.width, y: top / v.height, w: picW, h: picH } },
-    },
-  ];
+      measured: `${barKind(!!b.top, !!b.left)} с ${t0.toFixed(2)} по ${t1.toFixed(2)} с: картинка этого плана занимает ${(picW * 100).toFixed(0)} % × ${(picH * 100).toFixed(0)} % кадра`,
+      confidence: 0.9,
+      extra: { bars: b, region: { x: b.left / v.width, y: b.top / v.height, w: picW, h: picH } },
+    });
+  };
+  for (let i = 0; i < v.count; i++) {
+    const s = i < f.top.length ? shape(i) : null;
+    if (run && s && same(s, run.bars)) continue;
+    close(i);
+    run = s ? { first: i, bars: s } : null;
+  }
+  close(v.count);
+  return out;
 }
 
 // ---------------------------------------------------------------- full-resolution measures

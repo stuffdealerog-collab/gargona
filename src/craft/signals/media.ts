@@ -230,6 +230,38 @@ export async function probe(file: string, o: Tools & { timeoutMs?: number } = {}
   };
 }
 
+/**
+ * The frame as a player shows it: the coded size turned by the stream's rotation (a phone's vertical clip is
+ * often coded 1920×1080 with a 90° turn) and stretched by its sample aspect. A separate FFprobe call, only for
+ * the format check (К10 aspect-mismatch): it never fails a review — any trouble gives the coded size — and
+ * the probe every check depends on (the gateway's included) keeps its entries as they were.
+ */
+export async function displayFrame(file: string, coded: { width: number; height: number }, o: Tools = {}): Promise<{ width: number; height: number }> {
+  try {
+    const { ffprobe } = tools(o);
+    const r = await run(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation", "-of", "json", input(file)], { signal: o.signal, timeoutMs: PROBE_TIMEOUT_MS, maxBytes: 1_000_000 });
+    const v = r.code === 0 ? JSON.parse(r.stdout.toString("utf8"))?.streams?.[0] : null;
+    return (v && displaySize(v)) || coded;
+  } catch (e) {
+    if (o.signal?.aborted) throw e;
+    return coded;
+  }
+}
+
+/** The displayed size of a probed video stream (rotation, then sample aspect), or null when it is the coded size. */
+export function displaySize(v: { width?: unknown; height?: unknown; sample_aspect_ratio?: unknown; tags?: { rotate?: unknown } | null; side_data_list?: Array<{ rotation?: unknown }> | null }): { width: number; height: number } | null {
+  const w = Number(v.width) || 0;
+  const h = Number(v.height) || 0;
+  if (!w || !h) return null;
+  const [sn, sd] = String(v.sample_aspect_ratio || "1:1").split(":").map(Number);
+  const sar = sn > 0 && sd > 0 ? sn / sd : 1;
+  const rot = Number((Array.isArray(v.side_data_list) ? v.side_data_list.find((d) => d && d.rotation !== undefined)?.rotation : undefined) ?? v.tags?.rotate ?? 0) || 0;
+  const turned = Math.abs(Math.round(rot / 90)) % 2 === 1;
+  const dw = Math.round(w * sar);
+  const out = turned ? { width: h, height: dw } : { width: dw, height: h };
+  return out.width === w && out.height === h ? null : out;
+}
+
 export interface Frames {
   width: number;
   height: number;
