@@ -98,6 +98,9 @@ describe("region route through the registry (E6.4 route_ok)", () => {
       { declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43", ipOccupied: true },
       { declaredCountry: "UZ", ipCountry: "RU", ipSubdivision: "UA-43" },
       { declaredCountry: "UZ", declaredSubdivision: "UA-14", ipCountry: "UZ" },
+      // A subdivision of another country (the registry checks the prefix since the sprint 2 integration).
+      { declaredCountry: "UZ", declaredSubdivision: "RU-MOW", ipCountry: "UZ" },
+      { declaredCountry: "UZ", ipCountry: "UZ", ipSubdivision: "KZ-75" },
     ];
     for (const input of inputs) {
       const r = viaRegistry.decide(input);

@@ -19,6 +19,8 @@ export interface FfmpegPaths {
   peek?(p: string): string | null;
   /** Where relative paths resolve when the call names no folder (the engine's renders folder), if known. */
   base?: string;
+  /** Why a path canRead/canWrite refused is refused, in the caller's words (default: outside the project's folders). */
+  refusal?(p: string, mode: "read" | "write"): string | null;
 }
 
 export type FfmpegCheck = { ok: true; urls: string[] } | { ok: false; reason: string };
@@ -191,7 +193,7 @@ function fileOk(p: string, mode: "read" | "write", can: FfmpegPaths, what: strin
   const abs = resolveArg(v, base);
   if (abs) {
     if (mode === "write" ? can.canWrite(abs) : can.canRead(abs) || can.canWrite(abs)) return null;
-    return `${what} (${v}) is outside this project's folders`;
+    return `${what} (${v}) ${can.refusal?.(abs, mode) || "is outside this project's folders"}`;
   }
   return null; // relative to the engine's renders folder (inside the project), no «..»
 }
@@ -414,6 +416,40 @@ export function checkFfmpegArgs(args: unknown, cwd: unknown, can: FfmpegPaths): 
     if (bad) return { ok: false, reason: bad };
   }
   return { ok: true, urls };
+}
+
+/** What each FFmpeg input may reach at run time: plain files (and FFmpeg's own pipe), or the web for an http(s) address. */
+export const FILE_PROTOCOLS = "file,pipe";
+export const WEB_PROTOCOLS = "http,https,tcp,tls";
+
+/**
+ * The arguments of a call that passed checkFfmpegArgs, with `-protocol_whitelist` before every input
+ * (the engine runs this for every client, integration of sprint 2, note 26 §7.4): a local input may open
+ * files only, an http(s) input only the web. What a file says can change after the check (a playlist
+ * written in between, a concat list that names an address); the whitelist holds at run time, and the
+ * concat demuxer passes it on to the files it opens. The movie filter does not inherit it, which is why
+ * its file arguments are checked by name and content (checkGraph).
+ */
+export function protectInputs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = String(args[i]);
+    if (!(tok.startsWith("-") && tok !== "-" && !/^-\d/.test(tok))) {
+      out.push(tok);
+      continue;
+    }
+    const base0 = tok.slice(1).split(":")[0];
+    if (base0 === "i") {
+      const v = args[i + 1] === undefined ? undefined : String(args[++i]);
+      const scheme = v === undefined ? null : protocolOf(v);
+      out.push("-protocol_whitelist", scheme === "http" || scheme === "https" ? WEB_PROTOCOLS : FILE_PROTOCOLS, tok);
+      if (v !== undefined) out.push(v);
+      continue;
+    }
+    out.push(tok);
+    if (OPTIONS[base0] !== "flag" && args[i + 1] !== undefined) out.push(String(args[++i]));
+  }
+  return out;
 }
 
 /**

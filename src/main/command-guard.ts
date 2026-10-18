@@ -401,6 +401,18 @@ export function argPaths(v: any): string[] {
     .filter((p): p is string => !!p);
 }
 
+/**
+ * Why no client may make the engine's FFmpeg or FFprobe open a path (secrets, Gargona's data, Claude's
+ * settings, autostart, the system), or null. The engine checks it for every client and access level,
+ * mode A included (note 26 §7.4 «Проверка — в движке»).
+ */
+export function closedPath(p: string): string | null {
+  const c = canon(p);
+  if (SECRET_FILE.test(c)) return "holds secrets (keys, passwords, tokens) or repository internals, which Gargona's tools never open";
+  const why = protectedReason(c);
+  return why ? `is ${why}, which Gargona's tools never open` : null;
+}
+
 /** Why a path is never handed to a tool in any access level (secrets, Gargona's data, settings), or null. */
 function neverPath(p: string): string | null {
   const c = canon(p);

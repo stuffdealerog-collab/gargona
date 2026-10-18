@@ -87,6 +87,9 @@ try {
     else if (req.url === "/pic.png") res.writeHead(200, { "Content-Type": "image/png" }).end(fs.readFileSync(png3));
     else if (req.url === "/loop") res.writeHead(302, { Location: "/loop" }).end();
     else if (req.url === "/file") res.writeHead(302, { Location: "file:///C:/Windows/win.ini" }).end();
+    // A redirect to another host on the local network (an IP literal: no DNS lookup, nothing leaves the machine).
+    else if (req.url === "/lan") res.writeHead(302, { Location: "http://192.168.1.10/pic.png" }).end();
+    else if (req.url === "/meta") res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data/" }).end();
     else res.writeHead(404).end();
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -126,6 +129,18 @@ try {
   }
   const hopped = await d("media.importUrl", { url: `http://127.0.0.1:${port}/hop`, name: "hopped" });
   ok(!refusedRedirects.length && hopped.added.length === 1 && hopped.added[0].kind === "image", `redirects are followed by hand: a relative one is imported, an endless one and one to file: are refused${refusedRedirects.length ? ` (${refusedRedirects.join("; ")})` : ""}`);
+  // Note 26 §7.4, rule (в) for URLs: a redirect to another host must reach the public internet, never this
+  // computer or the local network (the first address is the caller's: the Brain checks where it came from).
+  const lanErrs = [];
+  for (const p of ["/lan", "/meta"]) {
+    try {
+      await d("media.importUrl", { url: `http://127.0.0.1:${port}${p}` });
+      lanErrs.push(`${p}: imported`);
+    } catch (e) {
+      if (!/redirects to (192\.168\.1\.10|169\.254\.169\.254), which is not a public address/.test(String(e.message || e))) lanErrs.push(`${p}: ${e.message || e}`);
+    }
+  }
+  ok(!lanErrs.length && fs.readdirSync(downloads).length === dlBefore + 1, `a redirect to the local network or the metadata address is refused; only the same-host hop was downloaded${lanErrs.length ? ` (${lanErrs.join("; ")})` : ""}`);
   let tgErr = "";
   try {
     await d("media.importUrl", { url: "https://t.me/durov/123" });
@@ -136,6 +151,47 @@ try {
   await new Promise((r) => srv.close(r));
   const ffr = await d("tools.ffmpeg", { args: ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "tone.wav"], import: true });
   ok(ffr.code === 0 && ffr.outputs.some((o) => o.endsWith("tone.wav")) && ffr.imported.length === 1, "tools.ffmpeg ran and imported its output");
+  // Note 26 §7.4 / §7.9 п.6, checked in the engine for every client (mode A included): the option allowlist,
+  // files only, never secrets or Gargona's data, http(s) inputs only to public addresses.
+  const secret = path.join(tmp, "bridge.json");
+  fs.writeFileSync(secret, JSON.stringify({ token: "test-only" }));
+  const ffRefusals = [
+    [["-y", "-i", "tls://evil.example:443", "out.wav"], /tls protocol/],
+    [["-y", "-i", "gopher://evil.example/x", "out.wav"], /gopher protocol/],
+    [["-y", "-f", "rawvideo", "-s", "1x1", "-pix_fmt", "gray", "-i", secret, "out.raw"], /secrets/],
+    [["-y", "-report", "-f", "lavfi", "-i", "sine=duration=1", "out.wav"], /-report writes a log file/],
+    [["-y", "-f", "lavfi", "-i", `movie=${secret.replace(/\\/g, "/").replace(/:/g, "\\:")}`, "out.wav"], /secrets/],
+    [["-y", "-i", "http://127.0.0.1:9/x.mp4", "out.mp4"], /public web addresses only/],
+    [["-y", "-i", "http://10.0.0.5/x.mp4", "out.mp4"], /public web addresses only/],
+    [["-y", "-i", "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1", "out.mp4"], /is YouTube/],
+    [["-version"], /not on Studio's list/],
+  ];
+  const ffErrs = [];
+  for (const [args, want] of ffRefusals) {
+    try {
+      await d("tools.ffmpeg", { args });
+      ffErrs.push(`${args.join(" ")}: ran`);
+    } catch (e) {
+      if (!want.test(String(e.message || e))) ffErrs.push(`${args.join(" ")}: ${e.message || e}`);
+    }
+  }
+  ok(!ffErrs.length, `tools.ffmpeg refuses network protocols, secrets (as input and through movie=), -report, local and YouTube addresses and unknown options for every client${ffErrs.length ? `: ${ffErrs.join("; ")}` : ""}`);
+  const probeErrs = [];
+  for (const [p, want] of [
+    ["relative.wav", /not a full path/],
+    [secret, /secrets/],
+    ["http://127.0.0.1:9/x.mp4", /public web addresses only/],
+    ["concat:a.wav|b.wav", /concat protocol/],
+  ]) {
+    try {
+      await d("tools.ffprobe", { path: p });
+      probeErrs.push(`${p}: probed`);
+    } catch (e) {
+      if (!want.test(String(e.message || e))) probeErrs.push(`${p}: ${e.message || e}`);
+    }
+  }
+  const probed = await d("tools.ffprobe", { path: ffr.outputs.find((o) => o.endsWith("tone.wav")) });
+  ok(!probeErrs.length && probed.streams?.[0]?.codec_type === "audio", `tools.ffprobe probes a file by its full path with file access only, and refuses relative paths, secrets, local addresses and protocols${probeErrs.length ? `: ${probeErrs.join("; ")}` : ""}`);
 
   // ---- music: beats + beat-synced montage ----
   const [music] = await d("media.import", { paths: [path.join(here, "media/music.mp3")] });

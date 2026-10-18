@@ -107,7 +107,8 @@ export class WindowRecorder {
     const win = this.getWin();
     if (!win || win.isDestroyed()) throw new Error("Editor window is not open");
     if (!o?.out || !path.isAbsolute(o.out)) throw new Error("out must be an absolute file path");
-    if (win.isMinimized()) win.restore();
+    // An offscreen instance (GARGONA_OFFSCREEN, tests and product footage) never puts a window on the desktop.
+    if (win.isMinimized() && !win.webContents.isOffscreen()) win.restore();
     fs.mkdirSync(path.dirname(o.out), { recursive: true });
     const fps = [24, 25, 30, 50, 60].includes(Number(o.fps)) ? Number(o.fps) : 60;
     let codec = ["h264", "hevc", "x264", "prores"].includes(String(o.codec)) ? String(o.codec) : "h264";

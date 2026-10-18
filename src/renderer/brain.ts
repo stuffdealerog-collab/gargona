@@ -99,7 +99,7 @@ export interface QueuedMessage {
 }
 
 /** What an approval card asks about (main/command-guard.ts AskKind). */
-export type AskKind = "outside" | "network" | "install" | "spend" | "process" | "opaque" | "script" | "overwrite";
+export type AskKind = "outside" | "network" | "install" | "spend" | "process" | "opaque" | "script" | "overwrite" | "head" | "final";
 
 /**
  * A question Claude's call waits on (main/brain.ts ApprovalRequest): the card offers «yes for this

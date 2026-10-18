@@ -61,13 +61,16 @@ We do not sell data or share it for advertising.
 
 ## YouTube data {#youtube}
 
-What we receive through YouTube API Services: if you connect your channel with Google — the channel ID, the list and details of your videos and their analytics within the permissions you granted; details of public videos you search for or mark with a link marker (title, duration, channel); for an upload — the video and description you confirmed.
+Gargona uses YouTube API Services. What data, why, and how to revoke access is described in detail on the Hub page (/hub).
 
-Why: to show analytics of your videos, upload a video you confirmed, and show details of videos in link markers.
+- If you connected your own channel with Google sign-in (read-only), we receive the channel title and id, its subscriber, video and view counts, and a list of your videos with their statistics. While the channel is connected we keep only the channel id and title and the Google access key (encrypted); statistics and the video list are requested for display and not stored.
+- Public data of other people's videos and channels that the app receives through our API gateway when you ask for it (title, channel, duration, publishing date, views, licence, language, whether embedding is allowed, chapters from the description; search results; a public channel's data and the list of its latest videos; top comments — text, likes, reply count and date, without the authors' names) is kept on your computer for no longer than 30 days.
+- When you ask for it, this data (comments included) is passed to the AI: in Studio mode to the one you connected (usually your own Anthropic account); in the cloud AI to our Anthropic account (USA); for users in Russia and Belarus the cloud AI answers through another provider.
+- We do not download, cache or store YouTube audio or video; we do not combine data of different channels and do not show your channel's data to other people.
 
-Video metadata and comments are passed to the AI brain only when you ask for it: with your own brain — to the provider you connected (usually your Anthropic account); with the cloud brain — to Anthropic through the Provider's account, and for users in Russia and Belarus — to another cloud brain provider from the section "Whom we share data with".
+You can disconnect the channel on the Hub page: the connection data is deleted at once. You can also revoke access in your Google account (https://security.google.com/settings/security/permissions) — then we delete the data at the next check, within 30 days at the latest. How Google processes data is described in the Google Privacy Policy: http://www.google.com/policies/privacy.
 
-API data obtained without your authorisation is kept for no longer than 30 days, then refreshed or deleted; access tokens are kept while the account is connected. You can revoke Gargona's access at https://security.google.com/settings/security/permissions; after revocation the stored API data of that account is deleted within [7] days. How Google processes data is described in the Google Privacy Policy: http://www.google.com/policies/privacy.
+By using YouTube features in Gargona you agree to the YouTube Terms of Service: https://www.youtube.com/t/terms.
 
 ## Data of creators on the file transfer page {#give}
 

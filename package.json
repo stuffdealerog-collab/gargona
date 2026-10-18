@@ -1,6 +1,6 @@
 {
   "name": "gargona",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Gargona — AI creative studio: video editing, motion design and generation heads, with Claude as its brain (MCP).",
   "author": {
     "name": "ARTIFICIUM"
@@ -16,7 +16,7 @@
     "mcp": "node dist/main/mcp/server.js",
     "install-claude-desktop": "node scripts/install-claude-desktop.mjs",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/skills-lint.mjs && node test/studio.mjs && node test/projects.mjs && node test/assets.mjs && node test/provenance.mjs && node test/provenance-schema.mjs && node test/provenance-events.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/license-site.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/brain-pro.mjs && node test/usage-log.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs && node test/packaging.mjs && node test/craft-report.mjs && node test/craft-media.mjs && node test/craft-anim-map.mjs && node test/craft-pairs.mjs && npm --prefix gateway test && npm --prefix cloud/brain test",
+    "test": "node test/smoke.mjs && node test/engine-edge.mjs && node test/skills-lint.mjs && node test/logic-ui.mjs && node test/studio.mjs && node test/projects.mjs && node test/assets.mjs && node test/provenance.mjs && node test/provenance-schema.mjs && node test/provenance-events.mjs && node test/backend.mjs && node test/stt-uz.mjs && node test/research.mjs && node test/license.mjs && node test/license-site.mjs && node test/chat-brain.mjs && node test/chat-policy.mjs && node test/brain-pro.mjs && node test/usage-log.mjs && node test/mcp-manager.mjs && node test/motion-policy.mjs && node test/mcp-client.mjs && node test/packaging.mjs && node test/craft-report.mjs && node test/craft-media.mjs && node test/craft-anim-map.mjs && node test/craft-pairs.mjs && node test/craft-generation.mjs && node test/craft-cost.mjs && node test/craft-tool.mjs && node test/craft-labelling.mjs && node test/bench-vendi.mjs && node test/bench-protocol.mjs && node docs/legal/build.mjs --check && npm --prefix gateway test && npm --prefix cloud/brain test",
     "test:ui": "node test/ui-drive.mjs",
     "test:app": "node test/backend-app.mjs",
     "connect": "node scripts/install-claude-desktop.mjs",
@@ -36,8 +36,15 @@
     "icons": "node build/icons/make-icons.mjs",
     "test:packaging": "node test/packaging.mjs",
     "test:packaging:built": "node test/packaging.mjs --built",
-    "test:craft": "node test/craft-report.mjs && node test/craft-media.mjs && node test/craft-anim-map.mjs && node test/craft-pairs.mjs",
-    "test:cloud": "npm --prefix gateway test && npm --prefix cloud/brain test"
+    "test:craft": "node test/craft-report.mjs && node test/craft-media.mjs && node test/craft-anim-map.mjs && node test/craft-pairs.mjs && node test/craft-generation.mjs && node test/craft-cost.mjs && node test/craft-tool.mjs && node test/craft-labelling.mjs",
+    "test:cloud": "npm --prefix gateway test && npm --prefix cloud/brain test",
+    "test:vz": "node test/vz-ui.mjs",
+    "test:logic": "node test/logic-ui.mjs",
+    "test:bench": "node test/bench-vendi.mjs && node test/bench-protocol.mjs",
+    "test:legal": "node docs/legal/build.mjs --check",
+    "test:heads": "node test/mcp-manager.mjs",
+    "audit:record": "node test/audit-ui.mjs --write",
+    "audit:docs": "node test/audit-ui.mjs --docs"
   },
   "license": "MIT",
   "devDependencies": {
@@ -64,6 +71,7 @@
     "@fontsource/russo-one": "^5.3.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "animejs": "^4.5.0",
+    "cross-spawn": "^7.0.6",
     "dompurify": "^3.4.16",
     "electron-updater": "6.8.9",
     "gsap": "^3.15.0",

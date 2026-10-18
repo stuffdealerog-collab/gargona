@@ -10,6 +10,7 @@ import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaude
 import { Brain } from "./brain";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
+import { registerHeadsIpc } from "./mcp-manager-ipc";
 import { ProjectStore, registerProjects } from "../engine/projects";
 import { License, licenseRpc } from "./license";
 import { bridgeFilePath, cacheDir, dataDir, gargonaHome } from "../shared/paths";
@@ -850,6 +851,9 @@ async function start() {
     brainError = e?.message || String(e);
     console.error(`[gargona] Brain unavailable: ${brainError}`);
   }
+  // Heads › «Найдено в Claude» (МП0а, note 26 §3.2, §3.8): confirm, confirm all and revoke a connection found
+  // in Claude, only from this window on a click; the Brain's "heads" events refresh the tab (mcp-manager-ipc.ts).
+  registerHeadsIpc(ipcMain, { heads, brain: brain ?? null, send, list: headsList });
   const noBrain = () => ({ ok: false as const, message: `The in-app Brain could not start: ${brainError || "unknown error"}` });
   const brainCall = <T>(fn: (b: Brain) => T): T | { ok: false; message: string } => {
     if (!brain) return noBrain();

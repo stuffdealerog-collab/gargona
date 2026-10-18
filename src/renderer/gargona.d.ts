@@ -144,6 +144,13 @@ declare global {
       /** Make an archived conversation the project's current one (the current one is archived first). */
       restoreArchive(file: string): Promise<{ ok: boolean; message?: string; errorKind?: string; projectId?: string; turns?: number }>;
     };
+    /** Heads › «Найдено в Claude» (МП0а): management actions, only from this window on a click (the fresh list follows on "heads"). */
+    heads?: {
+      /** `hash`: the hash of the record the screen showed; a record that changed since is refused. */
+      confirm(key: string, hash: string): Promise<{ ok: boolean; message?: string }>;
+      confirmAll(items: { key: string; hash: string }[]): Promise<{ ok: boolean; message?: string; results: { key: string; ok: boolean; message?: string }[] }>;
+      revoke(key: string): Promise<{ ok: boolean; message?: string }>;
+    };
   }
   interface Window {
     gargona: GargonaAPI;

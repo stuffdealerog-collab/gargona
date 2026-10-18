@@ -424,10 +424,17 @@
             "id": "youtube",
             "title": "Данные YouTube",
             "body": [
-              "Что мы получаем через YouTube API Services: если вы подключаете свой канал через Google — идентификатор канала, список и сведения о своих роликах и их аналитику в пределах разрешений, которые вы дали; сведения о публичных роликах, которые вы ищете или отмечаете меткой-ссылкой (название, длительность, канал); для загрузки — ролик и описание, которые вы подтвердили.",
-              "Зачем: показать аналитику ваших роликов, загрузить подтверждённый вами ролик, показать сведения о роликах в метках-ссылках.",
-              "Метаданные и комментарии роликов передаются ИИ-мозгу, только когда вы сами об этом просите: при своём мозге — поставщику, которого вы подключили (обычно ваш аккаунт Anthropic); в облачном мозге — Anthropic через аккаунт Исполнителя, а для пользователей в России и Беларуси — другому поставщику облачного мозга из раздела «Кому мы передаём данные».",
-              "Данные API, полученные без вашей авторизации, хранятся не дольше 30 дней, затем обновляются или удаляются; токены доступа — пока аккаунт подключён. Отозвать доступ Gargona можно на странице https://security.google.com/settings/security/permissions; после отзыва сохранённые данные API этого аккаунта удаляются в течение [7] дней. Как Google обрабатывает данные — в Политике конфиденциальности Google: http://www.google.com/policies/privacy."
+              "Gargona пользуется API-сервисами YouTube. Подробно, какие данные, зачем и как отозвать доступ, — на странице Hub (/hub).",
+              {
+                "list": [
+                  "Если вы подключили свой канал через вход Google (только чтение), мы получаем название и id канала, число подписчиков, роликов и просмотров и список ваших роликов со статистикой. Храним только id и название канала и ключ доступа Google (зашифрован), пока канал подключён; статистику и список роликов запрашиваем при показе и не сохраняем.",
+                  "Открытые данные чужих роликов и каналов, которые приложение получает через наш шлюз API, когда вы сами просите (название, канал, длительность, дата публикации, просмотры, лицензия, язык, разрешено ли встраивание, главы из описания; результаты поиска; открытые данные канала и список его последних роликов; верхние комментарии — текст, лайки, число ответов и дата, без имён авторов), хранятся на вашем компьютере не дольше 30 дней.",
+                  "Когда вы сами просите об этом, эти данные (комментарии тоже) передаются мозгу: в режиме Studio — тому, который подключили вы (обычно ваш собственный аккаунт Anthropic); в облачном мозге — нашему аккаунту Anthropic (США); пользователям из России и Беларуси облачный мозг отвечает через другого поставщика.",
+                  "Аудио и видео YouTube мы не скачиваем, не кэшируем и не храним; данные разных каналов не сводим и данные вашего канала другим людям не показываем."
+                ]
+              },
+              "Отключить канал можно на странице Hub: данные подключения удаляются сразу. Доступ можно отозвать и в аккаунте Google (https://security.google.com/settings/security/permissions) — тогда мы удаляем данные при следующей проверке, не позже чем через 30 дней. Как Google обрабатывает данные, описано в Политике конфиденциальности Google: http://www.google.com/policies/privacy.",
+              "Пользуясь функциями YouTube в Gargona, вы соглашаетесь с Условиями использования YouTube: https://www.youtube.com/t/terms."
             ]
           },
           {
@@ -1161,10 +1168,17 @@
             "id": "youtube",
             "title": "YouTube maʼlumotlari",
             "body": [
-              "YouTube API Services orqali nimani olamiz: agar kanalingizni Google orqali ulasangiz — kanal identifikatori, roliklaringiz roʻyxati va maʼlumotlari hamda siz bergan ruxsatlar doirasida ularning analitikasi; siz qidirgan yoki havola-belgi bilan belgilagan ommaviy roliklar haqidagi maʼlumotlar (nomi, davomiyligi, kanali); yuklash uchun — siz tasdiqlagan rolik va uning tavsifi.",
-              "Nima uchun: roliklaringiz analitikasini koʻrsatish, siz tasdiqlagan rolikni yuklash va havola-belgilardagi roliklar haqidagi maʼlumotlarni koʻrsatish.",
-              "Roliklarning metamaʼlumotlari va izohlari sunʼiy intellekt miyasiga faqat siz oʻzingiz soʻraganingizda uzatiladi: oʻz miyangizda — siz ulagan yetkazib beruvchiga (odatda Anthropic hisobingiz); bulutli miyada — Ijrochi hisobi orqali Anthropic kompaniyasiga, Rossiya va Belarusdagi foydalanuvchilar uchun esa — «Maʼlumotlarni kimga beramiz» boʻlimidagi boshqa bulutli miya yetkazib beruvchisiga.",
-              "Avtorizatsiyangizsiz olingan API maʼlumotlari 30 kundan ortiq saqlanmaydi, keyin yangilanadi yoki oʻchiriladi; kirish tokenlari — hisob ulangan ekan. Gargona kirish huquqini https://security.google.com/settings/security/permissions sahifasida bekor qilish mumkin; bekor qilingandan keyin ushbu hisobning saqlangan API maʼlumotlari [7] kun ichida oʻchiriladi. Google maʼlumotlarni qanday qayta ishlashi Google maxfiylik siyosatida: http://www.google.com/policies/privacy."
+              "Gargona YouTube API xizmatlaridan foydalanadi. Qanday maʼlumotlar, nima uchun va ruxsatni qanday bekor qilish mumkinligi batafsil Hub sahifasida (/hub) yozilgan.",
+              {
+                "list": [
+                  "Agar kanalingizni Google orqali kirib (faqat oʻqish) ulagan boʻlsangiz, kanal nomi va id raqamini, obunachilar, roliklar va koʻrishlar sonini hamda statistikasi bilan roliklaringiz roʻyxatini olamiz. Kanal ulangan ekan, faqat kanal id raqami va nomini hamda Google kirish kalitini (shifrlangan) saqlaymiz; statistika va roliklar roʻyxatini koʻrsatishda soʻraymiz va saqlamaymiz.",
+                  "Siz soʻraganingizda ilova API shlyuzimiz orqali oladigan begona roliklar va kanallarning ochiq maʼlumotlari (nomi, kanali, davomiyligi, joylangan sanasi, koʻrishlar soni, litsenziyasi, tili, joylashtirishga ruxsat bor-yoʻqligi, tavsifdagi boblar; qidiruv natijalari; kanalning ochiq maʼlumotlari va soʻnggi roliklari roʻyxati; yuqori izohlar — matni, layklar, javoblar soni va sanasi, mualliflarning ismlarisiz) kompyuteringizda koʻpi bilan 30 kun saqlanadi.",
+                  "Siz oʻzingiz soʻraganingizda bu maʼlumotlar (izohlar ham) miyaga uzatiladi: Studio rejimida — siz ulagan miyaga (odatda oʻz Anthropic akkauntingiz); bulutli miyada — bizning Anthropic akkauntimizga (AQSH); Rossiya va Belarusdagi foydalanuvchilarga bulutli miya boshqa yetkazib beruvchi orqali javob beradi.",
+                  "YouTube audio va videolarini yuklab olmaymiz, keshlamaymiz va saqlamaymiz; turli kanallar maʼlumotlarini birlashtirmaymiz va kanalingiz maʼlumotlarini boshqa odamlarga koʻrsatmaymiz."
+                ]
+              },
+              "Kanalni Hub sahifasida uzish mumkin: ulanish maʼlumotlari darhol oʻchiriladi. Ruxsatni Google akkauntida ham bekor qilish mumkin (https://security.google.com/settings/security/permissions) — unda maʼlumotlarni keyingi tekshiruvda, koʻpi bilan 30 kun ichida oʻchiramiz. Google maʼlumotlarni qanday qayta ishlashi Google maxfiylik siyosatida yozilgan: http://www.google.com/policies/privacy.",
+              "Gargonaʼdagi YouTube funksiyalaridan foydalanib, siz YouTube foydalanish shartlariga rozilik bildirasiz: https://www.youtube.com/t/terms."
             ]
           },
           {
@@ -1898,10 +1912,17 @@
             "id": "youtube",
             "title": "YouTube data",
             "body": [
-              "What we receive through YouTube API Services: if you connect your channel with Google — the channel ID, the list and details of your videos and their analytics within the permissions you granted; details of public videos you search for or mark with a link marker (title, duration, channel); for an upload — the video and description you confirmed.",
-              "Why: to show analytics of your videos, upload a video you confirmed, and show details of videos in link markers.",
-              "Video metadata and comments are passed to the AI brain only when you ask for it: with your own brain — to the provider you connected (usually your Anthropic account); with the cloud brain — to Anthropic through the Provider's account, and for users in Russia and Belarus — to another cloud brain provider from the section \"Whom we share data with\".",
-              "API data obtained without your authorisation is kept for no longer than 30 days, then refreshed or deleted; access tokens are kept while the account is connected. You can revoke Gargona's access at https://security.google.com/settings/security/permissions; after revocation the stored API data of that account is deleted within [7] days. How Google processes data is described in the Google Privacy Policy: http://www.google.com/policies/privacy."
+              "Gargona uses YouTube API Services. What data, why, and how to revoke access is described in detail on the Hub page (/hub).",
+              {
+                "list": [
+                  "If you connected your own channel with Google sign-in (read-only), we receive the channel title and id, its subscriber, video and view counts, and a list of your videos with their statistics. While the channel is connected we keep only the channel id and title and the Google access key (encrypted); statistics and the video list are requested for display and not stored.",
+                  "Public data of other people's videos and channels that the app receives through our API gateway when you ask for it (title, channel, duration, publishing date, views, licence, language, whether embedding is allowed, chapters from the description; search results; a public channel's data and the list of its latest videos; top comments — text, likes, reply count and date, without the authors' names) is kept on your computer for no longer than 30 days.",
+                  "When you ask for it, this data (comments included) is passed to the AI: in Studio mode to the one you connected (usually your own Anthropic account); in the cloud AI to our Anthropic account (USA); for users in Russia and Belarus the cloud AI answers through another provider.",
+                  "We do not download, cache or store YouTube audio or video; we do not combine data of different channels and do not show your channel's data to other people."
+                ]
+              },
+              "You can disconnect the channel on the Hub page: the connection data is deleted at once. You can also revoke access in your Google account (https://security.google.com/settings/security/permissions) — then we delete the data at the next check, within 30 days at the latest. How Google processes data is described in the Google Privacy Policy: http://www.google.com/policies/privacy.",
+              "By using YouTube features in Gargona you agree to the YouTube Terms of Service: https://www.youtube.com/t/terms."
             ]
           },
           {

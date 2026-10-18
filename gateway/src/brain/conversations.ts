@@ -15,6 +15,8 @@ export interface StoredConversation {
   updatedAt: number;
   expiresAt: number;
   tasks: number;
+  /** The kind of task the conversation runs, fixed by its first task (cloud/brain conversations.ts). */
+  kind?: "creative" | "routine";
 }
 
 interface Row {
@@ -25,6 +27,7 @@ interface Row {
   created_at: unknown;
   updated_at: unknown;
   expires_at: unknown;
+  kind?: unknown;
 }
 
 export class SqlConversationStore {
@@ -47,14 +50,16 @@ export class SqlConversationStore {
       updatedAt: int(r.updated_at),
       expiresAt: int(r.expires_at),
       tasks: int(r.tasks),
+      ...(r.kind === "creative" || r.kind === "routine" ? { kind: r.kind } : {}),
     };
   }
 
   async put(c: StoredConversation): Promise<void> {
     await this.db.run(
-      `INSERT INTO brain_conversations (user_id, id, messages, tasks, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, id) DO UPDATE SET messages = excluded.messages, tasks = excluded.tasks, updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
-      [c.userId, c.id, JSON.stringify(c.messages), c.tasks, c.createdAt, c.updatedAt, c.expiresAt],
+      // kind is fixed by the first task: a later put never changes a kind already stored.
+      `INSERT INTO brain_conversations (user_id, id, messages, tasks, created_at, updated_at, expires_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, id) DO UPDATE SET messages = excluded.messages, tasks = excluded.tasks, updated_at = excluded.updated_at, expires_at = excluded.expires_at, kind = COALESCE(brain_conversations.kind, excluded.kind)`,
+      [c.userId, c.id, JSON.stringify(c.messages), c.tasks, c.createdAt, c.updatedAt, c.expiresAt, c.kind === "creative" || c.kind === "routine" ? c.kind : null],
     );
   }
 

@@ -421,6 +421,11 @@
 .vo-guide-cmd { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 4px 4px 10px; border-radius: var(--r-s); background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--line-2); }
 .vo-guide-cmd > code { flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; font: 500 12px/24px var(--font-mono); color: var(--text-1); user-select: all; scrollbar-width: none; }
 .vo-guide-cmd > code::-webkit-scrollbar { display: none; }
+/* Heads › «Найдено в Claude»: the launch command is shown in full, never scrolled out of sight (МП0а). */
+.vo-found .vo-guide-cmd > code { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 18px; padding: 3px 0; user-select: text; }
+.vo-found-rules { margin: 0; font: var(--t-caption); color: var(--text-2); }
+.vo-found-diff > ul { margin: 2px 0 0; padding-left: 16px; font: var(--t-caption); color: var(--text-2); }
+.vo-found .vo-hint { display: flex; align-items: flex-start; gap: 6px; margin: 0; }
 .vo-guide-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .vo-guide-privacy { margin: 0; display: flex; align-items: flex-start; gap: 6px; font: var(--t-caption); color: var(--text-3); }
 .vo-guide-privacy > .g-icon { flex: none; margin-top: 2px; }

@@ -12,7 +12,9 @@ import { projectDuration } from "./render-graph";
 import { inheritedLicense } from "./provenance";
 import { assetFolder, assetIdsIn, assetUrl, compositionFile, legacyMotionPaths, pathKey, pathsInHtml, pathsInParams, replacePaths, slug, type PathHit } from "./assets";
 // research.ts imports assetDir from here: the cycle is safe, both sides only call each other at run time.
-import { isYouTubeUrl } from "./research";
+import { assertPublicUrl, isYouTubeUrl } from "./research";
+import { closedPath } from "../main/command-guard";
+import { FILE_PROTOCOLS, WEB_PROTOCOLS, checkFfmpegArgs, probeTarget, protectInputs, type FfmpegPaths } from "../main/mcp-manager-ffmpeg";
 import { DEFAULT_TEXT_STYLE, evenSize, type BeatAnalysis, type Brand, type Clip, type MediaItem, type Reference, type ReviewNote, type Shot, type ShotKind, type Storyboard, type Track } from "../shared/types";
 
 const uid = () => crypto.randomBytes(6).toString("hex");
@@ -355,6 +357,18 @@ async function download(url: string, dir: string, name?: string): Promise<string
       throw new Error(`download failed: ${url} redirects to an invalid address`);
     }
     if (!/^https?:$/.test(next.protocol)) throw new Error(`download failed: ${url} redirects to a ${next.protocol} address, which Gargona does not follow`);
+    // A redirect to another host must lead to the public internet (note 26 §7.4, rule (в) for URLs): a
+    // page or a head's result must never point the import at this computer or the local network. The
+    // first address is the caller's (the Brain checks where it came from; a local service such as
+    // ComfyUI may be named on purpose), and a redirect within that same host stays as trusted as it.
+    if (isYouTubeUrl(next.href)) throw new Error(youtubeRefusal(`${url} (redirects to ${next.hostname})`));
+    if (next.host !== new URL(cur).host) {
+      try {
+        await assertPublicUrl(next);
+      } catch (e: any) {
+        throw new Error(`download failed: ${url} redirects to ${next.hostname}, which is not a public address (${e?.message || e})`);
+      }
+    }
     cur = next.href;
   }
   if (res.url && isYouTubeUrl(res.url)) throw new Error(youtubeRefusal(url));
@@ -370,6 +384,52 @@ async function download(url: string, dir: string, name?: string): Promise<string
   const data = Buffer.from(await res.arrayBuffer());
   fs.writeFileSync(file, data);
   return file;
+}
+
+/** The first 2 KB of a file as text (FFmpeg checks look for playlists and manifests), or null. */
+function peekStart(p: string): string | null {
+  if (!path.isAbsolute(p)) return null;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(p, "r");
+    const buf = Buffer.alloc(2048);
+    return buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined)
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* closed */
+      }
+  }
+}
+
+/**
+ * What the engine's FFmpeg may open for any client: every file except secrets, Gargona's own data,
+ * Claude's settings, autostart and the system (main/command-guard.ts closedPath); relative paths resolve
+ * in the folder the call runs in. The project-folder rule of Studio is the Brain's, on top of this.
+ */
+function engineFfmpegPaths(cwd: string): FfmpegPaths {
+  const open = (p: string) => !closedPath(p);
+  return { canRead: open, canWrite: open, peek: peekStart, base: cwd, refusal: (p) => closedPath(p) };
+}
+
+/** An address FFmpeg or FFprobe would read: only the public internet (never this computer or the local network). */
+async function publicOnly(u: string, who: string): Promise<void> {
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    throw new Error(`${who}: ${u} is not a valid address`);
+  }
+  if (isYouTubeUrl(url.href)) throw new Error(youtubeRefusal(url.href));
+  try {
+    await assertPublicUrl(url);
+  } catch (e: any) {
+    throw new Error(`${who} reads public web addresses only: ${url.hostname} ${e?.message ? `(${e.message})` : "is not one"}. Import the file with media_import_url or media_import first.`);
+  }
 }
 
 function snapshotDir(dir: string): Map<string, number> {
@@ -1235,11 +1295,19 @@ export function registerStudio(engine: Engine) {
       const args: string[] = Array.isArray(q.args) ? q.args.map(String) : [];
       if (!args.length) throw new Error("args required (array of ffmpeg arguments, without the ffmpeg binary)");
       const cwd = q.cwd ? path.resolve(q.cwd) : assetDir(engine, "renders");
+      // Every client, every access level (note 26 §7.4: the check lives in the engine so it holds for mode A
+      // too): the allowlist of options, input formats and filters, files only (never secrets, Gargona's data,
+      // Claude's settings or autostart), http(s) inputs only to public addresses, and each input run with
+      // -protocol_whitelist so a file that changes after this check still cannot reach anything else.
+      // The Brain's Studio check (main/brain.ts) adds the project-folder rule on top.
+      const check = checkFfmpegArgs(args, q.cwd ? cwd : undefined, engineFfmpegPaths(cwd));
+      if (!check.ok) throw new Error(`FFmpeg: ${check.reason}. Gargona runs FFmpeg with common options on files (import from an address with media_import_url first).`);
+      for (const u of check.urls) await publicOnly(u, "FFmpeg");
       fs.mkdirSync(cwd, { recursive: true });
       const before = snapshotDir(cwd);
       const { ffmpeg } = ff.findBinaries();
       const r = await new Promise<{ code: number; stderr: string }>((resolve) => {
-        const child = spawn(ffmpeg, ["-hide_banner", "-nostdin", ...args], { cwd, windowsHide: true });
+        const child = spawn(ffmpeg, ["-hide_banner", "-nostdin", ...protectInputs(args)], { cwd, windowsHide: true });
         let err = "";
         child.stderr.setEncoding("utf8");
         child.stderr.on("data", (d: string) => {
@@ -1276,8 +1344,18 @@ export function registerStudio(engine: Engine) {
   R("tools.ffprobe", {
     mutates: false,
     handler: async (q) => {
+      // Same rules as tools.ffmpeg for every client: a file by its full path (not secrets or settings, not a
+      // playlist or manifest) opened with file access only, or a public http(s) address.
+      const t = probeTarget(q.path, { peek: peekStart });
+      if (t.kind === "refused") throw new Error(`FFprobe: ${t.reason}.`);
+      if (t.kind === "url") await publicOnly(t.url, "FFprobe");
+      else {
+        const closed = closedPath(t.path);
+        if (closed) throw new Error(`FFprobe: ${t.path} ${closed}.`);
+      }
       const { ffprobe } = ff.findBinaries();
-      const r = await ff.run(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", String(q.path)]);
+      const target = t.kind === "url" ? t.url : t.path;
+      const r = await ff.run(ffprobe, ["-v", "error", "-protocol_whitelist", t.kind === "url" ? WEB_PROTOCOLS : FILE_PROTOCOLS, "-print_format", "json", "-show_format", "-show_streams", target]);
       if (r.code !== 0) throw new Error(r.stderr.trim().slice(-300));
       return JSON.parse(r.stdout.toString("utf8"));
     },

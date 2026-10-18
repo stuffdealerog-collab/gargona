@@ -76,6 +76,10 @@ export function checkLocation(s: Snapshot, loc: Location, requireRegion = true, 
   const region = loc.region ? loc.region.toUpperCase() : null;
   if (region && s.excludedRegions.has(region)) return "region_excluded";
   if (loc.occupied && (region ? s.excludedOccupiedRegions.has(region) : s.excludedOccupiedRegions.size > 0)) return "occupied_territory";
+  // A region code of another country (UZ + RU-MOW) contradicts itself: the location is unknown (23 §2.1).
+  // Excluded regions were judged above whatever country they came under (the geo base files Crimea under
+  // RU), as the cloud brain's built-in snapshot does (cloud/brain/src/region.ts), so both answer alike.
+  if (region && /^[A-Z]{2}-/.test(region) && !region.startsWith(`${country}-`)) return "region_unknown";
   if (s.pendingCountries.has(country)) return "pending_written_confirmation";
   const listed = s.countries.has(country);
   if (s.mode === "allow" && !listed) return s.verification === "partial" && !s.absentCountries.has(country) ? "unverified_country" : "country_excluded";

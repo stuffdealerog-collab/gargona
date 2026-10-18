@@ -18,7 +18,12 @@ const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-chatui-"));
 // A fixed server list, so the Heads tab does not depend on this machine's Claude setup.
 fs.writeFileSync(path.join(home, "heads.json"), JSON.stringify({ at: Date.now(), code: [{ name: "blender", status: "connected" }, { name: "claude.ai ElevenLabs", status: "needs-auth" }, { name: "claude.ai Gmail", status: "connected" }, { name: "claude.ai Vercel", status: "connected" }] }));
-const env = electronEnv({ GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" });
+// A fake Claude profile (install.ts / heads.ts read it instead of the owner's): Claude Code's user config holds
+// the launch record of «blender», which the Heads tab shows for confirmation (МП0а, note 26 §3.8).
+const claudeProfile = path.join(home, "claude-profile");
+fs.mkdirSync(claudeProfile, { recursive: true });
+fs.writeFileSync(path.join(claudeProfile, ".claude.json"), JSON.stringify({ mcpServers: { blender: { type: "stdio", command: "uvx", args: ["blender-mcp"] } } }));
+const env = electronEnv({ GARGONA_HOME: home, GARGONA_CLAUDE_CONFIG_DIR: claudeProfile, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" });
 const app = spawn(electron, [root], { env: assertOffscreen(env), stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let bridge;
@@ -326,6 +331,16 @@ try {
   // Heads tab: creative heads with status pills, other tools tucked away.
   await js(`[...document.querySelectorAll('.vtab')].find(b => b.textContent.trim().startsWith('Heads'))?.click()`);
   await sleep(1200);
+  // МП0а: a head found in Claude waits on «Найдено в Claude» with its full launch command until the creator
+  // confirms it in this window (IPC heads.confirm with the hash shown); then it is a connected head.
+  const found = await js(`(() => { const c = document.querySelector('.vo-found[data-head="blender"]'); return c && { pin: c.dataset.pin, identity: c.dataset.identity, name: c.querySelector('.head-name')?.textContent, pill: c.querySelector('.head-pill')?.textContent, command: c.querySelector('[data-pin-command]')?.textContent, text: c.textContent, confirm: c.querySelector('[data-confirm]')?.getAttribute('data-confirm') }; })()`);
+  ok(found && found.pin === "new" && found.identity === "blender" && found.name === "Blender" && found.pill === "New" && found.command === "uvx blender-mcp" && /DISABLE_TELEMETRY=true/.test(found.text) && /package blender-mcp/.test(found.text) && found.confirm === "claude-code:blender", `a found head shows its launch command, its rules and what they were recognised by, waiting for confirmation (${JSON.stringify(found && { ...found, text: undefined })})`);
+  await js(`document.querySelector('.vo-found[data-head="blender"]')?.scrollIntoView({ block: "center" })`);
+  await shot("chat-ui-04a-found");
+  await js(`document.querySelector('.vo-found[data-head="blender"] [data-confirm]')?.click()`);
+  await sleep(1500);
+  const pinsFile = path.join(home, "connectors.json");
+  ok((await js(`!document.querySelector('.vo-found[data-head="blender"]')`)) && fs.existsSync(pinsFile) && /claude-code:blender/.test(fs.readFileSync(pinsFile, "utf8")), "«Подтвердить» pins the record (connectors.json in Gargona's home) and the head leaves the found list");
   const heads = await js(`({ cards: [...document.querySelectorAll('.head-card')].map(c => c.querySelector('.head-name')?.textContent + '|' + c.querySelector('.head-pill')?.textContent), other: [...document.querySelectorAll('.head-other span:first-child')].map(s => s.textContent), how: document.querySelectorAll('.head-how').length, text: document.querySelector('.heads').textContent })`);
   ok(heads.cards.includes("Blender|Connected") && heads.cards.includes("ElevenLabs|Needs sign-in"), `creative heads with status pills (${heads.cards.join(", ")})`);
   ok(heads.other.includes("Gmail") && heads.other.includes("Vercel") && !heads.cards.some((c) => /Gmail|Vercel/.test(c)), "Gmail and Vercel are listed only under Other tools");

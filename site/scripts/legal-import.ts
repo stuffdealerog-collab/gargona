@@ -33,7 +33,13 @@ export class LegalImportError extends Error {}
 
 /** Parse one document. Throws LegalImportError with the file and line on bad structure. */
 export function parseLegalMarkdown(text: string, file = "input"): LegalDoc {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // docs/legal (stream 2) opens each file with a multi-line editor's comment and quotes the summary («> …»).
+  // A comment is blanked line by line so the line numbers in errors stay right.
+  const lines = text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ""))
+    .split("\n");
   let title = "";
   let summary = "";
   const sections: LegalSection[] = [];
@@ -72,6 +78,11 @@ export function parseLegalMarkdown(text: string, file = "input"): LegalDoc {
       return;
     }
     if (/^#{3,}\s/.test(line)) fail(n, "only «#» and «##» headings are supported");
+    if (/^>\s?/.test(line)) {
+      // «> …» under the title is the summary; under a section it is an editor's note, not shown on the site.
+      if (!current) para.push(line.replace(/^>\s?/, "").trim());
+      return;
+    }
     const item = /^\s*[-*]\s+(.*)$/.exec(line);
     if (item) {
       if (!current) fail(n, "a list before the first section");
@@ -98,11 +109,21 @@ export function parseLegalMarkdown(text: string, file = "input"): LegalDoc {
   return { title, summary, sections };
 }
 
-/** Read every `<doc>.<locale>.md` in `dir`; check that the languages agree. */
+/**
+ * The file of one document in one language: `<doc>.<locale>.md`, or `<locale>/<doc>.md` (the layout stream 2
+ * keeps in docs/legal since sprint 2).
+ */
+function legalFile(dir: string, doc: LegalDocId, l: Loc): string {
+  const flat = path.join(dir, `${doc}.${l}.md`);
+  const nested = path.join(dir, l, `${doc}.md`);
+  return fs.existsSync(flat) || !fs.existsSync(nested) ? flat : nested;
+}
+
+/** Read every `<doc>.<locale>.md` (or `<locale>/<doc>.md`) in `dir`; check that the languages agree. */
 export function readLegalDir(dir: string): Partial<Record<LegalDocId, Record<Loc, LegalDoc>>> {
   const out: Partial<Record<LegalDocId, Record<Loc, LegalDoc>>> = {};
   for (const doc of LEGAL_DOCS) {
-    const files = LOCALES.map((l) => path.join(dir, `${doc}.${l}.md`));
+    const files = LOCALES.map((l) => legalFile(dir, doc, l));
     const present = files.filter((f) => fs.existsSync(f));
     if (!present.length) continue;
     if (present.length !== LOCALES.length) throw new LegalImportError(`${doc}: found ${present.map((f) => path.basename(f)).join(", ")} — all of ru, uz, en are needed`);
@@ -154,7 +175,7 @@ function main() {
   }
   const imported = readLegalDir(src);
   const docs = Object.keys(imported) as LegalDocId[];
-  if (!docs.length) throw new LegalImportError(`${src}: no <doc>.<locale>.md files (doc: ${LEGAL_DOCS.join(", ")})`);
+  if (!docs.length) throw new LegalImportError(`${src}: no <doc>.<locale>.md or <locale>/<doc>.md files (doc: ${LEGAL_DOCS.join(", ")})`);
   for (const doc of docs) console.log(`${doc}: ${imported[doc]!.ru.sections.map((s) => s.id).join(", ")}`);
   if (opts.check) {
     console.log("Check only: nothing written.");

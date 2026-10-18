@@ -73,10 +73,14 @@ test("brain journal and conversations on Postgres", async () => {
   assert.equal(charged, 75);
   assert.equal((await gw.ledger.balance("u1")).available, 125);
   const store = new SqlConversationStore(gw.db, { now: clock.fn });
-  await store.put({ id: "conv-00000001", userId: "u1", messages: [{ role: "user", content: "hi" }], createdAt: clock.now, updatedAt: clock.now, expiresAt: clock.now + DAY, tasks: 1 });
-  await store.put({ id: "conv-00000001", userId: "u1", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }], createdAt: clock.now, updatedAt: clock.now + 1, expiresAt: clock.now + DAY, tasks: 2 });
+  await store.put({ id: "conv-00000001", userId: "u1", messages: [{ role: "user", content: "hi" }], createdAt: clock.now, updatedAt: clock.now, expiresAt: clock.now + DAY, tasks: 1, kind: "creative" });
+  await store.put({ id: "conv-00000001", userId: "u1", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }], createdAt: clock.now, updatedAt: clock.now + 1, expiresAt: clock.now + DAY, tasks: 2, kind: "routine" });
   const conv = await store.get("u1", "conv-00000001");
   assert.deepEqual([conv?.tasks, conv?.messages.length], [2, 2]);
+  assert.equal(conv?.kind, "creative", "the kind of the first task is kept (migration 7, decision s5-R7): a later put never changes it");
+  await store.put({ id: "conv-00000002", userId: "u1", messages: [], createdAt: clock.now, updatedAt: clock.now, expiresAt: clock.now + DAY, tasks: 0 });
+  assert.equal((await store.get("u1", "conv-00000002"))?.kind, undefined, "a row without a kind reads without one (the brain infers it)");
+  await store.delete("u1", "conv-00000002");
   assert.equal(await store.get("u2", "conv-00000001"), null, "another user's conversation is none");
   clock.advance(DAY);
   assert.equal(await store.get("u1", "conv-00000001"), null, "expired");

@@ -54,6 +54,17 @@ test("KYB: a company controlled from an unsupported region gets no Anthropic rou
   assert.equal(routeOk(reg, "runpod", req(L("KZ"), L("KZ", "KZ-75"), { kybRestricted: true })).ok, true);
 });
 
+test("a region of another country is an unknown location (23 §2.1), as in the cloud brain's built-in snapshot", () => {
+  // UZ + RU-MOW used to pass as UZ; the brain answers unknown_location for it (cloud/brain/src/region.ts).
+  const declared = routeOk(reg, "anthropic", req(L("UZ", "RU-MOW"), L("UZ", "UZ-TK")));
+  assert.deepEqual([declared.ok, declared.reason, declared.basis], [false, "region_unknown", "declared"]);
+  const ip = routeOk(reg, "anthropic", req(L("UZ"), L("UZ", "KZ-75")));
+  assert.deepEqual([ip.ok, ip.reason, ip.basis], [false, "region_unknown", "ip"]);
+  // An excluded region decides first, whatever country the geo base files it under (Crimea under RU).
+  assert.equal(routeOk(reg, "anthropic", req(L("UZ"), L("RU", "UA-43"))).reason, "region_excluded");
+  assert.equal(routeOk(reg, "anthropic", req(L("UZ"), L("UZ", "UZ-TK"))).ok, true);
+});
+
 test("no IP (a bot message) or no declared country → nothing is routed", () => {
   assert.equal(routeOk(reg, "anthropic", req(L("UZ"), null)).reason, "ip_unknown");
   assert.equal(routeOk(reg, "anthropic", req(null, L("UZ"))).reason, "declared_unknown");

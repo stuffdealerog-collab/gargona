@@ -9,14 +9,36 @@ import { VoSection, useHeadJobs, useWidth, type HeadJob } from "../ws/voices-sha
 import { vm, type VoicesT } from "../ws/voices.messages";
 import "../ws/voices.css";
 
+/** The pinned launch record of a creative head found in Claude (main/heads.ts HeadPin, МП0а). */
+interface HeadPinView {
+  key: string;
+  status: "new" | "confirmed" | "changed" | "unavailable";
+  hash?: string;
+  identity: string;
+  identityBy?: string;
+  transport?: string;
+  command?: string;
+  envKeys?: string[];
+  diff?: string[];
+  toolsAdded?: string[];
+  toolsRemoved?: string[];
+  reason?: string;
+  telemetryOff?: boolean;
+}
+
 type HeadView = HeadInfo & {
   kind?: string;
   creative?: boolean;
   blurb?: string;
   try?: string;
   setupKind?: "command" | "settings";
-  registry?: { checked: boolean; checking: boolean; cli: boolean };
+  registry?: { checked: boolean; checking: boolean; cli: boolean; pinsReset?: "tampered" | "key" };
+  pin?: HeadPinView;
 };
+
+/** Waiting for the creator's check (never confirmed, or changed since): not loaded in the Brain. */
+const waiting = (h: HeadView) => h.pin?.status === "new" || h.pin?.status === "changed";
+const APP: Record<string, string> = { "claude-code": "Claude Code", "claude-desktop": "Claude Desktop" };
 
 const BUILTIN = new Set(["edit", "motion", "ears", "eyes"]);
 const KIND_ICON: Record<string, IconName> = {
@@ -70,7 +92,9 @@ function statusText(t: VoicesT, h: HeadView, working: boolean): string {
 }
 
 function nameOf(t: VoicesT, h: HeadView): string {
-  return h.source === "built-in" && BUILTIN.has(h.id) ? t(`head.name.${h.id as "edit" | "motion" | "ears" | "eyes"}`) : h.label;
+  if (h.source === "built-in" && BUILTIN.has(h.id)) return t(`head.name.${h.id as "edit" | "motion" | "ears" | "eyes"}`);
+  // «Своё» keeps its own name and the mark (main/mcp-manager.ts OWN_SUFFIX), never a known label.
+  return h.pin?.identity === "own" ? `${h.label} ${t("found.ownMark")}` : h.label;
 }
 
 function blurbOf(t: VoicesT, lang: string, h: HeadView): string {
@@ -148,6 +172,65 @@ function Guide({ h }: { h: HeadView }) {
   );
 }
 
+/**
+ * One connection found in Claude that waits for the creator (note 26 §3.2, §3.8): the full launch command,
+ * the rules it gets and what they were recognised by, env key names, what changed and which tools came or
+ * went. «Подтвердить» sends the key and the hash of the record shown here; a record that changed in between
+ * is refused by the main process and shown again.
+ */
+function FoundHead({ h, busy, onConfirm }: { h: HeadView; busy: boolean; onConfirm: (h: HeadView) => void }) {
+  const t = vm.useT();
+  const pin = h.pin!;
+  const own = pin.identity === "own";
+  return (
+    <article className="vo-head head-card vo-found" data-head={h.id} data-pin={pin.status} data-identity={pin.identity} aria-label={`${h.label} · ${pin.status === "changed" ? t("found.changed") : t("found.new")}`}>
+      <div className="vo-head-top">
+        <span className="vo-head-tile" aria-hidden="true">
+          <Icon name={KIND_ICON[h.kind || "other"] || "heads"} size={16} />
+        </span>
+        <span className="vo-spacer" />
+        <span className={pin.status === "changed" ? "vo-head-warn" : "vo-head-cost"}>
+          {pin.status === "changed" && <Icon name="warning" size={12} />}
+          {pin.status === "changed" ? t("found.changed") : t("found.new")}
+        </span>
+      </div>
+      <h4 className="vo-head-name head-name">{own ? `${h.label} ${t("found.ownMark")}` : h.label}</h4>
+      <span className="head-pill g-sr">{pin.status === "changed" ? t("found.changed") : t("found.new")}</span>
+      <p className="vo-head-blurb">{APP[h.source] ? t("found.from", { app: APP[h.source] }) : null}</p>
+      <p className="vo-found-rules">{own ? t("found.own") : [t("found.rules", { rules: h.label }), pin.identityBy ? t("found.by", { by: pin.identityBy }) : null].filter(Boolean).join(" · ")}</p>
+      {pin.command && (
+        <div className="vo-guide-cmd" aria-label={t("found.command")}>
+          <code data-pin-command="">{pin.command}</code>
+        </div>
+      )}
+      {!!pin.envKeys?.length && <p className="vo-hint">{t("found.env", { keys: pin.envKeys.join(", ") })}</p>}
+      {!!pin.diff?.length && (
+        <div className="vo-found-diff">
+          <p className="vo-hint">{t("found.diff")}</p>
+          <ul>
+            {pin.diff.map((d, i) => (
+              <li key={i}>{d}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {!!pin.toolsAdded?.length && <p className="vo-hint">{t("found.toolsAdded", { list: pin.toolsAdded.join(", ") })}</p>}
+      {!!pin.toolsRemoved?.length && <p className="vo-hint">{t("found.toolsRemoved", { list: pin.toolsRemoved.join(", ") })}</p>}
+      {pin.telemetryOff && (
+        <p className="vo-hint">
+          <Icon name="lock" size={12} />
+          {t("found.telemetry")}
+        </p>
+      )}
+      <div className="vo-head-actions">
+        <Button size="s" variant="agent" icon="check" disabled={busy || !pin.hash} data-confirm={pin.key} onClick={() => onConfirm(h)}>
+          {t("found.confirm")}
+        </Button>
+      </div>
+    </article>
+  );
+}
+
 function HeadCard({ h, jobs, onAsk }: { h: HeadView; jobs: HeadJob[]; onAsk: (text: string) => void }) {
   const t = vm.useT();
   const lang = useLang();
@@ -212,6 +295,20 @@ function HeadCard({ h, jobs, onAsk }: { h: HeadView; jobs: HeadJob[]; onAsk: (te
                 </Button>
               </MenuButton>
             )}
+            {h.pin?.status === "confirmed" && window.gargona.heads && (
+              <Tooltip label={t("found.revoke")}>
+                <Button
+                  size="s"
+                  variant="ghost"
+                  icon="close"
+                  aria-label={t("found.revoke")}
+                  data-revoke={h.pin.key}
+                  onClick={() =>
+                    void window.gargona.heads!.revoke(h.pin!.key).then((r) => r?.ok && gToast({ text: t("found.revoked", { name }), tone: "ok" }))
+                  }
+                />
+              </Tooltip>
+            )}
           </>
         )}
       </div>
@@ -236,7 +333,30 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
   };
   const built = heads.filter((h) => h.source === "built-in");
   const registry = built[0]?.registry;
-  const creative = heads.filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.creative !== false);
+  const connected = heads.filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.creative !== false);
+  // Found in Claude and not checked yet (or changed since): shown in full on their own screen, not loaded in the Brain.
+  const found = connected.filter(waiting);
+  const creative = connected.filter((h) => !waiting(h));
+  const [confirming, setConfirming] = useState(false);
+  const report = (results: { key: string; ok: boolean; message?: string }[]) => {
+    for (const r of results) {
+      const h = found.find((x) => x.pin?.key === r.key);
+      const name = h ? nameOf(t, h) : r.key;
+      gToast(r.ok ? { text: t("found.done", { name }), tone: "ok" } : { text: t("found.failed", { name, message: r.message || "" }), tone: "warn" });
+    }
+  };
+  const confirm = async (list: HeadView[]) => {
+    const api = window.gargona.heads;
+    const items = list.filter((h) => h.pin?.key && h.pin.hash).map((h) => ({ key: h.pin!.key, hash: h.pin!.hash! }));
+    if (!api || !items.length || confirming) return;
+    setConfirming(true);
+    try {
+      if (items.length === 1) report([{ key: items[0].key, ...(await api.confirm(items[0].key, items[0].hash)) }]);
+      else report((await api.confirmAll(items)).results || []);
+    } finally {
+      setConfirming(false);
+    }
+  };
   const other = heads.filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.creative === false);
   const suggested = heads.filter((h) => h.source === "suggested");
   const checking = busy || !!registry?.checking || (registry ? !registry.checked : false);
@@ -276,9 +396,32 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
           {t("heads.ideas")}
         </Button>
       </div>
+      {registry?.pinsReset && (
+        <p className="vo-head-warn vo-pad" role="alert" data-pins-reset={registry.pinsReset}>
+          <Icon name="warning" size={12} />
+          {registry.pinsReset === "tampered" ? t("found.reset.tampered") : t("found.reset.key")}
+        </p>
+      )}
       <VoSection id="vo-heads-builtin" title={t("heads.builtin")} meta={built.length || undefined}>
         {grid(built)}
       </VoSection>
+      {found.length > 0 && (
+        <VoSection id="vo-heads-found" title={t("found.title")} meta={found.length}>
+          <div className="vo-heads-lede">
+            <p>{t("found.lede")}</p>
+            {found.length > 1 && (
+              <Button size="s" variant="secondary" icon="check" disabled={confirming} data-confirm-all="" onClick={() => void confirm(found)}>
+                {t("found.confirmAll", { n: found.length })}
+              </Button>
+            )}
+          </div>
+          <div className="vo-head-grid">
+            {found.map((h) => (
+              <FoundHead key={h.id} h={h} busy={confirming} onConfirm={(x) => void confirm([x])} />
+            ))}
+          </div>
+        </VoSection>
+      )}
       <VoSection id="vo-heads-connected" title={t("heads.connectedGroup")} meta={creative.length || undefined}>
         {creative.length ? grid(creative) : <p className="vo-hint vo-pad">{checking ? t("heads.empty.checking") : registry && !registry.cli ? t("heads.empty.nocli") : t("heads.empty.none")}</p>}
       </VoSection>

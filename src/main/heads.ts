@@ -16,7 +16,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { claudeDesktopConfigLocations, findClaudeCli, readJsonConfig } from "./install";
+// claudeCodeConfigFile: the same file install.ts reads and writes (CLAUDE_CONFIG_DIR, and a test's fake
+// profile in GARGONA_CLAUDE_CONFIG_DIR, so a private instance never reads the owner's Claude Code config).
+import { claudeCodeConfigFile, claudeDesktopConfigLocations, findClaudeCli, readJsonConfig } from "./install";
 import { gargonaHome } from "../shared/paths";
 import { OWN_SUFFIX, PinStore, commandLine, identifyWhy, type HeadType, type PinStatus } from "./mcp-manager";
 
@@ -171,12 +173,6 @@ function liveStatus(s: string | undefined): Head["status"] | null {
   if (/auth/i.test(s)) return "needs-auth";
   if (/fail|error/i.test(s)) return "failed";
   return null; // pending etc.
-}
-
-/** Claude Code's own config (user-scope MCP servers). */
-function claudeCodeConfigFile(): string {
-  const dir = process.env.CLAUDE_CONFIG_DIR;
-  return dir && dir.trim() ? path.join(dir, ".claude.json") : path.join(os.homedir(), ".claude.json");
 }
 
 export interface BrainAccess {

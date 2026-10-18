@@ -612,12 +612,12 @@ function gargonaToolDecision(tool: string, full: boolean, inp: any, scope?: Tool
   if (tool === "tools_ffmpeg") {
     if (!scope) return deny(`FFmpeg in Studio works inside the open project's folders, and the Brain does not know them yet (${FULL_HINT}).`);
     const f = checkFfmpegArgs(inp.args, inp.cwd, ffmpegPaths(scope));
-    if (!f.ok) return deny(`FFmpeg in Studio: ${f.reason}. Studio runs FFmpeg with common options on the project's files only; ${FULL_HINT} to run any FFmpeg command.`);
+    if (!f.ok) return deny(`FFmpeg in Studio: ${f.reason}. Studio runs FFmpeg with common options on the project's files only; ${FULL_HINT} to use files outside the project (the options, formats and protocols FFmpeg may use are the same in every access level).`);
     return urlDecision(f.urls, scope, "FFmpeg reading this address");
   }
   if (tool === "tools_ffprobe") {
     const t = probeTarget(inp.path, {});
-    if (t.kind === "refused") return deny(`FFprobe in Studio: ${t.reason}. ${FULL_HINT} to probe anything.`);
+    if (t.kind === "refused") return deny(`FFprobe in Studio: ${t.reason}. ${FULL_HINT} to probe files outside the project.`);
     if (t.kind === "url") return urlDecision([t.url], scope, "FFprobe reading this address");
     // Secrets and settings are refused before Gargona looks inside; a playlist or manifest is refused even
     // where reading the file would only ask (FFprobe would open whatever it names).

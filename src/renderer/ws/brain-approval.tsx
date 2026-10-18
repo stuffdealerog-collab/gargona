@@ -19,11 +19,22 @@ const KIND_ICON: Record<AskKind, IconName> = {
   opaque: "warning",
   script: "warning",
   overwrite: "file",
+  head: "heads",
+  final: "head3d",
 };
 
-/** Who asks: the head of an MCP tool, or what a built-in tool does. */
-function askerOf(tool: string): string {
+/**
+ * Who asks: the head of an MCP tool, or what a built-in tool does. A head's card title starts with the
+ * label the Brain gave it by identity (main/brain.ts), so «Своё» keeps its own name and mark — a server
+ * called «tripo-free» is never shown as «Tripo 3D».
+ */
+function askerOf(req: Pick<ApprovalRequest, "tool" | "title" | "kind">): string {
+  const tool = req.tool;
   const m = tool.match(/^mcp__(.+?)__/);
+  if (m && m[1] !== "gargona" && req.kind !== "final") {
+    const named = /^([^:\n]{1,120}):\s/.exec(req.title || "");
+    if (named) return named[1];
+  }
   if (m) return m[1] === "gargona" ? "Gargona" : headLabel(m[1]);
   if (/^(Bash|PowerShell)$/.test(tool)) return bm.t("approve.head.command");
   if (/^(WebFetch|WebSearch)$/.test(tool)) return bm.t("approve.head.web");
@@ -37,16 +48,21 @@ function ApprovalCard({ req }: { req: ApprovalRequest }) {
     setBusy(true);
     void brainAnswerApproval(req.id, allow, remember);
   };
-  const what = req.kind === "spend" ? (req.price ? bm.t("approve.price", { price: req.price }) : "") : req.detail || "";
+  const price = req.kind === "spend" && req.price ? bm.t("approve.price", { price: req.price }) : "";
+  // Spending lists the files it hands over in detail (a remembered «yes» covers only that set).
+  const what = req.detail || "";
   return (
-    <div className="g-card gb-approval" data-approval-id={req.id} data-kind={req.kind} role="group" aria-label={bm.t("approve.title", { head: askerOf(req.tool) })}>
+    <div className="g-card gb-approval" data-approval-id={req.id} data-kind={req.kind} role="group" aria-label={bm.t("approve.title", { head: askerOf(req) })}>
       <header className="gb-approval-head">
         <Icon name={KIND_ICON[req.kind] || "approve"} size={16} />
-        <span>{bm.t("approve.title", { head: askerOf(req.tool) })}</span>
+        <span>{bm.t("approve.title", { head: askerOf(req) })}</span>
       </header>
       <p className="gb-approval-title">{req.title}</p>
-      {what && (req.kind === "spend" ? <p className="gb-approval-price">{what}</p> : <pre className="gb-approval-detail">{what}</pre>)}
+      {price && <p className="gb-approval-price">{price}</p>}
+      {what && <pre className="gb-approval-detail">{what}</pre>}
       {req.kind === "overwrite" && <p className="gb-approval-note">{bm.t("approve.overwriteNote")}</p>}
+      {req.kind === "head" && <p className="gb-approval-note">{bm.t("approve.headNote")}</p>}
+      {req.kind === "final" && <p className="gb-approval-note">{bm.t("approve.finalNote")}</p>}
       {req.remember === "never" && <p className="gb-approval-note">{bm.t("approve.onceNote")}</p>}
       <footer className="gb-approval-actions">
         <Button size="s" variant="agent" disabled={busy} data-answer="allow" onClick={() => answer(true, false)}>

@@ -64,6 +64,13 @@ contextBridge.exposeInMainWorld("gargona", {
     archives: (projectId?: string) => ipcRenderer.invoke("brain.archives", projectId),
     restoreArchive: (file: string) => ipcRenderer.invoke("brain.restoreArchive", file),
   },
+  // Heads › «Найдено в Claude» (МП0а): confirm a found connection with the hash of the record the screen
+  // showed, several on one screen, or stop loading one in the Brain. Only this window may (main checks the sender).
+  heads: {
+    confirm: (key: string, hash: string) => ipcRenderer.invoke("heads.confirm", { key, hash }),
+    confirmAll: (items: { key: string; hash: string }[]) => ipcRenderer.invoke("heads.confirmAll", items),
+    revoke: (key: string) => ipcRenderer.invoke("heads.revoke", { key }),
+  },
   installStatus: () => ipcRenderer.invoke("install.status"),
   // Settings › Components: managed FFmpeg, speech-to-text, Claude Code (push channel "components").
   components: {

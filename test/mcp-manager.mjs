@@ -30,7 +30,7 @@ process.env.FAKE_LOG = path.join(tmp, "argv.jsonl");
 fs.mkdirSync(process.env.GARGONA_HOME, { recursive: true });
 
 const mm = require(path.join(root, "dist/main/main/mcp-manager.js"));
-const { checkFfmpegArgs } = require(path.join(root, "dist/main/main/mcp-manager-ffmpeg.js"));
+const { checkFfmpegArgs, protectInputs } = require(path.join(root, "dist/main/main/mcp-manager-ffmpeg.js"));
 const { Brain, decideTool } = require(path.join(root, "dist/main/main/brain.js"));
 
 let fails = 0;
@@ -287,6 +287,12 @@ readline.createInterface({ input: process.stdin }).on("line", (l) => process.std
   ok(!cw.ok && /folder it runs in/.test(cw.reason), "refused: a working folder outside the project");
   const u = F(["-i", "https://cdn.example.io/clip.mp4", outP]);
   ok(u.ok && u.urls[0] === "https://cdn.example.io/clip.mp4", "an https input is handed back for the address check (not trusted by the allowlist itself)");
+  // The engine runs every checked call with -protocol_whitelist before each input (integration, sprint 2):
+  // files only for a local input, the web only for an http(s) one; option values that look like -i stay values.
+  const prot = protectInputs(["-y", "-f", "concat", "-safe", "1", "-i", "list.txt", "-i", "https://cdn.example.io/a.mp4", "-metadata", "-i", "-c", "copy", "out.mp4"]);
+  ok(JSON.stringify(prot) === JSON.stringify(["-y", "-f", "concat", "-safe", "1", "-protocol_whitelist", "file,pipe", "-i", "list.txt", "-protocol_whitelist", "http,https,tcp,tls", "-i", "https://cdn.example.io/a.mp4", "-metadata", "-i", "-c", "copy", "out.mp4"]), `protectInputs puts the whitelist before each input only (${prot.join(" ")})`);
+  const own = F(["-protocol_whitelist", "file,http,tcp,tls", "-i", inP, outP]);
+  ok(!own.ok && /changes what FFmpeg may reach/.test(own.reason), "refused: a call that sets its own -protocol_whitelist");
 }
 
 // ---------------------------------------------------------------- decideTool: connector paths, head URLs, ffmpeg

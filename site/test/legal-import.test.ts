@@ -59,6 +59,24 @@ test("the languages must agree: same sections in the same order and the same pla
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("docs/legal layout: <locale>/<doc>.md, a multi-line editor's comment and a quoted summary", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grg-legal-"));
+  const withHeader = (title: string) => `<!-- ЧЕРНОВИК: вычитка — юрист.\n     Вторая строка комментария. -->\n\n${md(title).replace("Короткое описание документа.", "> Короткое описание документа.")}`;
+  for (const [l, title] of [["ru", "Политика"], ["uz", "Siyosat"], ["en", "Policy"]] as const) {
+    fs.mkdirSync(path.join(dir, l));
+    fs.writeFileSync(path.join(dir, l, "privacy.md"), withHeader(title).replace("[полное наименование]", l === "ru" ? "[полное наименование]" : "[full name]"));
+  }
+  const set = readLegalDir(dir);
+  assert.equal(set.privacy?.ru.summary, "Короткое описание документа.", "the quoted summary, without «>» and without the comment");
+  assert.equal(set.privacy?.en.title, "Policy");
+  assert.ok(!JSON.stringify(set).includes("ЧЕРНОВИК"), "the editor's comment never reaches the site");
+  // a quote under a section is an editor's note, not text of the page; errors keep their line numbers
+  const noted = parseLegalMarkdown("<!-- a\nb -->\n# T\n\n> S\n\n## A {#a}\n> note\ntext\n", "n.md");
+  assert.deepEqual(noted.sections[0].body, ["text"]);
+  assert.throws(() => parseLegalMarkdown("<!-- a\nb -->\n# T\n\nS\n\n## No id\n", "n.md"), /n\.md:7/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("the script writes loadable drafts and the version date; --check writes nothing", async () => {
   const src = fs.mkdtempSync(path.join(os.tmpdir(), "grg-legal-src-"));
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "grg-legal-out-"));

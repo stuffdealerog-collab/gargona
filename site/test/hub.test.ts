@@ -212,7 +212,8 @@ test("the public page: prerendered in three languages, in the sitemap, with ever
     const yt = LEGAL[l].privacy.sections.find((s) => s.id === "youtube");
     assert.ok(yt, `${l}: privacy#youtube`);
     const text = JSON.stringify(yt);
-    for (const url of ["https://www.youtube.com/t/terms", "https://policies.google.com/privacy", "https://security.google.com/settings/security/permissions"]) assert.ok(text.includes(url), `${l}: ${url}`);
+    // the Google Privacy Policy link in the form the YouTube API Services policy names (III.A, 22 §4.12)
+    for (const url of ["https://www.youtube.com/t/terms", "http://www.google.com/policies/privacy", "https://security.google.com/settings/security/permissions"]) assert.ok(text.includes(url), `${l}: ${url}`);
     // 22 §4.13: the page and the policy describe the build exactly — the desktop asks the gateway for video
     // metadata (views, licence, chapters…), search, a public channel and top comments (commentThreads.list)
     const comments = { ru: /комментари/, uz: /izoh/, en: /comments/ }[l];
