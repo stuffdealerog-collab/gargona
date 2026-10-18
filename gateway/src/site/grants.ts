@@ -92,6 +92,8 @@ export interface SiteGrantDeps {
   client: SiteClient | null;
   policy: SiteGrantPolicy;
   alerts?: OwnerAlerts | null;
+  /** GATEWAY_OWNER_DECISIONS=site: the owner decides on the site with a passkey (the alert says so). */
+  decideOnSite?: boolean;
   now?: () => number;
 }
 
@@ -200,7 +202,7 @@ export class SiteGrantSync {
         key: `site.grant.review:${id}`,
         level: "warning",
         subject: "Gargona: бонус-кредиты с сайта ждут решения",
-        text: `Выдача ${r.credits} кр. (запись сайта ${id}) не начислена: ${r.why}. Решение: POST /admin/site-grants/${id}/approve или /reject.`,
+        text: `Выдача ${r.credits} кр. (запись сайта ${id}) не начислена: ${r.why}. ${this.d.decideOnSite ? "Решение — в админке сайта, с passkey." : `Решение: POST /admin/site-grants/${id}/approve или /reject.`}`,
       });
     }
     return { id, state };

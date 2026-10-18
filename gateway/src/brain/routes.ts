@@ -8,7 +8,8 @@
  *   GET    /v1/brain/tasks/:taskId              the gateway's journal entry (status, units, credits, result) — for an app that lost the stream
  *
  * Before the stream (JSON): 400 / 404 / 409 contract errors (invalid body, unknown or busy
- * conversation), 401, 402 insufficient_credits, 428 no Idempotency-Key, 429 brain_task_limit /
+ * conversation), 401, 402 insufficient_credits, 403 region_closed (a closed territory of 23 §2.1: Crimea,
+ * DNR, LNR, the embargoed countries — nothing held, nothing journaled), 428 no Idempotency-Key, 429 brain_task_limit /
  * brain_busy / brain_spend_limit, 409 task_running / idempotency_conflict, 503 brain_unavailable.
  * After it starts, everything is an event; a region refusal and Anthropic's spend limit are results.
  * A repeated POST with the same Idempotency-Key replays the finished task as `task` + `result`.
@@ -30,6 +31,8 @@ export interface BrainRouteDeps {
   /** Tasks running in this process (the sweep leaves them alone). */
   active: Set<string>;
   locate: (c: Context) => Promise<RouteRequest>;
+  /** Throws for a closed territory (23 §2.1: no cloud at all there): 403 region_closed before the stream. */
+  assertOpen?: (loc: RouteRequest) => void;
   userId: (c: Context) => string;
   idempotencyKey: (c: Context) => string;
   /** Only users start tasks (an admin token is not a creator). */
@@ -95,6 +98,7 @@ export function registerBrainRoutes(app: Hono<any>, d: BrainRouteDeps): void {
     const prior = await d.tasks.prior(userId, key, hash);
     if (prior) return finished(prior);
     const location = await d.locate(c);
+    d.assertOpen?.(location);
     const maxTasks = req.maxTasks ?? 1;
     const row = await d.tasks.begin({ userId, idempotencyKey: key, requestHash: hash, kind: req.kind, maxTasks, units: mod.units(req), unitBudgetUsd: mod.unitBudgetUsd, location });
     // A parallel request with the same key started and finished it meanwhile: replay, never run twice.

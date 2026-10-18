@@ -103,6 +103,8 @@ export interface ModerationDeps {
   retainDays?: number;
   /** Called after an account went on hold (the gateway stops the user's running brain tasks); errors are logged. */
   onHold?: (userId: string) => void | Promise<void>;
+  /** GATEWAY_OWNER_DECISIONS=site: the owner decides on the site with a passkey (the alert says so). */
+  decideOnSite?: boolean;
   now?: () => number;
   ids: () => string;
 }
@@ -230,8 +232,15 @@ export class ModerationService {
     }
   }
 
-  async releaseHold(userId: string): Promise<boolean> {
-    const r = await this.d.db.run("UPDATE users SET moderation_hold = NULL, moderation_hold_at = NULL, moderation_hold_event = NULL, updated_at = ? WHERE id = ? AND moderation_hold IS NOT NULL", [this.now(), userId]);
+  /** Release the account's hold; with `since`, only the hold that began at that instant (an owner decision names it). */
+  async releaseHold(userId: string, since?: number): Promise<boolean> {
+    const r =
+      since === undefined
+        ? await this.d.db.run("UPDATE users SET moderation_hold = NULL, moderation_hold_at = NULL, moderation_hold_event = NULL, updated_at = ? WHERE id = ? AND moderation_hold IS NOT NULL", [this.now(), userId])
+        : await this.d.db.run(
+            "UPDATE users SET moderation_hold = NULL, moderation_hold_at = NULL, moderation_hold_event = NULL, updated_at = ? WHERE id = ? AND moderation_hold IS NOT NULL AND moderation_hold_at = ?",
+            [this.now(), userId, since],
+          );
     return r.changes === 1;
   }
 
@@ -327,7 +336,7 @@ export class ModerationService {
         key: `moderation.csam:${eventId}`,
         level: "critical",
         subject: "Gargona: запрос заблокирован по политике CSAM",
-        text: `Шлюз отказал в генерации (случай ${eventId}, правило ${rule}). Облачные услуги аккаунта приостановлены до разбора. Разбор: GET /admin/moderation/events/${eventId}; решение — POST /admin/moderation/events/${eventId}/review.`,
+        text: `Шлюз отказал в генерации (случай ${eventId}, правило ${rule}). Облачные услуги аккаунта приостановлены до разбора. Разбор: GET /admin/moderation/events/${eventId}; решение — ${this.d.decideOnSite ? "в админке сайта, с passkey" : `POST /admin/moderation/events/${eventId}/review`}.`,
       });
       alert?.catch((e: unknown) => console.error(`[gateway] CSAM alert ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`));
     }

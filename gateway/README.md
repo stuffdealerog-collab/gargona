@@ -30,6 +30,7 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 - **Списки стран 18.10 сверены с живыми страницами.** OpenAI (208 стран) и Google Gemini API (230) — теперь `confirmed`, маршрут идёт по всему списку. Anthropic (185 стран + зависимые территории) — подтверждённый снимок лежит в `registry/staged/` и включается вместе с зеркалом в облачном мозге (передача потоку 5); до этого облако через Anthropic — только UZ, KZ, KG, UA. BytePlus: список платформы (185 стран) сверен, но Seedance, похоже, «ограниченная модель» со своим списком — маршрут по-прежнему UZ, KZ, KG; страны вне списка платформы теперь явно исключены. MiniMax (страница не читается без JavaScript), Kling (стран не называет) и Lava сверить не удалось — без изменений.
 - `/health` показывает базу, вход по лицензии, мозг, очередь и возраст снимков (старше 30 дней — предупреждение).
 - Живые вызовы поставщиков только с `GATEWAY_PROVIDERS=live` и ключами; у каждого поставщика дневной лимит трат (`providers.json`, переопределение `GATEWAY_DAILY_LIMITS`).
+- **Свой генератор у вас на компьютере** (owner-local): `npm run owner-local` с `GATEWAY_OWNER_TOKEN` (≥ 32 символов) и `GATEWAY_OWNER_DATA` (папка базы и готовых файлов). Слушает только 127.0.0.1, пользователь один — «owner», счёта нет: каждые сутки сам себе выдаёт бонус-кредиты, а настоящие деньги ограничены одним дневным потолком на всех поставщиков вместе (`GATEWAY_OWNER_DAILY_USD`, по умолчанию $5). fal — только с `FAL_KEY` (ключ не печатается, не пишется в журнал и в базу); ComfyUI на вашей RTX 5080 — `GATEWAY_COMFYUI_URL=http://127.0.0.1:8188` (что скачать и как запустить — `infra/comfyui/README.md`); `GATEWAY_OWNER_MOCK=1` — всё на заглушках. Список запретов и политика CSAM включены и здесь. Приложение (поток 5) запускает его само и ждёт строку `{"gargonaGateway":"ready","port":N}`.
 - RunPod (E6.3): `npm run runpod:endpoint` проверяет настройки эндпоинта и печатает запросы для RunPod; `npm run runpod:measure` — замер G2 (без ключа и `--live --yes --max-usd` — только план, код выхода 2 при попытке живого запуска).
 
 ## Layout
@@ -47,7 +48,9 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 | `src/check/` | E1.3: download of a result (pinned public https), the judge's check-generation as a process (stream 4's worker protocol), decisions, regeneration, labels |
 | `src/site/` | E8.3: contract v1 with the site, its client, the credit-grant sync, the licence revocation list |
 | `src/alerts.ts` | the owner's alerts (log, Telegram) |
-| `src/providers/` | adapter interface (incl. cancel answers), mock, fal / BytePlus / Google / RunPod, spend limits (daily + monthly), router |
+| `src/providers/` | adapter interface (incl. cancel answers), mock, fal / BytePlus / Google / RunPod / ComfyUI (owner-local only), spend limits (daily + monthly, or one pool), router |
+| `src/owner-local.ts`, `src/owner/mode.ts` | the owner's local generator: settings, in-memory registry additions (provider `comfyui`, `local.*` models), daily grant, pooled cap, outputs from its own origin |
+| `../infra/comfyui/` | ComfyUI design for the RTX 5080 (README), workflow templates, `dry-run.ts` |
 | `src/jobs/service.ts` | job lifecycle, duration bound to price, measured technical checks, confirmed-only cancel, cancel cap, auto-refund list, moderation cooldown, cost journal, route events |
 | `src/media/probe.ts` | ffprobe of delivered media (public https only) |
 | `src/queue/` | the background queue (SKIP LOCKED leases), worker, handlers: server-side job polling, sweeps |
@@ -138,6 +141,15 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 - Open weights also pass the licence (H3, Hunyuan3D, Krea 2 — see `registry/licences.json`).
 - A fallback provider is used only within the reservation; a substitute model only when the client
   names it (`allowSubstitute: "<id>"`), never dearer, with text (д) of 23 §2.5 in the passport.
+- E6.5 by region (23 §2.1, §3.6): a provider that excludes the request's place never gets the job through
+  our account. Before launch the catalogue shows `available: false`, the reasons and
+  `substitute: { model, credits, note }` (note = text (д)); `POST /v1/jobs` without consent is `409 no_route`
+  with the same `substitutes`; with `allowSubstitute` the substitute serves at its own price and the job
+  carries `substituteOf` (the requested model) and the passport `substitutedFrom` + `substitutionNote`.
+  The licence's `region` (std / ru_by) is the commercial profile and never routes: KZ with a Russian card
+  is served as usual on a Kazakh IP (`test/region-acceptance.test.ts` runs the §2.1 rows).
+- A closed territory gets no cloud at all: jobs and cloud-brain tasks are `403 region_closed` before
+  anything is held (a brain task from Crimea never reaches even the open-model brain of a region refusal).
 - The price covers the model's `durationSec`; adapters always send it explicitly.
 - Auto-refund (no claim needed): provider error, timeout, empty / broken file, wrong format, wrong
   duration (measured); metric codes only when the judge's measured precision ≥ 85 % (beta), 90 % paid.
@@ -234,6 +246,42 @@ Each grant is applied once (idempotency key `site-grant:<id>`) in one transactio
 expiry), `review` (over `GATEWAY_SYNC_GRANT_MAX` in one grant or `GATEWAY_SYNC_BONUS_MONTHLY_CAP` a month:
 the owner decides), `rejected` (malformed). `GET|POST /admin/site-sync` shows the state or syncs now.
 
+**Owner decisions (contract §3, `src/site/decisions.ts`; `GATEWAY_OWNER_DECISIONS=site`).** Every sync tick the gateway
+pulls the owner's passkey-signed decisions and pushes what waits for him:
+
+| Route | |
+|---|---|
+| `GET /api/license/owner-decisions?after=<cursor>&limit=N` | `{ v: 1, decisions: [{ id, jwt }], more }` — EdDSA with the licence key, `typ` owner-decision+jwt, `kid`, `aud` gargona-gateway, `exp ≤ iat + 86400`; payload `{ jti, kind, ref, note? }` |
+| `POST /api/license/owner-decisions/ack` `{ v: 1, acks: [{ id, state, reason? }] }` | → 204; `applied` or `rejected` (signature, typ, aud, iss, kid, lifetime, a used jti, a ref no longer pending) |
+| `POST /api/license/gateway-pending` `{ v: 1, items }` | → 204; full snapshot: `csam_hold` (ref `<userId>#<sinceMs>`), `grant_over_cap` (the site grant id), `moderation_event` (open CSAM case id); never evidence |
+
+Each jti is applied once (`owner_decisions.jti` UNIQUE), in one transaction with its effect, which carries
+`owner-decision:<id>` as `decided_by` / `reviewed_by`; every rejection alerts the owner (forged or replayed: critical).
+In this mode the static admin token gets `403 passkey_required` on `DELETE /admin/users/:id/hold`,
+`POST /admin/site-grants/:id/approve`, `POST /admin/grants` and a review that closes a case, calls it a false
+positive, releases its hold or drops its evidence — for CSAM cases (any status) and a case an account is held
+by; confirming or reporting a case and rejecting a grant stay. Other cases (deny, external, provider_block)
+never reach the site, so the token still reviews them fully. `GET /admin/owner-decisions` is the audit.
+**Default:** `site` when the site sync and the licence keys are both configured (the passkey per operation
+replaces 13 №317); `token` only without them or by an explicit `GATEWAY_OWNER_DECISIONS=token` (`/health` warns).
+**Known gap (sprint 5):** a CSAM case the token confirmed or reported leaves the snapshot; its preserved evidence
+can then be released by nobody until contract §3 gets an `evidence_release` decision (handed to stream 7).
+
+**Ledger lines (contract §4, K2; `src/ledger/lines.ts`, `src/site/ledger-lines.ts`).** Every sync tick the
+gateway pushes `POST /api/license/ledger-lines { v: 1, lines }` (→ 204, idempotent by `id`) for the ledger
+transactions not pushed yet. A line is one (transaction, kind, bucket): `grant`, `renew`, `charge`,
+`refund`, `expire`, `revoke`, signed `credits`, the bucket, the job (or brain task) and model, and for
+charges `ourUsd` (credits × the registry's `creditUsd`, today $0.01: rounded to the cent once per transaction
+and split over its bucket lines, the last taking the remainder) and — API models only — `wholesaleUsd` (the provider's settled cost of
+the job). Lines are derived from the system-account entries of each transaction, so a user's lines add up
+to their available + held credits and over all users grant + renew = issued, −(charge + refund) = captured,
+−expire = expired, −revoke = revoked (`GET /admin/audit`). A hold has no line. `ledger_line_push` (v10)
+remembers what went out; due = unmarked transactions written at or after (newest mark − 10 min), so a
+transaction that commits late still goes; marks older than that plus a day are pruned. **Gotcha:** a server
+clock set back by more than 10 minutes hides the transactions written meanwhile from the push (GET /v1/ledger
+still shows them; deleting the marks re-pushes everything harmlessly). The app reads the same lines at
+`GET /v1/ledger?limit=N&before=<next>` (the caller's own only, newest first).
+
 ## Moderation (E22.6, minimum)
 
 - **Before a job**, in this order: account on hold → 403 `account_on_hold` (also for `POST /v1/brain/tasks`
@@ -319,6 +367,37 @@ defect | not-defect | unsure }`) feeds `GET /admin/checks` (the measured precisi
 «unsure» left out, and the misses) and `GET /admin/checks/cases` (JSON lines: the refund cases of stream
 4's `scripts/craft/accuracy-report.mjs --refunds`, which yields `RefundPolicy.metricPrecision`).
 
+## Owner-local mode (`src/owner-local.ts`)
+
+The owner's own generator, started by the desktop app (stream 5) as `node gateway/src/owner-local.ts`.
+It is a separate entry: `loadConfig`'s production rules (live needs Postgres, dev tokens) never apply to
+it, and no production variable leaks in (the config is built from a clean environment).
+
+| Variable | Meaning |
+|---|---|
+| `GATEWAY_OWNER_TOKEN` | bearer token of the one user, `owner` (≥ 32 printable characters, no spaces) — required |
+| `GATEWAY_OWNER_DATA` | folder: PGlite in `pglite/`, fal results cached in `outputs/`, `owner-local.lock` (one gateway per folder) — required |
+| `GATEWAY_PORT` / `GATEWAY_HOST` | 0 (any free port) / 127.0.0.1; a non-loopback host is refused |
+| `FAL_KEY` | fal models only with it; deleted from the process environment (and the entry's copy) at start, then held only by the fal adapter's closure and the output redaction filter — never in the settings or the config; redacted before any provider message is cut, and out of every log line |
+| `GATEWAY_COMFYUI_URL` | ComfyUI on the owner's GPU, loopback only; `GATEWAY_COMFYUI_DRY_RUN=1` prints its requests instead |
+| `GATEWAY_OWNER_DAILY_USD` | 5: one daily cap over all providers together (a SpendLimits pool); ComfyUI jobs cost $0 and are never refused by it, even once a settle overshot the cap |
+| `GATEWAY_OWNER_MOCK=1` | mocks for every provider (and ComfyUI): no network, no key used |
+| `GATEWAY_OWNER_GEO` | UZ: declared and IP location of the owner — routing (E6.5) and the licence checks still apply |
+| `GATEWAY_OWNER_FAL_URL` | tests only: a loopback fake of fal's queue API; refused (exit 2) unless `GATEWAY_OWNER_TEST_HOOKS=1` |
+
+- stdout carries one line, `{"gargonaGateway":"ready","port":N}`; all logs go to stderr with the token and the key redacted.
+  Exit: stdin closes (the app's pipe), SIGINT or SIGTERM → 0; a refused setting → 2 before any listening.
+- One gateway per data folder: `<GATEWAY_OWNER_DATA>/owner-local.lock` holds the pid (PGlite is one process per
+  directory). A second start while that process lives → exit 2 ("another owner gateway (pid N) uses this folder");
+  a lock whose process is gone is replaced; the lock is removed on close and on process exit. The app restarting
+  within the 15 s exit grace of the previous gateway should retry after it exits.
+- Requests whose Host is not a loopback name get 403 (DNS rebinding); every route but `/health` needs the token.
+- Billing: `owner-daily:<UTC day>` grants 100 000 bonus credits valid through the next day (bookkeeping only).
+- Files: job views carry `<origin>/v1/jobs/<id>/output/0`; that route streams ComfyUI's `/view`, a fal result
+  downloaded once through the checked https fetcher, or a 1×1 PNG for a mock image (other mock kinds: 404).
+- The prompt screen, the CSAM policy (hold + case) and the provider-block cooldown are the production ones.
+  There is no admin token, so a hold on `owner` stays until the data folder is replaced (decision 58).
+
 ## Geo headers (Caddy in front of the gateway)
 
 The gateway reads the IP location only from `X-Gargona-Geo-Country` / `X-Gargona-Geo-Region`, set by our
@@ -395,6 +474,29 @@ reachable around Caddy; a missing or unusable header means "IP location unknown"
 51. **Действия владельца на шлюзе — пока статический админ-токен** (№317): одобрение выдачи сверх потолка, снятие удержания CSAM, «ложное срабатывание». Это не passkey на операцию (К0b); до тех пор, пока сайт не передаёт такие решения с подтверждением passkey (а шлюз только исполняет), токен хранится только на машине владельца — не в скриптах и не в CI.
 52. **Возраст прописью** (№318): числа 1–17 словами (EN, RU, UZ) перед словом возраста, «aged 12», «в возрасте 12», слитные «двенадцатилетняя»; после десятков («twenty two», «двадцать два», «o'n sakkiz») и перед «ago»/«назад»/«oldin» — не возраст. Голое «yosh» после числа прописью не возраст («bir yosh ayol» — «молодая женщина»).
 
+## Решения спринта 4 (поток 6)
+
+53. **Решения владельца — passkey на сайте** (24 §4.10, заменяет №317): с `GATEWAY_OWNER_DECISIONS=site` снятие удержания, одобрение выдачи сверх потолка, «ложное срабатывание» / закрытие случая / снятие сохранения доказательств и ручная выдача кредитов (`POST /admin/grants` — это деньги) делаются только подписанным решением с сайта; статический токен получает 403 `passkey_required`. Подтвердить или передать случай (`confirmed`, `reported` — доказательства и удержание остаются) и отклонить выдачу токен по-прежнему может: это только ужесточает. Без переменной (по умолчанию `token`) всё как раньше; на live /health предупреждает.
+54. **Решение проверяется полностью и применяется один раз**: подпись текущим или следующим ключом лицензий (по `kid`, без `kid` — отказ), `typ`, `aud`, `iss`, срок и жизнь ≤ 24 ч; jti — один раз навсегда (и отклонённое «не ожидает» расходует jti); ref должен ещё ждать: ref удержания содержит момент его начала, так что решение по старому удержанию не снимет новое. Ошибка проверки — всегда `rejected` (не повтор), сбой базы — повтор на следующем такте.
+55. **Снимок ожидающего — без доказательств**: только вид, ref, id пользователя сайта, время и короткая сводка (категория, правило, модель); промпт, negative prompt и хэш даже не читаются. В снимок идут открытые случаи `csam` и `csam_suspect`, удержания, выдачи в `review`.
+
+56. **Owner-local — отдельный вход** (`src/owner-local.ts`), не режим `index.ts`: запрет «live без Postgres» остаётся для боевого шлюза, а владелец работает на PGlite в своей папке. Конфиг собирается из чистого окружения; ключ fal живёт только в замыкании адаптера (в конфиге `keys.fal = null`), из `process.env` удаляется, в stdout/stderr вырезается, в тексты ошибок поставщика не попадает (`redactKey` в `providerFetch` и в статусах fal); fal больше не следует редиректам.
+57. **Дневной потолок владельца — один на всех поставщиков** (`SpendLimits` с `pool`: все траты пишутся в строку `owner`), а не по $5 на каждого: иначе с ключами BytePlus/Google потолок умножился бы. ComfyUI стоит $0 и потолку не мешает.
+58. **CSAM в owner-local**: политика и удержание те же, что в бою; админ-токена нет, поэтому снять удержание с «owner» нечем — только новая папка данных. Это сознательно (политика не ослабляется); если владелец решит иначе — снятие через тот же passkey на сайте (контракт §3), не через токен.
+59. **ComfyUI регистрируется только в owner-local**: провайдер `comfyui`, его снимок и модели `local.*` добавляются в реестр в памяти (`ownerRegistry`), файлы `registry/*.json` и `registry:check` их не видят. Лицензии — из реестра (Wan 2.2 и Qwen-Image — `apache-2.0`, `serverRegion` = страна владельца). ACE-Step (музыка) — только шаблон: его лицензии в реестре нет.
+60. **Файлы выдаёт сам шлюз владельца** (`/v1/jobs/:id/output/:n`): ComfyUI без авторизации и только на loopback, поэтому его адрес клиенту не отдаётся; результат fal скачивается один раз (только публичные https, как у проверки E1.3) и дальше отдаётся из `outputs/`.
+61. **E6.5: профиль `ru_by` не маршрутизирует** (23 §2.1: оси независимы): маршрут решают заявленная страна (клейм `country` лицензии) и IP. Замена показывается заранее — в каталоге `substitute.note` (текст (д)) рядом с ценой; задача с заменой несёт `substituteOf`, паспорт — `substitutedFrom` и текст (д).
+62. **«Закрыто» закрывает и облачный мозг**: задача мозга с закрытой территории — 403 `region_closed` до потока (ничего не удержано, ничего не записано), а не «регион недоступен» с текстом: иначе после R2.5 её взял бы мозг на открытых моделях.
+63. **Строки журнала (K2) выводятся из проводок, а не хранятся отдельно**: строка — проводки на системных счетах одной транзакции, поэтому суммы строк совпадают с аудитом до кредита (и до цента в USD). Одна строка на (транзакция, вид, корзина): списание из двух корзин — две строки, оптовая цена делится пропорционально, остаток — последней. `wholesaleUsd` — только у API-моделей (фактическая стоимость у поставщика из `jobs.cost_micros`); у наших моделей не показывается (04 §4.4), у мозга — пока нет. Суммы USD — модули, знак в `credits`.
+64. **Отметки отправки вместо курсора** (`ledger_line_push`): курсор по времени терял бы транзакцию, закоммиченную позже более новой (две задачи на Postgres); окно 10 минут + отметки это ловят. Строки пользователя, которого сайт не знает (тестеры со статическим токеном), сайт отбрасывает с 204 — иначе один такой блокировал бы всех.
+65. **Ключ сначала вырезается, потом обрезается** (ревью s6): текст ответа поставщика сперва проходит `redactKey`, и только потом режется до 300/200 символов — ключ на границе среза иначе терял бы хвост и не совпадал. Тест: ключ со смещения 290 в 400-символьном теле, ни одного 8-символьного куска ключа в ошибке, строках задач и журналах.
+66. **`site` — режим решений по умолчанию, где он возможен**: при настроенных синхронизации с сайтом и ключах лицензий `GATEWAY_OWNER_DECISIONS` по умолчанию `site` (passkey заменяет №317); `token` — только без них или явно (с предупреждением в `/health`).
+67. **Под passkey — только то, что видит сайт**: в режиме site токену закрыты закрытие / false_positive / снятие удержания / сброс улик лишь для случаев CSAM (любого статуса) и случая, по которому держат аккаунт. Случаи deny / external / provider_block сайт не получает — их по-прежнему закрывает токен (иначе их не закрыл бы никто). Пробел: улики подтверждённого токеном случая CSAM сейчас не может освободить никто — расширение §3 (`csam_evidence` / `evidence_release`) передано потоку 7 на спринт 5; до тех пор улики хранятся (это строже, не мягче).
+68. **Один шлюз владельца на папку данных**: `owner-local.lock` с pid (`wx`); живой pid → отказ (код 2), мёртвый — замена; снимается при close и выходе процесса. PGlite — один процесс на каталог, второй испортил бы журнал и лимит $5.
+69. **$0 никогда не упирается в лимит**: резерв 0 микродолларов (ComfyUI) проходит и после перерасхода пула, остаток в ответе не уходит ниже 0.
+70. **`GATEWAY_OWNER_FAL_URL` — только с `GATEWAY_OWNER_TEST_HOOKS=1`**: иначе отказ (код 2), чтобы ключ fal никогда не ушёл по http на чужой адрес. `FAL_KEY` больше не лежит в `OwnerSettings` (там `fal: boolean`): ключ идёт из окружения прямо в замыкание адаптера, копия окружения после старта очищается.
+71. **`ourUsd` округляется один раз на транзакцию**: цена транзакции в центах (целые микродоллары, половина вверх) делится по строкам корзин пропорционально, остаток — последней; так суммы строк совпадают с ценой при любой цене кредита (шаг 0.0001), не только $0.01.
+
 ## Not done yet
 
 Provider webhooks (the queue polls); storage of results in R2 / re-hosting (E6.2: results are measured
@@ -402,8 +504,11 @@ and checked where the provider keeps them); output moderation of our own GPUs an
 moderation provider (04); complaints, takedown and repeat offenders (E22.6, February); hash matching of
 input images (14 §4.12); the blind judge's call itself (stream 5 calls `POST /v1/jobs/:id/check/blind`);
 the user's «брак» button on premium models (04 §6.2); sanctions screening of LTX-2 buyers; H3 `outputsRestrictedOutsideTerritory`
-(recorded, not enforced); the weekly snapshot hash check (23 §3.13); the site's passkey for the owner's
-gateway actions (№317); Veo's allowed lengths (4/6/8 s)
+(recorded, not enforced); the weekly snapshot hash check (23 §3.13); the site's side of the owner's passkey decisions (stream 7: contract §3)
+and of the ledger lines (contract §4; until then the push is recorded as 404 and everything goes out once the route is served);
+the site's `country` claim in licence tokens (without it a licence user has no declared country and nothing routes until the
+account row is set); `wholesaleUsd` of cloud-brain lines;
+Veo's allowed lengths (4/6/8 s)
 against our 5 s price; the server-side machine binding (`fph`); recovering a job a lost submit answer may
 have created (no provider gives us a client reference to look it up by; journaled as `submit_unknown`); feeding provider spend
 into stream 5's SpendMonitor (E22.3); lists that could not be verified on 2026-10-18 — MiniMax (the terms page needs JavaScript),

@@ -8,9 +8,13 @@
  *   cancel  PUT  https://queue.fal.run/<owner>/<app>/requests/<id>/cancel
  *
  * fal ToS 4(b)(2): the API is never exposed to end users directly — only our gateway calls it.
+ *
+ * Hardening: the queue API never redirects, so a redirect is refused (the `Key` header never follows
+ * one); every provider text kept in a job (error messages) has the key cut out (redactKey); the key
+ * itself lives only in this closure (the owner-local gateway deletes FAL_KEY from its environment).
  */
 import { BYTEDANCE_ON_FAL, cleanPrompt } from "./byteplus.ts";
-import { asObj, asStr, providerFetch, ProviderError, videoDuration, type CancelResult, type HttpAdapterOptions, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
+import { asObj, asStr, providerFetch, ProviderError, redactKey, videoDuration, type CancelResult, type HttpAdapterOptions, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "./types.ts";
 
 const BASE = "https://queue.fal.run";
 
@@ -56,27 +60,29 @@ function statusFailure(st: Record<string, unknown>): string | null {
 export function createFalAdapter(opts: HttpAdapterOptions): ProviderAdapter {
   const base = opts.baseUrl ?? BASE;
   const auth = () => ({ authorization: `Key ${opts.apiKey ?? ""}` });
+  const safe = (text: string) => redactKey(text, opts.apiKey);
   return {
     id: "fal",
     async submit(input) {
-      const res = await providerFetch("fal", opts, `${base}/${input.providerModel}`, { method: "POST", headers: auth(), body: falInput(input), moderation: isModeration });
+      const res = await providerFetch("fal", opts, `${base}/${input.providerModel}`, { method: "POST", headers: auth(), body: falInput(input), moderation: isModeration, redirect: "error" });
       const id = asStr(res.request_id);
       if (!id) throw new ProviderError("fal", "bad_response", "no request_id");
       return { providerJobId: id };
     },
     async poll(providerJobId, input): Promise<ProviderPoll> {
       const root = `${base}/${falAppRoot(input.providerModel)}/requests/${encodeURIComponent(providerJobId)}`;
-      const st = await providerFetch("fal", opts, `${root}/status`, { method: "GET", headers: auth() });
+      const st = await providerFetch("fal", opts, `${root}/status`, { method: "GET", headers: auth(), redirect: "error" });
       const status = asStr(st.status);
       if (status === "IN_QUEUE" || status === "IN_PROGRESS") return { status: "running" };
       // A request fal's moderation stopped while it ran is a block (cooldown, a provider_block case), not a provider error.
       const failure = statusFailure(st);
       if (failure !== null && isModeration(failure)) return { status: "failed", error: "content_blocked", message: "refused by the provider's moderation" };
-      if (status !== "COMPLETED") return { status: "failed", error: "provider_error", message: `status ${status ?? "?"}${failure ? `: ${failure.slice(0, 200)}` : ""}` };
-      if (failure !== null) return { status: "failed", error: "provider_error", message: failure.slice(0, 300) };
+      // Redact first, then cut (a key straddling the cut would keep its head and escape the match).
+      if (status !== "COMPLETED") return { status: "failed", error: "provider_error", message: `status ${safe(status ?? "?").slice(0, 40)}${failure ? `: ${safe(failure).slice(0, 200)}` : ""}` };
+      if (failure !== null) return { status: "failed", error: "provider_error", message: safe(failure).slice(0, 300) };
       let out: Record<string, unknown>;
       try {
-        out = await providerFetch("fal", opts, root, { method: "GET", headers: auth(), moderation: isModeration });
+        out = await providerFetch("fal", opts, root, { method: "GET", headers: auth(), moderation: isModeration, redirect: "error" });
       } catch (e) {
         // A result refused by fal's moderation is a block, not a provider error.
         if (e instanceof ProviderError && e.code === "content_blocked") return { status: "failed", error: "content_blocked", message: e.message };
@@ -107,7 +113,7 @@ export function createFalAdapter(opts: HttpAdapterOptions): ProviderAdapter {
      */
     async cancel(providerJobId, input): Promise<CancelResult> {
       try {
-        await providerFetch("fal", opts, `${base}/${falAppRoot(input.providerModel)}/requests/${encodeURIComponent(providerJobId)}/cancel`, { method: "PUT", headers: auth() });
+        await providerFetch("fal", opts, `${base}/${falAppRoot(input.providerModel)}/requests/${encodeURIComponent(providerJobId)}/cancel`, { method: "PUT", headers: auth(), redirect: "error" });
       } catch (e) {
         if (e instanceof ProviderError && e.code === "rejected") return { status: "not_cancelable" };
         throw e;

@@ -11,6 +11,8 @@ import { GenCheckService } from "./check/service.ts";
 import { loadDenyList, type DenyList } from "./moderation/screen.ts";
 import { ModerationService, type ModerationHook } from "./moderation/service.ts";
 import { createSiteClient, type SiteClient } from "./site/client.ts";
+import { OwnerDecisionSync } from "./site/decisions.ts";
+import { LedgerLineSync } from "./site/ledger-lines.ts";
 import { SiteGrantSync } from "./site/grants.ts";
 import { RevocationList, RevocationSync } from "./site/revocations.ts";
 import { BRAIN_PROVIDER, BrainTasks } from "./brain/journal.ts";
@@ -58,6 +60,10 @@ export interface Gateway {
   /** Licence tokens the site revoked: the sync and the in-memory list the auth reads. */
   revocationSync: RevocationSync;
   revocations: RevocationList;
+  /** Contract §3: the owner's passkey-signed decisions from the site, and the snapshot of what waits for them. */
+  ownerDecisions: OwnerDecisionSync;
+  /** Contract §4 (K2): the lines of the credit history pushed to the site's cabinet. */
+  ledgerLines: LedgerLineSync;
   alerts: OwnerAlerts;
   now: () => number;
   ids: () => string;
@@ -71,6 +77,8 @@ export interface CreateGatewayOptions {
   db?: SqlDb;
   registry?: Registry;
   adapters?: Map<string, ProviderAdapter>;
+  /** Spend caps (the owner-local gateway passes one pooled daily cap; default: the registry's and GATEWAY_*_LIMITS). */
+  limits?: SpendLimits;
   now?: () => number;
   ids?: () => string;
   fetch?: typeof fetch;
@@ -119,7 +127,7 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
   const limitsUsd: Record<string, number | null> = {};
   for (const p of registry.providers.values()) limitsUsd[p.id] = p.dailyLimitUsd;
   Object.assign(limitsUsd, config.dailyLimitsUsd);
-  const limits = new SpendLimits(limitsUsd, now, config.monthlyLimitsUsd);
+  const limits = opts.limits ?? new SpendLimits(limitsUsd, now, config.monthlyLimitsUsd);
   if (config.brain.mode === "live" && limits.limitMicros(BRAIN_PROVIDER) === null && limits.monthlyLimitMicros(BRAIN_PROVIDER) === null) {
     throw new Error(`GATEWAY_BRAIN=live is refused: provider "${BRAIN_PROVIDER}" has neither a daily nor a monthly spend cap (GATEWAY_DAILY_LIMITS / GATEWAY_MONTHLY_LIMITS)`);
   }
@@ -136,6 +144,7 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     alerts,
     retainDays: config.moderation.retainDays,
     onHold: (userId) => stopBrainTasks?.(userId),
+    decideOnSite: config.ownerDecisions === "site",
     now,
     ids,
   });
@@ -176,8 +185,12 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
   const siteClient = opts.siteClient !== undefined ? opts.siteClient : config.site ? createSiteClient({ baseUrl: config.site.url, token: config.site.token, fetch: opts.fetch }) : null;
   const revocations = new RevocationList(db, { now });
   await revocations.refresh();
-  const siteGrants = new SiteGrantSync({ db, ledger, client: siteClient, policy: config.siteGrants, alerts, now });
-  const revocationSync = new RevocationSync({ db, client: siteClient, verifier: config.licence ? { keys: config.licence.keys, issuer: config.licence.issuer } : null, list: revocations, now });
+  const siteGrants = new SiteGrantSync({ db, ledger, client: siteClient, policy: config.siteGrants, alerts, decideOnSite: config.ownerDecisions === "site", now });
+  const verifier = config.licence ? { keys: config.licence.keys, issuer: config.licence.issuer } : null;
+  const revocationSync = new RevocationSync({ db, client: siteClient, verifier, list: revocations, now });
+  // Only in GATEWAY_OWNER_DECISIONS=site: with the static token the site's decisions are not pulled (unchanged behaviour).
+  const ownerDecisions = new OwnerDecisionSync({ db, client: config.ownerDecisions === "site" ? siteClient : null, verifier, moderation, siteGrants, alerts, now });
+  const ledgerLines = new LedgerLineSync({ db, client: siteClient, registry, now });
   const brain =
     opts.brain !== undefined
       ? opts.brain
@@ -210,7 +223,12 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
       // Both syncs run even when one fails; the periodic wrapper logs the failure and runs again.
       siteSync: async () => {
         if (!siteClient) return;
-        const results = await Promise.allSettled([siteGrants.syncOnce(), revocationSync.syncOnce()]);
+        // The owner's decisions after the grants: a grant held for review this tick is in this tick's snapshot.
+        const grants = siteGrants.syncOnce();
+        const decisions = grants.catch(() => undefined).then(() => ownerDecisions.syncOnce());
+        // The ledger lines after the grants: a grant issued this tick is in this tick's push.
+        const lines = grants.catch(() => undefined).then(() => ledgerLines.syncOnce());
+        const results = await Promise.allSettled([grants, revocationSync.syncOnce(), decisions, lines]);
         const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
         if (failed.length) throw failed.length === 1 ? failed[0] : new AggregateError(failed, "site sync failed");
       },
@@ -247,6 +265,8 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     siteGrants,
     revocationSync,
     revocations,
+    ownerDecisions,
+    ledgerLines,
     alerts,
     now,
     ids,

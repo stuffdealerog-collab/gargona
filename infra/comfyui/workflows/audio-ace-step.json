@@ -1,0 +1,36 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": { "ckpt_name": "ace_step_v1_3.5b.safetensors" },
+    "_meta": { "title": "ACE-Step v1 3.5B (model, text encoder and audio VAE in one file)" }
+  },
+  "2": {
+    "class_type": "TextEncodeAceStepAudio",
+    "inputs": { "clip": ["1", 1], "tags": "{{prompt}}", "lyrics": "[inst]", "lyrics_strength": 0.99 },
+    "_meta": { "title": "Style tags from the prompt; instrumental" }
+  },
+  "3": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["2", 0] }, "_meta": { "title": "Negative: empty" } },
+  "4": { "class_type": "EmptyAceStepLatentAudio", "inputs": { "seconds": "{{duration}}", "batch_size": 1 } },
+  "5": { "class_type": "ModelSamplingSD3", "inputs": { "model": ["1", 0], "shift": 5.0 } },
+  "6": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["5", 0],
+      "seed": "{{seed}}",
+      "steps": 50,
+      "cfg": 5.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": ["2", 0],
+      "negative": ["3", 0],
+      "latent_image": ["4", 0],
+      "denoise": 1.0
+    }
+  },
+  "7": { "class_type": "VAEDecodeAudio", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } },
+  "8": {
+    "class_type": "SaveAudio",
+    "inputs": { "audio": ["7", 0], "filename_prefix": "gargona/ace-step" },
+    "_meta": { "title": "Output (FLAC in the ComfyUI output folder)" }
+  }
+}

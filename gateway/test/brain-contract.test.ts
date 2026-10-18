@@ -130,3 +130,16 @@ test("contract v1: a request from outside Anthropic's list never reaches the API
   const bad = await h.post("/v1/brain/tasks", "alice", { prompt: "x", v: 2 }, "v2");
   assert.deepEqual([bad.status, ((await bad.json()) as { error: string }).error], [400, "unsupported_version"]);
 });
+
+test("23 §2.1 Hong Kong: the real cloud brain gets no Anthropic route (region_unavailable, the API never called, nothing charged); a Kazakh IP routes", { skip: ready ? false : "cloud/brain dependencies are not installed" }, async () => {
+  const h = await harness((t) => [t.turn([{ type: "text", text: "Готово." }], "end_turn")]);
+  const hk = await h.runTask("alice", "hk", { prompt: "Сделай ролик", lang: "ru" }, "HK");
+  const result = hk.events.at(-1)!;
+  assert.equal(result.data.status, "region_unavailable");
+  assert.deepEqual([result.data.route.ok, result.data.route.basis], [false, "ip"]);
+  assert.equal(h.api.requests.length, 0, "Anthropic never saw it");
+  assert.equal((await h.gw.ledger.balance("alice")).available, 300);
+  const kz = await h.runTask("alice", "kz", { prompt: "Сделай ролик", lang: "ru" }, "KZ");
+  assert.equal(kz.events.at(-1)!.data.route.ok, true);
+  assert.equal(h.api.requests.length, 1);
+});

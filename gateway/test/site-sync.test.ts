@@ -14,7 +14,8 @@ import { createGateway, type Gateway } from "../src/gateway.ts";
 import { createApp } from "../src/http/app.ts";
 import { createMockProvider, type MockProvider } from "../src/providers/mock.ts";
 import { createSiteClient, siteOrigin } from "../src/site/client.ts";
-import type { GrantAck, SiteGrant } from "../src/site/contract.ts";
+import type { GrantAck, OwnerDecisionAck, PendingItem, SiteGrant } from "../src/site/contract.ts";
+import { SiteGrantError } from "../src/site/grants.ts";
 import { RevocationList } from "../src/site/revocations.ts";
 import { readSyncState } from "../src/site/state.ts";
 import { createClock, DAY, openTestDb, seqIds } from "./helpers.ts";
@@ -41,6 +42,15 @@ class FakeSite {
   precise = false;
   key: KeyObject | null = null;
   calls: string[] = [];
+  /** Contract §3: the snapshots the gateway pushed (parsed and as sent), the signed decisions, their acks. */
+  pending: PendingItem[][] = [];
+  pendingRaw: string[] = [];
+  decisions: Array<{ id: string; jwt: string }> = [];
+  decisionAcks: OwnerDecisionAck[][] = [];
+  /** The site does not serve the §3 routes yet (404), or refuses the acks for a while (503). */
+  noOwnerRoutes = false;
+  failDecisionAck = false;
+  private decisionSeq = 0;
   clock: () => number;
   constructor(clock: () => number) {
     this.clock = clock;
@@ -66,6 +76,26 @@ class FakeSite {
     if (this.spoil === "signature") sig = Buffer.from(sig.map((b, i) => (i === 0 ? b ^ 1 : b)));
     const list = { iss: ORIGIN, generatedAt: iat, windowSec: 8 * 86_400, users: this.users, devices: this.devices };
     return this.spoil === "no-jwt" ? list : { ...list, jwt: `${signing}.${sig.toString("base64url")}` };
+  }
+  /**
+   * The owner decides in the site's admin with a passkey: the site signs the decision (EdDSA, the licence
+   * key, typ owner-decision+jwt, kid) and lists it. `o` spoils it the way an attacker or a bug would.
+   */
+  decide(
+    kind: string,
+    ref: string,
+    o: { note?: string; jti?: string; aud?: string; typ?: string; iss?: string; kid?: string | null; key?: KeyObject; iat?: number; exp?: number; jwt?: string } = {},
+  ): { id: string; jwt: string } {
+    const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const key = o.key ?? this.key!;
+    const kid = o.kid === undefined ? kidOf(createPublicKey(key)) : o.kid;
+    const header: Record<string, unknown> = { alg: "EdDSA", typ: o.typ ?? "owner-decision+jwt", ...(kid !== null ? { kid } : {}) };
+    const iat = o.iat ?? Math.floor(this.clock() / 1000);
+    const payload = { iss: o.iss ?? ORIGIN, aud: o.aud ?? "gargona-gateway", jti: o.jti ?? randomUUID(), iat, exp: o.exp ?? iat + 600, kind, ref, ...(o.note ? { note: o.note } : {}) };
+    const signing = `${enc(header)}.${enc(payload)}`;
+    const d = { id: String(++this.decisionSeq), jwt: o.jwt ?? `${signing}.${sign(null, Buffer.from(signing), key).toString("base64url")}` };
+    this.decisions.push(d);
+    return d;
   }
   addGrant(g: Partial<SiteGrant> & { id: number; userId: number; credits: number }): void {
     this.grants.set(String(g.id), { bucket: "bonus", source: `grant:${g.id}`, createdAt: this.clock(), expiresAt: this.clock() + 90 * DAY, revokedAt: null, revokeReason: null, syncedAt: null, ...g });
@@ -98,6 +128,27 @@ class FakeSite {
       return new Response(null, { status: 204 });
     }
     if (u.pathname === "/api/license/revocations") return json(this.replay ?? this.signedList());
+    if (u.pathname.startsWith("/api/license/gateway-pending") || u.pathname.startsWith("/api/license/owner-decisions")) {
+      if (this.noOwnerRoutes) return new Response("not found", { status: 404 });
+      if (u.pathname === "/api/license/gateway-pending" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { v: number; items: PendingItem[] };
+        assert.equal(body.v, 1);
+        this.pending.push(body.items);
+        this.pendingRaw.push(String(init.body));
+        return new Response(null, { status: 204 });
+      }
+      if (u.pathname === "/api/license/owner-decisions" && init?.method !== "POST") {
+        const after = Number(u.searchParams.get("after") ?? 0);
+        const limit = Number(u.searchParams.get("limit") ?? 100);
+        const due = this.decisions.filter((d) => Number(d.id) > after);
+        return json({ v: 1, decisions: due.slice(0, limit), more: due.length > limit });
+      }
+      if (u.pathname === "/api/license/owner-decisions/ack" && init?.method === "POST") {
+        if (this.failDecisionAck) return new Response("busy", { status: 503 });
+        this.decisionAcks.push((JSON.parse(String(init.body)) as { acks: OwnerDecisionAck[] }).acks);
+        return new Response(null, { status: 204 });
+      }
+    }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
 }
@@ -111,10 +162,11 @@ interface H {
   key: KeyObject;
 }
 
-async function harness(env: Record<string, string> = {}): Promise<H> {
+async function harness(env: Record<string, string> = {}, opts: { nextKey?: KeyObject } = {}): Promise<H> {
   const clock = createClock();
   const site = new FakeSite(clock.fn);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = (k: KeyObject) => k.export({ type: "spki", format: "pem" }).toString();
   const mocks: Record<string, MockProvider> = {};
   for (const id of ["runpod", "fal", "google", "byteplus", "minimax"]) mocks[id] = createMockProvider(id);
   const alerts = memoryAlerts();
@@ -122,9 +174,12 @@ async function harness(env: Record<string, string> = {}): Promise<H> {
     config: loadConfig({
       GATEWAY_SITE_URL: ORIGIN,
       GATEWAY_SITE_SYNC_TOKEN: TOKEN,
-      GATEWAY_LICENCE_PUBLIC_KEYS: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      // The current licence key and, during a rotation, the next one.
+      GATEWAY_LICENCE_PUBLIC_KEYS: opts.nextKey ? pem(publicKey) + pem(createPublicKey(opts.nextKey)) : pem(publicKey),
       GATEWAY_LICENCE_ISSUER: ORIGIN,
       GATEWAY_TOKENS: "tok-owner=admin:owner",
+      // With the site and the keys the default is site; the tests of the token path ask for it explicitly.
+      GATEWAY_OWNER_DECISIONS: "token",
       ...env,
     }),
     db: await openTestDb(),
@@ -428,4 +483,330 @@ test("licence claims: the site's region profile (std / ru_by) is kept apart and 
   const iso = verifyLicence(tok({ country: "ua", region: "ua-46" }), v);
   assert.equal(iso.region, "UA-46");
   assert.equal(iso.regionProfile, null);
+});
+
+// ----- contract §3: the owner's passkey decisions ------------------------------------------------
+
+/** A strong CSAM case as the prompt screen opens it: the evidence kept, the account on hold by the case. */
+/** An open case of another category (no evidence): what a deny screen or a provider's refusal records. */
+async function plainCase(h: H, userId: string, category: "deny" | "external" | "provider_block"): Promise<string> {
+  const id = `case-${randomUUID().slice(0, 8)}`;
+  const now = h.clock.now;
+  await h.gw.db.run("INSERT INTO users (id, kyb_restricted, created_at, updated_at) VALUES (?, 0, ?, ?) ON CONFLICT (id) DO NOTHING", [userId, now, now]);
+  await h.gw.db.run("INSERT INTO moderation_events (id, user_id, at, category, source, rule, model, status, preserve) VALUES (?, ?, ?, ?, 'provider_submit', 'fal', 'video.kling30.720p', 'open', 0)", [
+    id,
+    userId,
+    now,
+    category,
+  ]);
+  return id;
+}
+
+async function csamCase(h: H, userId: string, evidence: string): Promise<string> {
+  const id = `case-${randomUUID().slice(0, 8)}`;
+  const now = h.clock.now;
+  await h.gw.db.run("INSERT INTO users (id, kyb_restricted, created_at, updated_at) VALUES (?, 0, ?, ?) ON CONFLICT (id) DO NOTHING", [userId, now, now]);
+  await h.gw.db.run(
+    "INSERT INTO moderation_events (id, user_id, at, category, source, rule, model, prompt_sha256, prompt, negative_prompt, status, preserve) VALUES (?, ?, ?, 'csam', 'prompt_screen', 'hard', 'video.wan22.720p', 'sha-of-the-evidence', ?, ?, 'open', 0)",
+    [id, userId, now, evidence, `${evidence} (negative)`],
+  );
+  await h.gw.db.run("UPDATE users SET moderation_hold = 'csam', moderation_hold_at = ?, moderation_hold_event = ? WHERE id = ?", [now, id, userId]);
+  return id;
+}
+
+const ackMap = (h: H) => new Map(h.site.decisionAcks.flat().map((a) => [a.id, a]));
+
+test("owner decisions: the pending snapshot reaches the site without evidence; a passkey decision is applied exactly once, audited with its id and acknowledged; a replayed jti is rejected", async () => {
+  const h = await harness({ GATEWAY_OWNER_DECISIONS: "site" });
+  const EVIDENCE = "evidence-text-that-never-leaves-the-gateway";
+  const caseId = await csamCase(h, "42", EVIDENCE);
+  const caseSince = h.clock.now;
+  h.clock.advance(1000);
+  await h.gw.moderation.setHold("43", "owner: chargeback");
+  const holdSince = h.clock.now;
+  h.site.addGrant({ id: 9, userId: 44, credits: 5000 });
+  assert.equal((await h.gw.siteGrants.syncOnce()).acks.review, 1);
+
+  // A tick with nothing decided: the snapshot lists what waits.
+  assert.deepEqual(await h.gw.ownerDecisions.syncOnce(), { pages: 1, applied: 0, rejected: 0, pending: 4 });
+  const snap = h.site.pending.at(-1)!;
+  assert.deepEqual(
+    snap.map((i) => [i.kind, i.ref, i.userRef]),
+    [
+      ["csam_hold", `42#${caseSince}`, "42"],
+      ["csam_hold", `43#${holdSince}`, "43"],
+      ["grant_over_cap", "9", "44"],
+      ["moderation_event", caseId, "42"],
+    ],
+  );
+  for (const i of snap) assert.deepEqual(Object.keys(i).sort(), ["createdAt", "kind", "ref", "summary", "userRef"]);
+  const raw = h.site.pendingRaw.at(-1)!;
+  assert.ok(!raw.includes(EVIDENCE) && !raw.includes("sha-of-the-evidence"), "no evidence, no prompt hash in the snapshot");
+  assert.ok(!/"(prompt|negativePrompt|promptSha256)"/.test(raw));
+
+  // The owner approves the grant with a passkey.
+  const approve = h.site.decide("grant_approve", "9");
+  let r = await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual([r!.applied, r!.rejected], [1, 0]);
+  assert.equal((await h.gw.ledger.balance("44")).buckets.bonus, 5000);
+  assert.deepEqual(h.site.decisionAcks.at(-1), [{ id: approve.id, state: "applied" }]);
+  assert.equal((await h.gw.siteGrants.list("granted"))[0].decidedBy, `owner-decision:${approve.id}`);
+  assert.ok(!h.site.pending.at(-1)!.some((i) => i.ref === "9"), "decided: no longer pending in the same tick");
+  // Listed again under its id (the site lost the cursor): acknowledged again, applied once.
+  assert.deepEqual(await h.gw.ownerDecisions.apply(approve), { id: approve.id, state: "applied" });
+  // Replayed: the same signed decision under another id.
+  const replay = h.site.decide("grant_approve", "9", { jwt: approve.jwt });
+  r = await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual([r!.applied, r!.rejected], [0, 1]);
+  assert.equal(ackMap(h).get(replay.id)!.state, "rejected");
+  assert.match(ackMap(h).get(replay.id)!.reason!, /^jti_replayed/);
+  assert.equal((await h.gw.ledger.balance("44")).buckets.bonus, 5000, "issued once");
+  assert.deepEqual(
+    h.alerts.sent.filter((a) => a.key === `owner.decision.rejected:${replay.id}`).map((a) => a.level),
+    ["critical"],
+  );
+
+  // A false positive closes the case and releases the hold it set; a hold release names its hold.
+  const fp = h.site.decide("false_positive", caseId, { note: "a medical text" });
+  const release = h.site.decide("hold_release", `43#${holdSince}`);
+  r = await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual([r!.applied, r!.rejected, r!.pending], [2, 0, 0]);
+  const ev = (await h.gw.moderation.get(caseId))!;
+  assert.deepEqual([ev.status, ev.reviewedBy, ev.reviewNote], ["false_positive", `owner-decision:${fp.id}`, "a medical text"]);
+  assert.equal(await h.gw.moderation.holdOf("42"), null, "the false positive releases the hold its case set");
+  assert.equal(await h.gw.moderation.holdOf("43"), null);
+  assert.deepEqual(h.site.pending.at(-1), []);
+
+  // The audit: every decision the site listed, with its outcome; the cursor is the last one.
+  const audit = await h.gw.ownerDecisions.list();
+  assert.deepEqual(
+    audit.map((d) => `${d.siteId}:${d.kind}:${d.state}`).sort(),
+    [`${approve.id}:grant_approve:applied`, `${replay.id}:grant_approve:rejected`, `${fp.id}:false_positive:applied`, `${release.id}:hold_release:applied`].sort(),
+  );
+  assert.equal(audit.find((d) => d.siteId === replay.id)!.jti, null, "the jti belongs to the first decision only");
+  assert.equal((await readSyncState(h.gw.db, "owner-decisions")).cursor, release.id);
+  await auditOk(h);
+});
+
+test("owner decisions that do not verify are rejected and acknowledged as rejected, the owner alerted, nothing changes; the next key of a rotation verifies", async () => {
+  const next = generateKeyPairSync("ed25519").privateKey;
+  const h = await harness({ GATEWAY_OWNER_DECISIONS: "site" }, { nextKey: next });
+  h.site.addGrant({ id: 5, userId: 42, credits: 5000 });
+  await h.gw.siteGrants.syncOnce();
+  const foreign = generateKeyPairSync("ed25519").privateKey;
+  const now = Math.floor(h.clock.now / 1000);
+  const ourKid = kidOf(createPublicKey(h.key));
+  const bad = {
+    expired: h.site.decide("grant_approve", "5", { iat: now - 7200, exp: now - 3600 }),
+    audience: h.site.decide("grant_approve", "5", { aud: "gargona-desktop" }),
+    typ: h.site.decide("grant_approve", "5", { typ: "revocations+jwt" }),
+    unknownKid: h.site.decide("grant_approve", "5", { kid: "not-a-key-we-know" }),
+    noKid: h.site.decide("grant_approve", "5", { kid: null }),
+    foreignKey: h.site.decide("grant_approve", "5", { key: foreign }),
+    foreignAsOurs: h.site.decide("grant_approve", "5", { key: foreign, kid: ourKid }),
+    longLived: h.site.decide("grant_approve", "5", { exp: now + 2 * 86_400 }),
+    issuer: h.site.decide("grant_approve", "5", { iss: "https://evil.example" }),
+    garbage: h.site.decide("grant_approve", "5", { jwt: "not.a.jwt" }),
+    kind: h.site.decide("grant_issue", "5"),
+  };
+  const r = await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual([r!.applied, r!.rejected], [0, Object.keys(bad).length]);
+  const acks = ackMap(h);
+  const expect: Record<keyof typeof bad, RegExp> = {
+    expired: /^expired/,
+    audience: /^wrong_audience/,
+    typ: /^malformed: typ/,
+    unknownKid: /^unknown_key/,
+    noKid: /^unknown_key/,
+    foreignKey: /^unknown_key/,
+    foreignAsOurs: /^bad_signature/,
+    longLived: /^bad_claims/,
+    issuer: /^wrong_issuer/,
+    garbage: /^malformed/,
+    kind: /^bad_claims: kind/,
+  };
+  for (const [name, d] of Object.entries(bad)) {
+    const a = acks.get(d.id)!;
+    assert.equal(a.state, "rejected", name);
+    assert.match(a.reason!, expect[name as keyof typeof bad], name);
+  }
+  assert.equal((await h.gw.siteGrants.list("review")).length, 1, "the grant still waits");
+  assert.equal((await h.gw.ledger.balance("42")).available, 0);
+  const levels = new Map(h.alerts.sent.filter((a) => a.key.startsWith("owner.decision.rejected:")).map((a) => [a.key.split(":")[1], a.level]));
+  assert.equal(levels.size, Object.keys(bad).length, "every rejection is an alert");
+  assert.equal(levels.get(bad.expired.id), "warning");
+  assert.equal(levels.get(bad.foreignAsOurs.id), "critical");
+  // Nothing was used up: the owner decides again, the site already signs with the next key.
+  const ok = h.site.decide("grant_approve", "5", { key: next });
+  await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual(h.site.decisionAcks.at(-1), [{ id: ok.id, state: "applied" }]);
+  assert.equal((await h.gw.ledger.balance("42")).buckets.bonus, 5000);
+  await auditOk(h);
+});
+
+test("a decision for a ref that no longer waits is rejected and uses up its jti: a grant decided already, a hold that ended and began again", async () => {
+  const h = await harness({ GATEWAY_OWNER_DECISIONS: "site" });
+  h.site.addGrant({ id: 3, userId: 42, credits: 5000 });
+  await h.gw.siteGrants.syncOnce();
+  h.site.decide("grant_reject", "3", { note: "too many" });
+  await h.gw.moderation.setHold("43", "owner");
+  const first = h.clock.now;
+  h.site.decide("hold_release", `43#${first}`);
+  await h.gw.ownerDecisions.syncOnce();
+  assert.equal((await h.gw.siteGrants.list("rejected"))[0].note, "too many");
+  assert.equal(await h.gw.moderation.holdOf("43"), null);
+  // Later: a decision on the grant decided already; the account goes on hold again and a second decision
+  // signed for the first hold (the owner clicked twice) arrives.
+  h.clock.advance(5000);
+  await h.gw.moderation.setHold("43", "owner: again");
+  const late = h.site.decide("grant_approve", "3");
+  const stale = h.site.decide("hold_release", `43#${first}`);
+  const r = await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual([r!.applied, r!.rejected], [0, 2]);
+  for (const d of [late, stale]) {
+    assert.equal(ackMap(h).get(d.id)!.state, "rejected");
+    assert.match(ackMap(h).get(d.id)!.reason!, /^not_pending/);
+    assert.ok(!ackMap(h).get(d.id)!.reason!.includes("43#"), "the reason names no user");
+  }
+  assert.equal((await h.gw.moderation.holdOf("43"))?.reason, "owner: again", "a decision on an earlier hold never releases a later one");
+  assert.equal((await h.gw.ledger.balance("42")).available, 0);
+  assert.equal(h.alerts.sent.find((a) => a.key === `owner.decision.rejected:${late.id}`)?.level, "warning");
+  // The signed decisions are used up all the same (their jti is recorded with the rejection).
+  const rows = await h.gw.db.all<{ jti: string | null }>("SELECT jti FROM owner_decisions WHERE site_id IN (?, ?)", [late.id, stale.id]);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((x) => x.jti !== null));
+});
+
+test("GATEWAY_OWNER_DECISIONS=site: the static admin token gets 403 passkey_required for the risky decisions, read-only routes stay; token: unchanged", async () => {
+  for (const mode of ["site", "token"] as const) {
+    const h = await harness({ GATEWAY_OWNER_DECISIONS: mode });
+    const app = createApp(h.gw);
+    const call = async (method: string, path: string, json?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: "Bearer tok-owner", "content-type": "application/json", "idempotency-key": randomUUID() },
+        body: json === undefined ? undefined : JSON.stringify(json),
+      });
+      const text = await res.text();
+      return { status: res.status, error: text ? ((JSON.parse(text) as { error?: string }).error ?? null) : null };
+    };
+    await h.gw.moderation.setHold("42", "owner");
+    const caseId = await csamCase(h, "43", "evidence");
+    h.site.addGrant({ id: 9, userId: 44, credits: 5000 });
+    h.site.addGrant({ id: 10, userId: 44, credits: 5000 });
+    await h.gw.siteGrants.syncOnce();
+    const risky = {
+      release: await call("DELETE", "/admin/users/42/hold"),
+      approve: await call("POST", "/admin/site-grants/9/approve"),
+      falsePositive: await call("POST", `/admin/moderation/events/${caseId}/review`, { status: "false_positive" }),
+      grant: await call("POST", "/admin/grants", { userId: "44", bucket: "bonus", amount: 100 }),
+    };
+    if (mode === "site") {
+      for (const [name, res] of Object.entries(risky)) assert.deepEqual(res, { status: 403, error: "passkey_required" }, name);
+      for (const body of [{ status: "closed" }, { status: "confirmed", releaseHold: true }, { status: "reported", preserve: false }]) {
+        assert.deepEqual(await call("POST", `/admin/moderation/events/${caseId}/review`, body), { status: 403, error: "passkey_required" }, JSON.stringify(body));
+      }
+      // What only tightens stays on the token: confirming a case (evidence and hold kept), rejecting a grant.
+      assert.equal((await call("POST", `/admin/moderation/events/${caseId}/review`, { status: "confirmed" })).status, 200);
+      assert.equal((await call("POST", "/admin/site-grants/10/reject", { note: "no" })).status, 200);
+      assert.ok(await h.gw.moderation.holdOf("42"));
+      assert.ok(await h.gw.moderation.holdOf("43"));
+      assert.equal((await h.gw.ledger.balance("44")).available, 0);
+      // A confirmed CSAM case stays the passkey's (closing it would let its evidence go later).
+      assert.deepEqual(await call("POST", `/admin/moderation/events/${caseId}/review`, { status: "closed" }), { status: 403, error: "passkey_required" });
+      // Cases the site never sees (deny, external, provider_block) stay the token's — unless an account is held by one.
+      const block = await plainCase(h, "45", "provider_block");
+      const deny = await plainCase(h, "45", "deny");
+      assert.equal((await call("POST", `/admin/moderation/events/${block}/review`, { status: "closed" })).status, 200);
+      assert.equal((await call("POST", `/admin/moderation/events/${deny}/review`, { status: "false_positive", preserve: false })).status, 200);
+      assert.equal((await h.gw.moderation.get(block))?.status, "closed");
+      const held = await plainCase(h, "46", "deny");
+      await h.gw.db.run("UPDATE users SET moderation_hold = 'deny', moderation_hold_at = ?, moderation_hold_event = ? WHERE id = ?", [h.clock.now, held, "46"]);
+      assert.deepEqual(await call("POST", `/admin/moderation/events/${held}/review`, { status: "false_positive" }), { status: 403, error: "passkey_required" });
+      assert.ok(await h.gw.moderation.holdOf("46"));
+      assert.equal((await call("POST", "/admin/moderation/events/no-such-case/review", { status: "closed" })).status, 404);
+    } else {
+      assert.deepEqual(
+        Object.values(risky).map((x) => x.status),
+        [204, 200, 200, 201],
+      );
+      assert.equal(await h.gw.moderation.holdOf("42"), null);
+    }
+    for (const path of ["/admin/moderation/holds", "/admin/moderation/events", "/admin/site-grants", "/admin/site-sync", "/admin/owner-decisions", "/admin/audit"]) {
+      assert.equal((await call("GET", path)).status, 200, `${mode}: ${path}`);
+    }
+    const health = (await (await app.request("/health")).json()) as { site: { ownerDecisions: string } };
+    assert.equal(health.site.ownerDecisions, mode);
+  }
+  // The default: site wherever it can work (the site sync and the licence keys), token only without them or explicitly.
+  const pem = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+  const both = { GATEWAY_SITE_URL: ORIGIN, GATEWAY_SITE_SYNC_TOKEN: TOKEN, GATEWAY_LICENCE_PUBLIC_KEYS: pem, GATEWAY_LICENCE_ISSUER: ORIGIN };
+  assert.equal(loadConfig(both).ownerDecisions, "site");
+  assert.equal(loadConfig({ ...both, GATEWAY_OWNER_DECISIONS: "token" }).ownerDecisions, "token");
+  assert.equal(loadConfig({ GATEWAY_SITE_URL: ORIGIN, GATEWAY_SITE_SYNC_TOKEN: TOKEN }).ownerDecisions, "token", "no licence keys: no decision could be verified");
+  assert.equal(loadConfig({ GATEWAY_LICENCE_PUBLIC_KEYS: pem, GATEWAY_LICENCE_ISSUER: ORIGIN }).ownerDecisions, "token", "no site sync: no decision could arrive");
+  assert.equal(loadConfig({}).ownerDecisions, "token");
+  assert.throws(() => loadConfig({ GATEWAY_OWNER_DECISIONS: "site" }), /needs the site sync/);
+  assert.throws(() => loadConfig({ GATEWAY_OWNER_DECISIONS: "site", GATEWAY_SITE_URL: ORIGIN, GATEWAY_SITE_SYNC_TOKEN: TOKEN }), /licence keys/);
+  assert.throws(() => loadConfig({ GATEWAY_OWNER_DECISIONS: "passkey" }), /token or site/);
+});
+
+test("owner decisions ride the site sync: a site without the routes yet (404) is recorded quietly; acknowledgements the site missed are sent again; token mode never calls them", async () => {
+  const h = await harness({ GATEWAY_OWNER_DECISIONS: "site" });
+  h.site.noOwnerRoutes = true;
+  assert.deepEqual(await h.gw.ownerDecisions.syncOnce(), { pages: 0, applied: 0, rejected: 0, pending: 0 });
+  assert.match((await readSyncState(h.gw.db, "owner-decisions")).lastError ?? "", /HTTP 404/);
+  h.site.noOwnerRoutes = false;
+  await h.gw.moderation.setHold("42", "owner");
+  const app = createApp(h.gw);
+  const res = (await (await app.request("/admin/site-sync", { method: "POST", headers: { authorization: "Bearer tok-owner" } })).json()) as { ownerDecisions: { pending: number } };
+  assert.equal(res.ownerDecisions.pending, 1, "POST /admin/site-sync runs it with the other syncs");
+  const since = (await h.gw.moderation.holdOf("42"))!.since;
+  const d = h.site.decide("hold_release", `42#${since}`);
+  h.site.failDecisionAck = true;
+  await assert.rejects(h.gw.ownerDecisions.syncOnce(), /HTTP 503/);
+  assert.equal(await h.gw.moderation.holdOf("42"), null, "applied before the acknowledgement");
+  assert.equal(h.site.pending.at(-1)!.length, 0, "the snapshot still went out");
+  h.site.failDecisionAck = false;
+  await h.gw.ownerDecisions.syncOnce();
+  assert.deepEqual(h.site.decisionAcks.flat(), [{ id: d.id, state: "applied" }], "acknowledged once it could be");
+  assert.equal((await h.gw.ownerDecisions.list())[0].ackedAt, h.clock.now);
+
+  const plain = await harness();
+  assert.equal(plain.gw.ownerDecisions.enabled, false);
+  assert.equal(await plain.gw.ownerDecisions.syncOnce(), null);
+  await plain.gw.siteGrants.syncOnce();
+  assert.ok(!plain.site.calls.some((c) => /owner-decisions|gateway-pending/.test(c)));
+});
+
+test("a decision whose effect is refused for good is rejected (never stalls the ones after it); a transient failure is retried on the next tick", async () => {
+  const h = await harness({ GATEWAY_OWNER_DECISIONS: "site" });
+  h.site.addGrant({ id: 1, userId: 42, credits: 5000 });
+  h.site.addGrant({ id: 2, userId: 42, credits: 5000 });
+  await h.gw.siteGrants.syncOnce();
+  const approve = h.gw.siteGrants.approve.bind(h.gw.siteGrants);
+  let mode: "refuse" | "transient" | null = "refuse";
+  h.gw.siteGrants.approve = async (siteId, by) => {
+    if (mode === "refuse") throw new SiteGrantError("invalid_state", `site grant ${siteId} cannot be issued`);
+    if (mode === "transient") throw new Error("connection reset");
+    return approve(siteId, by);
+  };
+  const refused = h.site.decide("grant_approve", "1");
+  const after = h.site.decide("grant_reject", "2");
+  await h.gw.ownerDecisions.syncOnce();
+  assert.equal(ackMap(h).get(refused.id)!.state, "rejected");
+  assert.match(ackMap(h).get(refused.id)!.reason!, /^failed: site grant 1 cannot be issued/);
+  assert.equal(ackMap(h).get(after.id)!.state, "applied", "the next decision is not held up");
+  assert.equal((await h.gw.ledger.balance("42")).available, 0);
+  // A transient failure: nothing recorded or acknowledged, the cursor stays before it; the next tick applies it.
+  mode = "transient";
+  const retried = h.site.decide("grant_approve", "1");
+  await assert.rejects(h.gw.ownerDecisions.syncOnce(), /connection reset/);
+  assert.equal(ackMap(h).get(retried.id), undefined);
+  assert.equal(await h.gw.db.get("SELECT site_id FROM owner_decisions WHERE site_id = ?", [retried.id]), undefined);
+  mode = null;
+  await h.gw.ownerDecisions.syncOnce();
+  assert.equal(ackMap(h).get(retried.id)!.state, "applied");
+  assert.equal((await h.gw.ledger.balance("42")).buckets.bonus, 5000);
+  await auditOk(h);
 });

@@ -50,6 +50,14 @@
  *                                       the site's API for the gateway (licence revocations GET /api/license/revocations; E8.3
  *                                       credit grants; site/contract.ts): https (http only on loopback) and a token of ≥ 32
  *                                       characters (the site's GATEWAY_REVOCATIONS_TOKEN); both or neither
+ *   GATEWAY_OWNER_DECISIONS             site | token — who makes the risky owner decisions (release an account
+ *                                       hold, approve a site grant held over a cap, close a CSAM case as a false positive or
+ *                                       drop its evidence, grant credits by hand). site: the owner on the site with a passkey
+ *                                       per operation (24 §4.10; site/contract.ts §3), the static admin token gets 403
+ *                                       passkey_required there; needs GATEWAY_SITE_URL and the licence keys. Default: site
+ *                                       when the site sync and the licence keys are configured (the passkey replaces 13
+ *                                       №317), token otherwise; token with both configured only by an explicit
+ *                                       GATEWAY_OWNER_DECISIONS=token (/health warns)
  *   GATEWAY_SYNC_BONUS_MONTHLY_CAP      6000: bonus credits synced from the site per calendar month before grants wait for the owner
  *   GATEWAY_SYNC_GRANT_MAX              1000: credits in one synced grant before it waits for the owner
  *   GATEWAY_GEN_CHECK                   off (default) | craft — the judge's check of delivered files on the server (E1.3):
@@ -61,6 +69,9 @@
  *   FAL_KEY, BYTEPLUS_API_KEY, GEMINI_API_KEY, RUNPOD_API_KEY
  *   RUNPOD_ENDPOINTS                    "wan22-t2v-720p-4step=<endpointId>,…"
  *   RUNPOD_GPU_USD_PER_SEC              price of the endpoint GPU per second (check RunPod pricing at deploy)
+ *
+ * The owner's local generator (src/owner-local.ts) has its own entry and its own variables
+ * (GATEWAY_OWNER_*, GATEWAY_COMFYUI_URL): it never goes through loadConfig's production rules.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,8 +151,12 @@ export interface GatewayConfig {
   alerts: { telegram: { botToken: string; chatId: string } | null };
   /** The site's internal API for the gateway (null: no sync). */
   site: { url: string; token: string } | null;
+  /** Who makes the risky owner decisions: the static admin token, or the owner on the site with a passkey. */
+  ownerDecisions: "token" | "site";
   siteGrants: { monthlyCap: number; grantMax: number };
   genCheck: { mode: "off" | "craft"; script: string; maxBytes: number; freeRegenerationsPerMonth: number };
+  /** Set only by the owner-local entry (src/owner/mode.ts): no billing, one daily USD cap over all providers. */
+  ownerLocal?: { dailyUsd: number } | null;
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -245,6 +260,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const siteToken = env.GATEWAY_SITE_SYNC_TOKEN?.trim() || null;
   if (!!siteUrl !== !!siteToken) throw new Error("GATEWAY_SITE_URL and GATEWAY_SITE_SYNC_TOKEN go together (the site sync needs both)");
   if (siteToken && siteToken.length < 32) throw new Error("GATEWAY_SITE_SYNC_TOKEN must be at least 32 characters");
+  // The binding decision: the passkey per operation replaces the static token (13 №317) wherever it can work.
+  const ownerDecisionsRaw = env.GATEWAY_OWNER_DECISIONS?.trim() || (siteUrl && keys.length ? "site" : "token");
+  if (ownerDecisionsRaw !== "token" && ownerDecisionsRaw !== "site") throw new Error("GATEWAY_OWNER_DECISIONS must be token or site");
+  // Decisions come signed with the licence key, through the site sync: without both none could ever arrive.
+  if (ownerDecisionsRaw === "site" && (!siteUrl || !keys.length)) throw new Error("GATEWAY_OWNER_DECISIONS=site needs the site sync (GATEWAY_SITE_URL, GATEWAY_SITE_SYNC_TOKEN) and the licence keys that verify the owner's signed decisions");
   const tgToken = env.GATEWAY_ALERT_TELEGRAM_TOKEN?.trim() || null;
   const tgChat = env.GATEWAY_ALERT_TELEGRAM_CHAT?.trim() || null;
   if (!!tgToken !== !!tgChat) throw new Error("GATEWAY_ALERT_TELEGRAM_TOKEN and GATEWAY_ALERT_TELEGRAM_CHAT go together");
@@ -301,6 +321,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     },
     alerts: { telegram: tgToken && tgChat ? { botToken: tgToken, chatId: tgChat } : null },
     site: siteUrl && siteToken ? { url: siteOrigin(siteUrl), token: siteToken } : null,
+    ownerDecisions: ownerDecisionsRaw,
     siteGrants: {
       monthlyCap: Math.floor(nonNegative(env, "GATEWAY_SYNC_BONUS_MONTHLY_CAP", 6000)),
       grantMax: Math.floor(nonNegative(env, "GATEWAY_SYNC_GRANT_MAX", 1000)),

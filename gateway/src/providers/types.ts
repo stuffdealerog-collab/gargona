@@ -93,6 +93,15 @@ export interface HttpAdapterOptions {
   timeoutMs?: number;
 }
 
+/**
+ * The API key never travels further than the request header: a provider that echoes it in an error
+ * body (or a proxy that puts it in a message) would otherwise carry it into job rows, the audit and the
+ * logs. Every text an adapter keeps from a provider answer goes through this first.
+ */
+export function redactKey(text: string, apiKey: string | null | undefined): string {
+  return apiKey && apiKey.length >= 4 ? text.split(apiKey).join("[redacted]") : text;
+}
+
 /** Shared guard + JSON fetch for the HTTP adapters. */
 export async function providerFetch(
   provider: string,
@@ -105,10 +114,13 @@ export async function providerFetch(
     allowEmpty?: boolean;
     /** Recognises the provider's moderation refusal in a 4xx body → ProviderError content_blocked. */
     moderation?: (text: string) => boolean;
+    /** "error": an API that never redirects (fal's queue) — a redirect is refused, the key header never follows it. */
+    redirect?: "follow" | "error" | "manual";
   },
 ): Promise<Record<string, unknown>> {
   if (!opts.live || !opts.apiKey) throw new ProviderError(provider, "not_configured", "live calls are off (set GATEWAY_PROVIDERS=live and the API key)");
   const f = opts.fetch ?? fetch;
+  const safe = (text: string) => redactKey(text, opts.apiKey);
   let res: Response;
   try {
     res = await f(url, {
@@ -116,15 +128,17 @@ export async function providerFetch(
       headers: { accept: "application/json", ...(init.body !== undefined ? { "content-type": "application/json" } : {}), ...init.headers },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+      ...(init.redirect ? { redirect: init.redirect } : {}),
     });
   } catch (e) {
-    throw new ProviderError(provider, "unavailable", `request failed: ${(e as Error).message}`);
+    throw new ProviderError(provider, "unavailable", safe(`request failed: ${(e as Error).message}`));
   }
   const text = await res.text();
   if (res.status === 429) throw new ProviderError(provider, "rate_limited", "rate limited");
   if (res.status >= 500) throw new ProviderError(provider, "unavailable", `HTTP ${res.status}`);
   if (res.status >= 400 && init.moderation?.(text)) throw new ProviderError(provider, "content_blocked", `HTTP ${res.status}: refused by the provider's moderation`);
-  if (res.status >= 400) throw new ProviderError(provider, "rejected", `HTTP ${res.status}: ${text.slice(0, 300)}`);
+  // Redact first, then cut: a key straddling the cut would otherwise lose its tail and escape the match.
+  if (res.status >= 400) throw new ProviderError(provider, "rejected", `HTTP ${res.status}: ${safe(text).slice(0, 300)}`);
   if (init.allowEmpty && !text.trim()) return {};
   try {
     const json = JSON.parse(text) as unknown;

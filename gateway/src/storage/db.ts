@@ -76,9 +76,11 @@ export interface SqliteOptions {
 export function openSqlite(file: string, opts: SqliteOptions = {}): SqlDb {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   const db = new DatabaseSync(file);
+  // The wait first: switching to WAL takes a lock, and processes opening one file together would
+  // otherwise fail at once with "database is locked".
+  db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(opts.busyTimeoutMs ?? 10_000))}`);
   if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA foreign_keys = ON");
-  db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(opts.busyTimeoutMs ?? 10_000))}`);
   db.exec("PRAGMA synchronous = NORMAL");
   return new SqliteDb(db);
 }

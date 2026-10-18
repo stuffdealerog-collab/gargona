@@ -375,6 +375,14 @@ export class GenCheckService {
     return (await this.d.jobs.get(jobId))!;
   }
 
+  /** Checks waiting for the blind judge with their request ready, oldest first (`since`: when it began to wait, ms). */
+  async blindPending(limit = 50): Promise<Array<{ jobId: string; since: number }>> {
+    const rows = await this.d.db.all<{ id: string; check_at: unknown }>(
+      `SELECT j.id, j.check_at FROM jobs j JOIN check_blind b ON b.job_id = j.id WHERE j.check_status = 'blind_pending' ORDER BY j.check_at, j.id LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
+    );
+    return rows.map((r) => ({ jobId: r.id, since: int(r.check_at) }));
+  }
+
   /** What the blind judge's caller needs: the Messages API body (frames inside, no findings). */
   async blindView(jobId: string): Promise<{ status: CheckStatus | null; request?: unknown; frames?: Array<{ label: string; t: number }>; question?: string }> {
     const row = await this.raw(jobId);

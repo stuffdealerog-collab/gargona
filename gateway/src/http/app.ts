@@ -6,19 +6,25 @@
  *   GET  /v1/models                   catalogue: price before launch + availability for this request
  *   GET  /v1/models/:id               one model, same
  *   GET  /v1/balance                  credits by bucket, held
+ *   GET  /v1/ledger?limit=N&before=   users: { lines, next } the caller's own credit history, newest first (ledger/lines.ts,
+ *                                     the lines of contract §4: credits, bucket, job, model, wholesale / our USD)
  *   POST /v1/jobs                     { model, params, allowSubstitute?: "<substitute model id>" }   Idempotency-Key required
  *                                     (allowSubstitute names the substitute the client was shown in
- *                                     `substitutes` of a no_route answer, with its price and text (д))
+ *                                     `substitutes` of a no_route answer — or `substitute` of the catalogue —
+ *                                     with its price and text (д)); the job then has `substituteOf`
  *   GET  /v1/jobs/:id                 polls the provider (at most every GATEWAY_POLL_MIN_INTERVAL_MS) unless ?refresh=0
  *   POST /v1/jobs/:id/cancel          polls first (a finished job is settled, not canceled; at most every
  *                                     GATEWAY_POLL_MIN_INTERVAL_MS); then the provider's cancel within
  *                                     GATEWAY_CANCELS_PER_DAY, sent at most once per job every 30 s; unconfirmed →
  *                                     still submitted, `cancelRequested: true`; 409 not_cancelable, 429 cancel_limit
  *   POST /v1/jobs/:id/defect          { code, evidence }   judge or admin (E1.3 server-side auto-refund)
+ *   GET  /v1/checks/blind?limit=N     judge or admin: { jobs: [{ jobId, since }] } the checks waiting for the blind judge, oldest first
  *   GET  /v1/jobs/:id/check           judge or admin: the blind judge's Messages API body of a check that waits for it
  *   POST /v1/jobs/:id/check/blind     { answer } | { flagged: ["A", …] } | { unavailable: true }   judge or admin:
  *                                     the blind judge's answer (E1.3, 17 §8.1 p. 1; stream 4's worker protocol, step 3)
  *   GET  /v1/route/:provider          route_ok for this request: reason and its category («Почему?»)
+ *   GET  /v1/jobs/:id/output/:n       only with an output server (the owner-local gateway): the n-th delivered file,
+ *                                     streamed from this origin; job views then carry this URL (http/outputs.ts)
  *   POST /admin/grants                bonus credits (beta keys) and other buckets   Idempotency-Key required
  *   PUT  /admin/users/:id             declared country / region / KYB, only the fields sent (placeholder until the site syncs profiles)
  *   GET  /admin/audit | /admin/spend | /admin/costs | /admin/registry | /admin/blocked | /admin/queue | /admin/brain ;  POST /admin/expire
@@ -27,6 +33,14 @@
  *   GET  /admin/moderation/events[/:id] ; POST /admin/moderation/events/:id/review ; GET /admin/moderation/holds ;
  *   POST|DELETE /admin/users/:id/hold                    E22.6: cases, the CSAM report flow, account holds
  *   GET  /admin/site-grants ; POST /admin/site-grants/:id/approve|reject ; GET|POST /admin/site-sync   E8.3 sync with the site
+ *   GET  /admin/owner-decisions       the owner's passkey decisions pulled from the site (site/decisions.ts), applied or rejected
+ *
+ * GATEWAY_OWNER_DECISIONS=site (24 §4.10): releasing a hold (DELETE /admin/users/:id/hold), approving a grant
+ * held over a cap, a review that closes a CSAM case or the case an account is held by, calls it a false
+ * positive, releases its hold or drops its evidence, and POST /admin/grants answer the static admin token
+ * 403 passkey_required — the owner decides on the site with a passkey and the gateway applies the signed
+ * decision. Read-only admin routes stay; cases the site never sees (deny, external, provider_block) stay
+ * the token's. The default mode is site wherever the site sync and the licence keys are configured.
  *   /v1/brain/*                       the cloud task endpoint (brain/routes.ts, contract v1 of cloud/brain)
  *
  * Auth: a licence JWT issued by the site (Ed25519, auth/licence.ts) → a user whose id is the site's
@@ -48,20 +62,24 @@ import { BrainGateError } from "../brain/journal.ts";
 import { BrainUnavailable, registerBrainRoutes } from "../brain/routes.ts";
 import { CheckError, HUMAN } from "../check/service.ts";
 import { ModerationError, REVIEW_STATUSES } from "../moderation/service.ts";
+import { DECISIONS_SYNC, PENDING_CASE_CATEGORIES } from "../site/decisions.ts";
 import { SiteGrantError } from "../site/grants.ts";
 import { REVOCATIONS_STALE_MS } from "../site/revocations.ts";
 import { readSyncState } from "../site/state.ts";
 import { isContractError } from "../brain/types.ts";
 import { parseLocation, type Principal, type Role } from "../config.ts";
 import type { Gateway } from "../gateway.ts";
-import { JobError, type Job } from "../jobs/service.ts";
+import { JobError, substitutionText, type Job } from "../jobs/service.ts";
 import { BUCKETS, DAY_MS, LedgerError, type Bucket } from "../ledger/ledger.ts";
+import { LedgerCursorError, userLedgerLines } from "../ledger/lines.ts";
+import { LEDGER_LINES_SYNC } from "../site/ledger-lines.ts";
 import { microsToUsd, utcDay } from "../providers/limits.ts";
 import { isClosedRequest, routeOk, snapshotFor, type RouteRequest } from "../registry/route.ts";
 import { registryTable } from "../registry/table.ts";
 import type { LogicalModel } from "../registry/types.ts";
 import { int } from "../storage/db.ts";
 import { requestLocation } from "./geo.ts";
+import { OutputUnavailable, ownOutputPath, type OutputServer } from "./outputs.ts";
 
 export type AppEnv = { Variables: { principal: Principal } };
 type Ctx = Context<AppEnv>;
@@ -123,6 +141,8 @@ function jobView(j: Job, admin = false) {
     id: j.id,
     model: j.model,
     servedModel: j.servedModel,
+    /** E6.5: the requested model this job's served model replaces for the region (the passport has text (д)). */
+    substituteOf: j.servedModel && j.servedModel !== j.model ? j.model : null,
     status: j.status,
     priceCredits: j.priceCredits,
     output: j.output,
@@ -155,9 +175,20 @@ function jobView(j: Job, admin = false) {
     : base;
 }
 
-export function createApp(gw: Gateway): Hono<AppEnv> {
+export interface AppOptions {
+  /** Serve delivered files from this origin (the owner-local gateway); absent → the provider's URL. */
+  outputs?: OutputServer;
+}
+
+export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const { db } = gw;
+  /** A job as its caller sees it; with an output server the file's URL is this gateway's own. */
+  const view = (c: Ctx, j: Job, admin = false) => {
+    const v = jobView(j, admin);
+    if (!opts.outputs || !v.output) return v;
+    return { ...v, output: { ...v.output, url: new URL(ownOutputPath(j.id), c.req.url).toString() } };
+  };
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
@@ -167,6 +198,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     if (err instanceof BrainUnavailable) return c.json({ error: "brain_unavailable", message: err.message }, 503);
     if (err instanceof ModerationError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
     if (err instanceof CheckError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : err.code === "invalid_state" ? 409 : 503);
+    if (err instanceof OutputUnavailable) return c.json({ error: "output_unavailable", message: err.message }, 502);
     if (err instanceof SiteGrantError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : 409);
     if (isContractError(err)) return c.json(err.toJSON(), err.status as 400 | 404 | 409);
     console.error("[gateway] unhandled", err);
@@ -235,6 +267,16 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       if (!roles.includes(c.get("principal").role)) throw new HttpError(403, "forbidden");
       await next();
     };
+  /**
+   * Decisions that release an account, money or evidence (24 §4.10): with GATEWAY_OWNER_DECISIONS=site the
+   * owner makes them on the site with a passkey (site/decisions.ts); the static admin token is refused.
+   */
+  const passkeyRequired = (what: string) =>
+    new HttpError(403, "passkey_required", `${what} is the owner's decision on the site with a passkey (GATEWAY_OWNER_DECISIONS=site)`);
+  const passkeyOnly = (what: string) => async (_c: Ctx, next: Next) => {
+    if (gw.config.ownerDecisions === "site") throw passkeyRequired(what);
+    await next();
+  };
 
   /** Declared country and KYB from the account, IP location from the trusted proxy header. */
   const locate = async (c: Ctx): Promise<RouteRequest> => {
@@ -259,7 +301,8 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     return {
       ...gw.jobs.quote(m),
       available: plan.served?.id === m.id,
-      substitute: plan.served && plan.served.id !== m.id ? { model: plan.served.id, credits: plan.served.credits } : null,
+      // Shown before launch with its price and text (д) of 23 §2.5; POST /v1/jobs names it in allowSubstitute.
+      substitute: plan.served && plan.served.id !== m.id ? { model: plan.served.id, credits: plan.served.credits, note: substitutionText(m, plan.served) } : null,
       reasons: plan.served?.id === m.id ? [] : plan.decisions.filter((d) => d.model === m.id).map((d) => ({ provider: d.provider, reason: d.reason, basis: d.route.basis })),
     };
   };
@@ -281,6 +324,8 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     const ownGpu = live && gw.adapters.has("runpod") && [...gw.registry.models.values()].some((m) => m.enabled && m.offerings.some((o) => o.provider === "runpod"));
     const grantsSync = gw.siteGrants.enabled ? await readSyncState(db, "grants") : null;
     const revocationsSync = gw.revocationSync.enabled ? await readSyncState(db, "revocations") : null;
+    const decisionsSync = gw.ownerDecisions.enabled ? await readSyncState(db, DECISIONS_SYNC) : null;
+    const linesSync = gw.ledgerLines.enabled ? await readSyncState(db, LEDGER_LINES_SYNC) : null;
     const warnings = [
       ...stale.map((s) => `snapshot ${s.snapshot} is ${s.ageDays} days old (limit ${gw.config.snapshotMaxAgeDays}): check the provider's list`),
       ...(ownGpu && !gw.moderation.hookId ? ["our GPUs (RunPod) have no provider moderation and no external moderator is configured: only the deny list screens their prompts (E22.6)"] : []),
@@ -289,8 +334,9 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
         ? [`licence revocations last synced ${revocationsSync.lastOkAt === null ? "never" : `${Math.round((now - revocationsSync.lastOkAt) / 60_000)} min ago`}: revoked tokens may still pass`]
         : []),
       ...(gw.config.licence && !gw.revocationSync.enabled ? ["licence tokens are accepted but no site sync is configured: revoked tokens pass until they expire"] : []),
+      ...(live && gw.config.ownerDecisions === "token" && !gw.config.ownerLocal ? ["owner decisions (hold release, grants over a cap, credits by hand) are made with the static admin token: GATEWAY_OWNER_DECISIONS=site moves them to the owner's passkey on the site"] : []),
       ...(gw.registry.allowReconstructed && reconstructed.length ? [`GATEWAY_ALLOW_RECONSTRUCTED=1: reconstructed lists route as written (${reconstructed.join(", ")})`] : []),
-      ...(gw.config.embeddedStore && (gw.config.providersMode === "live" || gw.config.brain.mode === "live")
+      ...(gw.config.embeddedStore && !gw.config.ownerLocal && (gw.config.providersMode === "live" || gw.config.brain.mode === "live")
         ? [`live money on an embedded store (${gw.db.dialect === "sqlite" ? "node:sqlite" : "PGlite"}, GATEWAY_ALLOW_SQLITE=1): one process only, move to Postgres before users`]
         : []),
     ];
@@ -298,6 +344,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       ok: true,
       service: "gargona-gateway",
       providers: gw.config.providersMode,
+      ...(gw.config.ownerLocal ? { ownerLocal: { dailyUsd: gw.config.ownerLocal.dailyUsd } } : {}),
       store: gw.db.dialect,
       licenceAuth: gw.config.licence !== null,
       brain: gw.brain !== null,
@@ -307,6 +354,9 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       site: {
         sync: gw.siteGrants.enabled,
         grantsLastOkAt: grantsSync?.lastOkAt ?? null,
+        ownerDecisions: gw.config.ownerDecisions,
+        ownerDecisionsLastOkAt: decisionsSync?.lastOkAt ?? null,
+        ledgerLinesLastOkAt: linesSync?.lastOkAt ?? null,
         revocationsLastOkAt: revocationsSync?.lastOkAt ?? null,
         revocations: gw.revocations.size,
       },
@@ -345,6 +395,17 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
 
   app.get("/v1/balance", async (c) => c.json(await gw.ledger.balance(c.get("principal").id)));
 
+  /** K2: the caller's own credit history (ledger/lines.ts; contract §4 is the same lines for the cabinet). */
+  app.get("/v1/ledger", role("user"), async (c) => {
+    const limit = Number(c.req.query("limit") ?? 100);
+    try {
+      return c.json(await userLedgerLines(db, gw.registry, c.get("principal").id, { limit: Number.isFinite(limit) ? limit : 100, before: c.req.query("before") ?? null }));
+    } catch (e) {
+      if (e instanceof LedgerCursorError) throw new HttpError(400, "bad_request", e.message);
+      throw e;
+    }
+  });
+
   app.get("/v1/route/:provider", async (c) => {
     const d = routeOk(gw.registry, c.req.param("provider"), await locate(c));
     return c.json({ provider: d.provider, ok: d.ok, reason: d.reason, basis: d.basis, snapshot: d.snapshotId, checkedAt: d.checkedAt });
@@ -369,7 +430,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
       allowSubstitute: typeof sub === "string" ? sub : null,
     });
     const status = job.status === "submitted" ? 201 : job.status === "failed" && (job.error === "no_provider" || job.error === "daily_limit") ? 503 : 200;
-    return c.json(jobView(job), status);
+    return c.json(view(c, job), status);
   });
 
   const ownJob = async (c: Ctx): Promise<Job> => {
@@ -382,26 +443,49 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
   app.get("/v1/jobs/:id", async (c) => {
     const job = await ownJob(c);
     const fresh = c.req.query("refresh") === "0" ? job : await gw.jobs.refresh(job.id, { minIntervalMs: gw.config.pollMinIntervalMs });
-    return c.json(jobView(fresh, c.get("principal").role === "admin"));
+    return c.json(view(c, fresh, c.get("principal").role === "admin"));
   });
 
   app.post("/v1/jobs/:id/cancel", role("user", "admin"), async (c) => {
     const job = await ownJob(c);
-    return c.json(jobView(await gw.jobs.cancel(job.id, { minIntervalMs: gw.config.pollMinIntervalMs })));
+    return c.json(view(c, await gw.jobs.cancel(job.id, { minIntervalMs: gw.config.pollMinIntervalMs })));
   });
+
+  if (opts.outputs) {
+    const outputs = opts.outputs;
+    app.get("/v1/jobs/:id/output/:n", async (c) => {
+      const job = await ownJob(c);
+      const raw = c.req.param("n") ?? "";
+      const n = /^[0-9]{1,2}$/.test(raw) ? Number(raw) : -1;
+      if (n < 0) throw new HttpError(404, "not_found", "no such output");
+      if (job.status !== "succeeded" || !job.output) throw new HttpError(409, "invalid_state", "the job has no delivered file");
+      const file = await outputs.open(job, n);
+      if (!file) throw new HttpError(404, "not_found", "no such output");
+      const headers: Record<string, string> = { "content-type": file.mime, "cache-control": "private, no-store", "x-content-type-options": "nosniff" };
+      if (file.bytes !== undefined) headers["content-length"] = String(file.bytes);
+      return new Response(file.body, { status: 200, headers });
+    });
+  }
 
   app.post("/v1/jobs/:id/defect", role("judge", "admin"), async (c) => {
     const job = await ownJob(c);
     const body = await jsonBody(c);
     if (typeof body.code !== "string") throw new HttpError(400, "bad_request", "code is required");
     const evidence = body.evidence && typeof body.evidence === "object" ? (body.evidence as Record<string, unknown>) : {};
-    return c.json(jobView(await gw.jobs.reportDefect(job.id, body.code, evidence), true));
+    return c.json(view(c, await gw.jobs.reportDefect(job.id, body.code, evidence), true));
   });
 
   const needChecks = () => {
     if (!gw.checks) throw new CheckError("check_unavailable", "the server-side check is off on this gateway (GATEWAY_GEN_CHECK)");
     return gw.checks;
   };
+
+  /** Checks waiting for the blind judge, oldest first (stream 4's worker polls this; then GET /v1/jobs/:id/check). */
+  app.get("/v1/checks/blind", role("judge", "admin"), async (c) => {
+    const limit = Number(c.req.query("limit") ?? 50);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new HttpError(400, "bad_request", "limit must be an integer 1..200");
+    return c.json({ jobs: await needChecks().blindPending(limit) });
+  });
 
   /** What the blind judge's caller sends (the Messages API body, frames inside); never the findings. */
   app.get("/v1/jobs/:id/check", role("judge", "admin"), async (c) => {
@@ -417,7 +501,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     else if (body.answer !== undefined && body.answer !== null) answer = body.answer;
     else if (Array.isArray(body.flagged) && body.flagged.length <= 64 && body.flagged.every((x) => typeof x === "string" && x.length <= 8)) answer = { defect_frames: body.flagged };
     else throw new HttpError(400, "bad_request", "send { answer } (the judge's response as it came back), { flagged: [labels] } or { unavailable: true }");
-    return c.json(jobView(await needChecks().blind(job.id, answer), true));
+    return c.json(view(c, await needChecks().blind(job.id, answer), true));
   });
 
   // ----- cloud brain (contract v1 of cloud/brain) ------------------------------------------------
@@ -453,6 +537,11 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     tasks: gw.brainTasks,
     active: gw.brainActive,
     locate,
+    // 23 §2.1: no cloud for a closed territory — not even the open-model brain a region refusal may fall back to.
+    assertOpen: (loc) => {
+      const closed = isClosedRequest(gw.registry, loc);
+      if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
+    },
     userId: (c) => (c as Ctx).get("principal").id,
     idempotencyKey: (c) => idempotencyKey(c as Ctx),
     requireUser: (c) => {
@@ -462,7 +551,8 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
 
   // ----- admin (the owner) ---------------------------------------------------------------------
 
-  app.post("/admin/grants", async (c) => {
+  // Credits by hand are money: in site mode they come from the site (its grants, contract §2), not from the token.
+  app.post("/admin/grants", passkeyOnly("Granting credits by hand"), async (c) => {
     const key = idempotencyKey(c);
     const body = await jsonBody(c);
     const bucket = (body.bucket ?? "bonus") as Bucket;
@@ -604,8 +694,20 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
   app.post("/admin/moderation/events/:id/review", async (c) => {
     const body = await jsonBody(c);
     if (!REVIEW_STATUSES.includes(body.status as never)) throw new HttpError(400, "bad_request", `status must be one of ${REVIEW_STATUSES.join(", ")}`);
-    if (!(await gw.moderation.get(c.req.param("id")))) throw new HttpError(404, "not_found", "no such case");
-    return c.json(await gw.moderation.review(c.req.param("id"), { ...body, status: body.status }, c.get("principal").id));
+    const id = c.req.param("id");
+    const cur = await gw.moderation.get(id);
+    if (!cur) throw new HttpError(404, "not_found", "no such case");
+    // Site mode: the passkey's are the cases the site can decide — CSAM cases (any status) and the case an
+    // account is held by. On those the token may still confirm or report (evidence and hold kept);
+    // whatever releases the hold or lets the evidence go is the passkey's. Every other case (deny,
+    // external, provider_block without a hold) stays the token's: the site never sees them.
+    const risky = body.status === "false_positive" || body.status === "closed" || body.releaseHold === true || body.preserve === false;
+    if (gw.config.ownerDecisions === "site" && risky) {
+      const csam = (PENDING_CASE_CATEGORIES as readonly string[]).includes(cur.category);
+      const holds = csam || (await db.get<{ id: string }>("SELECT id FROM users WHERE moderation_hold_event = ? LIMIT 1", [id])) !== undefined;
+      if (holds) throw passkeyRequired("Closing a CSAM case or the case an account is held by, a false positive, releasing its hold or dropping its evidence");
+    }
+    return c.json(await gw.moderation.review(id, { ...body, status: body.status }, c.get("principal").id));
   });
 
   app.get("/admin/moderation/holds", async (c) => c.json(await gw.moderation.holds()));
@@ -615,8 +717,8 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
     return c.json(await gw.moderation.setHold(c.req.param("id"), typeof body.reason === "string" ? body.reason : "owner"), 201);
   });
 
-  app.delete("/admin/users/:id/hold", async (c) => {
-    if (!(await gw.moderation.releaseHold(c.req.param("id")))) throw new HttpError(404, "not_found", "this account is not on hold");
+  app.delete("/admin/users/:id/hold", passkeyOnly("Releasing an account hold"), async (c) => {
+    if (!(await gw.moderation.releaseHold(c.req.param("id") ?? ""))) throw new HttpError(404, "not_found", "this account is not on hold");
     return c.body(null, 204);
   });
 
@@ -624,7 +726,7 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
 
   app.get("/admin/site-grants", async (c) => c.json(await gw.siteGrants.list(c.req.query("state") || undefined)));
 
-  app.post("/admin/site-grants/:id/approve", async (c) => c.json(await gw.siteGrants.approve(c.req.param("id"), c.get("principal").id)));
+  app.post("/admin/site-grants/:id/approve", passkeyOnly("Approving a grant held over a cap"), async (c) => c.json(await gw.siteGrants.approve(c.req.param("id") ?? "", c.get("principal").id)));
 
   app.post("/admin/site-grants/:id/reject", async (c) => {
     const body = await jsonBody(c).catch(() => ({}) as Record<string, unknown>);
@@ -632,15 +734,32 @@ export function createApp(gw: Gateway): Hono<AppEnv> {
   });
 
   app.get("/admin/site-sync", async (c) =>
-    c.json({ enabled: gw.siteGrants.enabled, grants: await readSyncState(db, "grants"), revocations: await readSyncState(db, "revocations"), revoked: gw.revocations.size }),
+    c.json({
+      enabled: gw.siteGrants.enabled,
+      grants: await readSyncState(db, "grants"),
+      revocations: await readSyncState(db, "revocations"),
+      revoked: gw.revocations.size,
+      ownerDecisions: { mode: gw.config.ownerDecisions, ...(await readSyncState(db, DECISIONS_SYNC)) },
+      ledgerLines: await readSyncState(db, LEDGER_LINES_SYNC),
+    }),
   );
+
+  /** The audit of the owner's passkey decisions from the site: applied or rejected, with the reason (read-only). */
+  app.get("/admin/owner-decisions", async (c) => c.json({ mode: gw.config.ownerDecisions, decisions: await gw.ownerDecisions.list(Number(c.req.query("limit") ?? 200) || 200) }));
 
   /** Sync now (the queue does it every minute). */
   app.post("/admin/site-sync", async (c) => {
     if (!gw.siteGrants.enabled) throw new HttpError(409, "not_configured", "GATEWAY_SITE_URL / GATEWAY_SITE_SYNC_TOKEN are not set");
-    const [grants, revocations] = await Promise.allSettled([gw.siteGrants.syncOnce(), gw.revocationSync.syncOnce()]);
+    const grantsRun = gw.siteGrants.syncOnce();
+    const afterGrants = grantsRun.catch(() => undefined);
+    const [grants, revocations, ownerDecisions, ledgerLines] = await Promise.allSettled([
+      grantsRun,
+      gw.revocationSync.syncOnce(),
+      afterGrants.then(() => gw.ownerDecisions.syncOnce()),
+      afterGrants.then(() => gw.ledgerLines.syncOnce()),
+    ]);
     const view = (r: PromiseSettledResult<unknown>) => (r.status === "fulfilled" ? r.value : { error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
-    return c.json({ grants: view(grants), revocations: view(revocations) });
+    return c.json({ grants: view(grants), revocations: view(revocations), ownerDecisions: view(ownerDecisions), ledgerLines: view(ledgerLines) });
   });
 
   app.get("/admin/registry", (c) =>

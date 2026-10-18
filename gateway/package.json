@@ -18,7 +18,9 @@
     "registry:check": "node scripts/registry-table.ts --check",
     "registry:table": "node scripts/registry-table.ts",
     "runpod:endpoint": "node ../infra/runpod/endpoint.ts",
-    "runpod:measure": "node ../infra/runpod/measure.ts"
+    "runpod:measure": "node ../infra/runpod/measure.ts",
+    "owner-local": "node src/owner-local.ts",
+    "comfyui:dry-run": "node ../infra/comfyui/dry-run.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.4",

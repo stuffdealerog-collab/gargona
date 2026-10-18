@@ -2,13 +2,20 @@
  * HTTP client of the site's internal API for the gateway (contract.ts). Only GATEWAY_SITE_URL with
  * GATEWAY_SITE_SYNC_TOKEN turns it on; https is required unless the site is on loopback (one VPS).
  */
-import { parseGrantsPage, SITE_SYNC_VERSION, type GrantAck } from "./contract.ts";
+import { parseDecisionsPage, parseGrantsPage, SITE_SYNC_VERSION, type GrantAck, type LedgerLine, type OwnerDecisionAck, type PendingItem } from "./contract.ts";
 
 export interface SiteClient {
   listGrants(limit: number): Promise<{ grants: unknown[]; more: boolean }>;
   ackGrants(acks: GrantAck[]): Promise<void>;
   /** The signed revocation list (the caller verifies `jwt`; the plain fields are not trusted). */
   revocations(): Promise<{ jwt: string }>;
+  /** Contract §3: the full snapshot of what waits for the owner. */
+  pushPending(items: PendingItem[]): Promise<void>;
+  /** Contract §3: signed decisions after the cursor (the caller verifies each `jwt`). */
+  listDecisions(after: string | null, limit: number): Promise<{ decisions: unknown[]; more: boolean }>;
+  ackDecisions(acks: OwnerDecisionAck[]): Promise<void>;
+  /** Contract §4: lines of the credit history (idempotent by id on the site). */
+  pushLedgerLines(lines: LedgerLine[]): Promise<void>;
 }
 
 export class SiteError extends Error {
@@ -78,6 +85,22 @@ export function createSiteClient(o: SiteClientOptions): SiteClient {
       const body = (await call("GET", "/api/license/revocations")) as { jwt?: unknown } | null;
       if (!body || typeof body.jwt !== "string") throw new SiteError("site /api/license/revocations: no signed list (jwt)");
       return { jwt: body.jwt };
+    },
+    async pushPending(items) {
+      await call("POST", "/api/license/gateway-pending", { v: SITE_SYNC_VERSION, items });
+    },
+    async listDecisions(after, limit) {
+      const q = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, Math.floor(limit)))) });
+      if (after !== null) q.set("after", after);
+      return parseDecisionsPage(await call("GET", `/api/license/owner-decisions?${q.toString()}`));
+    },
+    async ackDecisions(acks) {
+      if (!acks.length) return;
+      await call("POST", "/api/license/owner-decisions/ack", { v: SITE_SYNC_VERSION, acks });
+    },
+    async pushLedgerLines(lines) {
+      if (!lines.length) return;
+      await call("POST", "/api/license/ledger-lines", { v: SITE_SYNC_VERSION, lines });
     },
   };
 }

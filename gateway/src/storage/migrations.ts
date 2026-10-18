@@ -392,6 +392,45 @@ CREATE TABLE IF NOT EXISTS site_sync_state (
 );
 `,
   },
+  {
+    version: 9,
+    name: "owner_decisions",
+    sql: `
+-- Owner decisions signed on the site with a passkey (site/contract.ts §3): one row per decision the site
+-- listed, applied or rejected — the audit of who decided (the site's decision id) and the used jti (each
+-- signed decision is applied at most once). jti is NULL when the signature never verified, or when the
+-- decision replayed a jti already used (that jti belongs to the first row).
+CREATE TABLE IF NOT EXISTS owner_decisions (
+  site_id      TEXT PRIMARY KEY,
+  jti          TEXT UNIQUE,
+  kind         TEXT,
+  ref          TEXT,
+  state        TEXT NOT NULL CHECK (state IN ('applied', 'rejected')),
+  reason       TEXT,
+  note         TEXT,
+  kid          TEXT,
+  received_at  BIGINT NOT NULL,
+  acked_at     BIGINT
+);
+CREATE INDEX IF NOT EXISTS owner_decisions_unacked ON owner_decisions (acked_at, received_at);
+`,
+  },
+  {
+    version: 10,
+    name: "ledger_line_push",
+    sql: `
+-- K2 (site/contract.ts §4): the ledger transactions whose lines the site took (204). The lines themselves
+-- are derived from the ledger at push time (ledger/lines.ts); marks older than the late-commit window plus
+-- a day are pruned (site/ledger-lines.ts).
+CREATE TABLE IF NOT EXISTS ledger_line_push (
+  txn_id      TEXT PRIMARY KEY,
+  created_at  BIGINT NOT NULL,
+  pushed_at   BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_line_push_created ON ledger_line_push (created_at);
+CREATE INDEX IF NOT EXISTS ledger_txns_created ON ledger_txns (created_at);
+`,
+  },
 ];
 
 /** Key of the Postgres advisory lock that serialises migrations of several gateway processes. */

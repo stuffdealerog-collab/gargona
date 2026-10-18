@@ -221,7 +221,7 @@ export function verifyLicence(token: string, v: LicenceVerifier, nowMs: number =
  */
 export function verifySiteJwt(
   token: string,
-  v: { keys: readonly LicenceKey[]; issuer: string; audience: string; typ: string; maxLifetimeSec?: number },
+  v: { keys: readonly LicenceKey[]; issuer: string; audience: string; typ: string; maxLifetimeSec?: number; requireKid?: boolean },
   nowMs: number = Date.now(),
 ): Record<string, unknown> {
   if (typeof token !== "string" || token.length > 1_000_000) throw new LicenceError("malformed", "token too long");
@@ -231,6 +231,7 @@ export function verifySiteJwt(
   if (header.alg !== "EdDSA") throw new LicenceError("bad_alg", `alg ${String(header.alg)} is not accepted`);
   if (header.crit !== undefined) throw new LicenceError("bad_alg", "crit headers are not supported");
   if (header.typ !== v.typ) throw new LicenceError("malformed", `typ must be ${v.typ}`);
+  if (v.requireKid && typeof header.kid !== "string") throw new LicenceError("unknown_key", "token without kid");
   const kid = typeof header.kid === "string" ? header.kid : null;
   const key = kid ? v.keys.find((k) => k.kid === kid) : v.keys.length === 1 ? v.keys[0] : undefined;
   if (!key) throw new LicenceError("unknown_key", kid ? `unknown signing key ${kid}` : "token without kid and several keys configured");

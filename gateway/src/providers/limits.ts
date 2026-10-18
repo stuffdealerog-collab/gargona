@@ -9,6 +9,9 @@
  * first: reservations on two days of one month (around UTC midnight) and a late settlement of an
  * earlier day are serialised with the month sum, so the cap cannot be passed by a race. The row sorts
  * before "YYYY-MM-01", so no day range or daily view ever counts it.
+ *
+ * A pool (`opts.pool`, the owner-local gateway): every provider's spend goes to one budget row named
+ * after the pool, so one daily cap holds for the sum of all providers (GATEWAY_OWNER_DAILY_USD).
  */
 import { int, type SqlDb } from "../storage/db.ts";
 
@@ -37,20 +40,30 @@ export class SpendLimits {
   private readonly limits: ReadonlyMap<string, number | null>;
   private readonly monthly: ReadonlyMap<string, number>;
   private readonly now: () => number;
+  private readonly pool: string | null;
 
-  /** `limitsUsd`: provider → USD per day; null or absent = no cap (still recorded). `monthlyUsd`: provider → USD per calendar month. */
-  constructor(limitsUsd: Record<string, number | null>, now: () => number = Date.now, monthlyUsd: Record<string, number> = {}) {
+  /**
+   * `limitsUsd`: provider → USD per day; null or absent = no cap (still recorded). `monthlyUsd`: provider → USD per calendar month.
+   * `opts.pool`: one shared budget for every provider, capped by `limitsUsd[pool]` (and `monthlyUsd[pool]`).
+   */
+  constructor(limitsUsd: Record<string, number | null>, now: () => number = Date.now, monthlyUsd: Record<string, number> = {}, opts: { pool?: string } = {}) {
     this.limits = new Map(Object.entries(limitsUsd).map(([k, v]) => [k, v === null ? null : usdToMicros(v)]));
     this.monthly = new Map(Object.entries(monthlyUsd).map(([k, v]) => [k, usdToMicros(v)]));
     this.now = now;
+    this.pool = opts.pool ?? null;
+  }
+
+  /** The budget row a provider's spend goes to: its own, or the pool's. */
+  private key(provider: string): string {
+    return this.pool ?? provider;
   }
 
   limitMicros(provider: string): number | null {
-    return this.limits.get(provider) ?? null;
+    return this.limits.get(this.key(provider)) ?? null;
   }
 
   monthlyLimitMicros(provider: string): number | null {
-    return this.monthly.get(provider) ?? null;
+    return this.monthly.get(this.key(provider)) ?? null;
   }
 
   private async ensureRow(q: SqlDb, provider: string, day: string): Promise<void> {
@@ -66,7 +79,8 @@ export class SpendLimits {
   }
 
   /** Reserve `micros` of today's budget inside the caller's transaction; not ok when over a cap. */
-  async tryReserve(q: SqlDb, provider: string, micros: number): Promise<ReserveResult> {
+  async tryReserve(q: SqlDb, providerId: string, micros: number): Promise<ReserveResult> {
+    const provider = this.key(providerId);
     const day = utcDay(this.now());
     await this.lockMonth(q, provider, day);
     await this.ensureRow(q, provider, day);
@@ -92,13 +106,15 @@ export class SpendLimits {
         period = "month";
       }
     }
-    if (remaining !== null && micros > remaining) return { ok: false, day, remainingMicros: Math.max(0, remaining), period };
+    // A $0 reservation (ComfyUI on the owner's GPU) always fits, even after a settle overshot the cap.
+    if (remaining !== null && micros > 0 && micros > remaining) return { ok: false, day, remainingMicros: Math.max(0, remaining), period };
     await q.run("UPDATE provider_spend SET reserved_micros = reserved_micros + ? WHERE provider = ? AND day = ?", [micros, provider, day]);
-    return { ok: true, day, remainingMicros: remaining === null ? null : remaining - micros, period };
+    return { ok: true, day, remainingMicros: remaining === null ? null : Math.max(0, remaining - micros), period };
   }
 
   /** Replace a reservation by the actual cost (on the day it was reserved). */
-  async settle(q: SqlDb, provider: string, day: string, reservedMicros: number, actualMicros: number): Promise<void> {
+  async settle(q: SqlDb, providerId: string, day: string, reservedMicros: number, actualMicros: number): Promise<void> {
+    const provider = this.key(providerId);
     await this.lockMonth(q, provider, day);
     await this.ensureRow(q, provider, day);
     await q.run(

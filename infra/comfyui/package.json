@@ -1,0 +1,6 @@
+{
+  "name": "gargona-infra-comfyui",
+  "private": true,
+  "description": "ComfyUI on the owner's RTX 5080 for the owner-local gateway: workflow templates and the dry run; scripts run with the gateway (npm --prefix gateway run comfyui:dry-run).",
+  "type": "module"
+}

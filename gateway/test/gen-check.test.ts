@@ -271,6 +271,37 @@ test("blind check: the judge's request waits (frames inside, no findings); a fal
   await auditOk(h);
 });
 
+test("blind listing: GET /v1/checks/blind lists the checks waiting for the judge, oldest first, for the judge and the admin only", async () => {
+  const h = await harness();
+  await fund(h, "u1", 100);
+  const app = createApp(h.gw);
+  const get = (who: string, q = "") => app.request(`/v1/checks/blind${q}`, { headers: { authorization: `Bearer tok-${who}` } });
+  const a = await delivered(h, "l1");
+  h.judge.scripts.set(a.id, [{ action: "blind-check", code: "black_frames", kind: "metric" }]);
+  await checked(h, a.id);
+  const aSince = h.clock.now;
+  h.clock.advance(60_000);
+  const b = await delivered(h, "l2");
+  h.judge.scripts.set(b.id, [{ action: "blind-check", code: "black_frames", kind: "metric" }]);
+  await checked(h, b.id);
+  const accepted = await delivered(h, "l3");
+  await checked(h, accepted.id);
+  const list = (await (await get("judge")).json()) as { jobs: Array<{ jobId: string; since: number }> };
+  assert.deepEqual(list.jobs, [
+    { jobId: a.id, since: aSince },
+    { jobId: b.id, since: aSince + 60_000 },
+  ]);
+  assert.equal((await get("owner")).status, 200);
+  assert.equal((await get("u1")).status, 403, "a user never sees which clips wait for the judge");
+  assert.equal((await app.request("/v1/checks/blind")).status, 401);
+  assert.deepEqual(((await (await get("judge", "?limit=1")).json()) as { jobs: unknown[] }).jobs.length, 1);
+  assert.equal((await get("judge", "?limit=0")).status, 400);
+  assert.equal((await get("judge", "?limit=500")).status, 400);
+  // Answered: no longer listed.
+  await app.request(`/v1/jobs/${a.id}/check/blind`, { method: "POST", headers: { authorization: "Bearer tok-judge", "content-type": "application/json" }, body: JSON.stringify({ flagged: [] }) });
+  assert.deepEqual(((await (await get("judge")).json()) as { jobs: Array<{ jobId: string }> }).jobs.map((j) => j.jobId), [b.id]);
+});
+
 test("a refund the gateway's own list refuses (metric below the threshold) keeps the clip out without a refund", async () => {
   const h = await harness();
   await fund(h, "u1", 100);
