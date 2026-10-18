@@ -9,7 +9,8 @@ import { spawn } from "node:child_process";
 import * as ff from "./ffmpeg";
 import { fmt, isCaptionsTrack, type CommandContext, type Engine } from "./engine";
 import { projectDuration } from "./render-graph";
-import { inheritedLicense } from "./provenance";
+import { cloudJobRefusal, inheritedLicense, intakePassport } from "./provenance";
+import { eachStoredTimeline } from "./fast";
 import { assetFolder, assetIdsIn, assetUrl, compositionFile, legacyMotionPaths, pathKey, pathsInHtml, pathsInParams, replacePaths, slug, type PathHit } from "./assets";
 // research.ts imports assetDir from here: the cycle is safe, both sides only call each other at run time.
 import { assertPublicUrl, isYouTubeUrl } from "./research";
@@ -976,12 +977,17 @@ export function registerStudio(engine: Engine) {
       if (typeof q.name === "string" && q.name.trim()) m.name = q.name.trim();
       if (typeof q.duration === "number") {
         m.duration = clamp(q.duration, 0.1, 3600);
-        for (const t of engine.project.tracks)
-          for (const c of t.clips) {
-            if (c.mediaId !== m.id) continue;
-            if (c.inPoint >= m.duration) c.inPoint = 0;
-            c.duration = Math.max(0.04, Math.min(c.duration, (m.duration - c.inPoint) / c.speed));
-          }
+        // Every clip of the composition, on screen and in the Fast drafts kept aside (fast.ts eachStoredTimeline).
+        const fit = (tracks: Track[]) => {
+          for (const t of tracks)
+            for (const c of t.clips) {
+              if (c.mediaId !== m.id) continue;
+              if (c.inPoint >= m.duration) c.inPoint = 0;
+              c.duration = Math.max(0.04, Math.min(c.duration, (m.duration - c.inPoint) / c.speed));
+            }
+        };
+        fit(engine.project.tracks);
+        eachStoredTimeline(engine.project, fit);
       }
       if (typeof q.width === "number") m.width = evenSize(q.width, m.width);
       if (typeof q.height === "number") m.height = evenSize(q.height, m.height);
@@ -1035,9 +1041,11 @@ export function registerStudio(engine: Engine) {
   R("media.importUrl", {
     mutates: true,
     // Downloads happen before the command enters the edit queue.
-    prepare: async (q) => {
+    prepare: async (q, ctx) => {
       const urls: string[] = (Array.isArray(q.urls) ? q.urls : [q.url]).filter((u: any) => typeof u === "string" && u.trim());
       if (!urls.length) throw new Error("url required");
+      // A cloud job that may not go into the project is refused before anything is downloaded.
+      if (q.cloudJob !== undefined && q.cloudJob !== null) cloudJobRefusal(q.cloudJob, ctx);
       for (const u of urls) {
         let host = "";
         try {
@@ -1066,12 +1074,14 @@ export function registerStudio(engine: Engine) {
       let all: string[] = q.__files || [];
       const fresh: string[] = q.__fresh || [];
       const sources: Record<string, string> = q.__sources || {};
-      // Generation passports (E2.2): one for every URL (gen) or one per URL (passports by URL).
+      // Generation passports (E2.2): one for every URL (gen, or the cloud head's job / a connector call /
+      // the creator's own footage, see intakePassport) or one per URL (passports by URL).
       const byUrl: Record<string, unknown> = q.passports && typeof q.passports === "object" && !Array.isArray(q.passports) ? q.passports : {};
       const passports: Record<string, unknown> = {};
       const isPassport = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
       for (const [file, url] of Object.entries(sources)) if (isPassport(byUrl[url])) passports[file] = byUrl[url];
-      const gen = isPassport(q.gen) ? q.gen : { tool: "media.importUrl" };
+      const given = intakePassport(q, ctx);
+      const gen = given ?? { tool: "media.importUrl" };
       delete q.__files;
       delete q.__fresh;
       delete q.__sources;

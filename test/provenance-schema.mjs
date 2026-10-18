@@ -53,6 +53,9 @@ try {
   ok(S.SCHEMA_CHANGES[0].revision === "2.0" && S.SCHEMA_CHANGES[0].date === S.SCHEMA_FROZEN_AT && S.SCHEMA_FROZEN_AT === "2026-11-01", "the change log starts with the freeze of 01.11.2026");
   ok(S.schemaFingerprint() === last.fingerprint, `the schema description matches the last line of SCHEMA_CHANGES (${S.schemaFingerprint()} vs ${last.fingerprint}): a change to SCHEMA_V2 needs a logged revision`);
   ok(S.schemaFingerprint(BASELINE) === S.SCHEMA_CHANGES[0].fingerprint, "the baseline snapshot is the frozen schema");
+  const dates = S.SCHEMA_CHANGES.map((c) => c.date);
+  ok(dates.every((x, i) => /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= S.SCHEMA_FROZEN_AT && (i === 0 || x >= dates[i - 1])), `no revision predates the freeze, and the log is in date order (${dates.join(", ")})`);
+  ok(S.SCHEMA_V2.FastRun.fields.stoppedBy === "'user'|'claude'|'system'?", "revision 2.1 says who stopped a Fast run (optional)");
 
   // ------------------------------------------------------------------ only additive changes without a bump
   const bumped = PROJECT_SCHEMA > 2;
@@ -115,7 +118,7 @@ try {
     }
     return out;
   };
-  const pairs = ["Project", "Asset", "MediaItem", "MotionInfo", "GenPassport", "GenCost", "PassportLicense", "Track", "Clip", "ClipSources", "Effect", "TextData", "TextStyle", "Marker", "Storyboard", "Shot", "Reference", "ReviewNote", "Region", "Brand"];
+  const pairs = ["Project", "Asset", "MediaItem", "MotionInfo", "GenPassport", "GenCost", "PassportLicense", "Track", "Clip", "ClipSources", "Effect", "TextData", "TextStyle", "Marker", "Storyboard", "Shot", "Reference", "ReviewNote", "Region", "Brand", "FastRun", "FastStep", "FastDraft", "FastReview", "FastTimeline"];
   for (const name of pairs) {
     const m = members(name);
     const spec = S.SCHEMA_V2[name];
@@ -155,6 +158,16 @@ try {
   await d("brand.set", { name: "B", colors: ["#fff"], fonts: ["Inter"], logoPath: still, voice: "calm", notes: "n" });
   await d("markers.add", { time: 0.5, label: "m" });
   await d("project.settings", { speechLanguage: "uz" });
+  // Revision 2.1: a Fast run with its plan, two drafts (one kept aside), a verdict and the choice.
+  await d("fast.start", { prompt: "reel", mediaIds: [talk.id], format: "16:9", length: 20, language: "uz", brain: "cloud" });
+  await d("fast.step", { type: "ears.transcribe", status: "done", note: "n", estimate: { usd: 0.01 }, cost: { credits: 0 } }, { source: "claude" });
+  await d("fast.draft.new", { label: "A", decisions: { hook: "q" }, why: "w" }, { source: "claude" });
+  await d("fast.draft.ready", { label: "A" }, { source: "claude" });
+  await d("fast.draft.new", { label: "B", decisions: { hook: "r" } }, { source: "claude" });
+  await d("timeline.addText", { content: "B only", start: 0, duration: 1 }, { source: "claude" });
+  await d("fast.draft.ready", { label: "B" }, { source: "claude" });
+  await d("fast.draft.review", { label: "A", ok: false, codes: ["D1"], score: 50, note: "n" }, { source: "claude" });
+  await d("fast.choose", { label: "B" });
   const file = path.join(tmp, "Schema.gargona");
   await d("project.save", { path: file });
   const saved = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -162,6 +175,7 @@ try {
   ok(!rep.errors.length, `a project written by the engine is valid schema 2${rep.errors.length ? `: ${rep.errors.slice(0, 5).join("; ")}` : ""}`);
   ok(!rep.unknown.length, `...and holds no field the schema does not declare${rep.unknown.length ? `: ${rep.unknown.join(", ")}` : ""}`);
   ok(saved.schema === 2 && PROJECT_SCHEMA === 2, "files are written as schema 2");
+  ok(saved.mode === "fast" && saved.fast.drafts.length === 2 && saved.fast.drafts.some((x) => Array.isArray(x.tracks)) && saved.fast.base && saved.fast.drafts[0].review, "...including revision 2.1: the mode and the Fast run (a draft kept aside, the base, a verdict)");
   const reopened = normalizeProject(JSON.parse(JSON.stringify(saved)));
   const rep2 = S.validateProject(JSON.parse(JSON.stringify(reopened)));
   ok(!rep2.errors.length && !rep2.unknown.length, "a file read back is still valid");

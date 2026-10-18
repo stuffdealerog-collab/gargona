@@ -15,8 +15,9 @@ export const PROJECT_SCHEMA = 2;
  *     PROJECT_SCHEMA and ships a migration (MIGRATIONS in schema.ts) that normalizeProject runs.
  *
  * Schema 2 holds the asset layer (E2.1), the generation passport MediaItem.gen (E2.2), the value
- * sources Clip.src (E2.3). The provenance journal (E2.2) is not part of the document: it is an
- * append-only file next to it (<name>.assets/provenance.jsonl, see ProvenanceEntry).
+ * sources Clip.src (E2.3); revision 2.1 adds the work mode Project.mode and the Fast run Project.fast
+ * (E10.1). The provenance journal (E2.2) is not part of the document: it is an append-only file next
+ * to it (<name>.assets/provenance.jsonl, see ProvenanceEntry).
  */
 
 /**
@@ -384,6 +385,147 @@ export interface Project {
   speechLanguage?: string;
   /** Every file the project uses (see Asset). */
   assets?: Asset[];
+  /** «Быстрый» | «Про» (E10.1, note 02 §0): which view the project opens in. Absent = "pro". */
+  mode?: ProjectMode;
+  /** The Fast run (E10.1): what was asked, the plan steps and the drafts. Kept after «Открыть в Про». */
+  fast?: FastRun;
+}
+
+/** Work mode of a project (note 02 §0). «Авто» belongs to a channel, not to a project. */
+export type ProjectMode = "pro" | "fast";
+
+/**
+ * What a Fast run makes the video from (note 02 §2, step 1): talking head → reel, photos → promo,
+ * nothing → generation, a long video → cut-down, anything else → custom.
+ */
+export type FastScenario = "talking-head" | "promo" | "generate" | "cutdown" | "custom";
+
+/** Stage of a plan step: the groups of the step stack (note 15 §13). */
+export type FastStage = "input" | "prepare" | "generate" | "edit" | "check" | "output";
+
+/** How a step repeats when the run becomes a Spira (note 15 §3.2). */
+export type StepRepeat = "param" | "claude" | "paid" | "as-is";
+
+export type FastStepStatus = "planned" | "running" | "waiting" | "done" | "failed" | "skipped";
+
+/**
+ * One step of a Fast plan: a card of the step stack the creator sees, and later a node of the Spira the
+ * run is wrapped into (E10.2, note 15 §16.1). The commands run while a step is the current one carry
+ * its id in the provenance journal (ProvenanceEntry.step), so the step's body is recorded.
+ */
+export interface FastStep {
+  id: ID;
+  /** Step type: the future Spira node type and the UI's key for the card label ("ears.transcribe", "fast.draft"). */
+  type: string;
+  stage: FastStage;
+  repeat: StepRepeat;
+  /** Card text in the creator's language (Claude writes it; without it the UI words the type). */
+  title?: string;
+  status: FastStepStatus;
+  /** Who does it: Claude, the creator (a choice), Gargona itself. */
+  by: "claude" | "user" | "system";
+  /** Label of the draft it builds ("A", "B"); absent: shared by every draft. */
+  draft?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Price shown before launch, and what it took. */
+  estimate?: GenCost;
+  cost?: GenCost;
+  /** Short result or reason ("3 pauses cut"). */
+  note?: string;
+  error?: string;
+}
+
+/** The judge's verdict on a draft (note 17 §8.3: absolute rubric, pairs only on a tie). */
+export interface FastReview {
+  ok: boolean;
+  /** Defect codes found (craft report codes). */
+  codes?: string[];
+  /** Rubric score 0..100, when the judge gives one. */
+  score?: number;
+  note?: string;
+  at: number;
+}
+
+/** A timeline kept aside: a draft that is not on screen, or the base every draft starts from. */
+export interface FastTimeline {
+  tracks: Track[];
+  markers: Marker[];
+}
+
+export type FastDraftStatus = "building" | "ready" | "failed";
+
+/**
+ * A draft of a Fast run (note 02 §2): its own timeline, built with ordinary engine commands while it is
+ * on screen. Drafts differ by decisions (hook, order, music, pace...), never only by chance.
+ */
+export interface FastDraft {
+  id: ID;
+  /** "A", "B", "C". */
+  label: string;
+  /** The decisions it took, by axis (hook, order, music, pace, look, captions...): short texts. */
+  decisions: Record<string, string>;
+  /** «почему этот» (note 27 М15): one line by Claude. */
+  why?: string;
+  status: FastDraftStatus;
+  /** Its timeline while another draft is on screen (the one on screen is Project.tracks / markers). */
+  tracks?: Track[];
+  markers?: Marker[];
+  /** Length when it was last marked ready (s). */
+  duration?: number;
+  review?: FastReview;
+  createdAt: number;
+  readyAt?: number;
+}
+
+export type FastRunStatus = "planning" | "running" | "drafts" | "chosen" | "stopped" | "failed" | "done";
+
+/**
+ * The Fast run of a project (E10.1 v0). The plan steps and the run's history are a log: history.undo
+ * brings back timelines (the one on screen, the stored drafts, the choice, the mode), never the plan.
+ */
+export interface FastRun {
+  v: 1;
+  /** What the creator asked for. */
+  prompt: string;
+  /** "reels", "shorts", "youtube", "ad", "post", or an aspect ("9:16"). */
+  format?: string;
+  /** Target length (s). */
+  length?: number;
+  /** Language of the video (captions, voice). */
+  language?: string;
+  scenario: FastScenario;
+  /** Media the creator gave. */
+  inputs: ID[];
+  /** "own": the creator's Claude; "cloud": Gargona's cloud brain v0. */
+  brain?: "own" | "cloud";
+  status: FastRunStatus;
+  steps: FastStep[];
+  drafts: FastDraft[];
+  /** The draft on screen. */
+  active?: ID;
+  /** The draft the creator chose. */
+  chosen?: ID;
+  /** The timeline every new draft starts from (taken when the first draft starts). */
+  base?: FastTimeline;
+  startedAt: number;
+  firstDraftAt?: number;
+  /** Every planned draft ready (at least two). */
+  draftsAt?: number;
+  chosenAt?: number;
+  /** First finished export of the run. */
+  exportedAt?: number;
+  /** When it was opened in «Про» (the project's mode became "pro"). */
+  proAt?: number;
+  stoppedAt?: number;
+  /** Why it stopped (the creator's «Стоп», a failure). */
+  stopReason?: string;
+  /**
+   * Who stopped it: "user" (the creator's «Стоп» — only the creator resumes or restarts the run),
+   * "claude" (Claude stopped or failed it itself), "system". A stopped run without it counts as the creator's.
+   */
+  stoppedBy?: "user" | "claude" | "system";
+  updatedAt: number;
 }
 
 export type ShotKind = "footage" | "image" | "video" | "motion" | "3d" | "voice" | "music" | "sfx" | "text";
@@ -498,6 +640,26 @@ export interface ExportJob {
   durationSeconds: number;
   /** Said before rendering: e.g. non-commercial assets in the export (note 26 §8.5). */
   warnings?: string[];
+  /** The same checks with codes, for the interface (export.check). */
+  checks?: ExportCheck[];
+}
+
+export type ExportCheckCode = "empty" | "missing_file" | "motion_needs_app" | "non_commercial" | "attribution" | "obligation" | "unknown_origin" | "link_markers" | "fast_unchosen";
+
+/**
+ * A finding of export.check (and of export.start, on the job): what the creator should know before a
+ * render. The interface words it from `code` and the values; `text` is the English sentence for Claude.
+ */
+export interface ExportCheck {
+  code: ExportCheckCode;
+  /** block: the render would fail; warn: matters for publishing; info: a note. */
+  level: "block" | "warn" | "info";
+  text: string;
+  /** Media concerned (with the clip they reach the export through, for a licence followed through a chain). */
+  media?: { id: ID; name: string; license?: string; via?: string }[];
+  /** Credit lines, duties, draft labels. */
+  values?: string[];
+  count?: number;
 }
 
 /**
@@ -524,6 +686,9 @@ export interface ProvenanceEntry {
   /** Why the caller ran it (the `reason` parameter Claude may pass). */
   reason?: string;
   planStep?: { index: number; total: number };
+  /** Fast plan step that was running (FastStep.id), and the label of the draft on screen (E10.1). */
+  step?: string;
+  draft?: string;
   params?: Record<string, unknown>;
   /** Assets the command read: media of the clips it named, files a composition loads, passport inputs. */
   inputs?: ID[];
@@ -564,8 +729,10 @@ export interface ActivityEntry {
   jobId?: string;
   progress?: number;
   stepLabel?: string;
-  /** Step of a plan the caller is running (passed in the command params as planStep). */
+  /** Step of a plan the caller is running (passed in the command params as planStep, or the running Fast step). */
   planStep?: { index: number; total: number };
+  /** The running Fast plan step (FastStep.id), when the command ran inside one (E10.1). */
+  step?: string;
 }
 
 export interface PlaybackState {

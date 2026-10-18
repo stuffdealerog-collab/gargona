@@ -44,7 +44,7 @@ try {
   e.events.flush();
   ok(t0.recorded === false && !fs.existsSync(evDir), "without consent nothing is recorded and nothing is written");
   const st0 = await d("events.status", {}, CLAUDE);
-  ok(st0.recording === false && st0.consent === null, "telemetry is off by default (every region)");
+  ok(st0.recording === false && st0.consent === null && st0.asked === false, "telemetry is off by default (every region), and the creator has not been asked yet");
   const cat = await d("events.catalog", {}, CLAUDE);
   ok(cat.events.length === Object.keys(E.EVENT_CATALOG).length && cat.events.some((x) => x.name === "export.done" && Array.isArray(x.props.preset)), "the event list is open to read");
 
@@ -90,6 +90,22 @@ try {
   ok(refusals.every((x) => !x) && (await d("events.status", {})).recorded === seqBefore, `events.track refuses engine events and prototype names without a crash${refusals.filter(Boolean).length ? ` (${refusals.filter(Boolean)})` : ""}`);
   ok(E.cleanEvent("constructor", {}) === null && E.cleanEvent("hasOwnProperty", {}) === null, "cleanEvent knows only the catalogue's own names");
   ok(cat.events.find((x) => x.name === "export.done").sentBy === "engine" && cat.events.find((x) => x.name === "task.done").sentBy === "ui", "the catalogue says who sends each event");
+  ok(["fast.started", "fast.drafts", "fast.chosen", "fast.pro", "fast.stopped"].every((n) => cat.events.find((x) => x.name === n)?.sentBy === "engine") && Array.isArray(cat.events.find((x) => x.name === "export.done").props.mode), "Fast mode events (E10.1) are the engine's; export.done says the mode");
+  // The interface's batch (latency samples, animation peaks): one IPC call, each item filtered like events.track.
+  const before = (await d("events.status", {})).recorded;
+  const many = await d("events.trackMany", { events: [{ name: "input.latency", props: { p95: 31.4, max: 70, lost: 0, samples: 120, during: "idle", note: "secret" } }, { name: "motion.peak", props: { peak: "snake.look", interrupted: true, ms: 180 } }, { name: "export.done", props: { first: true } }, { name: "nope" }, "junk"] });
+  ok(many.recorded === 2 && many.refused === 3 && (await d("events.status", {})).recorded === before + 2, `events.trackMany records the interface's events and refuses the rest without failing (${JSON.stringify(many)})`);
+  ok(/Claude cannot/.test((await d("events.trackMany", { events: [{ name: "task.done", props: { task: "1" } }] }, CLAUDE).catch((err) => err)).message), "...and is refused to Claude");
+  const stUi = await d("events.status", {});
+  ok(stUi.asked === true && stUi.uiEvents.includes("task.done") && !stUi.uiEvents.includes("export.done"), "events.status: consent was asked, and which events the interface may send");
+  // A consent to an older catalogue counts as not asked: after a change of the catalogue the interface asks again.
+  const oldHome = path.join(tmp, "old-consent");
+  fs.mkdirSync(path.join(oldHome, "data", "events"), { recursive: true });
+  fs.writeFileSync(path.join(oldHome, "data", "events", "state.json"), JSON.stringify({ v: 1, consent: { given: true, at: 1, version: E.EVENTS_VERSION - 1 } }));
+  const eOld = new Engine({ cacheDir: path.join(oldHome, "cache") });
+  const stOld = await eOld.dispatch("events.status", {}, UI);
+  ok(stOld.asked === false && stOld.consent.version === E.EVENTS_VERSION - 1 && stOld.version === E.EVENTS_VERSION, "a consent to an older catalogue version counts as not asked (asked = consent.version === EVENTS_VERSION)");
+  eOld.shutdown();
   let job = await d("export.start", { outputPath: path.join(tmp, "out.mp4"), preset: "fast", range: { start: 0, end: 1 } });
   while (job.status === "running") {
     await sleep(200);

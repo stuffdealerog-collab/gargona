@@ -18,6 +18,7 @@ import {
   type Clip,
   type Effect,
   type EffectType,
+  type ExportCheck,
   type ExportJob,
   type MediaAnalysis,
   type MediaItem,
@@ -30,10 +31,11 @@ import {
 } from "../shared/types";
 import { spawn, type ChildProcess } from "node:child_process";
 import { registerStudio } from "./studio";
-import { registerResearch } from "./research";
+import { linkMarkerView, registerResearch } from "./research";
 import { AssetLayer, assetFolder, legacyMotionPaths, migrateAssets, pathsInHtml, refreshRel, registerAssets, sameContent, type Identified } from "./assets";
-import { Provenance, cleanPassport, cleanSources, importPassport, licenseReport, registerProvenance } from "./provenance";
+import { Provenance, cleanPassport, cleanSources, importPassport, intakePassport, licenseReport, registerProvenance } from "./provenance";
 import { Events, registerEvents } from "./events";
+import { activeLabel, carryFast, cleanFast, exportedFast, fastSummary, fastWatches, forgetMedia, observeFast, registerFast, tagActivity, undoScreen } from "./fast";
 import { hasMigrationsFrom, migrateRaw } from "./schema";
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE, isUzbekModel, sttCacheKey, sttModelFor } from "../shared/stt";
 
@@ -83,7 +85,7 @@ interface CommandDef {
   /** Mutation that must not create an undo entry (project switches, undo/redo themselves). */
   noUndo?: boolean;
   /** Slow read-only work (analysis) done before the command enters the edit queue. */
-  prepare?: (params: any) => Promise<void>;
+  prepare?: (params: any, ctx: CommandContext) => Promise<void>;
   /**
    * Slow read-only work done after the edit is committed, outside the edit queue (e.g. rendering motion
    * preview frames), so it never blocks other edits. Returns the result the caller receives. Not run
@@ -120,6 +122,21 @@ export function lastFrameTime(dur: number, fps: number): number {
   const f = fps > 0 ? fps : 30;
   if (!(dur > 0)) return 0;
   return Math.max(0, Math.ceil(dur * f - 1e-6) - 1) / f;
+}
+
+/**
+ * Where a finished export reports (taken when it starts: the creator may open another project before it
+ * ends): the project and its journal, its mode, and its Fast run's start (first export → E10.1 figure).
+ */
+interface ExportWhere {
+  p: string;
+  file: string | null;
+  mode: "pro" | "fast";
+  fastStartedAt?: number;
+  /** The run had an export already when this one started. */
+  fastExported: boolean;
+  /** The whole program, not a range: only that is the run's video (E10.1 «output.export», fastMinutes). */
+  full: boolean;
 }
 
 export interface Displaced {
@@ -166,6 +183,8 @@ export class Engine extends EventEmitter {
   private reports = new WeakMap<object, { seq: number; data: Record<string, any> }>();
   /** Bumped by every top-level edit (edits are serialized), so reports never outlive their command. */
   private editSeq = 0;
+  /** Fast runs (project id : run start) whose first finished export was counted (E10.1 fastMinutes). */
+  private fastExportsSeen = new Set<string>();
   private children = new Set<ChildProcess>();
   /** Transcript cache file each media's current transcript came from (media.transcriptEdit saves there). */
   private transcriptFiles = new Map<string, string>();
@@ -203,6 +222,7 @@ export class Engine extends EventEmitter {
     registerAssets(this);
     registerProvenance(this);
     registerEvents(this);
+    registerFast(this);
   }
 
   /** The motion head; it serves gargona://asset/<id> from the open project's assets. */
@@ -239,7 +259,7 @@ export class Engine extends EventEmitter {
     if (!def.mutates) return this.finish(def, method, q, await this.run(def, method, q, ctx), ctx, -1);
     if (def.prepare) {
       try {
-        await def.prepare(q);
+        await def.prepare(q, ctx);
       } catch (e: any) {
         this.log(ctx, method, `${method} failed: ${e?.message || e}`, false, q);
         throw e;
@@ -331,6 +351,13 @@ export class Engine extends EventEmitter {
     }
     if (pre) this.quietly("provenance", () => this.provenance.record(pre, { ok: true, result, undoable: pushed }));
     this.quietly("events", () => this.events.observe(this, method, ctx, true, result));
+    // A planned Fast step the command finishes (E10.1). Outside the command's undo step: an edit runs it
+    // here, inside the edit queue; a read (transcription) between edits, never in the middle of one.
+    if (this.project.fast && fastWatches(method)) {
+      const step = () => this.quietly("fast", () => observeFast(this.project, method, true, params) && this.emitChange());
+      if (def.mutates) step();
+      else void this.whenIdle(step);
+    }
     return result;
   }
 
@@ -510,9 +537,12 @@ export class Engine extends EventEmitter {
   }
 
   private log(ctx: CommandContext, method: string, summary: string, ok: boolean, params?: any, extra: { result?: any; undoable?: boolean } = {}) {
-    if (method === "playback.state" || method === "playback.report" || method === "project.get" || method === "project.summary" || method === "media.list" || method === "export.status" || method === "export.presets" || method === "editor.capabilities") return;
-    // Product events and provenance reads are bookkeeping, not work to show in the activity feed.
-    if (method.startsWith("events.") || method === "provenance.stats") return;
+    if (method === "playback.state" || method === "playback.report" || method === "project.get" || method === "project.summary" || method === "media.list" || method === "export.status" || method === "export.presets" || method === "export.check" || method === "editor.capabilities" || method === "fast.get" || method === "fast.compare" || method === "media.passport") return;
+    // Product events, provenance reads and the Fast plan's own bookkeeping (its step stack shows it) are
+    // not work to show in the activity feed.
+    if (method.startsWith("events.") || method === "provenance.stats" || method === "fast.step" || method === "fast.plan") return;
+    // The fan's frames the interface renders on every repaint are not the creator's work (Claude's looks are shown).
+    if (method === "fast.draft.look" && ctx.source === "ui") return;
     const q = params && typeof params === "object" ? params : {};
     const r = ok && extra.result && typeof extra.result === "object" && !Array.isArray(extra.result) ? extra.result : null;
     const str = (v: any) => (typeof v === "string" && v ? v : undefined);
@@ -544,6 +574,8 @@ export class Engine extends EventEmitter {
     }
     const ps = q.planStep;
     if (ps && typeof ps === "object" && isNum(ps.index) && isNum(ps.total) && ps.total > 0) entry.planStep = { index: Math.round(ps.index), total: Math.round(ps.total) };
+    // Inside a running Fast step every command belongs to it (the brain need not pass planStep).
+    tagActivity(this.project, entry, method);
     this.activity.push(entry);
     if (this.activity.length > 500) this.activity.shift();
     this.emit("activity", entry);
@@ -579,7 +611,7 @@ export class Engine extends EventEmitter {
   }
 
   /** Extension point used by studio modules (storyboard, references, motion...). */
-  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; prepare?: (params: any) => Promise<void>; after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any; summary?: (params: any, result: any) => string }) {
+  registerCommand(name: string, def: { handler: Handler; mutates: boolean; noUndo?: boolean; prepare?: (params: any, ctx: CommandContext) => Promise<void>; after?: (params: any, result: any, ctx: CommandContext) => Promise<any> | any; summary?: (params: any, result: any) => string }) {
     this.commands.set(name, def);
   }
 
@@ -934,6 +966,7 @@ export class Engine extends EventEmitter {
     const L: string[] = [];
     L.push(`Project "${p.name}" ${p.width}x${p.height} @${p.fps}fps, duration ${fmt(dur)}${p.path ? `, file ${p.path}` : " (unsaved)"}`);
     L.push(`Playhead ${fmt(this.playback.time)}${this.playback.playing ? " (playing)" : ""}; selection: ${this.selection.join(", ") || "none"}`);
+    L.push(...fastSummary(p));
     L.push(`Media (${p.media.length}):`);
     for (const m of p.media) {
       const a = this.analysis.get(m.id);
@@ -989,6 +1022,9 @@ export class Engine extends EventEmitter {
       noUndo: true,
       handler: (q) => {
         this.project = newProject({ name: q.name, width: q.width, height: q.height, fps: q.fps });
+        // A new project may open in «Быстрый» (E10.1): its run starts with fast.start. An existing «Про»
+        // project changes mode only by the creator's hand.
+        if (q.mode === "fast") this.project.mode = "fast";
         const adj = sizeNote(q, this.project);
         if (adj) this.report(this.project, { note: adj });
         this.undoStack = [];
@@ -1088,12 +1124,14 @@ export class Engine extends EventEmitter {
         const downloads = new Set<string>((Array.isArray(q.__downloads) ? q.__downloads : []).map((f: string) => path.resolve(f).toLowerCase()));
         delete q.__sources;
         delete q.__downloads;
-        // Generation passports (E2.2): one for the whole call (gen) or one per file (passports by path).
-        // Anything but a plain object is no passport (importPassport then writes what Gargona knows).
+        // Generation passports (E2.2): one for the whole call (gen; or derived from the cloud head's gateway
+        // job `cloudJob`, a connector call `connector`, the creator's `own: true`) or one per file (passports
+        // by path). Anything but a plain object is no passport (importPassport then writes what Gargona knows).
         const isPassport = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
         const passports = new Map<string, unknown>();
         if (isPassport(q.passports)) for (const [k, v] of Object.entries(q.passports)) if (isPassport(v)) passports.set(path.resolve(k).toLowerCase(), v);
-        const givenFor = (file: string) => passports.get(path.resolve(file).toLowerCase()) ?? (isPassport(q.gen) ? q.gen : undefined);
+        const callGen = intakePassport(q, ctx);
+        const givenFor = (file: string) => passports.get(path.resolve(file).toLowerCase()) ?? callGen;
         const notes: string[] = [];
         type Probed = { item: MediaItem; found: Identified } | { existing: MediaItem; copy?: { found: Identified; file: string } };
         const probed: Probed[] = [];
@@ -1200,6 +1238,8 @@ export class Engine extends EventEmitter {
           for (const c of t.clips) if (c.mediaId === q.mediaId) gone.add(c.id);
           t.clips = t.clips.filter((c) => c.mediaId !== q.mediaId);
         }
+        // ...and from the Fast drafts kept aside (a draft brought back on screen must not name it).
+        forgetMedia(this.project, q.mediaId);
         if (this.selection.some((id) => gone.has(id))) this.setSelection(this.selection.filter((id) => !gone.has(id)));
         return { ok: true };
       },
@@ -1254,26 +1294,7 @@ export class Engine extends EventEmitter {
     // --- timeline ---
     R("timeline.look", {
       mutates: false,
-      handler: async (q) => {
-        const dur = projectDuration(this.project);
-        const time = clamp(num(q.time, this.playback.time), 0, Math.max(0, dur - 0.001));
-        const dir = path.join(this.cacheDir, "frames");
-        fs.mkdirSync(dir, { recursive: true });
-        const pth = path.join(dir, `look_${Date.now()}_${uid()}.jpg`);
-        const frame = 1 / Math.max(1, this.project.fps || 30);
-        const lookRange = { start: time, end: time + Math.max(frame, 0.04) };
-        const prepared = await this.prepareMotion(this.project, lookRange);
-        const g = buildRenderGraph(prepared, { range: lookRange, videoOnly: true, outputWidth: clamp(num(q.maxWidth, 960), 64, 3840) });
-        try {
-          const { ffmpeg } = ff.findBinaries();
-          const r = await ff.run(ffmpeg, ["-y", "-v", "error", ...g.args, "-frames:v", "1", "-update", "1", "-q:v", "4", pth]);
-          if (r.code !== 0 || !fs.existsSync(pth)) throw new Error(`frame render failed: ${r.stderr.trim().slice(-400)}`);
-        } finally {
-          g.temp.cleanup();
-        }
-        this.pruneFrames();
-        return { time, path: pth };
-      },
+      handler: (q) => this.lookAt(this.project, num(q.time, this.playback.time), q.maxWidth),
       summary: (q) => `Looked at timeline ${fmt(num(q.time, this.playback.time))}`,
     });
     R("timeline.addTrack", {
@@ -1967,37 +1988,46 @@ export class Engine extends EventEmitter {
     });
 
     // --- history ---
+    // The Fast plan is a log: timelines come back, finished steps and verdicts stay (fast.ts carryFast).
+    // While Claude builds a draft the creator's undo may not take it off the screen (fast.ts undoScreen):
+    // checked before either stack moves, so a refusal leaves history as it was.
+    const travel = (from: string[], to: string[], ctx: CommandContext) => {
+      const s = from[from.length - 1];
+      if (!s) return null;
+      const leaving = this.project;
+      const next: Project = JSON.parse(s);
+      next.path = leaving.path;
+      carryFast(leaving, next);
+      const screen = undoScreen(leaving, next, ctx.source === "ui");
+      from.pop();
+      to.push(JSON.stringify(leaving));
+      this.project = next;
+      return screen ? { ok: true, ...screen } : { ok: true };
+    };
     R("history.undo", {
       mutates: true,
       noUndo: true,
-      handler: () => {
-        const s = this.undoStack.pop();
-        if (!s) return { ok: false, reason: "nothing to undo" };
-        this.redoStack.push(JSON.stringify(this.project));
-        const keepPath = this.project.path;
-        this.project = JSON.parse(s);
-        this.project.path = keepPath;
-        return { ok: true };
-      },
+      handler: (_q, ctx) => travel(this.undoStack, this.redoStack, ctx) ?? { ok: false, reason: "nothing to undo" },
       summary: () => "Undo",
     });
     R("history.redo", {
       mutates: true,
       noUndo: true,
-      handler: () => {
-        const s = this.redoStack.pop();
-        if (!s) return { ok: false, reason: "nothing to redo" };
-        this.undoStack.push(JSON.stringify(this.project));
-        const keepPath = this.project.path;
-        this.project = JSON.parse(s);
-        this.project.path = keepPath;
-        return { ok: true };
-      },
+      handler: (_q, ctx) => travel(this.redoStack, this.undoStack, ctx) ?? { ok: false, reason: "nothing to redo" },
       summary: () => "Redo",
     });
 
     // --- export ---
     R("export.presets", { mutates: false, handler: () => EXPORT_PRESETS });
+    R("export.check", {
+      mutates: false,
+      // Before the creator presses «Экспорт»: the same findings export.start puts on its job, with codes for the interface.
+      handler: (q) => {
+        const range = q?.range && isNum(q.range.start) && isNum(q.range.end) && q.range.end > q.range.start ? { start: Math.max(0, q.range.start), end: q.range.end } : undefined;
+        const { checks, warnings } = this.exportChecks(this.project, range);
+        return { ok: !checks.some((c) => c.level === "block"), checks, warnings, duration: range ? range.end - range.start : projectDuration(this.project) };
+      },
+    });
     R("export.start", {
       mutates: false,
       handler: async (q) => this.startExport(q),
@@ -2093,6 +2123,82 @@ export class Engine extends EventEmitter {
     return def.handler(params, ctx);
   }
 
+  /**
+   * The composed frame of `project` at `time` (timeline.look, and a Fast draft that is not on screen):
+   * effects, titles and motion graphics included, as a JPEG in the frames cache.
+   */
+  async lookAt(project: Project, time: number, maxWidth?: unknown): Promise<{ time: number; path: string }> {
+    const dur = projectDuration(project);
+    const t = clamp(num(time, 0), 0, Math.max(0, dur - 0.001));
+    const dir = path.join(this.cacheDir, "frames");
+    fs.mkdirSync(dir, { recursive: true });
+    const pth = path.join(dir, `look_${Date.now()}_${uid()}.jpg`);
+    const frame = 1 / Math.max(1, project.fps || 30);
+    const lookRange = { start: t, end: t + Math.max(frame, 0.04) };
+    const prepared = await this.prepareMotion(project, lookRange);
+    const g = buildRenderGraph(prepared, { range: lookRange, videoOnly: true, outputWidth: clamp(num(maxWidth, 960), 64, 3840) });
+    try {
+      const { ffmpeg } = ff.findBinaries();
+      const r = await ff.run(ffmpeg, ["-y", "-v", "error", ...g.args, "-frames:v", "1", "-update", "1", "-q:v", "4", pth]);
+      if (r.code !== 0 || !fs.existsSync(pth)) throw new Error(`frame render failed: ${r.stderr.trim().slice(-400)}`);
+    } finally {
+      g.temp.cleanup();
+    }
+    this.pruneFrames();
+    return { time: t, path: pth };
+  }
+
+  /**
+   * What the creator should know before rendering `project` (export.check; the job of export.start
+   * carries the same): blocking problems (nothing to render, missing files, motion without the app),
+   * licences at creation followed through derived files and compositions (note 26 §8.5), credits and
+   * duties, media of unknown origin, YouTube link markers that are not part of the video, and a Fast
+   * project whose drafts are not chosen yet. `warnings` are the licence sentences of ExportJob.warnings.
+   */
+  exportChecks(project: Project, range?: { start: number; end: number }): { checks: ExportCheck[]; warnings: string[] } {
+    const checks: ExportCheck[] = [];
+    const inRange = (c: Clip) => !range || (c.start < range.end && c.start + c.duration > range.start);
+    const playing = project.tracks.filter((t) => !t.muted).flatMap((t) => t.clips.filter((c) => c.duration > 0 && inRange(c)));
+    if (!(projectDuration(project) > 0) || !playing.length) checks.push({ code: "empty", level: "block", text: range ? "Nothing plays in this range: there is nothing to export." : "The timeline is empty: there is nothing to export." });
+    const used = new Map<string, MediaItem>();
+    for (const c of playing) {
+      const m = c.mediaId ? project.media.find((x) => x.id === c.mediaId) : undefined;
+      if (m) used.set(m.id, m);
+    }
+    const media = [...used.values()];
+    const named = (list: MediaItem[]) => list.map((m) => ({ id: m.id, name: m.name }));
+    const missing = media.filter((m) => {
+      const f = m.kind === "motion" ? this.assets.compositionPath(m) || m.path : m.path;
+      return !f || !fs.existsSync(f);
+    });
+    if (missing.length) checks.push({ code: "missing_file", level: "block", text: `The files of ${missing.length} medium${missing.length === 1 ? "" : "s"} are missing (${missing.slice(0, 5).map((m) => m.name).join(", ")}): relink them (assets_relink) before exporting.`, media: named(missing), count: missing.length });
+    const motion = media.filter((m) => m.kind === "motion");
+    if (motion.length && !this.motionHost) checks.push({ code: "motion_needs_app", level: "block", text: "Motion compositions are rendered by the Gargona app: open the editor and export from there.", media: named(motion), count: motion.length });
+    const lic = licenseReport(project, range, (m) => this.assets.compositionAssets(m));
+    const warnings: string[] = [];
+    if (lic.nonCommercial.length) {
+      const text = `Non-commercial assets in this export (${lic.nonCommercial.map((x) => `${x.name}: ${x.license}${x.via ? ` (via ${x.via})` : ""}`).join("; ")}): the video must not be used commercially, e.g. in advertising for clients.`;
+      warnings.push(text);
+      checks.push({ code: "non_commercial", level: "warn", text, media: lic.nonCommercial.map((x) => ({ id: x.mediaId, name: x.name, license: x.license, ...(x.via ? { via: x.via } : {}) })), count: lic.nonCommercial.length });
+    }
+    if (lic.attributions.length) {
+      const text = `When you publish, credit: ${lic.attributions.join("; ")}`;
+      warnings.push(text);
+      checks.push({ code: "attribution", level: "warn", text, values: lic.attributions });
+    }
+    if (lic.obligations.length) checks.push({ code: "obligation", level: "warn", text: `Duties of the licences in this export: ${lic.obligations.join("; ")}`, values: lic.obligations });
+    const unknown = media.filter((m) => !m.gen);
+    if (unknown.length) checks.push({ code: "unknown_origin", level: "info", text: `${unknown.length} medium${unknown.length === 1 ? " has" : "s have"} no passport (added before E2.2): their origin counts as imported.`, media: named(unknown), count: unknown.length });
+    const links = (project.references || []).map((r) => linkMarkerView(r)).filter((m): m is NonNullable<ReturnType<typeof linkMarkerView>> => !!m && (!range || (m.timelineStart < range.end && m.timelineStart + (m.out - m.in) > range.start)));
+    if (links.length) checks.push({ code: "link_markers", level: "info", text: `${links.length} YouTube link marker${links.length === 1 ? " is a note" : "s are notes"} for the edit, not clips: not in the exported video.`, count: links.length });
+    const run = project.fast;
+    if (project.mode === "fast" && run && !run.chosen && run.drafts.filter((d) => d.status === "ready").length >= 2) {
+      const on = activeLabel(project);
+      checks.push({ code: "fast_unchosen", level: "info", text: `No draft is chosen yet: the export is draft ${on ?? "?"}, the one on screen.`, values: on ? [on] : [] });
+    }
+    return { checks, warnings };
+  }
+
   /** Clamp a timeline time to [0, last frame] (an empty timeline only clamps at 0). */
   clampTime(t: number): number {
     const dur = projectDuration(this.project);
@@ -2123,16 +2229,16 @@ export class Engine extends EventEmitter {
     const job: ExportJob & { abort?: () => void } = { id: uid(), outputPath, preset, status: "running", phase: "preparing", progress: 0, startedAt: Date.now(), durationSeconds: range ? range.end - range.start : total };
     // Licences at creation (note 26 §8.5): said before rendering, never a refusal (the project may not be commercial).
     // Followed through derived files and compositions: a free-tariff voice trimmed by FFmpeg is still free-tariff.
-    const lic = licenseReport(project, range, (m) => this.assets.compositionAssets(m));
-    const warnings: string[] = [];
-    if (lic.nonCommercial.length) warnings.push(`Non-commercial assets in this export (${lic.nonCommercial.map((x) => `${x.name}: ${x.license}${x.via ? ` (via ${x.via})` : ""}`).join("; ")}): the video must not be used commercially, e.g. in advertising for clients.`);
-    if (lic.attributions.length) warnings.push(`When you publish, credit: ${lic.attributions.join("; ")}`);
+    // The same findings with codes (export.check) go on the job for the interface.
+    const { checks, warnings } = this.exportChecks(project, range);
     if (warnings.length) job.warnings = warnings;
+    job.checks = checks;
     this.jobs.set(job.id, job);
     // Cancelling while motion clips pre-render finishes the job at once: the UI and Claude see it
     // cancelled now, not when the (possibly minutes long) pre-render returns.
-    // The journal line of the finished export goes to this project's journal, whatever is open by then.
-    const where = { p: project.id, file: this.provenance.fileFor(project) };
+    // The journal line of the finished export goes to this project's journal, whatever is open by then;
+    // the product event says whether it was a Fast project and how long its run had taken (E10.1).
+    const where: ExportWhere = { p: project.id, file: this.provenance.fileFor(project), mode: project.mode === "fast" ? "fast" : "pro", fastStartedAt: project.fast?.startedAt, fastExported: !!project.fast?.exportedAt, full: !range };
     job.abort = () => {
       if (job.status !== "running") return;
       job.status = "cancelled";
@@ -2157,10 +2263,21 @@ export class Engine extends EventEmitter {
     return strip(job);
   }
 
-  /** Journal line and product event of an export that finished, failed or was cancelled. */
-  private exportNote(job: ExportJob, where: { p: string; file: string | null }) {
-    this.provenance.note({ method: "export.finished", source: "system", ok: job.status === "done", ...(job.error ? { error: job.error.slice(0, 300) } : {}), params: { jobId: job.id, preset: job.preset, status: job.status }, ...(job.status === "done" ? { out: { files: [job.outputPath] } } : {}) }, where);
-    this.events.exportFinished(job);
+  /** Journal line, product event and Fast plan step of an export that finished, failed or was cancelled. */
+  private exportNote(job: ExportJob, where: ExportWhere) {
+    this.provenance.note({ method: "export.finished", source: "system", ok: job.status === "done", ...(job.error ? { error: job.error.slice(0, 300) } : {}), params: { jobId: job.id, preset: job.preset, status: job.status }, ...(job.status === "done" ? { out: { files: [job.outputPath] } } : {}) }, { p: where.p, file: where.file });
+    // The first finished export of a Fast run is the E10.1 figure (median ≤ 15 min from the prompt): the
+    // whole video only (a range is a piece to check, decision of sprint 3), once per run even when two
+    // exports finish together.
+    const runKey = where.fastStartedAt ? `${where.p}:${where.fastStartedAt}` : "";
+    const firstOfRun = where.mode === "fast" && !!runKey && where.full && !where.fastExported && job.status === "done" && !this.fastExportsSeen.has(runKey);
+    if (firstOfRun) this.fastExportsSeen.add(runKey);
+    const fastMinutes = firstOfRun ? (Date.now() - where.fastStartedAt!) / 60000 : undefined;
+    this.events.exportFinished(job, { mode: where.mode, fastMinutes });
+    // The run the export was started in, if it is still the one open (another project, or a restarted
+    // run, is not touched): checked when the edit queue gets to it, not now.
+    if (job.status === "done" && where.full && where.fastStartedAt !== undefined)
+      void this.whenIdle(() => this.quietly("fast", () => this.project.id === where.p && exportedFast(this.project, true, where.fastStartedAt).changed && this.emitChange()));
   }
 
   /** Sounding clips of the program that ducked tracks dip under: unmuted, not ducked, not text, with audio. */
@@ -2239,7 +2356,7 @@ export class Engine extends EventEmitter {
     }
   }
 
-  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number; where: { p: string; file: string | null } }) {
+  private async renderExport(job: ExportJob & { abort?: () => void }, project: Project, o: { preset: string; range?: { start: number; end: number }; size: { width?: number; height?: number }; loudness?: number; total: number; where: ExportWhere }) {
     const { preset, range, size, loudness } = o;
     const outputPath = job.outputPath;
     const prepared = await this.prepareMotion(project, range || { start: 0, end: o.total }, () => job.status !== "running");
@@ -2439,35 +2556,8 @@ function normalizeOnce(raw: any): Project {
         else delete item.gen;
         return item;
       }),
-    tracks: raw.tracks
-      .filter((t: any) => t && typeof t.id === "string" && ["video", "audio", "text"].includes(t.kind))
-      .map((t: any) => ({
-        id: t.id,
-        kind: t.kind,
-        name: typeof t.name === "string" ? t.name : t.kind,
-        muted: !!t.muted,
-        locked: !!t.locked,
-        ...(t.duck ? { duck: true } : {}),
-        ...(t.role === "captions" ? { role: "captions" as const } : {}),
-        clips: (Array.isArray(t.clips) ? t.clips : [])
-          .filter((c: any) => c && typeof c.id === "string")
-          .map((c: any) => ({
-            ...c,
-            ...(c.src !== undefined ? { src: cleanSources(c.src) } : {}),
-            kind: ["video", "audio", "text"].includes(c.kind) ? c.kind : t.kind,
-            name: typeof c.name === "string" ? c.name : "",
-            start: Math.max(0, n(c.start, 0)),
-            duration: Math.max(0.04, n(c.duration, 1)),
-            inPoint: Math.max(0, n(c.inPoint, 0)),
-            speed: Math.min(20, Math.max(0.1, n(c.speed, 1))),
-            volume: Math.min(4, Math.max(0, n(c.volume, 1))),
-            fadeIn: Math.max(0, n(c.fadeIn, 0)),
-            fadeOut: Math.max(0, n(c.fadeOut, 0)),
-            effects: (Array.isArray(c.effects) ? c.effects : []).filter((e: any) => e && typeof e.type === "string").map((e: any) => ({ id: typeof e.id === "string" ? e.id : uid(), type: e.type, params: e.params && typeof e.params === "object" ? e.params : {} })),
-            text: c.text && typeof c.text === "object" ? { content: String(c.text.content ?? ""), style: { ...DEFAULT_TEXT_STYLE, ...(c.text.style || {}) } } : undefined,
-          })),
-      })),
-    markers: (Array.isArray(raw.markers) ? raw.markers : []).filter((m: any) => m && typeof m.id === "string").map((m: any) => ({ id: m.id, time: Math.max(0, n(m.time, 0)), label: String(m.label ?? "Marker"), color: typeof m.color === "string" ? m.color : "#f5a623" })),
+    tracks: normalizeTracks(raw.tracks),
+    markers: normalizeMarkers(raw.markers),
     modifiedAt: n(raw.modifiedAt, Date.now()),
   };
   if (raw.storyboard && typeof raw.storyboard === "object" && Array.isArray(raw.storyboard.shots)) {
@@ -2483,6 +2573,51 @@ function normalizeOnce(raw: any): Project {
   if (Array.isArray(raw.notes)) p.notes = raw.notes.filter((x: any) => x && typeof x.id === "string" && typeof x.text === "string").map((x: any) => ({ ...x, time: Math.max(0, n(x.time, 0)), status: x.status === "resolved" ? "resolved" : "open" }));
   if (raw.brand && typeof raw.brand === "object") p.brand = raw.brand;
   if (typeof raw.speechLanguage === "string" && raw.speechLanguage) p.speechLanguage = raw.speechLanguage;
+  // Revision 2.1 (E10.1): the work mode and the Fast run, its stored timelines cleaned like the project's.
+  if (raw.mode === "fast" || raw.mode === "pro") p.mode = raw.mode;
+  if (raw.fast !== undefined) {
+    const fast = cleanFast(raw.fast, { tracks: normalizeTracks, markers: normalizeMarkers });
+    if (fast) p.fast = fast;
+  }
   migrateAssets(p, raw);
   return p;
+}
+
+const fnum = (v: any, d: number) => (typeof v === "number" && isFinite(v) ? v : d);
+
+/** Tracks read from a file (a project's, or a Fast draft's kept aside): known kinds, clips with sane values. */
+export function normalizeTracks(raw: unknown): Track[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((t: any) => t && typeof t.id === "string" && ["video", "audio", "text"].includes(t.kind))
+    .map((t: any) => ({
+      id: t.id,
+      kind: t.kind,
+      name: typeof t.name === "string" ? t.name : t.kind,
+      muted: !!t.muted,
+      locked: !!t.locked,
+      ...(t.duck ? { duck: true } : {}),
+      ...(t.role === "captions" ? { role: "captions" as const } : {}),
+      clips: (Array.isArray(t.clips) ? t.clips : [])
+        .filter((c: any) => c && typeof c.id === "string")
+        .map((c: any) => ({
+          ...c,
+          ...(c.src !== undefined ? { src: cleanSources(c.src) } : {}),
+          kind: ["video", "audio", "text"].includes(c.kind) ? c.kind : t.kind,
+          name: typeof c.name === "string" ? c.name : "",
+          start: Math.max(0, fnum(c.start, 0)),
+          duration: Math.max(0.04, fnum(c.duration, 1)),
+          inPoint: Math.max(0, fnum(c.inPoint, 0)),
+          speed: Math.min(20, Math.max(0.1, fnum(c.speed, 1))),
+          volume: Math.min(4, Math.max(0, fnum(c.volume, 1))),
+          fadeIn: Math.max(0, fnum(c.fadeIn, 0)),
+          fadeOut: Math.max(0, fnum(c.fadeOut, 0)),
+          effects: (Array.isArray(c.effects) ? c.effects : []).filter((e: any) => e && typeof e.type === "string").map((e: any) => ({ id: typeof e.id === "string" ? e.id : uid(), type: e.type, params: e.params && typeof e.params === "object" ? e.params : {} })),
+          text: c.text && typeof c.text === "object" ? { content: String(c.text.content ?? ""), style: { ...DEFAULT_TEXT_STYLE, ...(c.text.style || {}) } } : undefined,
+        })),
+    }));
+}
+
+/** Markers read from a file. */
+export function normalizeMarkers(raw: unknown): Marker[] {
+  return (Array.isArray(raw) ? raw : []).filter((m: any) => m && typeof m.id === "string").map((m: any) => ({ id: m.id, time: Math.max(0, fnum(m.time, 0)), label: String(m.label ?? "Marker"), color: typeof m.color === "string" ? m.color : "#f5a623" }));
 }

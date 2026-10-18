@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { CommandContext, Engine } from "./engine";
 import { assetFolder, assetIdsIn } from "./assets";
+import { activeLabel, currentStep } from "./fast";
 import type { Clip, ClipValueKey, GenPassport, MediaItem, MediaOrigin, PassportLicense, Project, ProvenanceEntry, ValueSource } from "../shared/types";
 
 export const JOURNAL_FILE = "provenance.jsonl";
@@ -41,6 +42,12 @@ const COMPOSITE: Record<string, Partial<Record<ClipValueKey, string[]>>> = {
   "timeline.removeWords": {},
   "timeline.removeRanges": {},
 };
+
+/**
+ * Commands that swap whole timelines (a Fast draft brought on screen, E10.1): the clips that change are
+ * another draft's, not edits of values, so they never stamp value sources (Clip.src).
+ */
+const SWAPS = new Set(["fast.draft.show", "fast.draft.new", "fast.choose"]);
 
 const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CONTENT_ID = /^c1:[0-9a-f]{32}$/;
@@ -469,6 +476,9 @@ export interface PreImage {
   params?: Record<string, unknown>;
   reason?: string;
   planStep?: { index: number; total: number };
+  /** The Fast step running and the draft on screen when the command started (E10.1). */
+  step?: string;
+  draft?: string;
   inputs: string[];
   /** Stamped commands: value signatures of every clip, and the media and asset ids there were. */
   stamp: boolean;
@@ -569,11 +579,21 @@ export class Provenance {
     if (!def.mutates && !JOURNALED_READS.has(method)) return null;
     const t0 = performance.now();
     const p = this.p;
-    const pre: PreImage = { method, ctx, projectId: p.id, t0, cost: 0, params: journalParams(q), inputs: this.inputsOf(q), stamp: def.mutates && !def.noUndo };
+    const pre: PreImage = { method, ctx, projectId: p.id, t0, cost: 0, params: journalParams(q), inputs: this.inputsOf(q), stamp: def.mutates && !def.noUndo && !SWAPS.has(method) };
     const reason = str(q?.reason, 500) || str(q?.why, 500);
     if (reason) pre.reason = reason;
     const ps = q?.planStep;
     if (ps && typeof ps === "object" && fin(ps.index) !== undefined && fin(ps.total) !== undefined && ps.total > 0) pre.planStep = { index: Math.round(ps.index), total: Math.round(ps.total) };
+    // Inside a running Fast step the command is part of that step's body (the Spira node it becomes, E10.2).
+    if (!method.startsWith("fast.")) {
+      const cur = currentStep(p);
+      if (cur) {
+        pre.planStep = pre.planStep ?? { index: cur.index, total: cur.total };
+        pre.step = cur.step.id;
+      }
+    }
+    const draft = activeLabel(p);
+    if (draft) pre.draft = draft;
     if (pre.stamp) {
       const clips = new Map<string, PreClip>();
       for (const t of p.tracks) for (const c of t.clips) clips.set(c.id, { sig: signature(c, t.id), of: pieceKey(c), trackId: t.id, srcStart: c.inPoint, srcEnd: c.inPoint + c.duration * c.speed, ...(c.src ? { src: { ...c.src } } : {}) });
@@ -758,6 +778,8 @@ export class Provenance {
     if (r.undoable) e.undoable = true;
     if (pre.reason) e.reason = pre.reason;
     if (pre.planStep) e.planStep = pre.planStep;
+    if (pre.step) e.step = pre.step;
+    if (pre.draft) e.draft = pre.draft;
     if (pre.params) e.params = pre.params;
     if (pre.inputs.length) e.inputs = pre.inputs;
     const out: NonNullable<ProvenanceEntry["out"]> = r.ok && pre.out && pre.projectId === this.p.id ? { ...pre.out } : {};
@@ -872,7 +894,7 @@ export class Provenance {
   }
 
   /** Journal lines of the open project (written ones and those still queued), filtered. */
-  list(f: { clipId?: string; mediaId?: string; assetId?: string; method?: string; source?: string; since?: number; limit?: number } = {}): ProvenanceEntry[] {
+  list(f: { clipId?: string; mediaId?: string; assetId?: string; method?: string; source?: string; since?: number; limit?: number; step?: string; draft?: string } = {}): ProvenanceEntry[] {
     this.flush();
     const file = this.fileFor();
     const all = file ? readJournal(file) : this.held.projectId === this.p.id ? this.held.lines.map((l) => JSON.parse(l) as ProvenanceEntry) : [];
@@ -880,6 +902,8 @@ export class Provenance {
     const hit = (e: ProvenanceEntry) => {
       if (f.method && e.method !== f.method && !e.method.startsWith(`${f.method}.`)) return false;
       if (f.source && e.source !== f.source) return false;
+      if (f.step && e.step !== f.step) return false;
+      if (f.draft && e.draft !== f.draft) return false;
       if (f.since !== undefined && e.at < f.since) return false;
       if (f.clipId) {
         const o = e.out || {};
@@ -948,58 +972,312 @@ export function importPassport(given: unknown, ctx: CommandContext, file: string
   return g;
 }
 
+const objOf = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const prune = <T extends Record<string, unknown>>(o: T): T => {
+  for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null || (typeof o[k] === "object" && !Array.isArray(o[k]) && !Object.keys(o[k] as object).length)) delete o[k];
+  return o;
+};
+
+/**
+ * Passport facts of a cloud head result (E6.2) from the job the gateway returned (GET /v1/jobs/:id, its
+ * jobView): who served it (provider, model, the model asked for when the region routing replaced it),
+ * the price in credits, the job id, the model licence and its credit line, the route snapshot. `extra`:
+ * what the cloud head knows besides the job (the prompt and settings it sent, the input assets, the
+ * tool name, origin "tts" for a voice). The job's facts win over `extra`'s. Raw facts: media.import
+ * cleans them (cleanPassport) like any passport.
+ */
+export function cloudJobPassport(job: unknown, extra?: unknown): Record<string, unknown> {
+  const j = objOf(job);
+  const pp = objOf(j.passport);
+  const params = objOf(j.params);
+  const out = objOf(j.output);
+  const x = objOf(extra);
+  const xp = objOf(x.params);
+  const model = (typeof pp.model === "string" && pp.model) || (typeof j.servedModel === "string" && j.servedModel) || (typeof j.model === "string" && j.model) || undefined;
+  const voice = typeof out.mime === "string" && /^audio\//i.test(out.mime) && /tts|voice|speech/i.test(String(model || ""));
+  // A refunded job cost nothing: no price goes into the passport.
+  const credits = j.refundReason ? undefined : (fin(j.priceCredits) ?? fin(pp.priceCredits));
+  const g: Record<string, unknown> = {
+    origin: x.origin === "tts" || x.origin === "generated" ? x.origin : voice ? "tts" : "generated",
+    head: "cloud",
+    tool: typeof x.tool === "string" ? x.tool : "cloud.generate",
+    provider: typeof pp.provider === "string" ? pp.provider : typeof j.provider === "string" ? j.provider : undefined,
+    model,
+    substitutedFor: pp.substitutedFrom && typeof pp.requestedModel === "string" ? pp.requestedModel : undefined,
+    prompt: typeof params.prompt === "string" ? params.prompt : x.prompt,
+    negativePrompt: typeof params.negativePrompt === "string" ? params.negativePrompt : x.negativePrompt,
+    seed: fin(params.seed) ?? x.seed,
+    params: prune({ ...xp, durationSec: fin(params.durationSec) ?? fin(out.durationSec) ?? xp.durationSec, aspectRatio: typeof params.aspectRatio === "string" ? params.aspectRatio : xp.aspectRatio, width: fin(out.width), height: fin(out.height) }),
+    cost: credits !== undefined ? { credits } : undefined,
+    license: prune({ id: typeof pp.licence === "string" ? pp.licence : undefined, attribution: typeof pp.attribution === "string" ? pp.attribution : undefined }),
+    inputs: Array.isArray(x.inputs) ? x.inputs : undefined,
+    job: typeof j.id === "string" ? j.id : undefined,
+    sourceUrl: typeof out.url === "string" ? out.url : undefined,
+    details: prune({ title: pp.title, providerModel: pp.providerModel, routeSnapshot: pp.routeSnapshot, ownerTermsSnapshot: pp.ownerTermsSnapshot, substitutionNote: pp.substitutionNote, createdAt: fin(pp.createdAt) } as Record<string, unknown>),
+  };
+  return prune(g);
+}
+
+/**
+ * Licences of connector results that Gargona knows by the person's tariff (note 26 §8.5): fixed when the
+ * file is made, never following a later upgrade. A connector or tariff not listed gets no licence (the
+ * passport then says nothing about it, and the export does not guess).
+ */
+const CONNECTOR_LICENSES: Record<string, (tariff: string) => PassportLicense | undefined> = {
+  // ElevenLabs: the free plan (any wording with "free", a trial) is non-commercial and must credit
+  // elevenlabs.io in the title; what was made on it stays so after an upgrade. Only the paid plans named
+  // below are commercial; any other word ("unknown", a typo) is no licence: nothing guessed either way.
+  elevenlabs: (raw) => {
+    const t = raw.replace(/\s+/g, " ").trim();
+    if (/\bfree\b|trial/i.test(t)) return { id: "elevenlabs-free", name: "ElevenLabs Free", tariff: "ElevenLabs Free", commercial: false, attribution: "elevenlabs.io", obligations: ['"elevenlabs.io" in the title of the published video'] };
+    const m = /^(?:elevenlabs )?(starter|creator|pro|scale|business|enterprise|independent publisher|growing business)(?: (?:plan|tier|subscription))?$/i.exec(t);
+    if (!m) return undefined;
+    const plan = m[1]
+      .toLowerCase()
+      .split(" ")
+      .map((w) => w[0].toUpperCase() + w.slice(1))
+      .join(" ");
+    return { id: "elevenlabs-paid", name: `ElevenLabs ${plan}`, tariff: `ElevenLabs ${plan}`, commercial: true };
+  },
+};
+
+/** What a head's tool name says the file is (a voice, or another generation). */
+const ttsTool = /(^|[_.\-\s])(tts|text_to_speech|speech|voice|dub|dubbing|clone)([_.\-\s]|$)/i;
+
+/**
+ * Passport facts of a file a connected MCP head made (ElevenLabs, Tripo, Higgsfield...), from what the
+ * call was: the head (connector) and tool, the person's tariff there when known, and the kind of result.
+ * Raw facts for media.import (it cleans them).
+ */
+export function connectorPassport(raw: unknown): Record<string, unknown> {
+  const c = objOf(raw);
+  const head = ident(c.head ?? c.connector, 64)?.toLowerCase();
+  const tool = ident(c.tool, 80);
+  const tariff = str(c.tariff, 60);
+  const kind = typeof c.kind === "string" ? c.kind.toLowerCase() : "";
+  const origin = kind === "voice" || kind === "tts" || (!!tool && ttsTool.test(tool)) ? "tts" : "generated";
+  const lic = head && tariff ? CONNECTOR_LICENSES[head]?.(tariff) : undefined;
+  return prune({ origin, head, connector: ident(c.connector, 64)?.toLowerCase() ?? head, tool, license: lic ? { ...lic } : undefined, job: ident(c.job, 120) } as Record<string, unknown>);
+}
+
+/**
+ * Why a gateway job may not become a medium of the project (thrown), checked before anything is imported:
+ *   - it comes from Claude: the job's facts win over the caller's, so only Gargona's cloud head (source
+ *     "system") or the interface brings one — Claude passes what it knows as `gen`;
+ *   - it did not succeed (failed, refunded, cancelled, still running);
+ *   - the server's check keeps it out of the project (E1.3: check.intoProject false — refunded,
+ *     regenerated, kept out, or still being checked).
+ */
+export function cloudJobRefusal(job: unknown, ctx?: CommandContext): void {
+  if (ctx?.source === "claude") throw new Error("cloudJob is the gateway's job as Gargona's cloud head received it: only the app brings it. Pass what you know about the file as gen.");
+  const j = objOf(job);
+  if (!Object.keys(j).length) throw new Error("cloudJob must be the gateway's job (GET /v1/jobs/:id)");
+  const id = typeof j.id === "string" ? j.id : "?";
+  if (j.status !== "succeeded") throw new Error(`Cloud job ${id} is ${typeof j.status === "string" ? j.status : "of unknown status"}: only a finished (succeeded) job goes into the project.`);
+  const check = j.check && typeof j.check === "object" ? (j.check as Record<string, unknown>) : null;
+  if (check && check.intoProject === false) {
+    const st = typeof check.status === "string" ? check.status : "";
+    const why = typeof check.reason === "string" && check.reason ? `: ${check.reason.slice(0, 200)}` : "";
+    throw new Error(st === "pending" || st === "running" ? `Cloud job ${id} is still being checked: it goes into the project when the check accepts it.` : `The check keeps the result of cloud job ${id} out of the project (${st || "not accepted"}${why}).`);
+  }
+}
+
+/**
+ * The passport a media.import / media.importUrl call brings (E2.2 intake), from `gen` (as given), the
+ * cloud head's gateway job (`cloudJob`: its facts win; refused per cloudJobRefusal), a connector call
+ * (`connector`: Gargona's licence table wins, the caller's origin and tool stay), and the creator's
+ * «моя съёмка» (`own: true`: origin "live", which importPassport accepts from the creator only).
+ * Undefined when the call brings nothing.
+ */
+export function intakePassport(q: any, ctx?: CommandContext): Record<string, unknown> | undefined {
+  const gen = q?.gen && typeof q.gen === "object" && !Array.isArray(q.gen) ? (q.gen as Record<string, unknown>) : undefined;
+  const g: Record<string, unknown> = { ...(gen || {}) };
+  if (q?.cloudJob !== undefined && q?.cloudJob !== null) {
+    cloudJobRefusal(q.cloudJob, ctx);
+    Object.assign(g, cloudJobPassport(q.cloudJob, gen));
+  } else if (q?.connector && typeof q.connector === "object") {
+    const c = connectorPassport(q.connector);
+    Object.assign(g, c, gen?.origin ? { origin: gen.origin } : {}, gen?.tool ? { tool: gen.tool } : {});
+  }
+  if (q?.own === true) {
+    g.origin = "live";
+    if (!gen && !q.cloudJob && !q.connector) g.tool = "media.import";
+  }
+  return Object.keys(g).length ? g : undefined;
+}
+
 /** Passport facts that, once recorded, only the creator can change (Claude may only fill empty ones). */
 const FIXED_FACTS = ["origin", "head", "connector", "provider", "model", "modelVersion", "cost", "inputs", "job", "sourceUrl", "file", "license"] as const;
+
+/** Media that can be the creator's own shooting: footage, recordings and pictures (not compositions). */
+const canBeOwn = (m: MediaItem) => m.kind !== "motion";
+
+/**
+ * What the media panel shows for a medium (E2.2 interface, with stream 8): the passport, the judge's
+ * origin, whether it is marked as the creator's own shooting, the facts only the creator may correct,
+ * where it is used, and its licence at creation — its own or the one it inherits from what it was made of.
+ */
+export function passportView(engine: Engine, m: MediaItem) {
+  const p = engine.project;
+  const g = m.gen;
+  let clips = 0;
+  for (const t of p.tracks) for (const c of t.clips) if (c.mediaId === m.id) clips++;
+  // Its licence as the export sees it: the medium alone on a timeline (derived files and compositions followed).
+  const lone: Project = { ...p, tracks: [{ id: "_", kind: "video", name: "_", muted: false, locked: false, clips: [{ id: "_", kind: "video", name: m.name, mediaId: m.id, start: 0, duration: 1, inPoint: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, effects: [] }] }] };
+  const lic = licenseReport(lone, undefined, (x) => engine.assets.compositionAssets(x));
+  const own = g?.license;
+  const inherited = lic.nonCommercial.find((x) => x.mediaId !== m.id);
+  return {
+    mediaId: m.id,
+    assetId: m.assetId,
+    name: m.name,
+    kind: m.kind || "av",
+    origin: g?.origin ?? null,
+    judgeOrigin: judgeOrigin(p, m.id),
+    gen: g ?? null,
+    own: g?.origin === "live",
+    canMarkOwn: canBeOwn(m),
+    /** Facts recorded at creation: Claude cannot change them, the creator can correct them. */
+    fixed: g ? FIXED_FACTS.filter((k) => g[k] !== undefined) : [],
+    usedIn: { clips, onTimeline: clips > 0 },
+    license: {
+      commercial: lic.nonCommercial.length ? false : own?.commercial === true ? true : null,
+      label: own ? own.name || own.tariff || own.id || null : null,
+      attribution: lic.attributions,
+      obligations: lic.obligations,
+      inherited: inherited ? { from: inherited.name, mediaId: inherited.mediaId, license: inherited.license } : null,
+    },
+  };
+}
+
+/** details key where «Моя съёмка» keeps the origin it replaced (the engine's own: never taken from a patch). */
+const OWN_FROM = "ownFrom";
+
+/**
+ * The passport `m` would have after media.setPassport's `patch` (nothing changes here: the caller assigns
+ * it). Throws when the patch may not be applied: origin "live" from Claude, or a recorded fact Claude
+ * would rewrite.
+ */
+function passportPatch(engine: Engine, m: MediaItem, patch: Record<string, unknown>, ctx: CommandContext): GenPassport {
+  const human = ctx.source === "ui";
+  if (patch.origin === "live" && !human) throw new Error('Only the creator can mark media as their own shooting (origin "live"), in the media panel.');
+  const cur = m.gen;
+  if (cur?.origin === "live" && patch.origin !== undefined && patch.origin !== "live" && !human) throw new Error(`The creator marked ${m.name} as their own shooting; only they can change that.`);
+  // Recorded facts stay as they were made (17 §9.5): Claude may fill what is empty, never rewrite a fact
+  // (a generation re-labelled "imported" would leave the judge's checks for generations, §4.3). A licence
+  // is the one the file was made under (note 26 §8.5): it never follows a later tariff. The one origin
+  // Claude may change is "imported" — Gargona's word for "nothing known" — into what it knows.
+  if (!human && cur) {
+    const asked = cleanPassport({ ...patch, origin: patch.origin ?? cur.origin }, { by: cur.by, at: cur.at })!;
+    for (const k of FIXED_FACTS) {
+      if (patch[k] === undefined || cur[k] === undefined || JSON.stringify(asked[k]) === JSON.stringify(cur[k])) continue;
+      if (k === "origin" && cur.origin === "imported") continue;
+      const what = k === "license" ? "the licence the file was made under" : k === "connector" ? "the connector that made it" : `recorded as ${JSON.stringify(cur[k]).slice(0, 80)}`;
+      throw new Error(`${k} of ${m.name} is fixed at creation (${what}); only the creator can correct it. Fill only what the passport does not have yet.`);
+    }
+  }
+  // Who wrote the passport, when, and the content id stay the engine's: never taken from the input; so
+  // does the origin «Моя съёмка» replaced (details.ownFrom).
+  const facts: Record<string, unknown> = { ...patch };
+  for (const k of ["by", "at", "contentId", "updatedAt"]) delete facts[k];
+  if (facts.details && typeof facts.details === "object" && !Array.isArray(facts.details)) {
+    const d: Record<string, unknown> = { ...(facts.details as Record<string, unknown>) };
+    delete d[OWN_FROM];
+    const kept = cur?.details?.[OWN_FROM];
+    facts.details = kept !== undefined ? { ...d, [OWN_FROM]: kept } : d;
+  }
+  const merged = cleanPassport({ ...(cur || {}), ...facts, origin: facts.origin ?? cur?.origin ?? (m.kind === "motion" ? "motion" : "imported") }, { by: cur?.by ?? byOf(ctx), at: cur?.at ?? Date.now() })!;
+  const asset = m.assetId ? engine.assets.get(m.assetId) : undefined;
+  delete merged.contentId;
+  const cid = cur?.contentId ?? asset?.contentId;
+  if (cid) merged.contentId = cid;
+  if (cur) merged.updatedAt = Date.now();
+  return merged;
+}
 
 export function registerProvenance(engine: Engine) {
   const R = engine.registerCommand.bind(engine);
   R("media.passport", {
     mutates: false,
+    // One medium (mediaId) or several (mediaIds, the media panel's selection).
     handler: (q) => {
-      const m = engine.media(q.mediaId);
-      return { mediaId: m.id, assetId: m.assetId, name: m.name, origin: m.gen?.origin ?? null, judgeOrigin: judgeOrigin(engine.project, m.id), gen: m.gen ?? null };
+      if (Array.isArray(q.mediaIds)) return { passports: q.mediaIds.slice(0, 200).map((id: unknown) => passportView(engine, engine.media(String(id)))) };
+      return passportView(engine, engine.media(q.mediaId));
     },
+  });
+  R("media.markOwn", {
+    mutates: true,
+    // «Моя съёмка» in the media panel (E2.2 interface): the creator's statement that they shot or recorded
+    // it (rights, E2.6), so only the creator makes it. own: false takes the mark back (the origin it replaced, else "imported").
+    handler: (q, ctx) => {
+      if (ctx.source !== "ui") throw new Error('Only the creator marks media as their own shooting («Моя съёмка» in the media panel); Claude cannot.');
+      const ids: unknown[] = Array.isArray(q.mediaIds) ? q.mediaIds : [q.mediaId];
+      const own = q.own !== false;
+      const media = ids.slice(0, 200).map((id) => engine.media(String(id)));
+      if (!media.length) throw new Error("mediaId or mediaIds required");
+      const skipped: string[] = [];
+      const changed: string[] = [];
+      for (const m of media) {
+        if (own && !canBeOwn(m)) {
+          skipped.push(m.id);
+          continue;
+        }
+        const cur = m.gen;
+        if (!own && cur?.origin !== "live") continue;
+        // The mark remembers the origin it replaced (a generation, a voice...) and taking it back restores
+        // it: «моя съёмка» by mistake must not turn a generation into "imported" for good.
+        const details: Record<string, unknown> = { ...(cur?.details || {}) };
+        let origin: MediaOrigin = "live";
+        if (own) {
+          if (cur && cur.origin !== "live" && cur.origin !== "imported") details[OWN_FROM] = cur.origin;
+        } else {
+          const was = details[OWN_FROM];
+          origin = MEDIA_ORIGINS.includes(was as MediaOrigin) && was !== "live" ? (was as MediaOrigin) : "imported";
+          delete details[OWN_FROM];
+        }
+        const merged = cleanPassport({ ...(cur || {}), origin, details }, { by: cur?.by ?? "user", at: cur?.at ?? Date.now() })!;
+        delete merged.contentId;
+        const cid = cur?.contentId ?? (m.assetId ? engine.assets.get(m.assetId)?.contentId : undefined);
+        if (cid) merged.contentId = cid;
+        if (cur) merged.updatedAt = Date.now();
+        if (!cur) merged.tool = merged.tool ?? "media.import";
+        if (cur && JSON.stringify({ ...cur, updatedAt: 0 }) === JSON.stringify({ ...merged, updatedAt: 0 })) continue;
+        m.gen = merged;
+        changed.push(m.id);
+      }
+      return { own, changed, skipped, passports: media.map((m) => passportView(engine, m)) };
+    },
+    summary: (_q, r) => `${r?.own === false ? "Unmarked" : "Marked"} ${r?.changed?.length ?? 0} medi${r?.changed?.length === 1 ? "um" : "a"} as own shooting`,
   });
   R("media.setPassport", {
     mutates: true,
+    // One medium (mediaId) or several with one patch (mediaIds: the media panel's selection), in one undo
+    // step and all or nothing: every medium is checked before any passport changes, so a refusal for one
+    // (an unknown id, a fact Claude may not rewrite) reaches the caller and changes none.
     handler: (q, ctx) => {
-      const m = engine.media(q.mediaId);
-      const patch = q.gen && typeof q.gen === "object" && !Array.isArray(q.gen) ? q.gen : null;
+      const patch = q.gen && typeof q.gen === "object" && !Array.isArray(q.gen) ? (q.gen as Record<string, unknown>) : null;
       if (!patch) throw new Error("gen required: the passport fields to set (origin, head, model, prompt, seed, cost, license...)");
-      const human = ctx.source === "ui";
-      if (patch.origin === "live" && !human) throw new Error('Only the creator can mark media as their own shooting (origin "live"), in the media panel.');
-      const cur = m.gen;
-      if (cur?.origin === "live" && patch.origin !== undefined && patch.origin !== "live" && !human) throw new Error(`The creator marked ${m.name} as their own shooting; only they can change that.`);
-      // Recorded facts stay as they were made (17 §9.5): Claude may fill what is empty, never rewrite a fact
-      // (a generation re-labelled "imported" would leave the judge's checks for generations, §4.3). A licence
-      // is the one the file was made under (note 26 §8.5): it never follows a later tariff. The one origin
-      // Claude may change is "imported" — Gargona's word for "nothing known" — into what it knows.
-      if (!human && cur) {
-        const asked = cleanPassport({ ...patch, origin: patch.origin ?? cur.origin }, { by: cur.by, at: cur.at })!;
-        for (const k of FIXED_FACTS) {
-          if (patch[k] === undefined || cur[k] === undefined || JSON.stringify(asked[k]) === JSON.stringify(cur[k])) continue;
-          if (k === "origin" && cur.origin === "imported") continue;
-          const what = k === "license" ? "the licence the file was made under" : k === "connector" ? "the connector that made it" : `recorded as ${JSON.stringify(cur[k]).slice(0, 80)}`;
-          throw new Error(`${k} of ${m.name} is fixed at creation (${what}); only the creator can correct it. Fill only what the passport does not have yet.`);
-        }
+      if (Array.isArray(q.mediaIds)) {
+        const ids = [...new Set(q.mediaIds.slice(0, 200).map((id: unknown) => String(id)))] as string[];
+        if (!ids.length) throw new Error("mediaIds is empty: name the media to update");
+        const planned = ids.map((id) => {
+          const m = engine.media(id);
+          return { m, gen: passportPatch(engine, m, patch, ctx) };
+        });
+        for (const x of planned) x.m.gen = x.gen;
+        return { passports: planned.map((x) => ({ mediaId: x.m.id, gen: x.gen })) };
       }
-      // Who wrote the passport, when, and the content id stay the engine's: never taken from the input.
-      const facts: Record<string, unknown> = { ...patch };
-      for (const k of ["by", "at", "contentId", "updatedAt"]) delete facts[k];
-      const merged = cleanPassport({ ...(cur || {}), ...facts, origin: facts.origin ?? cur?.origin ?? (m.kind === "motion" ? "motion" : "imported") }, { by: cur?.by ?? byOf(ctx), at: cur?.at ?? Date.now() })!;
-      const asset = m.assetId ? engine.assets.get(m.assetId) : undefined;
-      delete merged.contentId;
-      const cid = cur?.contentId ?? asset?.contentId;
-      if (cid) merged.contentId = cid;
-      if (cur) merged.updatedAt = Date.now();
-      m.gen = merged;
-      return { mediaId: m.id, gen: merged };
+      const m = engine.media(q.mediaId);
+      const gen = passportPatch(engine, m, patch, ctx);
+      m.gen = gen;
+      return { mediaId: m.id, gen };
     },
-    summary: (q) => `Passport of ${q.mediaId} updated`,
+    summary: (q, r) => (Array.isArray(r?.passports) ? `Passports of ${r.passports.length} media updated` : `Passport of ${q.mediaId} updated`),
   });
   R("provenance.list", {
     mutates: false,
-    handler: (q) => engine.provenance.list({ clipId: q.clipId, mediaId: q.mediaId, assetId: q.assetId, method: q.method, source: q.source, since: q.since, limit: q.limit }),
+    // step / draft: the body of a Fast plan step (its journal lines) and what was done on a draft.
+    handler: (q) => engine.provenance.list({ clipId: q.clipId, mediaId: q.mediaId, assetId: q.assetId, method: q.method, source: q.source, since: q.since, limit: q.limit, step: typeof q.step === "string" ? q.step : undefined, draft: typeof q.draft === "string" ? q.draft.toUpperCase() : undefined }),
   });
   R("provenance.timeline", { mutates: false, handler: () => timelineProvenance(engine.project) });
   R("provenance.licenses", { mutates: false, handler: (q) => licenseReport(engine.project, q?.range, (m) => engine.assets.compositionAssets(m)) });

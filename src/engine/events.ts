@@ -15,6 +15,11 @@ import crypto from "node:crypto";
 import type { CommandContext, Engine } from "./engine";
 import { EXPORT_PRESETS, type ExportJob, type MediaItem, type Project } from "../shared/types";
 
+/**
+ * The catalogue the creator consents to. Version 1 grows until the first consents of wave 1 (it is
+ * frozen on 16.11.2026); after that any change to the catalogue (an event, a property) raises it, and a
+ * consent to an older version counts as not asked: the interface asks again (status().asked).
+ */
 export const EVENTS_VERSION = 1;
 
 type PropType = "number" | "boolean" | "id" | readonly string[];
@@ -27,6 +32,7 @@ interface EventSpec {
 
 const ORIGINS = ["live", "generated", "tts", "imported", "motion", "derived", "mixed"] as const;
 const PRESETS = EXPORT_PRESETS.map((p) => p.id);
+const FAST_STAGE = ["planning", "running", "drafts", "chosen", "stopped", "failed", "done"] as const;
 
 /** The open list of events (shown to testers as is). */
 export const EVENT_CATALOG: Record<string, EventSpec> = {
@@ -37,7 +43,12 @@ export const EVENT_CATALOG: Record<string, EventSpec> = {
   "project.created": { description: "A new project.", props: { format: ["16:9", "9:16", "1:1", "4:5", "other"] } },
   "project.opened": { description: "A saved project was opened.", props: {} },
   "media.imported": { description: "Media came into a project.", props: { count: "number", kind: ["av", "audio", "image", "motion", "mixed"], origin: ORIGINS, by: ["user", "claude", "system"] } },
-  "export.done": { description: "A video was exported.", props: { first: "boolean", seconds: "number", preset: PRESETS, renderSeconds: "number", sessionMinutes: "number" } },
+  "export.done": { description: "A video was exported (mode; for the first export of a Fast run, minutes since its prompt).", props: { first: "boolean", seconds: "number", preset: PRESETS, renderSeconds: "number", sessionMinutes: "number", mode: ["pro", "fast"], fastMinutes: "number" } },
+  "fast.started": { description: "A Fast run started: what it makes from, how many drafts, which brain.", props: { scenario: ["talking-head", "promo", "generate", "cutdown", "custom"], files: "number", drafts: "number", brain: ["own", "cloud"] } },
+  "fast.drafts": { description: "Every draft of a Fast run is ready (minutes since the prompt; to the first draft).", props: { count: "number", minutes: "number", firstMinutes: "number" } },
+  "fast.chosen": { description: "The creator (or Claude) chose a draft (its number, minutes since the prompt).", props: { draft: ["1", "2", "3"], minutes: "number", by: ["user", "claude"] } },
+  "fast.pro": { description: "A Fast project was opened in «Про» (how far its run had got).", props: { stage: FAST_STAGE, minutes: "number" } },
+  "fast.stopped": { description: "A Fast run was stopped or failed (how far it had got).", props: { stage: FAST_STAGE, minutes: "number", by: ["user", "claude"], failed: "boolean" } },
   "export.failed": { description: "An export failed or was cancelled.", props: { preset: PRESETS, cancelled: "boolean" } },
   "task.done": { description: "A usability task of note 27 §2.1 finished (time in ms).", props: { task: ["1", "2", "3", "5", "7", "8"], ms: "number" }, ui: true },
   "motion.peak": { description: "An interface animation peak played; interrupted by input or not.", props: { peak: "id", interrupted: "boolean", ms: "number" }, ui: true },
@@ -149,7 +160,20 @@ export class Events {
 
   status() {
     const s = this.state;
-    return { recording: this.recording(), consent: s.consent ?? null, version: EVENTS_VERSION, recorded: s.seq, uploaded: s.uploadedSeq, pending: Math.max(0, s.seq - s.uploadedSeq), deleteRequests: s.deleteRequests?.length || 0, file: this.file };
+    return {
+      recording: this.recording(),
+      consent: s.consent ?? null,
+      // Never asked yet, or asked about an older catalogue: the interface shows the consent sheet (E19.8).
+      asked: s.consent?.version === EVENTS_VERSION,
+      version: EVENTS_VERSION,
+      recorded: s.seq,
+      uploaded: s.uploadedSeq,
+      pending: Math.max(0, s.seq - s.uploadedSeq),
+      deleteRequests: s.deleteRequests?.length || 0,
+      file: this.file,
+      /** The events the interface may send with events.track / events.trackMany. */
+      uiEvents: Object.keys(EVENT_CATALOG).filter((n) => EVENT_CATALOG[n].ui),
+    };
   }
 
   setConsent(given: boolean, region?: string) {
@@ -175,6 +199,18 @@ export class Events {
     if (!clean) return false;
     this.write(name, clean);
     return true;
+  }
+
+  /**
+   * An event Gargona records itself from another module (the Fast run, E10.1): the same consent and
+   * catalogue rules as track; never fails the work around it.
+   */
+  record(name: string, props?: unknown): boolean {
+    try {
+      return this.track(name, props);
+    } catch {
+      return false;
+    }
   }
 
   private write(name: string, props: Record<string, number | boolean | string>) {
@@ -270,7 +306,8 @@ export class Events {
     if (!ok) return;
     const ses = this.session;
     if (method === "history.undo") ses.undos++;
-    const edit = !/\.(get|list|status|summary|look|frames|transcript|passport|catalog)$/.test(method) && !method.startsWith("events.") && !method.startsWith("provenance.") && !method.startsWith("playback.") && method !== "selection.set";
+    // Fast plan bookkeeping (fast.*) is the run's log, not edits: it has events of its own.
+    const edit = !/\.(get|list|status|summary|look|frames|transcript|passport|catalog|compare|check)$/.test(method) && !method.startsWith("events.") && !method.startsWith("provenance.") && !method.startsWith("playback.") && !method.startsWith("fast.") && method !== "selection.set";
     if (edit && (ctx.source === "ui" || ctx.source === "claude")) {
       ses.commands++;
       if (ctx.source === "claude") ses.claudeCommands++;
@@ -301,15 +338,18 @@ export class Events {
     }
   }
 
-  /** An export reached its end (done, failed, cancelled). */
-  exportFinished(job: ExportJob) {
+  /**
+   * An export reached its end (done, failed, cancelled). `about`: the project's mode when it started and,
+   * for the first finished export of a Fast run, the minutes since its prompt (the E10.1 figure).
+   */
+  exportFinished(job: ExportJob, about: { mode?: "pro" | "fast"; fastMinutes?: number } = {}) {
     if (job.status === "done") this.session.exports++;
     if (!this.recording()) return;
     if (job.status === "done") {
       const s = this.state;
       const first = !s.firstExportAt;
       if (first) s.firstExportAt = Date.now();
-      this.write("export.done", cleanEvent("export.done", { first, seconds: job.durationSeconds, preset: job.preset, renderSeconds: job.finishedAt ? (job.finishedAt - job.startedAt) / 1000 : undefined, sessionMinutes: (Date.now() - this.session.startedAt) / 60000 })!);
+      this.write("export.done", cleanEvent("export.done", { first, seconds: job.durationSeconds, preset: job.preset, renderSeconds: job.finishedAt ? (job.finishedAt - job.startedAt) / 1000 : undefined, sessionMinutes: (Date.now() - this.session.startedAt) / 60000, mode: about.mode, fastMinutes: about.fastMinutes })!);
     } else this.write("export.failed", cleanEvent("export.failed", { preset: job.preset, cancelled: job.status === "cancelled" })!);
   }
 
@@ -353,6 +393,27 @@ export function registerEvents(engine: Engine) {
       // Gargona records its own events (exports, imports, sessions): only the ones marked ui can be sent.
       if (!EVENT_CATALOG[name].ui) throw new Error(`${name} is recorded by Gargona itself; events.track sends only interface events (events.catalog).`);
       return { recorded: ev.track(name, q.props) };
+    },
+  });
+  R("events.trackMany", {
+    mutates: false,
+    // A batch from the interface (latency samples, animation peaks): each item as events.track; unknown or
+    // engine-only events are counted as refused instead of failing the batch.
+    handler: (q, ctx) => {
+      human(ctx, "Sending product events");
+      const items: unknown[] = Array.isArray(q.events) ? q.events.slice(0, 50) : [];
+      let recorded = 0;
+      let refused = 0;
+      for (const it of items) {
+        const o = it && typeof it === "object" && !Array.isArray(it) ? (it as Record<string, unknown>) : {};
+        const name = typeof o.name === "string" ? o.name : "";
+        if (!Object.hasOwn(EVENT_CATALOG, name) || !EVENT_CATALOG[name].ui) {
+          refused++;
+          continue;
+        }
+        if (ev.track(name, o.props)) recorded++;
+      }
+      return { recorded, refused, dropped: Math.max(0, (Array.isArray(q.events) ? q.events.length : 0) - items.length) };
     },
   });
   R("events.export", {

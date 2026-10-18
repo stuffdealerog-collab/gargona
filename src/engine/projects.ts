@@ -9,6 +9,7 @@ import path from "node:path";
 import { projectDuration } from "./render-graph";
 import { newProject, normalizeProject, type Engine } from "./engine";
 import { assetFolder, refreshRel } from "./assets";
+import { MAX_DRAFTS, RUN_STATUSES } from "./fast";
 import { evenSize, type Project } from "../shared/types";
 
 export interface ProjectCard {
@@ -25,6 +26,10 @@ export interface ProjectCard {
   thumb?: string;
   brief?: string;
   current?: boolean;
+  /** «Быстрый» projects open in their own view (E10.1); absent = «Про». */
+  mode?: "fast";
+  /** A Fast run's state for the card: how far it got, how many drafts are ready. */
+  fast?: { status: string; drafts: number; ready: number };
 }
 
 export interface RecoveredCard {
@@ -88,6 +93,16 @@ function readJson<T>(file: string, fallback: T): T {
   }
 }
 
+/**
+ * What a project card says about its Fast run, read from the raw file (untrusted, 17 §9.5): a status the
+ * engine knows (else "planning", as cleanFast reads it) and at most MAX_DRAFTS drafts, as when it opens.
+ */
+function fastCard(f: { status?: unknown; drafts: unknown[] }): { status: string; drafts: number; ready: number } {
+  const status = RUN_STATUSES.includes(f.status as (typeof RUN_STATUSES)[number]) ? String(f.status) : "planning";
+  const drafts = f.drafts.slice(0, MAX_DRAFTS).filter((d) => !!d && typeof d === "object" && !Array.isArray(d)) as { status?: unknown }[];
+  return { status, drafts: drafts.length, ready: drafts.filter((d) => d.status === "ready").length };
+}
+
 export class ProjectStore {
   root: string;
   private recentFile: string;
@@ -149,7 +164,9 @@ export class ProjectStore {
         clips: p.tracks.reduce((n, t) => n + (Array.isArray(t.clips) ? t.clips.length : 0), 0),
         media: Array.isArray(p.media) ? p.media.length : 0,
         thumb: fs.existsSync(thumb) ? thumb : undefined,
-        brief: p.storyboard?.brief ? String(p.storyboard.brief).slice(0, 200) : undefined,
+        brief: p.storyboard?.brief ? String(p.storyboard.brief).slice(0, 200) : typeof p.fast?.prompt === "string" ? p.fast.prompt.replace(/\s+/g, " ").slice(0, 200) : undefined,
+        ...(p.mode === "fast" ? { mode: "fast" as const } : {}),
+        ...(p.fast && typeof p.fast === "object" && Array.isArray(p.fast.drafts) ? { fast: fastCard(p.fast) } : {}),
         current: !!this.engine.project.path && path.resolve(this.engine.project.path).toLowerCase() === path.resolve(file).toLowerCase(),
       };
     } catch {
@@ -190,7 +207,7 @@ export class ProjectStore {
   }
 
   // ---------- create ----------
-  create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string; speechLanguage?: string }): Project {
+  create(q: { name?: string; format?: string; width?: number; height?: number; fps?: number; brief?: string; folder?: string; speechLanguage?: string; mode?: string }): Project {
     const fmt = FORMATS[q.format || ""] || null;
     // Even sizes: H.264 / yuv420p exports fail on odd ones.
     const width = evenSize(Number(q.width || fmt?.width || 1920), 1920);
@@ -207,6 +224,8 @@ export class ProjectStore {
     p.path = file;
     if (q.brief && q.brief.trim()) p.storyboard = { brief: q.brief.trim(), format: fmt?.label, shots: [], updatedAt: Date.now() };
     if (typeof q.speechLanguage === "string" && /^[a-z]{2,3}$/.test(q.speechLanguage)) p.speechLanguage = q.speechLanguage;
+    // «Быстрый | Про» on the home prompt (note 02 §0): a Fast project opens in its own view; its run starts with fast.start.
+    if (q.mode === "fast") p.mode = "fast";
     writeAtomic(file, JSON.stringify(p, null, 2));
     this.touch(file);
     return p;
