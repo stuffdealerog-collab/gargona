@@ -3,6 +3,7 @@ import { isLocale, type Locale } from "../../src/i18n/locales.ts";
 import type { BaseDeps } from "../deps.ts";
 import { HttpError } from "../lib/errors.ts";
 import { audit } from "./audit.ts";
+import { CLOSED_COUNTRIES, RU_BY } from "./regions.ts";
 
 export type IdentityProvider = "telegram" | "email";
 /**
@@ -28,6 +29,8 @@ export interface UserRow {
   /** Declared country of residence (ISO 3166-1 alpha-2): payment route and tax only (R0.2). */
   declared_country: string | null;
   declared_country_at: number | null;
+  /** The commercial region profile (23 §3.1): std | ru_by | closed. Never switches a feature off. */
+  region_profile: "std" | "ru_by" | "closed";
 }
 
 export interface IdentityRow {
@@ -237,8 +240,14 @@ export function setUserLocale(deps: Pick<BaseDeps, "db">, userId: number, locale
 
 /**
  * Declared country of residence (R0.2): picks the payment route, currency and tax; never switches
- * features off (owner decision 18.10.2026). Only the code and the date are kept. null clears it.
+ * features off (owner decision 18.10.2026). Only the code and the date are kept. null clears it. Declaring Russia,
+ * Belarus or a closed country closes the checkout for the account for good (declared_closed_at, R0.4): a later answer
+ * does not reopen it — only the owner's confirmed «Я не в России — проверить» (regions.ts resolveRegionReview).
  */
 export function setDeclaredCountry(deps: Pick<BaseDeps, "db" | "now">, userId: number, country: string | null): void {
-  deps.db.prepare("UPDATE users SET declared_country = ?, declared_country_at = ? WHERE id = ?").run(country, country ? deps.now() : null, userId);
+  const now = deps.now();
+  const closed = country != null && ((RU_BY as readonly string[]).includes(country) || (CLOSED_COUNTRIES as readonly string[]).includes(country));
+  deps.db
+    .prepare("UPDATE users SET declared_country = ?, declared_country_at = ?, declared_closed_at = CASE WHEN ? THEN COALESCE(declared_closed_at, ?) ELSE declared_closed_at END WHERE id = ?")
+    .run(country, country ? now : null, closed ? 1 : 0, now, userId);
 }

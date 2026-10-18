@@ -6,8 +6,9 @@ import { createFormatters } from "../../src/i18n/dicts.ts";
 import type { CheckoutResponse, CheckoutView } from "../../src/shared/api-types.ts";
 import type { Deps } from "../deps.ts";
 import { audit } from "../domain/audit.ts";
+import { notifyMemberLater } from "../domain/member-notify.ts";
 import { getEntitlement } from "../domain/entitlements.ts";
-import { assertCheckoutOpen } from "../domain/regions.ts";
+import { assertCheckoutOpen, requestGeo } from "../domain/regions.ts";
 import { emailOf, getUser, telegramIdOf } from "../domain/users.ts";
 import { randomToken, uuid } from "../lib/crypto.ts";
 import { sendAlert } from "../lib/alerts.ts";
@@ -65,7 +66,10 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
     if (!user) throw new HttpError(401, "unauthorized");
     // R0.4: no checkout for Russia, Belarus or a closed territory (declared, profile or IP) — text (з)
     assertCheckoutOpen(deps, c, userId);
-    const display = isCurrency(body.currency) ? body.currency : defaultCurrencyForLocale(user.locale);
+    // R1.7: by the profile and the country (declared, else the IP), never by the language
+    const display = isCurrency(body.currency)
+      ? body.currency
+      : defaultCurrencyForLocale(user.locale, { country: user.declared_country ?? requestGeo(deps, c).country, profile: user.region_profile });
     if (!provider.currencies().includes(display)) throw new HttpError(400, "currency_unsupported");
     const plan = body.plan;
     const currency = provider.chargeCurrency(display);
@@ -185,6 +189,10 @@ export function paymentRoutes(app: Hono<AppEnv>, deps: Deps, selfRequest: (path:
       throw err;
     }
     if (result.status === "processed") void notifyPaid(deps, result.userId, event.kind);
+    // cancelled at the provider's own page: the same message and letter as a cancel in the cabinet (24 К1 criterion 7)
+    if (result.status === "processed" && event.kind === "subscription_canceled" && result.userId && result.subscription?.renews && !result.subscription.cancel_at_period_end) {
+      notifyMemberLater(deps, result.userId, { kind: "renewal_canceled", at: deps.now(), until: result.subscription.current_period_end });
+    }
     return c.json({ ok: true, duplicate: result.status === "duplicate" });
   });
 

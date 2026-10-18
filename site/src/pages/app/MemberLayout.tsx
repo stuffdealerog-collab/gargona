@@ -12,7 +12,7 @@ import { Slit } from "../../components/Feedback.tsx";
 import { IconCard, IconDownload, IconHelp, IconHome, IconLogOut, IconMonitor, IconArrowUpRight } from "../../components/Icons.tsx";
 import { LanguageSwitcher } from "../../components/LanguageSwitcher.tsx";
 import { Logo } from "../../components/Mark.tsx";
-import { IconShield, IconWifiOff } from "../../components/member/icons.tsx";
+import { IconCoins, IconShield, IconWifiOff } from "../../components/member/icons.tsx";
 import { Ouroboros } from "../../components/member/Ouroboros.tsx";
 import { RouteMeta } from "../../components/RouteMeta.tsx";
 import { useI18n } from "../../i18n/index.tsx";
@@ -56,6 +56,7 @@ export default function MemberLayout() {
     { to: "/app/download", label: t("app.nav.download"), icon: <IconDownload size={18} /> },
     { to: "/app/devices", label: t("app.nav.devices"), icon: <IconMonitor size={18} /> },
     { to: "/app/billing", label: t("member.nav.billing"), icon: <IconCard size={18} /> },
+    { to: "/app/credits", label: t("member.nav.credits"), icon: <IconCoins size={18} /> },
     { to: "/app/help", label: t("app.nav.help"), icon: <IconHelp size={18} /> },
     ...(me?.user.isAdmin ? [{ to: "/admin", label: t("nav.admin"), icon: <IconShield size={18} /> }] : []),
   ];
@@ -166,6 +167,7 @@ function pageTitle(pathname: string, me: MeResponse | null, t: ReturnType<typeof
   if (p === "/app/download") return t("download.title");
   if (p === "/app/devices") return t("app.nav.devices");
   if (p === "/app/billing") return t("member.billing.title");
+  if (p === "/app/credits") return t("member.credits.title");
   if (p === "/app/help") return t("member.help.title");
   if (p === "/admin") return t("admin.title");
   const name = (me?.user.displayName ?? "").split(/\s+/)[0] || "";

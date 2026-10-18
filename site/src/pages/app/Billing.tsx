@@ -6,7 +6,7 @@ import { useEffect } from "react";
 import { useLocation } from "react-router";
 import { useConfig } from "../../lib/config.tsx";
 import { useSession } from "../../lib/session.tsx";
-import { PaymentsTable, PlansCard, RedeemCard, StatusBanners, SubscriptionCard } from "./parts.tsx";
+import { FoundersCard, PaymentsTable, PlansCard, RedeemCard, StatusBanners, SubscriptionCard } from "./parts.tsx";
 
 export default function Billing() {
   const { me, refresh } = useSession();
@@ -26,6 +26,7 @@ export default function Billing() {
       <div className="m-grid">
         <SubscriptionCard me={me} config={config} large className="m-span-6" onChanged={() => void refresh()} />
         <PlansCard me={me} className="m-span-6" />
+        <FoundersCard me={me} className="m-span-12" onChanged={() => void refresh()} />
         <RedeemCard me={me} className="m-span-12" onChanged={() => void refresh()} />
       </div>
       <PaymentsTable />

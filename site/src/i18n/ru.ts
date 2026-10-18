@@ -8,6 +8,7 @@
 import { ruMarketing } from "./marketing/ru.ts";
 import { ruHub } from "./hub/ru.ts";
 import { ruWaitlist } from "./waitlist/ru.ts";
+import { ruFounders } from "./founders/ru.ts";
 
 /**
  * Core + marketing strings: loaded for every page. The member area strings (кабинет, вход, привязка,
@@ -18,6 +19,8 @@ export const ru = {
   ...ruMarketing,
   // waitlist and price survey (/waitlist): src/i18n/waitlist/*.ts
   ...ruWaitlist,
+  // Founders, «Где что работает», the desktop link, cancel/resume/refund (E8.2, E15.2, К1): src/i18n/founders/*.ts
+  ...ruFounders,
   // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/ru.ts
   ...ruHub,
   // ── meta (HTML head; the server also uses these for link previews) ──────────

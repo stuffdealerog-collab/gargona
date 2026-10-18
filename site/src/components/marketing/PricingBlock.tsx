@@ -143,7 +143,8 @@ export function PricingBlock({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
             <span className="mk-price__unit">{period === "month" ? t("pricing.unit.month") : t("pricing.unit.year")}</span>
           </p>
           <p className="mk-price__terms">
-            {period === "month" ? t("pricing.billed.month", { price }) : t("pricing.billed.year", { price, monthly })}
+            {period === "month" ? t("pricing.billed.month", { price }) : t("pricing.billed.year", { price, monthly })}{" "}
+            <span className="mk-price__tax">{t("pricing.tax")}</span>
           </p>
           <ul className="mk-price__features" role="list">
             <li>

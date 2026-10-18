@@ -25,6 +25,8 @@ function recipientsText(list: unknown): string {
 /** The record as label/value rows, in the owner's language. Unknown fields are shown raw, never hidden. */
 export function opRows(tr: Translator, op: AdminOpView): Row[] {
   const { t, fmt, tDynamic } = tr;
+  // a closed vocabulary in words; a value without one stays raw — the sheet never names another action than the one signed
+  const word = (key: string, v: unknown) => (tr.has(key) ? tDynamic(key, "op.f.other", { field: String(v) }) : String(v));
   const rows: Row[] = [];
   const src: Record<string, unknown> =
     op.kind === "grant.create" ? { ...((op.payload.params as Record<string, unknown>) ?? {}), redeemBy: op.payload.redeemBy, reserve: op.payload.reserve, costCents: op.payload.costCents } : op.payload;
@@ -70,6 +72,20 @@ export function opRows(tr: Translator, op: AdminOpView): Row[] {
         break;
       case "name":
         value = tDynamic(`limit.${String(v)}`, "limit.codes_day");
+        break;
+      // the gateway's decisions (decision.*)
+      case "decision":
+        value = word(`adminx.decisions.decision.${String(v)}`, v);
+        break;
+      case "pendingKind":
+        value = word(`adminx.decisions.kind.${String(v)}`, v);
+        break;
+      // region.resolve and refund.resolve
+      case "outcome":
+        value = word(`op.outcome.${String(v)}`, v);
+        break;
+      case "since":
+        value = fmt.dateTime(String(v));
         break;
       default:
         value = v === null || v === "" ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);

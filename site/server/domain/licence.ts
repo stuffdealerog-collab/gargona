@@ -4,7 +4,8 @@
  *
  *   exp = min(valid_until, now + LICENCE_TTL_DAYS)   (valid_until = period end + grace)
  *
- * The app refreshes about once a day; offline it keeps working until `exp` (≤ 7 days).
+ * The app refreshes about once a day; offline it keeps working until `exp` (≤ 7 days). A Founders seat adds a
+ * second token for the local features only (`offlineToken`, its own audience, up to 60 days offline, 24 §2.10).
  *
  * Machine binding: `fph` = sha256hex("fph:" + device_id + ":" + sha256hex("fp:" + fingerprint)), where
  * fingerprint is the machine id the app sent when it was linked. The app recomputes it from the live
@@ -14,15 +15,21 @@
  * that already ran a trial for another account (entitlements.ts, trial_devices).
  */
 import { SignJWT } from "jose";
-import { FEATURES, PLANS } from "../../src/config/plans.ts";
+import { FEATURES, FOUNDERS, PLANS } from "../../src/config/plans.ts";
 import type { LicenceClaims, LicenceResponse, PublicKeyResponse } from "../../src/shared/api-types.ts";
 import { DAY_MS, type BaseDeps } from "../deps.ts";
 import { sha256Hex, uuid } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import type { DeviceRow } from "./devices.ts";
 import { entitlementState, getEntitlement, recordTrialDevice, trialDeviceKey, trialDeviceTaken } from "./entitlements.ts";
+import { foundersSeatOf } from "./founders.ts";
 
 export const LICENCE_AUDIENCE = "gargona-desktop";
+/**
+ * The Founders offline token (24 §2.10): local features up to 60 days without the network. Its own audience, so the
+ * gateway (which accepts `gargona-desktop` tokens of ≤ 8 days only) never takes it for the cloud.
+ */
+export const LICENCE_OFFLINE_AUDIENCE = "gargona-desktop-offline";
 
 type D = Pick<BaseDeps, "db" | "now" | "config" | "licenceKeys">;
 
@@ -56,6 +63,9 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     region: regionOf(deps, device.user_id),
     cohort: cohortOf(deps, device.user_id),
   };
+  // a paid or gifted Founders seat: its run number, the end of its cloud part (E8.2) and the long offline token
+  const seat = foundersSeatOf(deps, device.user_id);
+  if (seat) claims.founders = { series: seat.series, number: seat.number, cloud_until: seat.cloud_until ? Math.floor(seat.cloud_until / 1000) : null };
   const token = await new SignJWT({ ...claims })
     .setProtectedHeader({ alg: "EdDSA", kid: deps.licenceKeys.kid, typ: "JWT" })
     .setIssuer(licenceIssuer(deps))
@@ -65,11 +75,38 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     .setExpirationTime(exp)
     .setJti(uuid())
     .sign(deps.licenceKeys.privateKey);
+  let offline: { token: string; until: number } | null = null;
+  if (seat && ent.source === "founders") {
+    const offlineExp = Math.floor(Math.min(ent.valid_until, now + FOUNDERS[seat.series].offlineDays * DAY_MS) / 1000);
+    if (offlineExp > iat) {
+      offline = {
+        until: offlineExp,
+        token: await new SignJWT({ ...claims })
+          .setProtectedHeader({ alg: "EdDSA", kid: deps.licenceKeys.kid, typ: "JWT" })
+          .setIssuer(licenceIssuer(deps))
+          .setAudience(LICENCE_OFFLINE_AUDIENCE)
+          .setSubject(String(device.user_id))
+          .setIssuedAt(iat)
+          .setExpirationTime(offlineExp)
+          .setJti(uuid())
+          .sign(deps.licenceKeys.privateKey),
+      };
+    }
+  }
   const user = deps.db.prepare("SELECT id, display_name, created_at FROM users WHERE id = ?").get(device.user_id) as { id: number; display_name: string; created_at: number } | undefined;
   const tg = deps.db.prepare("SELECT username FROM identities WHERE user_id = ? AND provider = 'telegram' AND username IS NOT NULL ORDER BY id LIMIT 1").get(device.user_id) as { username: string } | undefined;
   return {
     token,
-    holder: user ? { name: user.display_name || "", telegram: tg?.username ?? null, memberNo: user.id, memberSince: new Date(user.created_at).toISOString() } : undefined,
+    holder: user
+      ? {
+          name: user.display_name || "",
+          telegram: tg?.username ?? null,
+          // a Founders member carries the seat number of the run, never the account id (24 §2.11)
+          memberNo: seat ? seat.number : user.id,
+          memberSince: new Date(user.created_at).toISOString(),
+          ...(seat ? { founders: { series: seat.series, number: seat.number } } : {}),
+        }
+      : undefined,
     tier: ent.tier,
     plan: ent.plan,
     state,
@@ -77,6 +114,7 @@ export async function issueLicence(deps: D, device: DeviceRow): Promise<Omit<Lic
     validUntil: new Date(ent.valid_until).toISOString(),
     expiresAt: new Date(exp * 1000).toISOString(),
     deviceId: device.id,
+    ...(offline ? { offlineToken: offline.token, offlineUntil: new Date(offline.until * 1000).toISOString() } : {}),
   };
 }
 

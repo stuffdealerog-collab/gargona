@@ -32,6 +32,7 @@ import type {
   AdminOpCreated,
   AdminOpKind,
   AdminOpResult,
+  AdminOwnerDecisionsView,
   AdminPaymentRow,
   AdminStats,
   AdminUserRow,
@@ -39,6 +40,7 @@ import type {
   AdminWebhookRow,
   AppFlags,
   IssuedCode,
+  OwnerDecisionKind,
   PaymentView,
   RevokeMode,
 } from "../../src/shared/api-types.ts";
@@ -113,7 +115,11 @@ import {
   requireOwnerPasskeys,
   type AdminOpRow,
 } from "../domain/owner.ts";
+import { refundFoundersSeat } from "../domain/founders.ts";
+import { notifyMemberLater } from "../domain/member-notify.ts";
+import { markPaymentRefunded, refundRequestOf, refundResolveRecord, refuseRefundRequest, type RefundOutcome } from "../domain/refunds.ts";
 import { regionResolveRecord, resolveRegionReview, type RegionOutcome } from "../domain/regions.ts";
+import { DECISION_KINDS, DECISION_RU, decisionRecord, decisionView, executeDecision, ownerDecisionsView } from "../domain/owner-decisions.ts";
 import { maskEmail } from "../domain/users.ts";
 import { visitsSummary } from "../domain/visits.ts";
 import { surveyCsv, waitlistCsv, waitlistSummary } from "../domain/waitlist.ts";
@@ -121,8 +127,9 @@ import { sha256Hex } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import { notifyLater, notifyOwner } from "../lib/notify.ts";
 import { RULES } from "../lib/ratelimit.ts";
+import { refundSubscriptionPayment } from "../payments/process.ts";
 import { escapeHtml } from "../telegram/client.ts";
-import { jsonBody, queryParams, rateLimit, requireOwner, requireStaff, requireUser, type AppEnv } from "../http.ts";
+import { jsonBody, queryParams, rateLimit, requireOwner, requireFullSession, requireStaff, type AppEnv } from "../http.ts";
 
 const page = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -293,7 +300,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
 
   // ── first setup and helper invitations: on the site host, with the cabinet (Telegram) session ──
   app.get("/api/admin/setup", (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     const s = adminState(deps);
     const now = deps.now();
     return c.json({
@@ -309,14 +316,14 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
   });
 
   app.post("/api/admin/owner/bootstrap/options", async (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
     const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100) }));
     return c.json(bootstrapOptions(deps, { token: body.token, userId, sessionId: c.get("sessionId") }));
   });
 
   app.post("/api/admin/owner/bootstrap/register", async (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
     const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
     const { pk, recoveryCodes } = bootstrapRegister(deps, { token: body.token, userId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
@@ -329,14 +336,14 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
   });
 
   app.post("/api/admin/staff/invite/options", async (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
     const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100) }));
     return c.json(inviteOptions(deps, { token: body.token, userId, sessionId: c.get("sessionId") }));
   });
 
   app.post("/api/admin/staff/invite/register", async (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.adminWrite, `admin:${userId}`);
     const body = await jsonBody(c, z.object({ token: z.string().min(20).max(100), credential: z.record(z.string(), z.unknown()), label: z.string().max(60).nullish() }));
     const pk = inviteRegister(deps, { token: body.token, userId, sessionId: c.get("sessionId"), credential: body.credential as never, label: body.label, ip: c.get("ip") });
@@ -431,6 +438,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
       status: PaymentView["status"];
       paid_at: number | null;
       created_at: number;
+      refunded_at: number | null;
     }>;
     return c.json(
       rows.map(
@@ -445,6 +453,7 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
           status: p.status,
           paidAt: iso(p.paid_at),
           createdAt: new Date(p.created_at).toISOString(),
+          refundedAt: iso(p.refunded_at),
         }),
       ),
     );
@@ -593,6 +602,32 @@ export function adminRoutes(app: Hono<AppEnv>, deps: Deps): void {
     const id = idParam(c);
     const body = await jsonBody(c, z.object({ outcome: z.enum(["cleared", "refused"]), country: z.string().max(4).nullable().optional() }));
     return c.json(op(c, "region.resolve", regionResolveRecord(deps, id, body.outcome, body.country ?? null)));
+  });
+
+  // a member's refund request (24 §2.8, domain/refunds.ts): refused, or refunded at a checkout whose refund event never
+  // closes it — the operation then ends the purchase's access as that event would have
+  app.post("/api/admin/refund-requests/:id/resolve", async (c) => {
+    requireOwner(c);
+    const id = idParam(c);
+    const body = await jsonBody(c, z.object({ outcome: z.enum(["refunded", "refused"]) }));
+    return c.json(op(c, "refund.resolve", refundResolveRecord(deps, id, body.outcome)));
+  });
+
+  // ── the owner's decisions for the gateway (contract v1 §3, domain/owner-decisions.ts) ──
+  // the gateway's snapshot of what waits, each item's last decision and the decisions made; a helper reads it
+  // too, and since it names accounts on a moderation hold, a helper's read is journaled
+  app.get("/api/admin/owner-decisions", (c) => {
+    const admin = requireStaff(c);
+    const view = ownerDecisionsView(deps);
+    if (admin.role !== "owner") audit(deps, "admin.decisions_read", { actor: admin.userId, ip: c.get("ip"), meta: { items: view.items.length } });
+    return c.json(view satisfies AdminOwnerDecisionsView);
+  });
+
+  // one decision = one operation with its own fresh passkey assertion; the record names the item as the snapshot shows it
+  app.post("/api/admin/owner-decisions", async (c) => {
+    requireOwner(c);
+    const body = await jsonBody(c, z.object({ kind: z.enum(DECISION_KINDS as [OwnerDecisionKind, ...OwnerDecisionKind[]]), ref: z.string().max(160), note: z.string().max(2000).nullish() }));
+    return c.json(op(c, `decision.${body.kind}`, decisionRecord(deps, { decision: body.kind, ref: body.ref, note: body.note })));
   });
 
   app.get("/api/admin/bot-contacts", (c) => {
@@ -1034,6 +1069,40 @@ async function executeOp(deps: Deps, row: AdminOpRow, admin: AdminCtx, ip: strin
         text: `Заявка «Я не в России» №${Number(p.reviewId)} (аккаунт #${res.userId}): ${outcome === "cleared" ? `страна ${country}, касса для него открыта` : "отклонена"}`,
       });
       return { ref: `region_review:${Number(p.reviewId)}`, body: { op } };
+    }
+    case "refund.resolve": {
+      const outcome = p.outcome as RefundOutcome;
+      assertSameRecord(p, refundResolveRecord(deps, Number(p.requestId), outcome));
+      const r = refundRequestOf(deps, Number(p.requestId));
+      const amount = `${(r.amountMinor / 100).toFixed(2)} ${r.currency}`;
+      if (outcome === "refused") {
+        refuseRefundRequest(deps, r.id);
+        if (r.userId) notifyMemberLater(deps, r.userId, { kind: "refund_refused", amount: r.currency === "USD" ? `$${(r.amountMinor / 100).toFixed(2)}` : amount });
+      } else if (r.kind === "founders") {
+        refundFoundersSeat(deps, { provider: r.provider, paymentRef: r.paymentRef, actor: `owner:${actor}` });
+        // a seat that already ended still gets its journal line and its request closed
+        markPaymentRefunded(deps, r.paymentId);
+      } else {
+        refundSubscriptionPayment(deps, { paymentId: r.paymentId, actor: `owner:${actor}` });
+      }
+      audit(deps, "refund.resolved", { actor, target: r.id, ip, meta: { op: row.id, outcome, payment: r.paymentId, user: r.userId, kind: r.kind } });
+      await notifyOwner(deps, {
+        kind: "refund",
+        text: `Возврат №${r.id} (аккаунт #${r.userId ?? "—"}, ${amount}): ${outcome === "refused" ? "отклонён, человеку сообщено" : "отмечен как сделанный в кассе — доступ покупки закрыт"}`,
+      });
+      return { ref: `refund_request:${r.id}`, body: { op } };
+    }
+    case "decision.hold_release":
+    case "decision.grant_approve":
+    case "decision.grant_reject":
+    case "decision.false_positive": {
+      if (p.decision !== row.kind.slice("decision.".length)) throw new HttpError(409, "op_invalid");
+      const d = await executeDecision(deps, { record: p, actor, opId: row.id, ip });
+      await notifyOwner(deps, {
+        kind: "decision",
+        text: `Решение для шлюза №${d.id}: ${DECISION_RU[d.kind]} — ${d.ref} (аккаунт ${d.user_ref}).\nПодписано passkey; шлюз заберёт его в течение минуты, подпись действует 24 часа.`,
+      });
+      return { ref: `owner_decision:${d.id}`, body: { op, decision: decisionView(deps, d) } };
     }
     case "sessions.revoke": {
       const n = revokeAdminSessions(deps, "op", admin.sessionId);

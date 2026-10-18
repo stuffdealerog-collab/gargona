@@ -10,6 +10,8 @@ import { openDb, type DB } from "./db/index.ts";
 import type { BaseDeps, Deps } from "./deps.ts";
 import { readSession } from "./auth/session.ts";
 import { readAdminSession } from "./domain/admin-auth.ts";
+import { PENDING_MAX_BYTES } from "./domain/owner-decisions.ts";
+import { CREDIT_LINES_MAX_BYTES } from "./domain/credit-lines.ts";
 import { clientIp, type AppEnv } from "./http.ts";
 import { HttpError, WebhookAuthError, WebhookPayloadError } from "./lib/errors.ts";
 import { createLogger, type Logger } from "./lib/log.ts";
@@ -21,6 +23,7 @@ import type { PaymentProvider } from "./payments/types.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { deviceRoutes } from "./routes/device.ts";
+import { handoffRoutes } from "./routes/handoff.ts";
 import { foundersAdminRoutes, foundersRoutes } from "./routes/founders.ts";
 import { hubRoutes } from "./routes/hub.ts";
 import { meRoutes } from "./routes/me.ts";
@@ -87,12 +90,14 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
     c.set("ip", clientIp(c, deps.config.TRUST_PROXY));
     c.set("userId", null);
     c.set("sessionId", null);
+    c.set("sessionVia", null);
     c.set("admin", null);
     if (c.req.path.startsWith("/api/")) {
       const s = readSession(deps, c);
       if (s) {
         c.set("userId", s.userId);
         c.set("sessionId", s.sessionId);
+        c.set("sessionVia", s.via);
       }
     }
     await next();
@@ -106,7 +111,10 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
   });
   app.use("/api/*", async (c, next) => {
     if (c.req.path.startsWith("/api/webhooks/") || c.req.path === "/api/telegram/webhook") return next();
-    return bodyLimit({ maxSize: 64 * 1024, onError: (cc) => cc.json({ error: "payload_too_large" }, 413) })(c, next);
+    // the gateway's full snapshot of what waits for the owner (up to 500 items of each kind): its own, larger cap
+    // and the credit journal lines (up to 1 000 a push)
+    const maxSize = c.req.path === "/api/license/gateway-pending" ? PENDING_MAX_BYTES : c.req.path === "/api/license/ledger-lines" ? CREDIT_LINES_MAX_BYTES : 64 * 1024;
+    return bodyLimit({ maxSize, onError: (cc) => cc.json({ error: "payload_too_large" }, 413) })(c, next);
   });
   app.use("/api/*", csrfGuard(deps.config));
 
@@ -117,6 +125,7 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
   foundersRoutes(app, deps);
   paymentRoutes(app, deps, selfRequest);
   deviceRoutes(app, deps);
+  handoffRoutes(app, deps);
   waitlistRoutes(app, deps);
   hubRoutes(app, deps);
   adminRoutes(app, deps);
@@ -140,7 +149,8 @@ export function createApp(deps: Deps, staticSite: StaticSite | null = null): Hon
     }
     if (err instanceof WebhookAuthError) return c.json({ error: "bad_signature" }, 401);
     if (err instanceof WebhookPayloadError) return c.json({ error: "webhook_invalid" }, 400);
-    deps.log.error("unhandled error", { path: c.req.path, error: String((err as Error)?.stack ?? err) });
+    // the desktop link's one-time code is in its path (К1): never in the log
+    deps.log.error("unhandled error", { path: c.req.path.replace(/^\/(h|api\/handoff)\/[^/]+/, "/$1/<code>"), error: String((err as Error)?.stack ?? err) });
     return c.json({ error: "internal" }, 500);
   });
 

@@ -61,6 +61,9 @@ export const RECOVERY_CODE_COUNT = 10;
  */
 export function opLowersRisk(kind: AdminOpKind, payload: Record<string, unknown>): boolean {
   if (kind === "grant.pause" || kind === "limits.cancel" || kind === "sessions.revoke" || kind === "staff.revoke") return true;
+  // the gateway's decisions (domain/owner-decisions.ts): refusing a grant held over a cap gives nothing; releasing a
+  // hold, approving a grant or clearing a case as a false positive all give something back
+  if (kind === "decision.grant_reject") return true;
   if (kind === "grant.revoke" || kind === "code.revoke") return payload.mode === "unredeemed";
   return false;
 }

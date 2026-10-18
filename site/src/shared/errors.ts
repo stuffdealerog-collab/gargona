@@ -82,6 +82,14 @@ export const ERROR_CODES = [
   "founders_identity",
   "founders_busy",
   "checkout_region",
+  // the paid Founders checkout (week 7) and early access (E19.4)
+  "founders_early_access",
+  "cloud_warning",
+  "refund_unavailable",
+  // К1: the one-time desktop link and its one-hour session (24 §3.2)
+  "handoff_invalid",
+  "handoff_other_session",
+  "fresh_login_required",
   // «Тестеры, волна 2» (R0.5): the cloud-brain group does not take accounts located in Russia or Belarus
   "cohort_region",
   // waitlist and price survey

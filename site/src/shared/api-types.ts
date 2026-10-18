@@ -18,6 +18,11 @@
  *   GET  /api/license/public-key                               → PublicKeyResponse
  *   GET  /api/app/flags      (no auth: an app without a licence)  → {flags: AppFlags}
  *        (LicenceResponse carries the same flags; the app writes them to feature-flags.json)
+ *   POST /api/handoff        {next?: "/app/billing?from=desktop"} + Bearer refresh token → HandoffResponse
+ *        (К1, 24 §3.2: open `url` in the system browser; it works 60 s and once, asks «Войти как …?» first and
+ *        opens a one-hour cabinet session; no token rotation — the licence refresh rotates)
+ *   LicenceResponse.offlineToken (Founders): the local features may run on it up to 60 days without the network;
+ *        audience `gargona-desktop-offline`, the same claims; never send it to the gateway
  *
  * Errors: `{error: ErrorCode}`; 401 invalid_token | device_revoked → show activation again;
  * 403 no_entitlement → «renew»; 403 trial_device_used → this computer already had a free trial.
@@ -37,7 +42,14 @@ export const APP_API = {
   release: "/api/device/release",
   publicKey: "/api/license/public-key",
   flags: "/api/app/flags",
+  handoff: "/api/handoff",
 } as const;
+
+/** POST /api/handoff: the one-time link into the cabinet (60 s, single use). */
+export interface HandoffResponse {
+  url: string;
+  expiresAt: string;
+}
 
 /** What the app sends when it links or activates. `fingerprint` is a stable machine id (required). */
 export interface DeviceInfo {
@@ -52,8 +64,8 @@ import type { Locale } from "../i18n/locales.ts";
 
 export type ProviderId = "mock" | "tribute" | "lava" | "stars" | "cryptopay";
 export const PROVIDER_IDS: readonly ProviderId[] = ["mock", "tribute", "lava", "stars", "cryptopay"];
-/** Where a subscription period came from. */
-export type GrantSource = ProviderId | "trial" | "key";
+/** Where a subscription period came from (`founders`: a paid or gifted Founders seat, E8.2). */
+export type GrantSource = ProviderId | "trial" | "key" | "founders";
 
 export interface PublicProvider {
   id: ProviderId;
@@ -86,6 +98,8 @@ export interface PublicConfig {
   graceDays: number;
   licenceOfflineDays: number;
   pricesArePlaceholders: boolean;
+  /** Who may take a Founders seat now (E19.4): the waitlist first (07.12), then everyone (13.01). */
+  foundersAccess: "waitlist" | "public";
 }
 
 export type EntitlementState = "active" | "grace" | "expired" | "none";
@@ -157,12 +171,87 @@ export interface MeResponse {
     identities: IdentityView[];
     /** Country the member says they live in (ISO 3166-1 alpha-2): payment route and tax only. */
     declaredCountry: string | null;
+    /** The account's region profile (23 §3.1): the default display currency follows it, never the language (R1.7). */
+    regionProfile: "std" | "ru_by" | "closed";
   };
   entitlement: EntitlementView;
   subscription: SubscriptionView | null;
   trialAvailable: boolean;
   devices: { used: number; limit: number };
   redeemedKeys: RedeemedKeyView[];
+  /** The member's paid or gifted Founders seats (the Founders card, 24 §2.11). */
+  founders: FoundersSeatView[];
+  /** `handoff`: the one-hour session a linked desktop opened (24 §3.2) — no linking codes, keys or sign-ins. */
+  session: { via: "login" | "handoff"; expiresAt: string | null };
+}
+
+// ── Founders (E8.2, 24 §2.11) and К1 ─────────────────────────────────────────
+
+export type FoundersSeriesId = "lifetime" | "year";
+
+export interface FoundersSeatView {
+  series: FoundersSeriesId;
+  number: number;
+  status: "reserved" | "paid" | "gift" | "refunded" | "released";
+  priceMinor: number | null;
+  currency: string | null;
+  reservedAt: string;
+  /** When an unpaid reservation or checkout hold lapses. */
+  expiresAt: string | null;
+  paidAt: string | null;
+  cloudUntil: string | null;
+  /** The refund the member may ask for now (24 §2.8: 14 days, once per person), or null. */
+  refund?: RefundOffer | null;
+  /** The checkout's own portal for cards and invoices (24 К1 criterion 9): no card data is kept on our side. */
+  portalUrl?: string | null;
+}
+
+export interface RefundOffer {
+  /** The payment the refund returns (POST /api/me/refund {paymentId}). */
+  paymentId: number;
+  amountMinor: number;
+  currency: string;
+  /** Last moment to ask. */
+  until: string;
+  /** A request already waits for the owner. */
+  requested: boolean;
+}
+
+/** GET /api/founders. */
+export interface FoundersStatusView {
+  mode: "off" | "reserve" | "lava" | "freemius";
+  access: "waitlist" | "public";
+  open: boolean;
+  closedReason: "off" | "ended" | "sold_out" | null;
+  endsAt: string;
+  lifetimeLeft: number;
+  nextLifetimeNumber: number;
+  reservationDays: number;
+  prices: { lifetime: number; year: number; currency: "USD"; placeholders: boolean };
+  /** Signed in only. */
+  seats: { lifetime: FoundersSeatView | null; year: FoundersSeatView | null } | null;
+  /**
+   * Signed in only: `blocked` — why the checkout stays closed (R0.4, text (з)); `cloudWarning` — warning (б)
+   * before paying; `earlyAccess` — false while the sale is for the waitlist and this account is not on it.
+   */
+  checkout: { blocked: "declared" | "profile" | "ip" | null; cloudWarning: boolean; earlyAccess: boolean; emailConfirmed: boolean } | null;
+}
+
+/** POST /api/founders/checkout: the number and the price are pinned while the hold lasts. */
+export interface FoundersCheckoutResponse {
+  checkoutId: string;
+  url: string;
+  seat: FoundersSeatView;
+  holdUntil: string;
+}
+
+/** GET /api/me/subscription/cancel-preview (24 §2.8): one screen before «Отменить продление». */
+export interface CancelPreview {
+  accessUntil: string | null;
+  /** A refund the rules allow now (amount shown before the button), or null. */
+  refund: RefundOffer | null;
+  canCancel: boolean;
+  manageUrl: string | null;
 }
 
 export interface DeviceView {
@@ -178,15 +267,80 @@ export interface DeviceView {
 
 export type PaymentStatus = "paid" | "failed" | "refunded" | "pending";
 
+/** A line of the money journal: a plan, or a Founders seat (`founders_lifetime`, `founders_year`). */
+export type PaymentPlan = PlanId | "founders_lifetime" | "founders_year";
+
 export interface PaymentView {
   id: number;
-  provider: ProviderId;
-  plan: PlanId | null;
+  provider: ProviderId | "freemius";
+  plan: PaymentPlan | null;
   amountMinor: number | null;
   currency: string | null;
   status: PaymentStatus;
   paidAt: string | null;
   createdAt: string;
+  /** When the payment was refunded (its access ended then). */
+  refundedAt: string | null;
+}
+
+// ── К2 v0: the credit journal (24 §2.5; the gateway's ledger lines, contract §4) ──────────────────
+
+export type CreditLineKind = "grant" | "renew" | "charge" | "refund" | "expire" | "revoke";
+export type CreditBucket = "bonus" | "subscription" | "pack";
+/** The four ways credits come in (24 §2.5): a paid checkout, the owner's grant, a refund the server computed, an invitation. */
+export type CreditAccrual = "payment" | "owner" | "refund" | "invite";
+
+/** One row of GET /api/me/credits. USD amounts are magnitudes (≥ 0); the sign is in `credits`. */
+export interface CreditLineView {
+  id: string;
+  /** ms */
+  at: number;
+  kind: CreditLineKind;
+  credits: number;
+  bucket: CreditBucket;
+  /** Where a positive line came from; null for charge / expire / revoke. */
+  accrual: CreditAccrual | null;
+  jobId: string | null;
+  model: string | null;
+  /** «оптом»: the provider's cost of the job (charge lines of API models only). */
+  wholesaleUsd: number | null;
+  /** «у нас»: |credits| × the credit's price (charge and refund lines). */
+  ourUsd: number | null;
+  /** A refund line: the id of the charge it returns (same job). */
+  refundOf: string | null;
+}
+
+export interface CreditTotals {
+  lines: number;
+  /** Σ credits of all lines: the available + held credits as of the last line received. */
+  credits: number;
+  byBucket: Record<CreditBucket, number>;
+  byKind: Record<CreditLineKind, number>;
+  byAccrual: Record<CreditAccrual, number>;
+  /** Σ wholesaleUsd and Σ ourUsd of charge lines, Σ ourUsd of refund lines (USD, exact to the cent / micro). */
+  usd: { wholesale: number; charged: number; refunded: number };
+}
+
+/**
+ *   GET /api/me/credits?cursor=&kind=&bucket=&model=&limit= → CreditJournalResponse (newest first)
+ *   GET /api/me/credits.csv → text/csv, columns CREDIT_CSV_COLUMNS (server/domain/credit-lines.ts), all lines
+ */
+export interface CreditJournalResponse {
+  lines: CreditLineView[];
+  /** Pass as ?cursor= for the next page; null at the end. */
+  next: string | null;
+  /** Over all of the member's lines (filters do not change them). */
+  totals: CreditTotals;
+}
+
+/** R1.1 / R1.7: GET /api/region — where the request comes from, by IP only (the IP is never stored or logged). */
+export interface RegionResponse {
+  country: string | null;
+  region?: string;
+  profile: "std" | "ru_by" | "closed";
+  source: "ip" | "none";
+  /** The same answer signed with the licence key (EdDSA, typ "region+jwt", aud "gargona-app", exp ≤ 7 days; 23 §3.2). */
+  token: string;
 }
 
 export interface CheckoutResponse {
@@ -256,6 +410,8 @@ export interface LicenceClaims {
   region: "std" | "ru_by";
   /** «wave2»: a tester of the cloud-brain group (E19.3) — the cloud side lets this licence use our cloud brain. */
   cohort?: "wave2" | null;
+  /** A Founders seat (E8.2): its own run number and the end of its cloud part (seconds). */
+  founders?: { series: "lifetime" | "year"; number: number; cloud_until: number | null } | null;
   iat: number;
   exp: number;
   jti: string;
@@ -272,8 +428,18 @@ export interface LicenceResponse {
   deviceId: string;
   /** Rotated refresh token: store it in place of the one just used. */
   refreshToken: string;
-  /** The member card in the app («Участник № 0427»): display name, Telegram @username, member number and join date. */
-  holder?: { name: string; telegram: string | null; memberNo: number; memberSince: string };
+  /**
+   * The member card in the app («Участник № 0427»): display name, Telegram @username, member number and join date.
+   * For a Founders member, memberNo is the seat number of the run (never the account id, 24 §2.11).
+   */
+  holder?: { name: string; telegram: string | null; memberNo: number; memberSince: string; founders?: { series: "lifetime" | "year"; number: number } };
+  /**
+   * Founders only (24 §2.10): a second token for the local features, valid offline up to 60 days — audience
+   * `gargona-desktop-offline`, the same claims. The gateway never accepts it (its audience and lifetime differ);
+   * the cloud keeps using `token` (≤ 7 days).
+   */
+  offlineToken?: string;
+  offlineUntil?: string;
   /** The server's switches for the app (note 22 §4.9). */
   flags?: AppFlags;
 }
@@ -478,7 +644,56 @@ export type AdminOpKind =
   | "staff.invite"
   | "staff.revoke"
   | "sessions.revoke"
-  | "region.resolve";
+  | "region.resolve"
+  | "refund.resolve"
+  | "decision.hold_release"
+  | "decision.grant_approve"
+  | "decision.grant_reject"
+  | "decision.false_positive";
+
+/** What waits for the owner on the gateway (contract v1 §3: the snapshot the gateway pushes). */
+export type GatewayPendingKind = "csam_hold" | "grant_over_cap" | "moderation_event";
+/** The owner's decisions for the gateway, each a passkey operation `decision.<kind>`. */
+export type OwnerDecisionKind = "hold_release" | "grant_approve" | "grant_reject" | "false_positive";
+
+/** One signed decision. state: sent (waits for the gateway), applied, rejected (by the gateway), expired (never taken in 24 h). */
+export interface AdminOwnerDecisionRow {
+  id: number;
+  kind: OwnerDecisionKind;
+  pendingKind: GatewayPendingKind;
+  ref: string;
+  userRef: string;
+  summary: string;
+  note: string | null;
+  createdAt: string;
+  expiresAt: string;
+  state: "sent" | "applied" | "rejected" | "expired";
+  ackedAt: string | null;
+  reason: string | null;
+}
+
+/** One item of the gateway's snapshot, with the decisions it allows and the last one made. */
+export interface AdminPendingItem {
+  kind: GatewayPendingKind;
+  ref: string;
+  userRef: string;
+  createdAt: string;
+  summary: string;
+  decisions: OwnerDecisionKind[];
+  last: AdminOwnerDecisionRow | null;
+  /** True when the owner can decide now (no decision, or the last one was rejected or expired). */
+  open: boolean;
+}
+
+/** GET /api/admin/owner-decisions. */
+export interface AdminOwnerDecisionsView {
+  /** When the gateway last pushed its snapshot (null: never). */
+  pendingAt: string | null;
+  /** No snapshot for more than 10 minutes: the list may be out of date. */
+  stale: boolean;
+  items: AdminPendingItem[];
+  decisions: AdminOwnerDecisionRow[];
+}
 
 /** JSON options for navigator.credentials.get() (binary fields base64url). */
 export interface PasskeyRequestOptions {
@@ -534,6 +749,8 @@ export interface AdminOpResult {
   count?: number;
   /** flags.set: the switches after the change. */
   flags?: AppFlags;
+  /** decision.*: the signed decision, waiting for the gateway. */
+  decision?: AdminOwnerDecisionRow;
 }
 
 export interface AdminBatchRow {

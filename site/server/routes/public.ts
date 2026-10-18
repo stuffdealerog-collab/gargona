@@ -9,9 +9,12 @@ import { readAppFlags } from "../domain/app-flags.ts";
 import { publicKeyResponse } from "../domain/licence.ts";
 import { revocationList, signedRevocationList } from "../domain/revocations.ts";
 import { ackGrants, pendingGrants } from "../domain/credit-sync.ts";
+import { ackDecisions, decisionFeed, PENDING_MAX_BYTES, replacePendingSnapshot } from "../domain/owner-decisions.ts";
+import { CREDIT_LINES_MAX_BYTES, intakeLedgerLines } from "../domain/credit-lines.ts";
+import { regionAnswer } from "../domain/regions.ts";
 import { countVisit } from "../domain/visits.ts";
 import { RULES } from "../lib/ratelimit.ts";
-import { safeEqual } from "../lib/crypto.ts";
+import { hmacHex, safeEqual } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import { robotsTxt, sitemapXml } from "../html.ts";
 import { rateLimit, type AppEnv } from "../http.ts";
@@ -48,6 +51,7 @@ export function publicConfig(deps: Deps): PublicConfig {
     graceDays: c.GRACE_DAYS,
     licenceOfflineDays: c.LICENCE_TTL_DAYS,
     pricesArePlaceholders: PRICES_ARE_PLACEHOLDERS,
+    foundersAccess: deps.config.FOUNDERS_ACCESS,
   };
 }
 
@@ -121,6 +125,47 @@ export function publicRoutes(app: Hono<AppEnv>, deps: Deps): void {
     }
     ackGrants(deps, body);
     return c.body(null, 204);
+  });
+  // The owner's decisions (contract v1 §3, domain/owner-decisions.ts): the gateway pushes what waits for the owner,
+  // pulls the signed decisions and acknowledges them.
+  const gatewayJson = async (raw: string): Promise<unknown> => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, "bad_request");
+    }
+  };
+  app.post("/api/license/gateway-pending", async (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    const raw = await c.req.text();
+    if (raw.length > PENDING_MAX_BYTES) throw new HttpError(413, "payload_too_large");
+    replacePendingSnapshot(deps, await gatewayJson(raw));
+    return c.body(null, 204);
+  });
+  app.get("/api/license/owner-decisions", (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    return c.json(decisionFeed(deps, c.req.query("after"), c.req.query("limit")));
+  });
+  app.post("/api/license/owner-decisions/ack", async (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    const raw = await c.req.text();
+    if (raw.length > 64 * 1024) throw new HttpError(413, "payload_too_large");
+    ackDecisions(deps, await gatewayJson(raw));
+    return c.body(null, 204);
+  });
+  // К2 v0: the credit journal lines (contract §4, domain/credit-lines.ts): idempotent by id, unknown users dropped.
+  app.post("/api/license/ledger-lines", async (c) => {
+    gatewayOnly(c.req.header("authorization"));
+    const raw = await c.req.text();
+    if (raw.length > CREDIT_LINES_MAX_BYTES) throw new HttpError(413, "payload_too_large");
+    intakeLedgerLines(deps, await gatewayJson(raw));
+    return c.body(null, 204);
+  });
+  // R1.1 / R1.7: where the request comes from, by IP only, signed with the licence key (domain/regions.ts). The IP
+  // is never stored or logged: the rate limit keys on a keyed hash of it, kept in memory for the window only.
+  app.get("/api/region", async (c) => {
+    rateLimit(deps, RULES.region, `region:${hmacHex(deps.appSecret, c.get("ip")).slice(0, 24)}`);
+    return c.json(await regionAnswer(deps, c), 200, { "Cache-Control": "no-store" });
   });
   // The app's server switches for an app without a licence (a licensed one gets them with /api/license).
   app.get("/api/app/flags", (c) => c.json({ flags: readAppFlags(deps) }));

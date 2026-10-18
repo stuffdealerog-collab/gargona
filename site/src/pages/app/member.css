@@ -498,3 +498,21 @@
 .m-chip:focus-visible, .m-link:focus-visible, .m-banner__action:focus-visible,
 .m-rail__logo:focus-visible, .m-top__logo:focus-visible, .m-rail__channel:focus-visible,
 .m-faq__item summary:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+
+/* the cancel preview's refund offer (24 §2.8) */
+.m-refund { display: grid; gap: 8px; justify-items: start; margin-top: 4px; }
+
+/* /app/credits: the credit journal (К2 v0) */
+.m-credits__total { font: 600 32px/40px var(--font-ui); font-feature-settings: var(--num); margin: 0 0 8px; }
+.m-credits__note { margin-top: 8px; }
+.m-credits__tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.m-credits__tools .input { width: auto; min-width: 160px; }
+.m-credits__job { display: block; }
+.m-credits__more { margin-top: 12px; }
+.m-table--credits td.m-td-price { white-space: normal; min-width: 220px; color: var(--text-2); }
+.m-table--credits tr.m-credit-in td.m-td-amount { color: var(--ok, var(--text-1)); }
+@media (max-width: 640px) {
+  .m-table--credits tr { grid-template-areas: "plan amount" "price price" "meta status"; }
+  .m-table--credits td.m-td-price { grid-area: price; min-width: 0; font-size: 13px; }
+  .m-table--credits td.m-td-model { display: none; }
+}

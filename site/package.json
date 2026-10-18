@@ -24,6 +24,7 @@
     "audit:export": "node scripts/audit-export.ts",
     "audit:verify": "node scripts/audit-verify.ts",
     "legal:import": "node scripts/legal-import.ts",
+    "waitlist:early-access": "node scripts/early-access-mail.ts",
     "telegram:setup": "node scripts/telegram-setup.ts",
     "alert:test": "node scripts/alert-test.ts",
     "backup": "node scripts/backup.ts",

@@ -19,8 +19,9 @@ import {
   updateSubscriptionStatus,
   type SubscriptionRow,
 } from "../domain/entitlements.ts";
+import { markPaymentRefunded } from "../domain/refunds.ts";
 import { findOrCreateUserByIdentity, getUser, normalizeEmail } from "../domain/users.ts";
-import { PaymentMismatchError, WebhookPayloadError } from "../lib/errors.ts";
+import { HttpError, PaymentMismatchError, WebhookPayloadError } from "../lib/errors.ts";
 import type { ProviderId } from "../../src/shared/api-types.ts";
 import type { NormalizedEvent } from "./types.ts";
 
@@ -322,7 +323,8 @@ function apply(deps: D, event: NormalizedEvent): { userId: number; subscription:
       payment ??= deps.db
         .prepare("SELECT id, subscription_id FROM payments WHERE provider = ? AND user_id = ? AND status = 'paid' ORDER BY paid_at DESC LIMIT 1")
         .get(event.provider, userId) as { id: number; subscription_id: number | null } | undefined;
-      if (payment) deps.db.prepare("UPDATE payments SET status = 'refunded' WHERE id = ?").run(payment.id);
+      // the journal line gets its refund date and the member's request is closed (24 §2.8)
+      if (payment) markPaymentRefunded(deps, payment.id);
       const sub =
         (event.subscriptionRef ? findSubscription(deps, event.provider, event.subscriptionRef) : null) ??
         (payment?.subscription_id
@@ -334,4 +336,23 @@ function apply(deps: D, event: NormalizedEvent): { userId: number; subscription:
       return { userId, subscription: sub };
     }
   }
+}
+
+/**
+ * A subscription payment the owner refunded at a checkout whose refund event never closes the request (refund.resolve
+ * `refunded`, routes/admin.ts): what the `refunded` event above does — the journal line, the request, the access.
+ */
+export function refundSubscriptionPayment(deps: D, input: { paymentId: number; actor: string }): { userId: number | null } {
+  return tx(deps.db, () => {
+    const payment = deps.db.prepare("SELECT id, user_id, subscription_id, provider FROM payments WHERE id = ?").get(input.paymentId) as
+      | { id: number; user_id: number | null; subscription_id: number | null; provider: string }
+      | undefined;
+    if (!payment) throw new HttpError(404, "not_found");
+    markPaymentRefunded(deps, payment.id);
+    const sub = payment.subscription_id ? ((deps.db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(payment.subscription_id) as SubscriptionRow | undefined) ?? null) : null;
+    if (sub) updateSubscriptionStatus(deps, sub, { status: "refunded" });
+    else if (payment.user_id) recomputeEntitlement(deps, payment.user_id);
+    audit(deps, "payment.refunded", { actor: input.actor, target: payment.id, meta: { provider: payment.provider, via: "refund.resolve" } });
+    return { userId: payment.user_id };
+  });
 }

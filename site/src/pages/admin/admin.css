@@ -82,3 +82,7 @@
 .a-review { display: grid; gap: var(--sp-2); padding: 10px 0; border-top: 1px solid var(--line-1); }
 .a-review p { margin: 0; overflow-wrap: anywhere; }
 .a-review .input { max-inline-size: 7ch; text-transform: uppercase; }
+
+/* «Решения для шлюза»: the note field takes the free width (the region requests keep their 2-letter field) */
+.a-review.a-decision .input { max-inline-size: none; text-transform: none; }
+.a-review.a-decision .m-inline-form__row { flex-wrap: wrap; }

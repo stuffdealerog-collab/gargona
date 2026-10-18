@@ -10,14 +10,15 @@ import { MemoryRouter } from "react-router";
 import { I18nProvider } from "../../src/i18n/index.tsx";
 import type { Locale } from "../../src/i18n/locales.ts";
 import Admin, { Console, Users } from "../../src/pages/Admin.tsx";
-import { FoundersAdmin, type AdminFoundersView, type AdminRegionReview } from "../../src/pages/admin/Founders.tsx";
+import { DecisionsAdmin } from "../../src/pages/admin/Decisions.tsx";
+import { FoundersAdmin, type AdminFoundersView, type AdminRefundRequest, type AdminRegionReview } from "../../src/pages/admin/Founders.tsx";
 import { Journal } from "../../src/pages/admin/Journal.tsx";
 import { Limits } from "../../src/pages/admin/Limits.tsx";
 import { OwnerKeys } from "../../src/pages/admin/Owner.tsx";
 import { PasskeySheet } from "../../src/pages/admin/PasskeySheet.tsx";
 import { AdminElsewhere, AdminLogin, RecoveryCodes, SessionBar, SetupFlow } from "../../src/pages/admin/Session.tsx";
 import { Visits } from "../../src/pages/admin/Visits.tsx";
-import type { AdminOpCreated, AdminSessionView, AdminUserRow } from "../../src/shared/api-types.ts";
+import type { AdminOpCreated, AdminOwnerDecisionRow, AdminOwnerDecisionsView, AdminSessionView, AdminUserRow } from "../../src/shared/api-types.ts";
 
 export const fetchCalls: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -45,6 +46,11 @@ const FOUNDERS: AdminFoundersView = {
   ],
 };
 
+const REFUNDS: AdminRefundRequest[] = [
+  { id: 7, userId: 21, kind: "founders", amountMinor: 24900, currency: "USD", provider: "freemius", payment: "pay_7", paymentStatus: "paid", createdAt: "2026-11-25T10:00:00.000Z", resolvedAt: null, outcome: null },
+  { id: 6, userId: 20, kind: "subscription", amountMinor: 1500, currency: "USD", provider: "cryptopay", payment: "inv_6", paymentStatus: "paid", createdAt: "2026-11-24T10:00:00.000Z", resolvedAt: "2026-11-24T12:00:00.000Z", outcome: "refused" },
+];
+
 const REVIEWS: AdminRegionReview[] = [
   { id: 4, userId: 21, declared: "RU", ipCountry: "UZ", createdAt: "2026-11-25T09:00:00.000Z", resolvedAt: null, outcome: null },
   { id: 3, userId: 20, declared: "BY", ipCountry: "BY", createdAt: "2026-11-24T09:00:00.000Z", resolvedAt: "2026-11-24T12:00:00.000Z", outcome: "refused" },
@@ -59,6 +65,55 @@ const OP: AdminOpCreated = {
     expiresAt: "2026-11-25T09:02:00.000Z",
   },
   options: { challenge: "abc", rpId: "localhost", allowCredentials: [], userVerification: "required", timeout: 120_000 },
+} as unknown as AdminOpCreated;
+
+const SENT_DECISION: AdminOwnerDecisionRow = {
+  id: 5,
+  kind: "grant_approve",
+  pendingKind: "grant_over_cap",
+  ref: "41",
+  userRef: "23",
+  summary: "Выдача 5000 бонус-кредитов ждёт решения: over a cap",
+  note: null,
+  createdAt: "2026-11-25T10:00:00.000Z",
+  expiresAt: "2026-11-26T10:00:00.000Z",
+  state: "sent",
+  ackedAt: null,
+  reason: null,
+};
+const REJECTED_DECISION: AdminOwnerDecisionRow = {
+  ...SENT_DECISION,
+  id: 4,
+  kind: "hold_release",
+  pendingKind: "csam_hold",
+  ref: "22#1764060000000",
+  userRef: "22",
+  summary: "Аккаунт на удержании: случай CSAM ev_1",
+  note: "checked by hand",
+  state: "rejected",
+  ackedAt: "2026-11-25T09:30:00.000Z",
+  reason: "not_pending: csam_hold (hold) no longer waits for the owner",
+};
+const DECISIONS: AdminOwnerDecisionsView = {
+  pendingAt: "2026-11-25T10:01:00.000Z",
+  stale: true,
+  items: [
+    { kind: "csam_hold", ref: "22#1764060000000", userRef: "22", createdAt: "2026-11-25T08:40:00.000Z", summary: "Аккаунт на удержании: случай CSAM ev_1", decisions: ["hold_release"], last: REJECTED_DECISION, open: true },
+    { kind: "grant_over_cap", ref: "41", userRef: "23", createdAt: "2026-11-25T09:00:00.000Z", summary: "Выдача 5000 бонус-кредитов ждёт решения: over a cap", decisions: ["grant_approve", "grant_reject"], last: SENT_DECISION, open: false },
+    { kind: "moderation_event", ref: "case_9", userRef: "24", createdAt: "2026-11-25T09:10:00.000Z", summary: "Случай csam_suspect (input, правило r1)", decisions: ["false_positive"], last: null, open: true },
+  ],
+  decisions: [SENT_DECISION, REJECTED_DECISION],
+};
+
+const DECISION_OP: AdminOpCreated = {
+  op: {
+    id: 10,
+    kind: "decision.hold_release",
+    payload: { decision: "hold_release", pendingKind: "csam_hold", ref: "22#1764060000000", userRef: "22", since: "2026-11-25T08:40:00.000Z", summary: "Аккаунт на удержании: случай CSAM ev_1", ownerNote: null },
+    opHash: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    expiresAt: "2026-11-25T10:02:00.000Z",
+  },
+  options: { challenge: "def", rpId: "localhost", allowCredentials: [], userVerification: "required", timeout: 120_000 },
 } as unknown as AdminOpCreated;
 
 const NO_ACCESS: AdminUserRow["entitlement"] = { state: "none", tier: null, plan: null, source: null, periodEnd: null, validUntil: null, renews: false, cancelAtPeriodEnd: false, daysLeft: 0 };
@@ -83,8 +138,8 @@ export function renderAll(locale: Locale): Record<string, string> {
     console: wrap(locale, <Console role="owner" />),
     consoleSupport: wrap(locale, <Console role="support" />),
     users: wrap(locale, <Users initial={USERS} />),
-    founders: wrap(locale, <FoundersAdmin role="owner" initial={{ founders: FOUNDERS, reviews: REVIEWS }} />),
-    foundersSupport: wrap(locale, <FoundersAdmin role="support" initial={{ founders: FOUNDERS, reviews: REVIEWS }} />),
+    founders: wrap(locale, <FoundersAdmin role="owner" initial={{ founders: FOUNDERS, reviews: REVIEWS, refunds: REFUNDS }} />),
+    foundersSupport: wrap(locale, <FoundersAdmin role="support" initial={{ founders: FOUNDERS, reviews: REVIEWS, refunds: REFUNDS }} />),
     journal: wrap(locale, <Journal />),
     limits: wrap(locale, <Limits />),
     owner: wrap(locale, <OwnerKeys />),
@@ -95,5 +150,9 @@ export function renderAll(locale: Locale): Record<string, string> {
     codes: wrap(locale, <RecoveryCodes codes={["AAAA-BBBB-CCCC", "DDDD-EEEE-FFFF"]} onDone={noop} />),
     setup: wrap(locale, <SetupFlow kind="bootstrap" token={"t".repeat(40)} />),
     sheet: wrap(locale, <PasskeySheet created={OP} onDone={noop} onClose={noop} />),
+    decisions: wrap(locale, <DecisionsAdmin role="owner" initial={DECISIONS} />),
+    decisionsSupport: wrap(locale, <DecisionsAdmin role="support" initial={DECISIONS} />),
+    decisionsEmpty: wrap(locale, <DecisionsAdmin role="owner" initial={{ pendingAt: null, stale: true, items: [], decisions: [] }} />),
+    decisionSheet: wrap(locale, <PasskeySheet created={DECISION_OP} onDone={noop} onClose={noop} />),
   };
 }

@@ -28,6 +28,8 @@ export function Footer() {
         </nav>
         <div className="site-footer__links">
           <Link to="/waitlist">{t("footer.waitlist")}</Link>
+          <Link to="/founders">{t("footer.founders")}</Link>
+          <Link to="/where">{t("footer.where")}</Link>
           {config?.channelUrl && (
             <a href={config.channelUrl} target="_blank" rel="noopener noreferrer">
               {t("footer.channel")}

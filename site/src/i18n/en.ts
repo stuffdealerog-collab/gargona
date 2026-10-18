@@ -2,6 +2,7 @@
 import { enMarketing } from "./marketing/en.ts";
 import { enHub } from "./hub/en.ts";
 import { enWaitlist } from "./waitlist/en.ts";
+import { enFounders } from "./founders/en.ts";
 import type { CoreDict } from "./types.ts";
 
 export const en: CoreDict = {
@@ -9,6 +10,8 @@ export const en: CoreDict = {
   ...enMarketing,
   // waitlist: src/i18n/waitlist/en.ts
   ...enWaitlist,
+  // Founders, «Где что работает», the desktop link, cancel/resume/refund (E8.2, E15.2, К1): src/i18n/founders/*.ts
+  ...enFounders,
   // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/en.ts
   ...enHub,
   // meta

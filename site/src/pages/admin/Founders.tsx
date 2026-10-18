@@ -2,7 +2,8 @@
  * «Founders и регион» (E8.2, R0.4; Obsidian «24 Кабинет» §2.11, К1 criteria 6, 11): the Founders run — the sale
  * mode, the seats left, every seat with its own member number — and the «Я не в России — проверить» requests. The
  * owner answers a request with a passkey operation (region.resolve): the confirmed country opens the checkout, or
- * the request is refused. A «support» helper reads both lists.
+ * the request is refused. Members' refund requests (24 §2.8) are answered the same way (refund.resolve): refused, or
+ * marked refunded when the checkout sends no refund event. A «support» helper reads every list.
  */
 import { useCallback, useEffect, useState } from "react";
 import { ErrorNote, Notice, Slit } from "../../components/Feedback.tsx";
@@ -47,10 +48,32 @@ export interface AdminRegionReview {
   outcome: string | null;
 }
 
-export function FoundersAdmin({ role, initial }: { role: "owner" | "support"; initial?: { founders?: AdminFoundersView; reviews?: AdminRegionReview[] } }) {
+/** GET /api/admin/refund-requests (domain/refunds.ts refundRequestsView). */
+export interface AdminRefundRequest {
+  id: number;
+  userId: number | null;
+  kind: "founders" | "subscription";
+  amountMinor: number;
+  currency: string;
+  provider: string;
+  payment: string;
+  paymentStatus: string;
+  createdAt: string;
+  resolvedAt: string | null;
+  outcome: string | null;
+}
+
+export function FoundersAdmin({
+  role,
+  initial,
+}: {
+  role: "owner" | "support";
+  initial?: { founders?: AdminFoundersView; reviews?: AdminRegionReview[]; refunds?: AdminRefundRequest[] };
+}) {
   const { t, fmt, tDynamic } = useI18n();
   const [founders, setFounders] = useState<AdminFoundersView | null>(initial?.founders ?? null);
   const [reviews, setReviews] = useState<AdminRegionReview[] | null>(initial?.reviews ?? null);
+  const [refunds, setRefunds] = useState<AdminRefundRequest[] | null>(initial?.refunds ?? null);
   const [error, setError] = useState<unknown>(null);
   const [countries, setCountries] = useState<Record<number, string>>({});
   const [op, setOp] = useState<AdminOpCreated | null>(null);
@@ -58,6 +81,7 @@ export function FoundersAdmin({ role, initial }: { role: "owner" | "support"; in
   const reload = useCallback(() => {
     api<AdminFoundersView>("/api/admin/founders").then(setFounders, setError);
     api<AdminRegionReview[]>("/api/admin/region-reviews").then(setReviews, setError);
+    api<AdminRefundRequest[]>("/api/admin/refund-requests").then(setRefunds, setError);
   }, []);
   useEffect(() => {
     if (!initial) reload();
@@ -69,6 +93,15 @@ export function FoundersAdmin({ role, initial }: { role: "owner" | "support"; in
     setError(null);
     try {
       setOp(await api<AdminOpCreated>(`/api/admin/region-reviews/${r.id}/resolve`, { json: { outcome, country: outcome === "cleared" ? countryOf(r).trim() : null } }));
+    } catch (err) {
+      setError(err);
+    }
+  };
+
+  const resolveRefund = async (r: AdminRefundRequest, outcome: "refunded" | "refused") => {
+    setError(null);
+    try {
+      setOp(await api<AdminOpCreated>(`/api/admin/refund-requests/${r.id}/resolve`, { json: { outcome } }));
     } catch (err) {
       setError(err);
     }
@@ -161,6 +194,44 @@ export function FoundersAdmin({ role, initial }: { role: "owner" | "support"; in
                       </button>
                       <button type="button" className="btn btn--ghost btn--m" onClick={() => void resolve(r, "refused")}>
                         {t("adminx.region.refuse")}
+                      </button>
+                    </div>
+                  )
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card title={t("adminx.refunds.title")}>
+        <p className="m-muted">{t("adminx.refunds.lead")}</p>
+        {!refunds && !error && <Slit label={t("common.loading")} />}
+        {refunds && refunds.length === 0 && <p className="m-muted">{t("adminx.refunds.none")}</p>}
+        {refunds && refunds.length > 0 && (
+          <ul className="m-stack-s a-reviews">
+            {refunds.map((r) => (
+              <li key={r.id} className="a-review">
+                <p>
+                  <strong>№{r.id}</strong> · #{r.userId ?? "—"} · {tDynamic(`adminx.refunds.kind.${r.kind}`, "adminx.refunds.kind.subscription")} ·{" "}
+                  <strong>{fmt.money(r.amountMinor, r.currency)}</strong> · {r.provider} <span className="m-mono">{r.payment}</span> ·{" "}
+                  <span className="m-meta">{fmt.dateTime(r.createdAt)}</span>
+                </p>
+                {r.resolvedAt ? (
+                  <p className="m-meta">
+                    {t("adminx.refunds.resolved", {
+                      date: fmt.dateTime(r.resolvedAt),
+                      outcome: r.outcome === "refunded" || r.outcome === "refused" ? t(`adminx.refunds.outcome.${r.outcome}`) : (r.outcome ?? "—"),
+                    })}
+                  </p>
+                ) : (
+                  role === "owner" && (
+                    <div className="m-inline-form__row">
+                      <button type="button" id={`refund-refunded-${r.id}`} className="btn btn--secondary btn--m" onClick={() => void resolveRefund(r, "refunded")}>
+                        {t("adminx.refunds.refunded")}
+                      </button>
+                      <button type="button" id={`refund-refused-${r.id}`} className="btn btn--ghost btn--m" onClick={() => void resolveRefund(r, "refused")}>
+                        {t("adminx.refunds.refuse")}
                       </button>
                     </div>
                   )

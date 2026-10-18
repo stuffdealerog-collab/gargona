@@ -21,6 +21,8 @@ const EXACT: Record<string, RouteSeo> = {
   "/download": { title: "meta.download.title", description: "meta.download.description", index: true },
   "/waitlist": { title: "meta.waitlist.title", description: "meta.waitlist.description", index: true },
   "/hub": { title: "meta.hub.title", description: "meta.hub.description", index: true },
+  "/founders": { title: "meta.founders.title", description: "meta.founders.description", index: true },
+  "/where": { title: "meta.where.title", description: "meta.where.description", index: true },
   "/login": { title: "meta.login.title", description: "meta.home.description", index: false },
   "/login/email": { title: "meta.login.title", description: "meta.home.description", index: false },
   "/activate": { title: "meta.activate.title", description: "meta.home.description", index: false },
@@ -36,6 +38,7 @@ const PREFIX: Array<[string, RouteSeo]> = [
   ["/app/", { title: "meta.app.title", description: "meta.home.description", index: false }],
   ["/checkout/", { title: "meta.checkout.title", description: "meta.pricing.description", index: false }],
   ["/mock-pay/", { title: "meta.mockpay.title", description: "meta.home.description", index: false }],
+  ["/h/", { title: "meta.handoff.title", description: "meta.home.description", index: false }],
 ];
 
 const NOT_FOUND: RouteSeo = { title: "meta.notFound.title", description: "meta.home.description", index: false };

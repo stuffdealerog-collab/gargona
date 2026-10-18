@@ -16,7 +16,7 @@ import { LEGAL_DOCS } from "../../src/content/legal/types.ts";
 import type { BaseDeps } from "../deps.ts";
 
 /** Public pages only (no /app, no /admin, no codes or tokens in paths). */
-const COUNTED_PATH = /^\/(?:|pricing|download|hub|waitlist|login|activate|founders|checkout\/[a-z_]{2,20}|legal\/[a-z-]{2,30})$/;
+const COUNTED_PATH = /^\/(?:|pricing|download|hub|waitlist|login|activate|founders|where|checkout\/[a-z_]{2,20}|legal\/[a-z-]{2,30})$/;
 /** Distinct sources one day keeps before new hosts become «other». */
 export const MAX_SOURCES_PER_DAY = 200;
 const CHANNELS = new Set(["direct", "internal", "telegram", "youtube", "google", "yandex", "instagram", "x", "vk", "other"]);

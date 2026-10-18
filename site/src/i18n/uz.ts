@@ -7,6 +7,7 @@
 import { uzMarketing } from "./marketing/uz.ts";
 import { uzHub } from "./hub/uz.ts";
 import { uzWaitlist } from "./waitlist/uz.ts";
+import { uzFounders } from "./founders/uz.ts";
 import type { CoreDict } from "./types.ts";
 
 export const uz: CoreDict = {
@@ -14,6 +15,8 @@ export const uz: CoreDict = {
   ...uzMarketing,
   // waitlist: src/i18n/waitlist/uz.ts
   ...uzWaitlist,
+  // Founders, «Где что работает», the desktop link, cancel/resume/refund (E8.2, E15.2, К1): src/i18n/founders/*.ts
+  ...uzFounders,
   // the Hub page and YouTube data (/hub, E15.1): src/i18n/hub/uz.ts
   ...uzHub,
   // meta

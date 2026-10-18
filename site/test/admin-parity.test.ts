@@ -90,6 +90,7 @@ interface Fixtures {
   plainUser: number;
   passkey: number;
   regionReview: number;
+  refundRequest: number;
 }
 
 /** A realistic admin: an active batch, one the system paused, a CLI batch waiting, an anonymous code on a computer, a waiting cap raise, a helper. */
@@ -118,7 +119,12 @@ async function setup(): Promise<{ h: OwnerHarness; f: Fixtures }> {
   const codeAnonymous = (h.deps.db.prepare("SELECT id FROM license_keys WHERE batch_id = ? ").get(anon.body.batch.id) as { id: number }).id;
   // «Я не в России — проверить» from an account declared in Russia
   h.deps.db.prepare("UPDATE users SET declared_country = 'RU' WHERE id = ?").run(plainUser);
+  // something the gateway holds for the owner (its pushed snapshot): a bonus grant over a cap
+  h.deps.db.prepare("INSERT INTO gateway_pending (kind, ref, user_ref, created_at, summary) VALUES ('grant_over_cap', '41', ?, ?, 'over a cap')").run(String(plainUser), h.clock.now);
   const regionReview = Number(h.deps.db.prepare("INSERT INTO region_reviews (user_id, declared_country, ip_country, created_at) VALUES (?, 'RU', 'UZ', ?)").run(plainUser, h.clock.now).lastInsertRowid);
+  // a member's refund request waiting for the owner (24 §2.8)
+  const payment = Number(h.deps.db.prepare("INSERT INTO payments (user_id, provider, provider_payment_id, plan, amount_minor, currency, status, paid_at, created_at) VALUES (?, 'mock', 'pay_parity', 'pro_month', 1500, 'USD', 'paid', ?, ?)").run(plainUser, h.clock.now, h.clock.now).lastInsertRowid);
+  const refundRequest = Number(h.deps.db.prepare("INSERT INTO refund_requests (payment_id, user_id, kind, amount_minor, currency, created_at) VALUES (?, ?, 'subscription', 1500, 'USD', ?)").run(payment, plainUser, h.clock.now).lastInsertRowid);
   return {
     h,
     f: {
@@ -131,6 +137,7 @@ async function setup(): Promise<{ h: OwnerHarness; f: Fixtures }> {
       plainUser,
       passkey: (h.deps.db.prepare("SELECT id FROM webauthn_credentials WHERE revoked_at IS NULL").get() as { id: number }).id,
       regionReview,
+      refundRequest,
     },
   };
 }
@@ -155,6 +162,8 @@ function knownCalls(f: Fixtures): Record<string, { path: string; body: unknown }
     "POST /api/admin/limits/changes/:id/cancel": { path: `/api/admin/limits/changes/${f.limitChange}/cancel`, body: {} },
     "PATCH /api/admin/app-flags": { path: "/api/admin/app-flags", body: { youtube: false, reason: "parity" } },
     "POST /api/admin/region-reviews/:id/resolve": { path: `/api/admin/region-reviews/${f.regionReview}/resolve`, body: { outcome: "cleared", country: "UZ" } },
+    "POST /api/admin/refund-requests/:id/resolve": { path: `/api/admin/refund-requests/${f.refundRequest}/resolve`, body: { outcome: "refused" } },
+    "POST /api/admin/owner-decisions": { path: "/api/admin/owner-decisions", body: { kind: "grant_approve", ref: "41", note: "parity" } },
   };
 }
 

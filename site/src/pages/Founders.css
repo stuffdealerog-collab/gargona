@@ -1,0 +1,16 @@
+/* /founders: two series side by side, the run left under the lead, the way to buy at the bottom of each card. */
+.mk-founders__left { margin-top: var(--sp-5, 20px); font: 550 15px/22px var(--font-ui); color: var(--text-1); }
+.mk-founders__early { margin-top: 8px; }
+.mk-founders__cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 2vw, 28px); align-items: start; }
+@media (max-width: 760px) { .mk-founders__cards { grid-template-columns: 1fr; } }
+.mk-founders__card .mk-price__features { flex: 1 0 auto; }
+.mk-founders__cta { display: grid; gap: 12px; }
+.mk-price__tax { color: var(--text-3); white-space: nowrap; }
+.mk-founders__warning { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--r-m, 10px); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-2); font: 420 14.5px/22px var(--font-ui); color: var(--text-2); }
+.mk-founders__warning p { margin: 0; }
+.mk-founders__warning-title { font-weight: 600; color: var(--text-1); }
+.mk-founders__ack { display: flex; gap: 8px; align-items: flex-start; color: var(--text-1); cursor: pointer; }
+.mk-founders__ack input { margin-top: 4px; }
+.mk-founders-teaser { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 32px; align-items: center; padding: clamp(22px, 2.6vw, 34px); border-radius: var(--r-2xl); background: var(--bg-1); box-shadow: 0 0 0 1px var(--line-1), var(--hi); }
+@media (max-width: 760px) { .mk-founders-teaser { grid-template-columns: 1fr; } }
+.mk-founders-teaser p { margin: 8px 0 0; color: var(--text-2); }

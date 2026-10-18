@@ -55,10 +55,43 @@ test("every admin screen renders on the server in ru, uz and en, with the new Fo
       assert.match(html.founders, /region-country-4/, "the owner answers an open request");
       assert.doesNotMatch(html.founders, /region-country-3/, "a resolved request has no answer form");
       assert.doesNotMatch(html.foundersSupport, /region-country-/, "a helper only reads");
+      // refund requests (24 §2.8): the owner answers an open one; an answered one and the helper's view have no buttons
+      assert.match(html.founders, /refund-refunded-7/);
+      assert.match(html.founders, /refund-refused-7/);
+      assert.doesNotMatch(html.founders, /refund-refused-6/, "an answered request has no buttons");
+      assert.doesNotMatch(html.foundersSupport, /refund-re/, "a helper only reads");
+      assert.match(html.foundersSupport, /pay_7/);
       // the passkey sheet shows the region.resolve record in words
       assert.match(html.sheet, /UZ/);
       assert.match(html.sheet, /ru_by/);
+      // «Решения для шлюза»: a tab for the owner and the helper; the owner decides open items only, the helper reads
+      assert.match(html.console, /id="admin-tab-decisions"/);
+      assert.match(html.consoleSupport, /id="admin-tab-decisions"/);
+      assert.match(html.decisions, /id="decision-csam_hold-22_1764060000000-note"/, "a hold whose last decision the gateway rejected can be decided again");
+      assert.match(html.decisions, /id="decision-moderation_event-case_9-note"/);
+      assert.doesNotMatch(html.decisions, /decision-grant_over_cap-41-note/, "a signed decision waiting for the gateway: no second one");
+      assert.doesNotMatch(html.decisionsSupport, /-note"/, "a helper only reads");
+      assert.match(html.decisionsSupport, /case_9/);
+      assert.match(html.decisions, /22#1764060000000/);
+      assert.match(html.decisionSheet, /22#1764060000000/);
     }
+    const tr = (s: string) => s.replace(/ /g, " ").replace(/<!-- -->/g, "");
+    const ruD = Object.fromEntries(Object.entries(mod.renderAll("ru")).map(([k, v]) => [k, tr(v)]));
+    assert.match(ruD.console, /Решения для шлюза/);
+    assert.match(ruD.decisions, /Аккаунт на удержании/);
+    assert.match(ruD.decisions, /Снять удержание/);
+    assert.match(ruD.decisions, /Одобрить выдачу — подписано/, "the last decision and its state in words");
+    assert.match(ruD.decisions, /шлюз отклонил .*not_pending/);
+    assert.match(ruD.decisions, /Шлюз не присылал список с \d/, "a stale snapshot is said, with its date");
+    assert.match(ruD.decisionsEmpty, /Шлюз ещё не присылал список/);
+    assert.match(ruD.decisionsEmpty, /Ничего не ждёт решения/);
+    assert.match(ruD.decisionSheet, /Снять удержание с аккаунта\?/);
+    assert.match(ruD.decisionSheet, /Номер на шлюзе/);
+    const uzD = Object.fromEntries(Object.entries(mod.renderAll("uz")).map(([k, v]) => [k, tr(v)]));
+    assert.match(uzD.decisions, /Ushlab turishni olib tashlash/);
+    const enD = Object.fromEntries(Object.entries(mod.renderAll("en")).map(([k, v]) => [k, tr(v)]));
+    assert.match(enD.decisions, /Release the hold/);
+    assert.match(enD.decisionSheet, /Release the account/);
     // the dictionaries put non-breaking spaces after short words; React splits text with <!-- -->
     const ru = Object.fromEntries(Object.entries(mod.renderAll("ru")).map(([k, v]) => [k, v.replace(/\u00a0/g, " ").replace(/<!-- -->/g, "")]));
     assert.match(ru.founders, /Места Founders/);

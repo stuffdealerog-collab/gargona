@@ -44,7 +44,8 @@ export function securityHeaders(config: Config, getScriptHashes: () => string[])
     h.delete("x-grg-style-hash");
     h.set("Content-Security-Policy", buildCsp(config, getScriptHashes(), styleHash && /^sha256-[A-Za-z0-9+/=]+$/.test(styleHash) ? [styleHash] : []));
     h.set("X-Content-Type-Options", "nosniff");
-    h.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    // the desktop link page (/h/<code>) never sends its one-time code onward (24 §3.2)
+    h.set("Referrer-Policy", c.req.path.startsWith("/h/") ? "no-referrer" : "strict-origin-when-cross-origin");
     h.set("X-Frame-Options", "DENY");
     h.set("Cross-Origin-Opener-Policy", "same-origin");
     h.set("Cross-Origin-Resource-Policy", "same-origin");
@@ -122,7 +123,8 @@ export function adminHostGate(config: Config): MiddlewareHandler<AppEnv> {
 }
 
 /** Paths that never use the session cookie (called by providers, Telegram or the desktop app). */
-const CSRF_EXEMPT = [/^\/api\/webhooks\//, /^\/api\/telegram\/webhook$/, /^\/api\/device\/(start|poll|redeem|release)$/, /^\/api\/license/];
+// /api/handoff: the desktop app with its refresh token (Bearer), never a cookie
+const CSRF_EXEMPT = [/^\/api\/webhooks\//, /^\/api\/telegram\/webhook$/, /^\/api\/device\/(start|poll|redeem|release)$/, /^\/api\/license/, /^\/api\/handoff$/];
 
 /**
  * Each host accepts only its own origin (К0b): the admin host only ADMIN_URL's, the site host only PUBLIC_URL's

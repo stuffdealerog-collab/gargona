@@ -18,8 +18,10 @@ import { useApi } from "../../lib/useApi.ts";
 import { formatLicenceKeyInput, normalizeLicenceKey } from "../../shared/codes.ts";
 import { countryOptions } from "../../shared/countries.ts";
 import type {
+  CancelPreview,
   DeviceView,
   EntitlementView,
+  FoundersSeatView,
   MeResponse,
   PaymentView,
   PersonalKeyRevealResponse,
@@ -92,6 +94,9 @@ export function StatusBanners({ me }: { me: MeResponse }) {
   const { t, tp, fmt } = useI18n();
   const ent = me.entitlement;
   const kind = entKind(ent);
+  // the desktop's one-hour session (24 §3.2): say what it cannot do before a button answers 403
+  const handoff = me.session?.via === "handoff" ? <Notice>{t("handoff.limited")}</Notice> : null;
+  if (handoff && kind !== "expiring" && kind !== "grace" && kind !== "expired") return handoff;
   const renewTo = ent.plan && isPaidPlanId(ent.plan) ? `/checkout/${ent.plan}` : "/pricing";
   const renew = (
     <Link className="m-banner__action" to={renewTo}>
@@ -150,7 +155,11 @@ export function SubscriptionCard({
   const kind = entKind(ent);
   const tone = kindTone(kind);
   const [confirm, setConfirm] = useState(false);
+  const [preview, setPreview] = useState<CancelPreview | null>(null);
+  const [refundSent, setRefundSent] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "info"; text: string; href?: string } | null>(null);
+  const founders = ent.source === "founders" ? (me.founders.find((s) => s.status === "paid" || s.status === "gift") ?? null) : null;
+  const forever = founders?.series === "lifetime";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const until = shortDate(fmt, ent.periodEnd);
@@ -160,6 +169,7 @@ export function SubscriptionCard({
   if (kind === "none") line = me.trialAvailable ? t("member.sub.none", { days: tp("plural.days", config?.trialDays ?? PLANS.trial.days) }) : t("member.sub.noneNoTrial");
   else if (kind === "expired") line = t("member.sub.expiredOn", { date: shortDate(fmt, ent.validUntil ?? ent.periodEnd) });
   else if (kind === "grace") line = t("ent.grace", { days: tp("plural.days", ent.daysLeft) });
+  else if (forever) line = t("fcard.forever");
   else line = t("member.sub.until", { date: until });
 
   let meta: string | null = null;
@@ -180,6 +190,40 @@ export function SubscriptionCard({
     try {
       await api("/api/trial/start", { method: "POST" });
       setNotice({ tone: "ok", text: t("checkout.trial.started", { days: tp("plural.days", config?.trialDays ?? PLANS.trial.days) }) });
+      onChanged();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // one screen before the cancel (24 §2.8): until when, what stays, the refund the rules allow with its amount
+  const openCancel = async () => {
+    setError(null);
+    setRefundSent(false);
+    try {
+      setPreview(await api<CancelPreview>("/api/me/subscription/cancel-preview"));
+      setConfirm(true);
+    } catch (e) {
+      setError(e);
+    }
+  };
+
+  const askRefund = async (paymentId: number) => {
+    await api("/api/me/refund", { json: { paymentId } });
+    setRefundSent(true);
+  };
+
+  const resume = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ ok: boolean; manageUrl?: string | null }>("/api/me/subscription/resume", { method: "POST" });
+      if (!r.ok && r.manageUrl) {
+        setNotice({ tone: "info", text: t("member.cancel.manage", { provider: sourceName(t, sub?.provider ?? ent.source) }), href: r.manageUrl });
+        window.open(r.manageUrl, "_blank", "noopener,noreferrer");
+      } else setNotice({ tone: "ok", text: t("sub.resumed") });
       onChanged();
     } catch (e) {
       setError(e);
@@ -228,7 +272,7 @@ export function SubscriptionCard({
           {t("app.change")}
         </Link>
         {sub?.canCancel && (
-          <button type="button" className="btn btn--danger" onClick={() => setConfirm(true)}>
+          <button type="button" className="btn btn--danger" onClick={() => void openCancel()}>
             {t("app.cancelRenewal")}
           </button>
         )}
@@ -243,9 +287,15 @@ export function SubscriptionCard({
   } else {
     actions = (
       <>
-        <Link className="btn btn--primary" to={renewTo}>
-          {t("app.renew")}
-        </Link>
+        {kind === "active" && ent.cancelAtPeriodEnd && sub?.canCancel ? (
+          <button type="button" className="btn btn--primary" onClick={() => void resume()} disabled={busy} aria-busy={busy}>
+            {t("sub.resume")}
+          </button>
+        ) : founders ? null : (
+          <Link className="btn btn--primary" to={renewTo}>
+            {t("app.renew")}
+          </Link>
+        )}
         <Link className="btn btn--secondary" to="/pricing">
           {t("app.change")}
         </Link>
@@ -274,6 +324,10 @@ export function SubscriptionCard({
             <span className="m-ring__dash" aria-hidden="true">
               —
             </span>
+          ) : forever ? (
+            <span className="m-ring__num" aria-hidden="true">
+              ∞
+            </span>
           ) : (
             <>
               <span className="m-ring__num" aria-hidden="true">
@@ -286,7 +340,7 @@ export function SubscriptionCard({
           )}
         </Ouroboros>
         <div className="m-sub__text">
-          <p className="m-sub__plan">{okina(kind === "none" ? t("ent.none") : planName(t, ent))}</p>
+          <p className="m-sub__plan">{okina(kind === "none" ? t("ent.none") : founders ? t(`plan.founders_${founders.series}`) : planName(t, ent))}</p>
           <p className="m-sub__line">{line}</p>
           {meta && <p className="m-meta">{meta}</p>}
         </div>
@@ -308,14 +362,98 @@ export function SubscriptionCard({
       <ErrorNote error={error} />
       <ConfirmSheet
         open={confirm}
-        title={t("app.cancelConfirm", { date: until })}
-        body={t("member.cancel.body")}
-        confirmLabel={t("app.cancelRenewal")}
+        title={t("cancel.title")}
+        body={`${t("cancel.until", { date: shortDate(fmt, preview?.accessUntil ?? ent.periodEnd) })} ${t("cancel.keeps")}`}
+        confirmLabel={t("cancel.confirm")}
         dismissLabel={t("member.cancel.keep")}
         danger
         onClose={() => setConfirm(false)}
         onConfirm={cancelRenewal}
-      />
+      >
+        {preview?.refund && (
+          <RefundOfferLine offer={preview.refund} sent={refundSent || preview.refund.requested} text={t("cancel.refund", { amount: fmt.money(preview.refund.amountMinor, preview.refund.currency), date: shortDate(fmt, preview.refund.until) })} onAsk={askRefund} />
+        )}
+      </ConfirmSheet>
+    </Card>
+  );
+}
+
+/** A refund the rules allow, with its exact amount; the request goes to the owner, who refunds at the checkout. */
+function RefundOfferLine({ offer, sent, text, onAsk }: { offer: { paymentId: number; amountMinor: number; currency: string }; sent: boolean; text: string; onAsk: (paymentId: number) => Promise<void> }) {
+  const { t, fmt } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  if (sent) return <Notice tone="ok">{t("refund.sent")}</Notice>;
+  return (
+    <div className="m-refund">
+      <p className="sheet__body">{text}</p>
+      <button
+        type="button"
+        className="btn btn--secondary"
+        disabled={busy}
+        aria-busy={busy}
+        onClick={() => {
+          setBusy(true);
+          setError(null);
+          onAsk(offer.paymentId).catch(setError).finally(() => setBusy(false));
+        }}
+      >
+        {t("cancel.refund.do", { amount: fmt.money(offer.amountMinor, offer.currency) })}
+      </button>
+      <ErrorNote error={error} />
+    </div>
+  );
+}
+
+// ── Founders card (24 §2.11, К1 criteria 6, 8, 9) ─────────────────────────────
+
+export function FoundersCard({ me, onChanged, className = "" }: { me: MeResponse; onChanged: () => void; className?: string }) {
+  const { t, fmt } = useI18n();
+  const [sent, setSent] = useState<number | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const seats: FoundersSeatView[] = me.founders ?? [];
+  if (!seats.length) return null;
+  const ask = async (paymentId: number) => {
+    setError(null);
+    try {
+      await api("/api/me/refund", { json: { paymentId } });
+      setSent(paymentId);
+      onChanged();
+    } catch (e) {
+      setError(e);
+    }
+  };
+  return (
+    <Card title={t("fcard.title")} className={`m-founders ${className}`}>
+      <ul role="list" className="m-rows">
+        {seats.map((s) => (
+          <li key={`${s.series}-${s.number}`} className="m-row">
+            <span className="m-row__main">
+              <span className="m-row__title num">{s.series === "lifetime" ? t("fcard.lifetime", { number: s.number }) : t("fcard.year", { number: s.number })}</span>
+              <span className="m-meta">{s.series === "lifetime" ? t("fcard.forever") : null}</span>
+              {s.cloudUntil && <span className="m-meta">{t("fcard.cloud", { date: shortDate(fmt, s.cloudUntil) })}</span>}
+            </span>
+            {s.refund &&
+              (s.refund.requested || sent === s.refund.paymentId ? (
+                <span className="pill">{t("refund.requested")}</span>
+              ) : (
+                <button type="button" className="btn btn--ghost" onClick={() => void ask(s.refund!.paymentId)}>
+                  {t("fcard.refund", { amount: fmt.money(s.refund.amountMinor, s.refund.currency), date: shortDate(fmt, s.refund.until) })}
+                </button>
+              ))}
+          </li>
+        ))}
+      </ul>
+      {seats.some((s) => s.portalUrl) && (
+        <div className="m-actions">
+          <a className="btn btn--ghost" href={seats.find((s) => s.portalUrl)!.portalUrl!} target="_blank" rel="noopener noreferrer">
+            {t("fcard.portal")}
+            <IconArrowUpRight size={14} />
+          </a>
+        </div>
+      )}
+      {sent != null && <Notice tone="ok">{t("refund.sent")}</Notice>}
+      <ErrorNote error={error} />
     </Card>
   );
 }
@@ -872,7 +1010,7 @@ const PLAN_CHOICES: PaidPlanId[] = ["pro_month", "pro_year"];
 
 export function PlansCard({ me, className = "" }: { me: MeResponse; className?: string }) {
   const { t, fmt } = useI18n();
-  const [currency, setCurrency] = useCurrency();
+  const [currency, setCurrency] = useCurrency({ country: me.user.declaredCountry, profile: me.user.regionProfile });
   const price = usePrice();
   const ent = me.entitlement;
   const active = ent.state === "active" || ent.state === "grace";

@@ -1,7 +1,8 @@
 /**
  * /download (DESIGN.md §8.2): the Windows installer from GET /api/release (version, date, size,
  * SHA-256, «Что нового» in the visitor's language), what happens after installing, and a trial link.
- * When no release is published yet, says so and points to the channel (only if it is configured).
+ * When no release is published yet, says so and points to the channel (only if it is configured). Ends with the R0.3
+ * block «Где что работает» (23 §2.4), word for word.
  */
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -9,6 +10,7 @@ import { CopyButton, Slit } from "../components/Feedback.tsx";
 import { IconArrowUpRight, IconDownload } from "../components/Icons.tsx";
 import { Mark } from "../components/Mark.tsx";
 import { useReveal } from "../components/marketing/useReveal.ts";
+import { WhereItWorksBlock } from "../components/marketing/WhereItWorks.tsx";
 import { PLANS } from "../config/plans.ts";
 import { useI18n } from "../i18n/index.tsx";
 import { api } from "../lib/api.ts";
@@ -142,6 +144,7 @@ export default function Download() {
           </div>
         </section>
       )}
+      <WhereItWorksBlock which="download" />
     </div>
   );
 }

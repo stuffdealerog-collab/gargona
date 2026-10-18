@@ -103,6 +103,9 @@ export function createMockProvider(deps: Pick<BaseDeps, "config" | "appSecret" |
       return { ...base, kind };
     },
 
+    async resume() {
+      return { kind: "resumed" };
+    },
     async cancel() {
       return { kind: "canceled" };
     },

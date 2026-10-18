@@ -83,12 +83,12 @@ export function expandIpv6(ip: string): string[] {
 
 type AuditDeps = Pick<BaseDeps, "db" | "now"> & Partial<Pick<BaseDeps, "appSecret">>;
 
-/** Who did it: a user id, or one of 'system' | 'cli' | 'migration' | 'webhook:<provider>'. */
+/** Who did it: a user id, or one of 'system' | 'cli' | 'migration' | 'gateway' | 'webhook:<provider>'. */
 export type AuditActor = number | string | null | undefined;
 
 function actorColumns(actor: AuditActor): { actorUserId: number | null; actor: string } {
   if (typeof actor === "number") return { actorUserId: actor, actor: `user:${actor}` };
-  if (typeof actor === "string" && /^(system|cli|migration|webhook:[a-z0-9_-]{1,32})$/.test(actor)) return { actorUserId: null, actor };
+  if (typeof actor === "string" && /^(system|cli|migration|gateway|webhook:[a-z0-9_-]{1,32})$/.test(actor)) return { actorUserId: null, actor };
   return { actorUserId: null, actor: "system" };
 }
 

@@ -28,6 +28,8 @@
 .mk-pricing__cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: clamp(12px, 1.6vw, 20px); align-items: stretch; }
 @media (max-width: 760px) { .mk-pricing__cards { grid-template-columns: 1fr; } }
 
+/* «+ налог вашей страны, если он есть» next to the amount charged (24 К1 criterion 5) */
+.mk-price__tax { color: var(--text-3); white-space: nowrap; }
 .mk-price {
   position: relative;
   display: flex;

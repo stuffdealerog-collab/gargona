@@ -82,6 +82,7 @@ export interface CheckoutResult {
 }
 
 export type CancelResult = { kind: "canceled" } | { kind: "manage"; url: string };
+export type ResumeResult = { kind: "resumed" } | { kind: "manage"; url: string };
 
 export interface PaymentProvider {
   readonly id: ProviderId;
@@ -101,6 +102,8 @@ export interface PaymentProvider {
   verifyWebhook(rawBody: string, headers: Headers): Promise<NormalizedEvent | null>;
   /** Stop auto-renewal. Absent → the provider has no API for it (show manageUrl). */
   cancel?(sub: SubscriptionRow): Promise<CancelResult>;
+  /** Undo a cancellation before the period ends («Возобновить», 24 §2.8). Absent → the provider's own page. */
+  resume?(sub: SubscriptionRow): Promise<ResumeResult>;
   manageUrl?(sub: SubscriptionRow): string | null;
 }
 

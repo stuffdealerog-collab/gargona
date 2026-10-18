@@ -156,13 +156,26 @@ export function monthlyEquivalentRounded(plan: PaidPlanId, currency: Currency): 
   return { minor, approx: minor !== exact };
 }
 
+/** Where the visitor is, as far as we know: the account's declared country and profile, else GET /api/region. */
+export interface CurrencyPlace {
+  country?: string | null;
+  profile?: "std" | "ru_by" | "closed" | null;
+}
+
 /**
- * Default display currency for a UI locale (the visitor can switch). A Russian interface sees dollars: the
- * currency follows the way of paying, never the language (24 К1 criterion 4), and there are no rubles before gate R.
+ * Default display currency (the visitor can switch), R1.7 (Obsidian «23 Пользователи из России» §3.8, «04» §13): the
+ * currency follows the way of paying — the region profile and the country — never the language (24 К1 criterion 4):
+ * - profile ru_by or closed: dollars. Rubles are not a currency before gate R; after it they belong to the ru_by
+ *   profile only, never to a Russian interface;
+ * - Uzbekistan: sums (local cards), whatever the language — a Russian interface in Tashkent sees sums;
+ * - any other known country: dollars (a Russian interface in Almaty too);
+ * - nothing known (no account, no IP answer yet): an Uzbek interface sees sums, every other one dollars.
  */
-export function defaultCurrencyForLocale(locale: string): Currency {
-  if (locale.startsWith("uz")) return "UZS";
-  return "USD";
+export function defaultCurrencyForLocale(locale: string, place: CurrencyPlace = {}): Currency {
+  if (place.profile === "ru_by" || place.profile === "closed") return "USD";
+  const country = place.country?.toUpperCase() ?? null;
+  if (country) return country === "UZ" ? "UZS" : "USD";
+  return locale.startsWith("uz") ? "UZS" : "USD";
 }
 
 // ── Founders (E8.2; Obsidian «04 Экономика» §3.6, 13 №10) ─────────────────────────

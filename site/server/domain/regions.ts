@@ -16,6 +16,8 @@
  * questions for routing; test/regions-registry.test.ts fails when they drift apart.
  */
 import type { Context } from "hono";
+import { SignJWT } from "jose";
+import type { RegionResponse } from "../../src/shared/api-types.ts";
 import type { BaseDeps } from "../deps.ts";
 import { HttpError } from "../lib/errors.ts";
 import { geoLookup } from "../lib/geo.ts";
@@ -81,15 +83,59 @@ export function requestGeo(deps: Pick<BaseDeps, "config"> & Partial<Pick<BaseDep
 
 const has = (list: readonly string[], v: string | null | undefined) => v != null && list.includes(v);
 
+export type RegionProfile = "std" | "ru_by" | "closed";
+
+/** The commercial profile of a place (23 §3.1): closed territories first (Crimea is closed whatever country it reads). */
+export function profileOfPlace(country: string | null, region: string | null): RegionProfile {
+  if (has(CLOSED_COUNTRIES, country) || has(CLOSED_REGIONS, region)) return "closed";
+  if (has(RU_BY, country)) return "ru_by";
+  return "std";
+}
+
+export const REGION_TOKEN_TYP = "region+jwt";
+export const REGION_TOKEN_AUDIENCE = "gargona-app";
+/** 23 §3.2: the signed answer lives at most 7 days. */
+export const REGION_TOKEN_TTL_S = 7 * 86_400;
+
+/**
+ * GET /api/region (R1.1, R1.7; 23 §3.2): where the request comes from, by IP only — for the app's confirmation screen,
+ * the display currency and the banner, never to switch a feature off. The IP is looked up and forgotten: it is not in
+ * the answer, the token, the database or the log. `token` is the same answer signed with the licence key (EdDSA,
+ * typ region+jwt, aud gargona-app, exp = iat + 7 days), so the free app can keep it without trusting the network.
+ */
+export async function regionAnswer(deps: Pick<BaseDeps, "config" | "now" | "licenceKeys"> & Partial<Pick<BaseDeps, "log">>, c: Context): Promise<RegionResponse> {
+  const geo = requestGeo(deps, c);
+  const answer = {
+    country: geo.country,
+    ...(geo.region ? { region: geo.region } : {}),
+    profile: profileOfPlace(geo.country, geo.region),
+    source: geo.country || geo.region ? ("ip" as const) : ("none" as const),
+  };
+  const iat = Math.floor(deps.now() / 1000);
+  const token = await new SignJWT({ ...answer })
+    .setProtectedHeader({ alg: "EdDSA", kid: deps.licenceKeys.kid, typ: REGION_TOKEN_TYP })
+    .setIssuer(deps.config.publicOrigin)
+    .setAudience(REGION_TOKEN_AUDIENCE)
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + REGION_TOKEN_TTL_S)
+    .sign(deps.licenceKeys.privateKey);
+  return { ...answer, token };
+}
+
 export interface CheckoutBlock {
   /** declared (the member's own answer) | profile (the account's region profile) | ip (where the request comes from) */
   detail: "declared" | "profile" | "ip";
 }
 
-/** The account's own part of the rule (declared country, profile): what Telegram's Stars invoices can check. */
+/**
+ * The account's own part of the rule (declared country, profile): what Telegram's Stars invoices can check. A country
+ * declared closed once keeps it closed (declared_closed_at) until the owner confirms another one.
+ */
 export function accountCheckoutBlock(deps: Pick<BaseDeps, "db">, userId: number): CheckoutBlock | null {
-  const u = deps.db.prepare("SELECT declared_country, region_profile FROM users WHERE id = ?").get(userId) as { declared_country: string | null; region_profile: string } | undefined;
-  if (u && (has(RU_BY, u.declared_country) || has(CLOSED_COUNTRIES, u.declared_country))) return { detail: "declared" };
+  const u = deps.db.prepare("SELECT declared_country, declared_closed_at, region_profile FROM users WHERE id = ?").get(userId) as
+    | { declared_country: string | null; declared_closed_at: number | null; region_profile: string }
+    | undefined;
+  if (u && (u.declared_closed_at != null || has(RU_BY, u.declared_country) || has(CLOSED_COUNTRIES, u.declared_country))) return { detail: "declared" };
   if (u && (u.region_profile === "ru_by" || u.region_profile === "closed")) return { detail: "profile" };
   return null;
 }
@@ -171,7 +217,8 @@ export function resolveRegionReview(
   return deps.db.transaction(() => {
     const rec = regionResolveRecord(deps, input.reviewId, input.outcome, input.country);
     const userId = rec.userId as number;
-    if (input.outcome === "cleared") deps.db.prepare("UPDATE users SET declared_country = ?, region_profile = 'std' WHERE id = ?").run(rec.country, userId);
+    // the owner's confirmed country is the only way a closed declaration is lifted (declared_closed_at)
+    if (input.outcome === "cleared") deps.db.prepare("UPDATE users SET declared_country = ?, declared_closed_at = NULL, region_profile = 'std' WHERE id = ?").run(rec.country, userId);
     deps.db
       .prepare("UPDATE region_reviews SET resolved_at = ?, outcome = ? WHERE id = ? AND resolved_at IS NULL")
       .run(deps.now(), input.outcome === "cleared" ? `cleared:${rec.country}` : "refused", input.reviewId);

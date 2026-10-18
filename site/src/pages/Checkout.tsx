@@ -128,7 +128,7 @@ function PaidCheckout({ plan }: { plan: PaidPlanId }) {
   const { t, tp, fmt } = useI18n();
   const { status, me } = useSession();
   const config = useConfig();
-  const [currency, setCurrency] = useCurrency();
+  const [currency, setCurrency] = useCurrency(me ? { country: me.user.declaredCountry, profile: me.user.regionProfile } : null);
   const providers = useMemo(() => (config?.providers ?? []).filter((p) => p.plans.includes(plan)), [config, plan]);
   const [chosen, setChosen] = useState<ProviderId | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -179,7 +179,9 @@ function PaidCheckout({ plan }: { plan: PaidPlanId }) {
             <dt>{t("pay.period")}</dt>
             <dd>{tp("plural.months", def.months)}</dd>
             <dt>{t("checkout.total")}</dt>
-            <dd className="num">{priceText}</dd>
+            <dd className="num">
+              {priceText} <span className="f-meta">{t("pricing.tax")}</span>
+            </dd>
           </dl>
           <CurrencySwitch value={currency} onChange={setCurrency} isDisabled={(c) => provider != null && !provider.currencies.includes(c)} />
           {PRICES_ARE_PLACEHOLDERS && <p className="f-meta">{t("plan.placeholderNote")}</p>}

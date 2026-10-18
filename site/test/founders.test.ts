@@ -80,7 +80,7 @@ test("Founders: closed until gate K decides; plan B reserves numbers in order at
   await off.login();
   assert.equal((await off.json("/api/founders/reserve", { method: "POST", json: { series: "lifetime" } })).body.error, "founders_closed");
 
-  const h = await createHarness({ FOUNDERS_SALE: "reserve", ALERT_EMAIL: "alerts@example.com" });
+  const h = await createHarness({ FOUNDERS_SALE: "reserve", FOUNDERS_ACCESS: "public", ALERT_EMAIL: "alerts@example.com" });
   await member(h, "a", "100000201", { country: "UZ" });
   await member(h, "b", "100000202", { country: "KZ" });
   await member(h, "c", "100000203", { country: "HK" });
@@ -125,7 +125,7 @@ test("Founders: closed until gate K decides; plan B reserves numbers in order at
 });
 
 test("Freemius webhook: wrong signature, replay, a lower amount or an unknown plan give nothing; a paid reservation keeps its number", async () => {
-  const h = await createHarness({ FOUNDERS_SALE: "reserve", FREEMIUS_SECRET_KEY: FS_SECRET, FREEMIUS_PLAN_LIFETIME: "777", FREEMIUS_PLAN_YEAR: "778", ALERT_EMAIL: "alerts@example.com" });
+  const h = await createHarness({ FOUNDERS_SALE: "reserve", FOUNDERS_ACCESS: "public", FREEMIUS_SECRET_KEY: FS_SECRET, FREEMIUS_PLAN_LIFETIME: "777", FREEMIUS_PLAN_YEAR: "778", ALERT_EMAIL: "alerts@example.com" });
   const buyer = await member(h, "buyer", "100000301", { country: "UZ", email: "buyer@example.com" });
   await h.json("/api/founders/reserve", { method: "POST", as: "buyer", json: { series: "lifetime" } });
   // gate K opened the paid checkout: the owner switched the sale to Freemius (week 7)
@@ -140,11 +140,11 @@ test("Freemius webhook: wrong signature, replay, a lower amount or an unknown pl
   assert.equal((await send(event("evt_1"), signFreemius(event("evt_1"), "another-secret"))).status, 401);
   // a lower amount than the seat's fixed price: nothing, an alarm
   const cheap = JSON.stringify({ id: "evt_cheap", type: "payment.created", objects: { user: { email: "buyer@example.com" }, payment: { id: "pay_cheap", gross: 1, currency: "USD", plan_id: "777" } } });
-  assert.equal((await send(cheap)).status, 400);
+  assert.deepEqual([(await send(cheap)).body.ignored, (await send(cheap)).body.duplicate], ["amount", true], "final: once, then a duplicate");
   assert.equal(seat().status, "reserved");
   // an unknown plan: nothing, an alarm
   const unknown = JSON.stringify({ id: "evt_unknown", type: "payment.created", objects: { user: { email: "buyer@example.com" }, payment: { id: "pay_u", gross: 249, currency: "USD", plan_id: "999" } } });
-  assert.equal((await send(unknown)).status, 400);
+  assert.equal((await send(unknown)).body.ignored, "plan");
   // the right one
   assert.equal((await send(event("evt_1"))).status, 200);
   const paid = seat();
@@ -169,7 +169,7 @@ test("Freemius webhook: wrong signature, replay, a lower amount or an unknown pl
 });
 
 test("Founders plan B is guarded: a proven sign-in only, 7 days per reservation, a site-wide hourly cap with an alarm", async () => {
-  const h = await createHarness({ FOUNDERS_SALE: "reserve", ALERT_EMAIL: "alerts@example.com" });
+  const h = await createHarness({ FOUNDERS_SALE: "reserve", FOUNDERS_ACCESS: "public", ALERT_EMAIL: "alerts@example.com" });
   const reserve = (as: string, series = "lifetime") => h.json("/api/founders/reserve", { method: "POST", as, json: { series } });
   // an account without a proven sign-in (only an identity taken from a payment, or a key-only account) reserves nothing
   const keyOnly = await member(h, "keyonly", "100000501", { country: "UZ" });
@@ -214,7 +214,7 @@ test("Founders plan B is guarded: a proven sign-in only, 7 days per reservation,
 });
 
 test("Freemius: a payment outside FOUNDERS_SALE=freemius, a sandbox event in production or a body over 256 KB gives nothing; production refuses the paid modes until week 7", async () => {
-  const h = await createHarness({ FOUNDERS_SALE: "off", FREEMIUS_SECRET_KEY: FS_SECRET, FREEMIUS_PLAN_LIFETIME: "777", ALERT_EMAIL: "alerts@example.com" });
+  const h = await createHarness({ FOUNDERS_SALE: "off", FOUNDERS_ACCESS: "public", FREEMIUS_SECRET_KEY: FS_SECRET, FREEMIUS_PLAN_LIFETIME: "777", ALERT_EMAIL: "alerts@example.com" });
   await member(h, "buyer", "100000801", { country: "UZ", email: "buyer@example.com" });
   const send = (raw: string) => h.json("/api/webhooks/freemius", { method: "POST", as: "fs", headers: { "content-type": "application/json", "x-signature": signFreemius(raw, FS_SECRET) }, body: raw });
   const paid = (id: string, extra: Record<string, unknown> = {}) =>
@@ -248,8 +248,9 @@ test("Freemius: a payment outside FOUNDERS_SALE=freemius, a sandbox event in pro
   const big = await h.req("/api/webhooks/freemius", { method: "POST", headers: { "content-type": "application/json", "x-signature": "0".repeat(64) }, body: "x".repeat(3 * 1024 * 1024) });
   assert.equal(big.status, 413);
 
-  // production accepts off and reserve only, until the paid checkout of week 7
+  // production: lava never (no paid Lava.top Founders checkout); freemius only with the complete config (founders-checkout.test.ts)
   const prod = { NODE_ENV: "production", PUBLIC_URL: "https://gargona.uz" };
-  for (const mode of ["lava", "freemius"]) assert.throws(() => loadConfig({ ...prod, FOUNDERS_SALE: mode }), (e: Error) => e instanceof ConfigError && /week 7/.test(e.message));
+  assert.throws(() => loadConfig({ ...prod, FOUNDERS_SALE: "lava" }), (e: Error) => e instanceof ConfigError && /FOUNDERS_SALE=lava/.test(e.message));
+  assert.throws(() => loadConfig({ ...prod, FOUNDERS_SALE: "freemius" }), (e: Error) => e instanceof ConfigError && /complete Freemius config/.test(e.message));
   assert.equal(loadConfig({ ...prod, FOUNDERS_SALE: "reserve" }).FOUNDERS_SALE, "reserve");
 });

@@ -32,6 +32,9 @@ const member: DictPart[] = ["member"];
 export const Pricing = page(() => import("./pages/Pricing.tsx"));
 export const Download = page(() => import("./pages/Download.tsx"));
 export const Hub = page(() => import("./pages/Hub.tsx"));
+export const Founders = page(() => import("./pages/Founders.tsx"));
+export const Where = page(() => import("./pages/Where.tsx"));
+const Handoff = page(() => import("./pages/Handoff.tsx"));
 const Login = page(() => import("./pages/Login.tsx"), member);
 const LoginEmail = page(() => import("./pages/LoginEmail.tsx"));
 const Activate = page(() => import("./pages/Activate.tsx"), member);
@@ -46,12 +49,13 @@ const Overview = page(() => import("./pages/app/Overview.tsx"), member);
 const AppDownload = page(() => import("./pages/app/AppDownload.tsx"), member);
 const Devices = page(() => import("./pages/app/Devices.tsx"), member);
 const Billing = page(() => import("./pages/app/Billing.tsx"), member);
+const Credits = page(() => import("./pages/app/Credits.tsx"), member);
 const Help = page(() => import("./pages/app/Help.tsx"), member);
 const Admin = page(() => import("./pages/Admin.tsx"), member);
 const AdminShell = page(() => import("./pages/admin/AdminShell.tsx"), member);
 
 /** Pages the production server prerenders per locale (public, the same for every visitor). */
-export const PRERENDERED_PATHS = ["/", "/pricing", "/download", "/hub"] as const;
+export const PRERENDERED_PATHS = ["/", "/pricing", "/download", "/hub", "/founders", "/where"] as const;
 
 export const routes: RouteObject[] = [
   {
@@ -62,6 +66,9 @@ export const routes: RouteObject[] = [
       { path: "/pricing", element: <Pricing /> },
       { path: "/download", element: <Download /> },
       { path: "/hub", element: <Hub /> },
+      { path: "/founders", element: <Founders /> },
+      { path: "/where", element: <Where /> },
+      { path: "/h/:code", element: <Handoff /> },
       { path: "/login", element: <Login /> },
       { path: "/login/email", element: <LoginEmail /> },
       { path: "/activate", element: <Activate /> },
@@ -84,6 +91,7 @@ export const routes: RouteObject[] = [
       { path: "/app/download", element: <AppDownload /> },
       { path: "/app/devices", element: <Devices /> },
       { path: "/app/billing", element: <Billing /> },
+      { path: "/app/credits", element: <Credits /> },
       { path: "/app/payments", element: <Navigate to="/app/billing" replace /> },
       { path: "/app/help", element: <Help /> },
     ],
@@ -104,6 +112,9 @@ const PAGES_BY_PATH: Array<[RegExp, PageComponent[]]> = [
   [/^\/pricing\/?$/, [Pricing]],
   [/^\/download\/?$/, [Download]],
   [/^\/hub\/?$/, [Hub]],
+  [/^\/founders\/?$/, [Founders]],
+  [/^\/where\/?$/, [Where]],
+  [/^\/h\/[^/]+\/?$/, [Handoff]],
   [/^\/login\/email\/?$/, [LoginEmail]],
   [/^\/login\/?$/, [Login]],
   [/^\/activate\/?$/, [Activate]],
@@ -115,6 +126,7 @@ const PAGES_BY_PATH: Array<[RegExp, PageComponent[]]> = [
   [/^\/app\/download\/?$/, [MemberLayout, AppDownload]],
   [/^\/app\/devices\/?$/, [MemberLayout, Devices]],
   [/^\/app\/(billing|payments)\/?$/, [MemberLayout, Billing]],
+  [/^\/app\/credits\/?$/, [MemberLayout, Credits]],
   [/^\/app\/help\/?$/, [MemberLayout, Help]],
   [/^\/admin\/?$/, [AdminShell, Admin]],
 ];

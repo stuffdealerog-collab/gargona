@@ -42,7 +42,7 @@ import { cleanName, createUser } from "../domain/users.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import { RULES } from "../lib/ratelimit.ts";
-import { jsonBody, rateLimit, requireUser, withRedeemLimits, type AppEnv, type Ctx } from "../http.ts";
+import { jsonBody, rateLimit, requireFullSession, requireUser, withRedeemLimits, type AppEnv, type Ctx } from "../http.ts";
 
 /** Device names end up in the dashboard and admin tables: same cleaning as display names. */
 const cleanField = (max: number) =>
@@ -261,8 +261,9 @@ export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
   });
 
   // ── website: /activate ───────────────────────────────────────────────────────
+  // linking a computer needs a real sign-in, never the desktop's one-hour session (24 §3.2, К1 criterion 3)
   app.get("/api/device/lookup", (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.deviceConfirm, `dconfirm:${userId}`);
     const link = findLinkByUserCode(deps, userCodeParam(c.req.query("code")));
     if (!link) throw new HttpError(404, "device_code_invalid");
@@ -277,7 +278,7 @@ export function deviceRoutes(app: Hono<AppEnv>, deps: Deps): void {
   });
 
   app.post("/api/device/confirm", async (c) => {
-    const userId = requireUser(c);
+    const userId = requireFullSession(c);
     rateLimit(deps, RULES.deviceConfirm, `dconfirm:${userId}`);
     const body = await jsonBody(c, z.object({ code: z.string().max(16) }));
     const link = approveDeviceLink(deps, userCodeParam(body.code), userId);

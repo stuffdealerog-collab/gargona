@@ -33,6 +33,7 @@ import { CodesTable, Grants } from "./admin/Grants.tsx";
 import { Journal } from "./admin/Journal.tsx";
 import { Limits } from "./admin/Limits.tsx";
 import { OwnerKeys } from "./admin/Owner.tsx";
+import { DecisionsAdmin } from "./admin/Decisions.tsx";
 import { FoundersAdmin } from "./admin/Founders.tsx";
 import { AdminElsewhere, AdminLogin, fragmentToken, SessionBar, SetupFlow, useAdminSession } from "./admin/Session.tsx";
 import { Visits } from "./admin/Visits.tsx";
@@ -40,9 +41,9 @@ import { PasskeySheet } from "./admin/PasskeySheet.tsx";
 import "../components/member/segmented.css";
 import "./app/member.css";
 
-type Tab = "grants" | "codes" | "limits" | "owner" | "journal" | "users" | "payments" | "founders" | "waitlist" | "visits" | "webhooks" | "app";
+type Tab = "grants" | "codes" | "limits" | "owner" | "journal" | "users" | "payments" | "founders" | "decisions" | "waitlist" | "visits" | "webhooks" | "app";
 /** What a «support» helper sees (24 §4.1): reading only. */
-const SUPPORT_TABS = new Set<Tab>(["codes", "limits", "journal", "users", "payments", "founders", "waitlist", "visits", "webhooks"]);
+const SUPPORT_TABS = new Set<Tab>(["codes", "limits", "journal", "users", "payments", "founders", "decisions", "waitlist", "visits", "webhooks"]);
 
 export default function Admin() {
   const [bootstrap] = useState(() => fragmentToken("bootstrap"));
@@ -79,6 +80,7 @@ export function Console({ role }: { role: "owner" | "support" }) {
     ["users", t("admin.users")],
     ["payments", t("admin.payments")],
     ["founders", t("adminx.founders.tab")],
+    ["decisions", t("adminx.decisions.tab")],
     ["waitlist", t("console.waitlist")],
     ["visits", t("adminx.visits.tab")],
     ["webhooks", t("admin.webhooks")],
@@ -123,6 +125,7 @@ export function Console({ role }: { role: "owner" | "support" }) {
         {tab === "users" && <Users />}
         {tab === "payments" && <Payments />}
         {tab === "founders" && <FoundersAdmin role={role} />}
+        {tab === "decisions" && <DecisionsAdmin role={role} />}
         {tab === "waitlist" && <WaitlistAdmin />}
         {tab === "visits" && <Visits />}
         {tab === "webhooks" && <Webhooks />}

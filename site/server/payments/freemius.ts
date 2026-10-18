@@ -11,8 +11,8 @@
  * - Sandbox events (`is_live` false, or a payment marked `is_test`) never give a seat in production; an event
  *   that does not say it is live counts as a sandbox one there (fail closed: the owner gets an alarm).
  *
- * The payload fields read here (id, type, is_live, objects.user.email, objects.payment.{id,gross,currency,plan_id,
- * is_test}, objects.license.plan_id) must be checked against Freemius' documentation and a sandbox event before
+ * The payload fields read here (id, type, is_live, objects.user.{email,country_code}, objects.payment.{id,gross,
+ * currency,plan_id,is_test,country_code}, objects.license.plan_id) must be checked against Freemius' documentation and a sandbox event before
  * the FOUNDERS_SALE=freemius switch (E9.11 questions); the parser is tolerant and refuses what it cannot read.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -41,6 +41,8 @@ export interface FreemiusEvent {
   currency: string | null;
   /** The event says it is live (`is_live` true) and the payment is not a test one. */
   live: boolean;
+  /** The payer's country as the checkout saw it (ISO alpha-2), when the event carries one. */
+  country: string | null;
 }
 
 const yes = (v: unknown): boolean => v === true || v === 1 || v === "1" || v === "true";
@@ -67,5 +69,26 @@ export function parseFreemiusEvent(body: unknown): FreemiusEvent | null {
     amountMinor: Number.isFinite(gross) ? Math.round(gross * 100) : null,
     currency: str(payment.currency)?.toUpperCase() ?? null,
     live: yes(b.is_live) && !no(b.is_live) && !yes(payment.is_test) && !no(payment.is_live),
+    country: countryOf(payment.country_code) ?? countryOf(objects.user?.country_code) ?? countryOf(b.country_code),
   };
+}
+
+const countryOf = (v: unknown): string | null => {
+  const c = str(v)?.toUpperCase() ?? null;
+  return c && /^[A-Z]{2}$/.test(c) ? c : null;
+};
+
+/**
+ * The hosted checkout for one seat (E9.11: check the URL form against Freemius' documentation and a sandbox
+ * purchase before the switch): the product and the plan of the pinned price, the account's confirmed e-mail
+ * prefilled and locked (the paid event finds the buyer by it), the billing cycle of the series.
+ */
+export function freemiusCheckoutUrl(opts: { base: string; productId: string; planId: string; email: string; series: "lifetime" | "year"; locale: string }): string {
+  const url = new URL(`${opts.base.replace(/\/+$/, "")}/product/${encodeURIComponent(opts.productId)}/plan/${encodeURIComponent(opts.planId)}/`);
+  url.searchParams.set("user_email", opts.email);
+  url.searchParams.set("readonly_user", "true");
+  url.searchParams.set("billing_cycle", opts.series === "lifetime" ? "lifetime" : "annual");
+  url.searchParams.set("currency", "usd");
+  url.searchParams.set("locale", opts.locale);
+  return url.toString();
 }

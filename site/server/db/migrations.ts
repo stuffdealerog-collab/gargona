@@ -887,4 +887,153 @@ CREATE INDEX audit_log_segment ON audit_log(segment, id);
 CREATE INDEX licence_revocations_subject ON licence_revocations(kind, subject, before_at);
 `,
   },
+  {
+    version: 12,
+    name: "owner_decisions",
+    // The owner's decisions for the gateway (contract v1 §3, domain/owner-decisions.ts):
+    // - gateway_pending: the gateway's last snapshot of what waits for the owner, replaced whole on every push (no
+    //   evidence: kind, ref, the site's user id, when, a short summary). Its arrival time sits in ops_state.
+    // - owner_decisions: one row per decision the owner signed with a passkey operation; the EdDSA JWT is signed once
+    //   and stored (the feed serves it as is); ack_* is the gateway's first acknowledgement.
+    sql: /* sql */ `
+CREATE TABLE gateway_pending (
+  kind       TEXT    NOT NULL CHECK (kind IN ('csam_hold', 'grant_over_cap', 'moderation_event')),
+  ref        TEXT    NOT NULL,
+  user_ref   TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  summary    TEXT    NOT NULL,
+  PRIMARY KEY (kind, ref)
+);
+
+CREATE TABLE owner_decisions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  jti             TEXT    NOT NULL UNIQUE,
+  kind            TEXT    NOT NULL CHECK (kind IN ('hold_release', 'grant_approve', 'grant_reject', 'false_positive')),
+  pending_kind    TEXT    NOT NULL CHECK (pending_kind IN ('csam_hold', 'grant_over_cap', 'moderation_event')),
+  ref             TEXT    NOT NULL,
+  user_ref        TEXT    NOT NULL,
+  summary         TEXT    NOT NULL,
+  item_created_at INTEGER NOT NULL,
+  note            TEXT,
+  op_id           INTEGER REFERENCES admin_ops(id),
+  actor           INTEGER NOT NULL,
+  kid             TEXT    NOT NULL,
+  jwt             TEXT    NOT NULL,
+  created_at      INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  ack_state       TEXT    CHECK (ack_state IN ('applied', 'rejected')),
+  ack_reason      TEXT,
+  acked_at        INTEGER
+);
+CREATE INDEX owner_decisions_item ON owner_decisions(pending_kind, ref, id);
+`,
+  },
+  {
+    version: 13,
+    name: "k1_handoff_founders_checkout",
+    // К1 (E8.2, 24 §3.2, §2.8):
+    // - sessions.via: NULL for a sign-in, 'handoff' for the one-hour session a linked desktop opens (no sliding, no
+    //   linking codes, keys, sign-ins or admin); device_id names the computer behind it.
+    // - handoff_codes: the one-time desktop link — only the SHA-256 of a 128-bit code, 60 s, used once.
+    // - devices.handoff_at: the first cabinet opened from a computer tells its owner once.
+    // - founders_checkouts: a Freemius checkout opened for a seat — the number held for an hour, the price shown
+    //   honoured for 48 h (a late webhook or 3-D Secure); the buyer is matched by the confirmed e-mail.
+    // - refund_requests: a member's Founders refund within 14 days, executed by the owner at the checkout (money
+    //   operations stay with the owner); tg_id/email keep «one refund per person» across accounts.
+    // - payments.refunded_at: the refund line of the money journal; waitlist.early_mail_at: the 07.12 letter, once.
+    sql: /* sql */ `
+ALTER TABLE sessions ADD COLUMN via TEXT;
+ALTER TABLE sessions ADD COLUMN device_id TEXT;
+
+CREATE TABLE handoff_codes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash  TEXT    NOT NULL UNIQUE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id  TEXT    NOT NULL,
+  next       TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER
+);
+CREATE INDEX handoff_codes_expiry ON handoff_codes(expires_at);
+ALTER TABLE devices ADD COLUMN handoff_at INTEGER;
+
+CREATE TABLE founders_checkouts (
+  id          TEXT    PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  series      TEXT    NOT NULL CHECK (series IN ('lifetime','year')),
+  number      INTEGER NOT NULL,
+  price_minor INTEGER NOT NULL,
+  plan_id     TEXT    NOT NULL,
+  email       TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  hold_until  INTEGER NOT NULL,
+  price_until INTEGER NOT NULL,
+  status      TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open','paid')),
+  payment_ref TEXT
+);
+CREATE INDEX founders_checkouts_user ON founders_checkouts(user_id, series, created_at);
+
+CREATE TABLE refund_requests (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  payment_id   INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+  user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind         TEXT    NOT NULL CHECK (kind IN ('founders','subscription')),
+  amount_minor INTEGER NOT NULL,
+  currency     TEXT    NOT NULL,
+  tg_id        TEXT,
+  email        TEXT,
+  created_at   INTEGER NOT NULL,
+  resolved_at  INTEGER,
+  outcome      TEXT
+);
+
+ALTER TABLE payments ADD COLUMN refunded_at INTEGER;
+ALTER TABLE waitlist ADD COLUMN early_mail_at INTEGER;
+`,
+  },
+  {
+    version: 14,
+    name: "k2_credit_lines",
+    // К2 v0 (24 §2.5, contract §4 of gateway/src/site/contract.ts): the cabinet's credit journal. The gateway pushes
+    // the lines it derives from its double-entry ledger; the site keeps the first copy of each id (idempotent) and
+    // never computes balances of its own — the cabinet's totals are sums of these rows.
+    // - credits: signed whole credits; wholesale_micros / our_cents: the contract's USD magnitudes, exact integers.
+    // - accrual: which of the four ways credits come in (payment | owner | refund | invite) for a positive line,
+    //   NULL for charge / expire / revoke; site_grant_id: the site's credit_grants row a bonus grant line was matched
+    //   to when the line carries no `source` (one line per row).
+    sql: /* sql */ `
+CREATE TABLE credit_lines (
+  id               TEXT    PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at               INTEGER NOT NULL,
+  kind             TEXT    NOT NULL CHECK (kind IN ('grant','renew','charge','refund','expire','revoke')),
+  credits          INTEGER NOT NULL,
+  bucket           TEXT    NOT NULL CHECK (bucket IN ('bonus','subscription','pack')),
+  job_id           TEXT,
+  model            TEXT,
+  wholesale_micros INTEGER,
+  our_cents        INTEGER,
+  source           TEXT,
+  accrual          TEXT    CHECK (accrual IN ('payment','owner','refund','invite')),
+  site_grant_id    INTEGER,
+  received_at      INTEGER NOT NULL
+);
+CREATE INDEX credit_lines_user_at ON credit_lines(user_id, at DESC, id DESC);
+CREATE INDEX credit_lines_user_job ON credit_lines(user_id, job_id) WHERE job_id IS NOT NULL;
+CREATE UNIQUE INDEX credit_lines_site_grant ON credit_lines(site_grant_id) WHERE site_grant_id IS NOT NULL;
+`,
+  },
+  {
+    version: 15,
+    name: "declared_closed_sticky",
+    // R0.4 (23 §2.5 (з)): once a member declares Russia, Belarus or a closed country, the checkout stays closed for
+    // the account even if he changes the answer later — only the owner's confirmed region.resolve («Я не в России —
+    // проверить») clears declared_closed_at. region_profile is not touched (features never depend on the region,
+    // owner decision 18.10.2026). The list is the one of this date (domain/regions.ts RU_BY + CLOSED_COUNTRIES).
+    sql: /* sql */ `
+ALTER TABLE users ADD COLUMN declared_closed_at INTEGER;
+UPDATE users SET declared_closed_at = COALESCE(declared_country_at, created_at) WHERE declared_country IN ('RU','BY','CU','IR','KP','SY');
+`,
+  },
 ];

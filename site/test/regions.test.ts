@@ -161,6 +161,30 @@ test("«Я не в России — проверить»: the owner confirms the
   assert.ok(h.deps.db.prepare("SELECT 1 FROM audit_log WHERE action = 'region.review_resolved'").get());
 });
 
+test("R0.4: a country once declared closed keeps the checkout closed after the member changes it; only the owner's confirmed country reopens it; the profile (features) is untouched", async () => {
+  const h = await ownerHarness({ ALERT_EMAIL: "alerts@example.com" });
+  await h.login({ as: "m", telegramId: "100000961" });
+  const id = (h.deps.db.prepare("SELECT user_id FROM identities WHERE provider_uid = '100000961'").get() as { user_id: number }).user_id;
+  const checkout = () => h.json("/api/checkout/mock", { method: "POST", as: "m", json: { plan: "pro_month", currency: "USD" } });
+  const declare = (country: string | null) => h.json("/api/me", { method: "PATCH", as: "m", json: { declaredCountry: country } });
+  assert.equal((await declare("KZ")).status, 200);
+  assert.equal((await checkout()).status, 200, "an open country opens it");
+  assert.equal((await declare("RU")).status, 200);
+  assert.equal((await checkout()).body.detail, "declared");
+  // the member's own new answer does not reopen it, nor does clearing it
+  assert.equal((await declare("UZ")).body.user.declaredCountry, "UZ");
+  assert.equal((await checkout()).body.detail, "declared", "sticky until the owner's review");
+  assert.equal((await declare(null)).status, 200);
+  assert.equal((await checkout()).body.detail, "declared");
+  assert.equal((h.deps.db.prepare("SELECT region_profile FROM users WHERE id = ?").get(id) as { region_profile: string }).region_profile, "std", "no feature gate moves");
+  // «Я не в России — проверить» → the owner confirms the country with the passkey: the checkout opens
+  const review = await h.json("/api/me/region-review", { method: "POST", as: "m" });
+  const asked = await h.json(`/api/admin/region-reviews/${review.body.requestId}/resolve`, { method: "POST", as: "admin", json: { outcome: "cleared", country: "UZ" } });
+  assert.equal((await h.confirm(asked.body)).status, 200);
+  assert.equal((await checkout()).status, 200);
+  assert.equal((h.deps.db.prepare("SELECT declared_closed_at FROM users WHERE id = ?").get(id) as { declared_closed_at: number | null }).declared_closed_at, null);
+});
+
 // ── the lists agree with the gateway's registry ──────────────────────────────────────────────────
 
 interface Snapshot {

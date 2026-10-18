@@ -13,6 +13,8 @@ export type AppEnv = {
     ip: string;
     userId: number | null;
     sessionId: number | null;
+    /** `handoff`: the cabinet session a linked desktop opened (24 §3.2); null for a sign-in or no session. */
+    sessionVia: "handoff" | null;
     /** The admin session (К0b: passkey sign-in, its own cookie) on /api/admin/* requests; null otherwise. */
     admin: AdminCtx | null;
     /** An admin write already told the owner (with the journal anchor); otherwise a short anchor follows. */
@@ -66,6 +68,17 @@ export function queryParams<T extends z.ZodType>(c: Ctx, schema: T): z.infer<T> 
 export function requireUser(c: Ctx): number {
   const id = c.get("userId");
   if (!id) throw new HttpError(401, "unauthorized");
+  return id;
+}
+
+/**
+ * A member action that needs a real sign-in (24 §3.2): a session the desktop opened (`via = handoff`) may look, buy,
+ * cancel and enter codes, but never shows or makes linking codes and keys, links a computer, adds a sign-in or an
+ * e-mail, opens the admin's setup — 403 fresh_login_required (a stolen refresh token stays a small loss).
+ */
+export function requireFullSession(c: Ctx): number {
+  const id = requireUser(c);
+  if (c.get("sessionVia") === "handoff") throw new HttpError(403, "fresh_login_required");
   return id;
 }
 

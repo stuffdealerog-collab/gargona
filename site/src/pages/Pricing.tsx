@@ -1,13 +1,15 @@
 /**
  * /pricing (DESIGN.md §8.2): the pricing block (monthly / yearly, trial and Pro from src/config/plans.ts),
  * «Генерации идут через ваши подписки — мы не продаём кредиты», the feature matrix (#compare),
- * how payment works and the payment questions. ?cancelled=1 comes back from a provider page.
+ * how payment works and the payment questions. ?cancelled=1 comes back from a provider page. The Founders line
+ * (04 §11: «пока идёт предпродажа») leads to /founders; the page ends with the R0.3 block «Где что работает».
  */
 import { useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Notice } from "../components/Feedback.tsx";
 import { Faq } from "../components/marketing/Faq.tsx";
 import { FeatureMatrix } from "../components/marketing/FeatureMatrix.tsx";
+import { WhereItWorksBlock } from "../components/marketing/WhereItWorks.tsx";
 import { HeadGlyph } from "../components/marketing/Heads.tsx";
 import { PricingBlock } from "../components/marketing/PricingBlock.tsx";
 import { useReveal } from "../components/marketing/useReveal.ts";
@@ -16,6 +18,7 @@ import { useI18n } from "../i18n/index.tsx";
 import { useConfig } from "../lib/config.tsx";
 import "../components/marketing/marketing.css";
 import "./Pricing.css";
+import "./Founders.css";
 import { okina } from "../components/Okina.tsx";
 
 export default function Pricing() {
@@ -42,6 +45,23 @@ export default function Pricing() {
           )}
           <div className="mk-page__block">
             <PricingBlock headingLevel={2} />
+          </div>
+        </div>
+      </section>
+
+      <section className="mk-section" aria-labelledby="founders-teaser">
+        <div className="mk-container">
+          <div className="mk-founders-teaser">
+            <div>
+              <p className="mk-eyebrow">{t("pricing.founders.eyebrow")}</p>
+              <h2 id="founders-teaser" className="mk-h3">
+                {okina(t("pricing.founders.title"))}
+              </h2>
+              <p>{t("pricing.founders.text")}</p>
+            </div>
+            <Link className="btn btn--secondary btn--xl" to="/founders">
+              {t("pricing.founders.cta")}
+            </Link>
           </div>
         </div>
       </section>
@@ -130,6 +150,8 @@ export default function Pricing() {
           </div>
         </div>
       </section>
+
+      <WhereItWorksBlock which="download" />
     </div>
   );
 }

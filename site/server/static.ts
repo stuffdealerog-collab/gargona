@@ -70,6 +70,9 @@ function pageSources(pathname: string): { pages: string[]; member: boolean } {
   if (p === "/") return { pages: ["src/components/marketing/hero/HeroStudio.tsx"], member: false };
   if (p === "/pricing") return { pages: ["src/pages/Pricing.tsx"], member: false };
   if (p === "/download") return { pages: ["src/pages/Download.tsx"], member: false };
+  if (p === "/founders") return { pages: ["src/pages/Founders.tsx"], member: false };
+  if (p === "/where") return { pages: ["src/pages/Where.tsx"], member: false };
+  if (p.startsWith("/h/")) return { pages: ["src/pages/Handoff.tsx"], member: false };
   if (p === "/login") return { pages: ["src/pages/Login.tsx"], member: true };
   if (p === "/login/email") return { pages: ["src/pages/LoginEmail.tsx"], member: false };
   if (p === "/activate") return { pages: ["src/pages/Activate.tsx"], member: true };
@@ -81,6 +84,7 @@ function pageSources(pathname: string): { pages: string[]; member: boolean } {
     "/app/download": "src/pages/app/AppDownload.tsx",
     "/app/devices": "src/pages/app/Devices.tsx",
     "/app/billing": "src/pages/app/Billing.tsx",
+    "/app/credits": "src/pages/app/Credits.tsx",
     "/admin": "src/pages/Admin.tsx",
   };
   if (app[p]) return { pages: ["src/pages/app/MemberLayout.tsx", app[p]], member: true };

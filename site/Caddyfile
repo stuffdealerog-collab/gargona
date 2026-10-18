@@ -43,6 +43,12 @@
 {$SITE_DOMAIN} {
 	encode zstd gzip
 	import secret_free_log
+	# R1.1: GET /api/region answers by IP and keeps no IP (the site neither stores nor logs it): not in this log either
+	log_skip /api/region
+	# К1: the desktop's one-time link carries its code in the path (/h/<code>, /api/handoff/<code>); the query filter
+	# above cannot reach a path, so these requests are not logged at all (the site journals the link without the code)
+	log_skip /h/*
+	log_skip /api/handoff/*
 	request_header -X-Gargona-Geo-Country
 	request_header -X-Gargona-Geo-Region
 

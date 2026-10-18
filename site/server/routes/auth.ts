@@ -13,7 +13,7 @@ import { findIdentity, findOrCreateUserByIdentity, linkIdentity, normalizeEmail,
 import { randomToken, sha256Hex } from "../lib/crypto.ts";
 import { HttpError } from "../lib/errors.ts";
 import { RULES } from "../lib/ratelimit.ts";
-import { jsonBody, rateLimit, requestLocale, type AppEnv, type Ctx } from "../http.ts";
+import { jsonBody, rateLimit, requestLocale, requireFullSession, type AppEnv, type Ctx } from "../http.ts";
 
 const emailSchema = z.string().trim().max(254).email();
 
@@ -48,7 +48,8 @@ export function authRoutes(app: Hono<AppEnv>, deps: Deps): void {
   app.get("/api/auth/telegram/start", async (c) => {
     rateLimit(deps, RULES.authStart, `auth:${c.get("ip")}`);
     const next = safeNext(c.req.query("next"));
-    const linkUserId = c.req.query("link") === "1" ? c.get("userId") : null;
+    // adding a sign-in to an account needs a real sign-in, never the desktop's one-hour session (24 §3.2)
+    const linkUserId = c.req.query("link") === "1" ? requireFullSession(c) : null;
     const { url, state } = await buildAuthorizationUrl(deps, { next, linkUserId });
     setCookie(c, OAUTH_STATE_COOKIE, state, {
       path: "/api/auth/telegram",
@@ -139,7 +140,7 @@ export function authRoutes(app: Hono<AppEnv>, deps: Deps): void {
     await startEmailLogin(deps, {
       email,
       next: safeNext(body.next),
-      linkUserId: body.link ? c.get("userId") : null,
+      linkUserId: body.link ? requireFullSession(c) : null,
       locale,
       browserNonce: ensureBrowserNonce(c),
     });
