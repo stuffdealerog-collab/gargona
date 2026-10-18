@@ -38,7 +38,9 @@ const older = seed("aaaaaaaaaaaaaaaaaaa2.mov", 2);
 const old = seed("aaaaaaaaaaaaaaaaaaa3.mov", 1);
 const crashed = seed("aaaaaaaaaaaaaaaaaaa4.mov.part.mov", 5);
 
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_MOTION_CACHE_MB: "1", GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
+// GARGONA_LEGACY_MOTION_PATHS: these tests write compositions that name files by absolute path on purpose
+// (the file policy of gargona://motion); the asset layer refuses such paths otherwise.
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_MOTION_CACHE_MB: "1", GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", GARGONA_LEGACY_MOTION_PATHS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: "ignore" });
 let bridge;
@@ -108,7 +110,8 @@ try {
   // (its filmstrip render hangs first: up to 20 s before the export render starts)
   for (let i = 0; i < 150 && !sawBadge; i++) {
     await sleep(300);
-    sawBadge = !!(await evalJs(`!!document.querySelector('.motion-progress')`));
+    // the viewer head's motion pill (ws/viewer-head.tsx, .v-motion) since the S4 reskin
+    sawBadge = !!(await evalJs(`!!document.querySelector('.v-motion')`));
   }
   ok(sawBadge, "the viewer shows the motion render progress badge while rendering");
   const e3 = await exporting;

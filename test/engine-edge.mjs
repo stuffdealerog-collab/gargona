@@ -484,6 +484,7 @@ ok((await rejects(d("timeline.removeRanges", { ranges: [] })))?.message?.include
   const gen = path.join(assets, "images", "key.png");
   fs.copyFileSync(stillPng, gen);
   fs.writeFileSync(path.join(assets, "thumb.jpg"), "x");
+  e4.assets.markWritten(gen); // as a generation Gargona wrote itself: its asset is managed
   const [genM, talkM] = await d4("media.import", { paths: [gen, path.join(here, "media/talk.mp4")] });
   await d4("timeline.addClip", { mediaId: genM.id, duration: 2 });
   await d4("refs.add", { items: [{ path: gen, role: "style" }] });
@@ -496,6 +497,8 @@ ok((await rejects(d("timeline.removeRanges", { ranges: [] })))?.message?.include
   const gm = e4.project.media.find((m) => m.id === genM.id);
   const tm = e4.project.media.find((m) => m.id === talkM.id);
   ok(gm.path === path.join(copyAssets, "images", "key.png") && fs.existsSync(gm.path) && tm.path === talkM.path, "duplicate: generated assets copied and repointed, the creator's footage shared");
+  const ga = e4.assets.get(gm.assetId);
+  ok(gm.assetId === genM.assetId && ga?.path === gm.path && ga.rel === "Ролик 2.assets/images/key.png" && ga.managed && e4.project.references[0].assetId === gm.assetId, `duplicate: the copy names the same asset ids; their places follow the copied folder (rel ${ga?.rel})`);
   ok(e4.project.references[0].path === gm.path && !fs.existsSync(path.join(copyAssets, "thumb.jpg")), "duplicate: references follow the copy; the original's thumbnail is not copied");
   ok(dup.copiedFiles === 1 && dup.sharedFiles === 1 && dup.duplicatedFrom === orig.path, `duplicate: reports what was copied (${dup.copiedFiles} copied, ${dup.sharedFiles} shared)`);
   ok(fs.readFileSync(orig.path, "utf8") === origJson && fs.existsSync(gen), "duplicate: the original project and its assets are untouched");

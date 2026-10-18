@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import type { MediaAnalysis, MediaItem, Project, Reference, ReviewNote, Shot, ShotKind } from "../../shared/types";
 import { Button, Chip, EmptyState, Icon, IconButton, MenuButton, Segmented, Select, TextArea, TextField, Tooltip, toast as gToast, useLang, type IconName, type Lang, type MenuEntry } from "../../renderer-next";
 import { useBrain } from "../brain";
-import { draftToBrain, findClip, getState, rpc, seek, setPlaying, setState, useStore } from "../store";
+import { assetMediaUrl, draftToBrain, findClip, getState, rpc, seek, setPlaying, setState, useStore } from "../store";
 import { fmtHuman } from "../ws/time";
 import { DossierCard, ROLES, ReferenceCard, refName, roleLabel, studyPrompt, useLooseDossiers, type Role } from "../ws/research-cards";
 import { VoSection, askClaudeNow, dur, useLocal, useWidth } from "../ws/voices-shared";
@@ -37,7 +37,7 @@ function shotThumb(media: MediaItem | undefined, a: MediaAnalysis | undefined): 
     const i = Math.max(0, Math.min(s.count - 1, Math.floor(s.count / 2)));
     return window.gargona.mediaUrl(`${s.dir}/${String(i + 1).padStart(4, "0")}.${s.ext}`);
   }
-  return media.kind === "image" ? window.gargona.mediaUrl(media.path) : null;
+  return media.kind === "image" ? assetMediaUrl(media) : null;
 }
 const MEDIA_MIME = "application/x-gargona-media";
 /** A card of the motion template gallery (Create layout); it also carries a fake media id. */

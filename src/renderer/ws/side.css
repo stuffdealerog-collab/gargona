@@ -416,3 +416,14 @@
 /* Reduced motion: nothing slides */
 :root[data-motion="reduce"] :is(.sd-cg-actions, .sd-tile-acts) { transform: none; transition: none; }
 :root[data-motion="reduce"] .sd-dot > i { animation: none; }
+
+/* «Файлы не найдены» (E2.1): missing project files and how to relink them */
+.sd-relink { display: grid; gap: 6px; margin: 0 12px 10px; padding: 10px 12px; border-radius: var(--r-l); background: var(--bg-2); box-shadow: var(--hi), 0 0 0 1px color-mix(in srgb, var(--warn) 40%, transparent); }
+.sd-relink-title { display: flex; align-items: center; gap: 6px; margin: 0; font: var(--t-body); font-weight: 500; color: var(--text-1); }
+.sd-relink-title .g-icon, .sd-relink-title svg { color: var(--warn); flex: none; }
+.sd-relink-hint { margin: 0; font: var(--t-caption); color: var(--text-3); overflow-wrap: anywhere; }
+.sd-relink-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.sd-relink-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; font: var(--t-caption); color: var(--text-2); }
+.sd-relink-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-relink-more { color: var(--text-3); }
+.sd-relink-actions { display: flex; flex-wrap: wrap; gap: 6px; }

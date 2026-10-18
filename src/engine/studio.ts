@@ -9,6 +9,9 @@ import { spawn } from "node:child_process";
 import * as ff from "./ffmpeg";
 import { fmt, isCaptionsTrack, type CommandContext, type Engine } from "./engine";
 import { projectDuration } from "./render-graph";
+import { assetFolder, assetIdsIn, assetUrl, compositionFile, legacyMotionPaths, pathKey, pathsInHtml, pathsInParams, replacePaths, slug, type PathHit } from "./assets";
+// research.ts imports assetDir from here: the cycle is safe, both sides only call each other at run time.
+import { isYouTubeUrl } from "./research";
 import { DEFAULT_TEXT_STYLE, evenSize, type BeatAnalysis, type Brand, type Clip, type MediaItem, type Reference, type ReviewNote, type Shot, type ShotKind, type Storyboard, type Track } from "../shared/types";
 
 const uid = () => crypto.randomBytes(6).toString("hex");
@@ -31,21 +34,9 @@ export interface TemplateInfo {
   file: string;
 }
 
-function slug(s: string): string {
-  return (
-    String(s || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 40) || "motion"
-  );
-}
-
 /** Where the studio writes files for the open project (next to the project when it is saved). */
 export function assetDir(engine: Engine, sub: string): string {
-  const p = engine.project;
-  const base = p.path ? path.join(path.dirname(p.path), `${path.basename(p.path, path.extname(p.path))}.assets`) : path.join(path.dirname(engine.cacheDir), "workspace", p.id);
-  const d = path.join(base, sub);
+  const d = path.join(assetFolder(engine.project, engine.cacheDir), sub);
   fs.mkdirSync(d, { recursive: true });
   return d;
 }
@@ -328,6 +319,12 @@ const EXT_BY_TYPE: Record<string, string> = {
   "text/html": ".html",
 };
 
+/** Redirects media_import_url follows (each one checked, see download). */
+const MAX_REDIRECTS = 5;
+
+/** The answer to a YouTube address (note 22 §4.7): no download, a link marker instead. */
+const youtubeRefusal = (u: string) => `${u} is YouTube: Gargona does not download YouTube videos. I'll put a link marker instead (link_marker_add); the file can come from the author.`;
+
 async function download(url: string, dir: string, name?: string): Promise<string> {
   if (/^data:/i.test(url)) {
     const m = url.match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
@@ -339,10 +336,30 @@ async function download(url: string, dir: string, name?: string): Promise<string
   }
   if (/^file:/i.test(url)) return decodeURIComponent(new URL(url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   if (!/^https?:/i.test(url)) throw new Error("url must be http(s), data: or file:");
-  const res = await fetch(url, { redirect: "follow", headers: { "User-Agent": "Gargona/1.0" } });
+  // Redirects are followed by hand (at most MAX_REDIRECTS) so that none of them leads to YouTube's pages,
+  // player or media hosts (note 22 §4.1: Gargona never downloads from YouTube).
+  let cur = url;
+  let res: Response;
+  for (let hop = 0; ; hop++) {
+    if (isYouTubeUrl(cur)) throw new Error(youtubeRefusal(cur === url ? url : `${url} (redirects to ${new URL(cur).hostname})`));
+    res = await fetch(cur, { redirect: "manual", headers: { "User-Agent": "Gargona/1.0" } });
+    const loc = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!loc) break;
+    await res.body?.cancel().catch(() => {});
+    if (hop >= MAX_REDIRECTS) throw new Error(`download failed: more than ${MAX_REDIRECTS} redirects from ${url}`);
+    let next: URL;
+    try {
+      next = new URL(loc, cur);
+    } catch {
+      throw new Error(`download failed: ${url} redirects to an invalid address`);
+    }
+    if (!/^https?:$/.test(next.protocol)) throw new Error(`download failed: ${url} redirects to a ${next.protocol} address, which Gargona does not follow`);
+    cur = next.href;
+  }
+  if (res.url && isYouTubeUrl(res.url)) throw new Error(youtubeRefusal(url));
   if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
   const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-  let ext = path.extname(new URL(res.url || url).pathname).toLowerCase();
+  let ext = path.extname(new URL(res.url || cur).pathname).toLowerCase();
   if (!ext || ext.length > 6) ext = EXT_BY_TYPE[type] || ".bin";
   const disp = res.headers.get("content-disposition") || "";
   const dn = disp.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
@@ -632,6 +649,7 @@ export function registerStudio(engine: Engine) {
         if (it.path && !fs.existsSync(it.path)) throw new Error(`not found: ${it.path}`);
         const kind: Reference["kind"] = it.kind || (it.text && !src ? "text" : guessKind(String(src)));
         const ref: Reference = { id: uid(), kind, path: it.path ? path.resolve(it.path) : undefined, url: it.url, text: it.text, role: it.role, note: it.note, addedBy: author(ctx), addedAt: Date.now() };
+        if (ref.path) ref.assetId = engine.assets.register(ref.path).id;
         (engine.project.references ||= []).push(ref);
         out.push(ref);
       }
@@ -723,7 +741,29 @@ export function registerStudio(engine: Engine) {
   });
 
   // ---------------- motion head ----------------
-  const motionFile = (name: string, id: string, version: number, dir?: string) => path.join(dir || assetDir(engine, "motion"), `${slug(name)}-${id}.v${version}.html`);
+  const motionFile = (name: string, id: string, version: number, dir?: string) => compositionFile(dir || assetDir(engine, "motion"), name, id, version);
+  /**
+   * Compositions name files as gargona://asset/<assetId>. An absolute path works on this computer only:
+   * it breaks when the project moves, in the web version and in cloud renders. So motion.create and
+   * motion.update refuse new ones and say what to write instead.
+   */
+  const refusePaths = (method: string, hits: PathHit[]) => {
+    if (legacyMotionPaths()) return;
+    const refusal = engine.assets.pathRefusal(method, hits);
+    if (refusal) throw new Error(refusal);
+  };
+  /**
+   * Files a template takes as params (logo, model...) become assets and the params their gargona://asset
+   * URLs, so the graphic keeps working wherever the project goes. Paths that name no file are refused.
+   */
+  const templateFiles = async (method: string, given: unknown, params: Record<string, any>): Promise<Record<string, any>> => {
+    const hits = pathsInParams(given || {});
+    if (!hits.length) return params;
+    const map = new Map<string, string>();
+    for (const h of hits) if (!map.has(pathKey(h.path)) && fs.existsSync(h.path)) map.set(pathKey(h.path), assetUrl((await engine.assets.addFile(h.path)).asset.id));
+    refusePaths(method, hits.filter((h) => !map.has(pathKey(h.path))));
+    return replacePaths(params, map);
+  };
   const preview = async (m: MediaItem, times?: number[], maxWidth = 960, over = "dark") => {
     if (!engine.motionHost) return { frames: [] as { time: number; path: string }[], note: "Gargona app is not running the motion head (headless engine): frames unavailable" };
     const spec = engine.motionSpec(m);
@@ -757,6 +797,7 @@ export function registerStudio(engine: Engine) {
     fs.writeFileSync(file, html, "utf8");
     const m: MediaItem = {
       id,
+      assetId: engine.assets.register(file, { managed: true }).id,
       path: file,
       name,
       duration: clamp(num(q.duration, 5), 0.1, 3600),
@@ -792,6 +833,7 @@ export function registerStudio(engine: Engine) {
     mutates: true,
     handler: async (q) => {
       if (typeof q.html !== "string" || !q.html.trim()) throw new Error("html required: a full HTML document or a fragment (body content + <style>/<script>)");
+      refusePaths("motion.create", [...pathsInHtml(q.html), ...pathsInParams(q.params)]);
       return createMotion(q, q.html);
     },
     after: motionAfter,
@@ -802,9 +844,11 @@ export function registerStudio(engine: Engine) {
     handler: async (q) => {
       const t = readTemplates(engine.templatesDir).find((x) => x.id === q.template);
       if (!t) throw new Error(`Unknown template ${q.template}. Options: ${readTemplates(engine.templatesDir).map((x) => x.id).join(", ")}`);
-      const params: Record<string, any> = {};
+      let params: Record<string, any> = {};
       for (const [k, d] of Object.entries(t.params)) params[k] = d.default;
       Object.assign(params, q.params || {});
+      // Templates take files as params by contract (logo, model...).
+      params = await templateFiles("motion.fromTemplate", q.params, params);
       return createMotion({ transparent: t.transparent, duration: t.duration, ...q, params, name: q.name || t.name }, fs.readFileSync(t.file, "utf8"), t.id);
     },
     after: motionAfter,
@@ -815,7 +859,14 @@ export function registerStudio(engine: Engine) {
     handler: (q) => {
       const m = engine.media(q.mediaId);
       if (m.kind !== "motion") throw new Error(`${m.name} is not a motion composition`);
-      return { mediaId: m.id, name: m.name, path: m.path, spec: engine.motionSpec(m), template: m.motion?.template, html: fs.readFileSync(m.path, "utf8") };
+      const spec = engine.motionSpec(m);
+      const html = fs.readFileSync(spec.file, "utf8");
+      // The files it loads by asset URL, so a later edit can reuse them.
+      const assets = [...new Set([...assetIdsIn(html), ...assetIdsIn(JSON.stringify(m.motion?.params || {}))])].map((id) => {
+        const a = engine.assets.get(id);
+        return { id, url: assetUrl(id), name: a?.name, exists: !!engine.assets.resolve(id) };
+      });
+      return { mediaId: m.id, assetId: m.assetId, name: m.name, path: spec.file, spec, template: m.motion?.template, html, ...(assets.length ? { assets } : {}) };
     },
   });
   R("motion.update", {
@@ -823,7 +874,10 @@ export function registerStudio(engine: Engine) {
     handler: async (q) => {
       const m = engine.media(q.mediaId);
       if (m.kind !== "motion" || !m.motion) throw new Error(`${m.name} is not a motion composition`);
-      let html = fs.readFileSync(m.path, "utf8");
+      // Where the composition is now (motion.get reads the same file): its path, or its asset's new place.
+      const spec = engine.motionSpec(m);
+      const current = fs.readFileSync(spec.file, "utf8");
+      let html = current;
       if (typeof q.html === "string" && q.html.trim()) html = q.html;
       const edits: { find: string; replace: string; all?: boolean }[] = Array.isArray(q.edits) ? q.edits : [];
       for (const e of edits) {
@@ -833,15 +887,28 @@ export function registerStudio(engine: Engine) {
         if (count > 1 && !e.all) throw new Error(`edit is ambiguous (${count} matches), add context or set all=true: ${e.find.slice(0, 80)}`);
         html = e.all ? html.split(e.find).join(String(e.replace ?? "")) : html.replace(e.find, () => String(e.replace ?? ""));
       }
-      const changedHtml = html !== fs.readFileSync(m.path, "utf8");
-      const motion = { ...m.motion, params: q.params && typeof q.params === "object" ? (q.replaceParams ? q.params : { ...m.motion.params, ...q.params }) : m.motion.params };
+      const changedHtml = html !== current;
+      // Only what this update brings in is checked: paths an old composition already had (kept where
+      // migration could not resolve them) do not block unrelated edits such as a colour.
+      const had = changedHtml ? new Set(pathsInHtml(current).map((h) => pathKey(h.path))) : null;
+      const hadParams = new Set(pathsInParams(m.motion.params).map((h) => pathKey(h.path)));
+      // A template takes files as params (a new logo): they become assets, as in motion.fromTemplate.
+      let given: Record<string, any> | undefined = q.params && typeof q.params === "object" ? q.params : undefined;
+      if (given && m.motion.template) given = await templateFiles("motion.update", given, given);
+      refusePaths("motion.update", [...(had ? pathsInHtml(html).filter((h) => !had.has(pathKey(h.path))) : []), ...pathsInParams(given).filter((h) => !hadParams.has(pathKey(h.path)))]);
+      const motion = { ...m.motion, params: given ? (q.replaceParams ? given : { ...m.motion.params, ...given }) : m.motion.params };
       if (typeof q.transparent === "boolean") motion.transparent = q.transparent;
       if (q.background !== undefined) motion.background = q.background || undefined;
       motion.version = m.motion.version + 1;
       if (changedHtml) {
         // A new file per version: undo restores the previous path, so the old composition comes back too.
-        const file = motionFile(m.name, m.id, motion.version, path.dirname(m.path));
+        // The composition keeps its asset id (the record follows the new file, in the same undo step)
+        // unless something else shares that asset: then the new file gets its own. Gargona wrote it: managed.
+        const file = motionFile(m.name, m.id, motion.version, path.dirname(spec.file));
         fs.writeFileSync(file, html, "utf8");
+        const a = engine.assets.get(m.assetId);
+        if (a && engine.assets.fieldRefs(a.id) <= 1) engine.assets.repoint(a, file, false, true);
+        else m.assetId = engine.assets.register(file, { managed: true }).id;
         m.path = file;
       }
       m.motion = motion;
@@ -915,18 +982,32 @@ export function registerStudio(engine: Engine) {
         try {
           host = new URL(u.trim()).hostname.replace(/^www\.|^m\./, "").toLowerCase();
         } catch {}
-        if (/^(youtube\.com|youtu\.be|music\.youtube\.com)$/.test(host))
-          throw new Error(`${u} is a YouTube page, not a media file. To study it use youtube_watch (glance|study|deep) or channel_style; Gargona does not download videos from YouTube into projects.`);
-        if (/^(t\.me|telegram\.me)$/.test(host)) throw new Error(`${u} is a Telegram page. Use telegram_channel to read the channel or post (text, media links, style).`);
+        // Every YouTube host (pages, player, media, images: research.ts YOUTUBE_HOSTS); redirects are checked in download().
+        if (isYouTubeUrl(u.trim())) throw new Error(youtubeRefusal(u));
+        if (/^(t\.me|telegram\.me)$/.test(host)) throw new Error(`${u} is a Telegram page: Gargona does not import media of Telegram channels; ask the author for the file.`);
       }
       const dir = assetDir(engine, "downloads");
       const files: string[] = [];
-      for (const [i, u] of urls.entries()) files.push(await download(u.trim(), dir, urls.length > 1 && q.name ? `${q.name}-${i + 1}` : q.name));
+      const sources: Record<string, string> = {};
+      const fresh: string[] = [];
+      for (const [i, u] of urls.entries()) {
+        const f = await download(u.trim(), dir, urls.length > 1 && q.name ? `${q.name}-${i + 1}` : q.name);
+        files.push(f);
+        // file: URLs name the creator's own file (imported in place, never deleted); the rest we wrote.
+        if (!/^file:/i.test(u.trim())) fresh.push(f);
+        if (/^https?:/i.test(u.trim())) sources[f] = u.trim();
+      }
       q.__files = files;
+      q.__fresh = fresh;
+      q.__sources = sources;
     },
     handler: async (q) => {
-      const all: string[] = q.__files || [];
+      let all: string[] = q.__files || [];
+      const fresh: string[] = q.__fresh || [];
+      const sources: Record<string, string> = q.__sources || {};
       delete q.__files;
+      delete q.__fresh;
+      delete q.__sources;
       if (!all.length) throw new Error("nothing downloaded");
       // A downloaded web page is never imported as a motion composition (that would run its scripts in
       // the viewer): it becomes a reference Claude can read. motion_create stays the explicit path.
@@ -934,7 +1015,17 @@ export function registerStudio(engine: Engine) {
       const files = all.filter((f) => !pages.includes(f));
       const refs: Reference[] = pages.length ? await engine.invoke("refs.add", { items: pages.map((f) => ({ path: f, kind: "file", role: "reference", note: "Downloaded web page (not executed). Read it, or rebuild the idea with motion_create." })) }) : [];
       if (!files.length) return { added: [], skipped: [], files: all, references: refs.map((x) => ({ id: x.id, path: x.path })), note: "The URL returned a web page, not media: saved as a reference (never executed)." };
-      const r = await engine.invoke("media.import", { paths: files, report: true });
+      const r = await engine.invoke("media.import", { paths: files, report: true, __sources: sources, __downloads: fresh });
+      // A download that is a copy of media the project already has (the same generation fetched again)
+      // is that media: the extra copy goes away and `files` names the file the project uses.
+      for (const dup of (r.deduplicated || []) as { path: string; mediaId: string }[]) {
+        if (!fresh.some((f) => pathKey(f) === pathKey(dup.path))) continue;
+        const keep = engine.media(dup.mediaId).path;
+        // The media's own file was gone and this download took its place: it is the file now, keep it.
+        if (pathKey(keep) === pathKey(dup.path)) continue;
+        fs.rmSync(dup.path, { force: true });
+        all = all.map((f) => (pathKey(f) === pathKey(dup.path) ? keep : f));
+      }
       const placed: Record<string, any>[] = [];
       if (typeof q.start === "number" || q.place === true) {
         for (const m of r.added as MediaItem[]) {
@@ -1158,6 +1249,8 @@ export function registerStudio(engine: Engine) {
       });
       const after = snapshotDir(cwd);
       const outputs = [...after.entries()].filter(([n, v]) => before.get(n) !== v).map(([n]) => path.join(cwd, n));
+      // New files are Gargona's own (managed once imported); a file that was there before stays the creator's.
+      for (const [n] of after) if (!before.has(n)) engine.assets.markWritten(path.join(cwd, n));
       for (const a of args) if (path.isAbsolute(a) && fs.existsSync(a) && !outputs.includes(a) && args.indexOf(a) === args.length - 1) outputs.push(a);
       let imported: MediaItem[] = [];
       if (q.import && r.code === 0 && outputs.length) {

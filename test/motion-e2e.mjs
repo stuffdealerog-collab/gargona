@@ -17,7 +17,9 @@ const root = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-motion-"));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
+// GARGONA_LEGACY_MOTION_PATHS: these tests write compositions that name files by absolute path on purpose
+// (the file policy of gargona://motion); the asset layer refuses such paths otherwise.
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", GARGONA_LEGACY_MOTION_PATHS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -330,7 +332,9 @@ try {
     if (posters.n && posters.ok === posters.n) break;
   }
   ok(posters.n >= 10 && posters.ok === posters.n, `Create menu: ${posters.ok}/${posters.n} template previews in ${((Date.now() - tp) / 1000).toFixed(1)} s`);
-  await evalJs(`document.querySelector('.create-pop .cp-card')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); true`);
+  // the S4 gallery (CreateGallery.tsx): a template card plays its loop on pointer enter
+  // (a loop plays only when motion is allowed: pin it, whatever this machine's reduced-motion setting is)
+  await evalJs(`(() => { document.documentElement.dataset.motion = "full"; const c = document.querySelector('.create-pop .sd-cg-card'); c?.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); c?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); return true; })()`);
   let loop = null;
   for (let i = 0; i < 60 && !(loop && loop.rs >= 2); i++) {
     await sleep(1000);
@@ -348,7 +352,7 @@ try {
   await sleep(1500);
   const v0 = lt.media.motion.version;
   const drag = await evalJs(`(async () => {
-    const el = document.querySelector('.motion-sec input[type=color]');
+    const el = document.querySelector('.sd-motion input[type=color]');
     if (!el) return "no colour input";
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
     for (let i = 0; i < 20; i++) { set.call(el, "#" + (0x102030 + i * 0x050403).toString(16).padStart(6, "0")); el.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 15)); }

@@ -12,6 +12,8 @@
 //   scripts, styles and fonts may also come from Google Fonts and the public package CDNs.
 // - offscreen renders run in a private session whose gargona:// handler enforces the same rules for
 //   gargona://file too, with navigation, popups, permissions, WebRTC UDP and other network blocked.
+// - project files are best named by asset id: gargona://asset/<assetId> serves any asset of the open
+//   project (resolveAsset, set by the engine) in both sessions, never from Gargona's own data folder.
 import { BrowserWindow, session as electronSession, type NativeImage, type Rectangle, type Session } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -19,13 +21,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { handleAssetRequest, mimeOf, serveFile } from "./asset-protocol";
 import { findBinaries } from "../engine/ffmpeg";
 import type { MotionFrameSpec, MotionHostLike, MotionRenderSpec } from "../engine/engine";
 import { cacheDir, gargonaHome } from "../shared/paths";
 
 /** Bumped whenever the runtime changes what a composition renders (part of every cache key). */
-const RUNTIME_VERSION = "5";
+const RUNTIME_VERSION = "6";
 const THUMB_VERSION = "1";
 
 const GSAP_PLUGINS = ["CustomEase", "SplitText", "DrawSVGPlugin", "MorphSVGPlugin", "MotionPathPlugin", "ScrambleTextPlugin", "TextPlugin", "Flip", "Physics2DPlugin", "CustomBounce", "CustomWiggle", "EasePack"];
@@ -98,45 +100,6 @@ function readMarker(img: NativeImage, W: number, H: number): number | null {
   return v;
 }
 
-function mime(p: string): string {
-  const ext = path.extname(p).toLowerCase();
-  const map: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".htm": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".json": "application/json",
-    ".txt": "text/plain; charset=utf-8",
-    ".woff2": "font/woff2",
-    ".woff": "font/woff",
-    ".ttf": "font/ttf",
-    ".otf": "font/otf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".avif": "image/avif",
-    ".svg": "image/svg+xml",
-    ".mp4": "video/mp4",
-    ".m4v": "video/mp4",
-    ".webm": "video/webm",
-    ".mov": "video/quicktime",
-    ".mp3": "audio/mpeg",
-    ".wav": "audio/wav",
-    ".m4a": "audio/mp4",
-    ".ogg": "audio/ogg",
-    ".glb": "model/gltf-binary",
-    ".gltf": "model/gltf+json",
-    ".hdr": "application/octet-stream",
-    ".exr": "application/octet-stream",
-    ".bin": "application/octet-stream",
-    ".ktx2": "application/octet-stream",
-  };
-  return map[ext] || "application/octet-stream";
-}
-
 /** Libraries are read cross-origin (fonts, module scripts) by every composition. */
 const LIB_HEADERS = { "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin", "Cache-Control": "no-cache" };
 const NO_STORE = { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" };
@@ -171,41 +134,6 @@ function pathsIn(v: any, out: string[] = [], depth = 0): string[] {
   } else if (Array.isArray(v)) v.slice(0, 500).forEach((x) => pathsIn(x, out, depth + 1));
   else if (typeof v === "object") Object.values(v).slice(0, 500).forEach((x) => pathsIn(x, out, depth + 1));
   return out;
-}
-
-/** Stream a file with HTTP Range support (video/audio seek inside compositions). */
-function serveFile(file: string, req: Request, extra: Record<string, string> = {}): Response {
-  let st: fs.Stats;
-  try {
-    st = fs.statSync(file);
-    if (!st.isFile()) return notFound();
-  } catch {
-    return notFound();
-  }
-  const size = st.size;
-  const headers: Record<string, string> = { "Content-Type": mime(file), "Accept-Ranges": "bytes", ...NO_STORE, ...extra };
-  const stream = (start?: number, end?: number) => {
-    const s = fs.createReadStream(file, start === undefined ? undefined : { start, end });
-    s.on("error", () => {});
-    return Readable.toWeb(s) as any;
-  };
-  const range = req.headers.get("range");
-  if (range) {
-    const m = range.match(/bytes=(\d*)-(\d*)/);
-    let start = m && m[1] ? Number(m[1]) : 0;
-    let end = m && m[2] ? Number(m[2]) : size - 1;
-    if (m && !m[1] && m[2]) {
-      start = Math.max(0, size - Number(m[2]));
-      end = size - 1;
-    }
-    end = Math.min(end, size - 1);
-    if (start > end || start >= size) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
-    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
-    headers["Content-Length"] = String(end - start + 1);
-    return new Response(stream(start, end), { status: 206, headers });
-  }
-  headers["Content-Length"] = String(size);
-  return new Response(stream(), { status: 200, headers });
 }
 
 function safeDecode(s: string): string | null {
@@ -279,6 +207,8 @@ export class MotionHost implements MotionHostLike {
    * Compositions may read these through gargona://file and gargona://motion.
    */
   projectAccess: () => { key?: string; files?: string[]; dirs?: string[] } = () => ({});
+  /** The file of an asset of the open project (set by the engine when it takes this host). */
+  resolveAsset?: (id: string) => string | null;
 
   constructor(private appRoot: string) {
     // Startup hygiene: leftovers of renders that crashed, then the size budget.
@@ -500,14 +430,23 @@ export class MotionHost implements MotionHostLike {
   }
 
   /**
-   * Handle gargona://lib/* and gargona://motion/* requests of the editor's session (the app routes
-   * every gargona:// host except "file" here). The private render session has its own handler.
+   * Handle gargona://lib/*, gargona://motion/* and gargona://asset/* requests of the editor's session
+   * (the app routes every gargona:// host except "file" here). The private render session has its own handler.
    */
   handle(url: URL, req: Request): Response | Promise<Response> | null {
     return this.serve(url, req, () => this.viewerScopes());
   }
 
+  /**
+   * gargona://asset/<id>: an asset of the open project, in the live viewer and in renders alike (the
+   * same reach as the project's media through gargona://file), never a file of Gargona's own data.
+   */
+  handleAsset(url: URL, req: Request): Response | null {
+    return handleAssetRequest(url, req, (id) => (this.resolveAsset ? this.resolveAsset(id) : null), { allow: (f) => !this.denied(canon(f)) });
+  }
+
   private serve(url: URL, req: Request, scopes: () => Iterable<CompScope>): Response | Promise<Response> | null {
+    if (url.hostname === "asset") return this.handleAsset(url, req);
     if (url.hostname === "lib") {
       const rel = safeDecode(url.pathname);
       if (rel === null) return new Response("bad request", { status: 400 });
@@ -516,7 +455,7 @@ export class MotionHost implements MotionHostLike {
       if (thumb) return this.thumb(thumb[1], thumb[2] as "jpg" | "mp4").then((p) => (p ? serveFile(p, req, LIB_HEADERS) : notFound()), () => notFound());
       const f = this.libFile(rel);
       if (!f || !fs.existsSync(f)) return new Response("not found", { status: 404, headers: LIB_HEADERS });
-      return new Response(fs.readFileSync(f), { headers: { "Content-Type": mime(f), ...LIB_HEADERS } });
+      return new Response(fs.readFileSync(f), { headers: { "Content-Type": mimeOf(f), ...LIB_HEADERS } });
     }
     if (url.hostname === "motion") {
       const p = safeDecode(url.pathname.replace(/^\//, ""));
@@ -604,7 +543,8 @@ export class MotionHost implements MotionHostLike {
     }
     return crypto
       .createHash("sha1")
-      .update([RUNTIME_VERSION, html, JSON.stringify(spec.params || {}), spec.width, spec.height, spec.fps, spec.transparent, spec.duration, spec.background || "", spec.version || 0, extra].join("|"))
+      // assetStamp: the files behind its gargona://asset URLs (a relink keeps the URL, not the pixels).
+      .update([RUNTIME_VERSION, html, JSON.stringify(spec.params || {}), spec.width, spec.height, spec.fps, spec.transparent, spec.duration, spec.background || "", spec.version || 0, extra, ...(spec.assetStamp ? [spec.assetStamp] : [])].join("|"))
       .digest("hex")
       .slice(0, 20);
   }

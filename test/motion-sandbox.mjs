@@ -18,7 +18,9 @@ const root = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-sandbox-"));
-const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en" };
+// GARGONA_LEGACY_MOTION_PATHS: these tests write compositions that name files by absolute path on purpose
+// (the file policy of gargona://motion); the asset layer refuses such paths otherwise.
+const env = { ...process.env, GARGONA_HOME: home, GARGONA_START: process.env.GARGONA_START || "workspace", GARGONA_LANG: process.env.GARGONA_LANG || "en", GARGONA_LEGACY_MOTION_PATHS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = spawn(electron, [root], { env, stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

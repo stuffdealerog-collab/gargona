@@ -12,6 +12,7 @@ import { askClaude, placeAtPlayhead } from "./CommandStrip";
 import { Button, Count, Icon, IconButton, Segmented, Tabs, TextField, fmt, useLang, type IconName } from "../../renderer-next";
 import { rpc, setState, toast, useStore } from "../store";
 import CreateGallery from "../ws/CreateGallery";
+import { AssetRelinkBanner } from "../ws/asset-relink";
 import { BinMenu, type BinMenuItem } from "../ws/side-menu";
 import { KeyGuard } from "../ws/side-fields";
 import { byOrder, endTemplateDrag, insertTemplate, mediaName, startTemplateDrag, templateName, thumbUrl, useTemplates } from "../ws/side-templates";
@@ -468,6 +469,7 @@ export default function MediaBin({ collapsed = false, onToggle }: { collapsed?: 
         </div>
       ) : (
         <div className="sd-panel" id="sd-panel-media" role="tabpanel">
+          <AssetRelinkBanner />
           {media.length > 0 && (
             <div className="sd-tools">
               <TextField

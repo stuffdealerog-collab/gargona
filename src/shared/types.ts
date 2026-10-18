@@ -2,8 +2,62 @@
 
 export type ID = string;
 
+/** Version of the project file format written by this build (absent in a file = 1). */
+export const PROJECT_SCHEMA = 2;
+
+/**
+ * Asset layer (project schema 2, E2.1). Frozen on 01.11.2026; after that only stream 3 changes it,
+ * and only by adding optional fields.
+ *
+ *   Project.schema     2. Files without it (schema 1) are migrated when they are opened.
+ *   Project.assets     one record per file the project uses: media, motion compositions, reference
+ *                      files and contact sheets, the brand logo, files compositions load.
+ *   *.assetId          the asset behind a path field: MediaItem.assetId (path), Reference.assetId
+ *                      (path), Reference.sheetAssetIds (sheets, same order), Reference.analysisAssetId
+ *                      (analysisPath), Brand.logoAssetId (logoPath), Brand.styleDna[].assetId (path).
+ *                      The path fields stay: older versions and the UI read them, and the resolver
+ *                      rewrites them from the asset whenever a file is found somewhere else.
+ *   compositions       name files as gargona://asset/<assetId>[/<file name>], never by absolute path.
+ *
+ * An asset is referenced while any field above, a composition's HTML or params, or an undo step names
+ * it (src/engine/assets.ts refScan). Unreferenced records are dropped when a project is opened (never
+ * while a composition's HTML cannot be read); unreferenced managed files are deleted only by
+ * assets.gc { files: true }. A file written by a newer schema keeps its number when saved.
+ */
+export interface Asset {
+  /** "as_" + 16 hex. Never changes; duplicated projects keep it. */
+  id: ID;
+  /** File name when the asset was added (display, relink by name). */
+  name: string;
+  /** Last known absolute path on this machine: a cache the resolver keeps fresh. */
+  path?: string;
+  /** Path relative to the project file's folder ("/" separators) when the file is inside it. */
+  rel?: string;
+  /** Other places the same content was seen (de-duplicated imports), tried when `path` is gone. */
+  alt?: string[];
+  /**
+   * Gargona itself wrote the file (a composition version, a URL download, an FFmpeg output, a migrated
+   * composition). Set where Gargona writes, never inferred from the folder: a file the creator put into
+   * <name>.assets is still theirs. assets.gc { files } deletes only managed files inside the asset folder.
+   */
+  managed?: boolean;
+  /**
+   * "c1:" + 32 hex: SHA-256 of the size and 16 samples of 64 KiB (the whole file up to 1 MiB). The
+   * de-duplication key. `size` and `mtimeMs` are the file's when it was taken.
+   */
+  contentId?: string;
+  size?: number;
+  mtimeMs?: number;
+  /** http(s) address a downloaded file came from. */
+  sourceUrl?: string;
+  addedAt: number;
+}
+
 export interface MediaItem {
   id: ID;
+  /** The asset holding the file (always set once the engine has seen the item). */
+  assetId?: ID;
+  /** Local path of the file (the asset's resolved path). */
   path: string;
   name: string;
   duration: number; // seconds
@@ -165,6 +219,8 @@ export interface Marker {
 
 export interface Project {
   id: ID;
+  /** File format version (PROJECT_SCHEMA); absent in files written before the asset layer. */
+  schema?: number;
   name: string;
   path?: string;
   width: number;
@@ -180,6 +236,8 @@ export interface Project {
   brand?: Brand;
   /** Spoken language of the footage for transcription ("" or absent = auto-detect). */
   speechLanguage?: string;
+  /** Every file the project uses (see Asset). */
+  assets?: Asset[];
 }
 
 export type ShotKind = "footage" | "image" | "video" | "motion" | "3d" | "voice" | "music" | "sfx" | "text";
@@ -215,6 +273,8 @@ export interface Reference {
   id: ID;
   kind: "image" | "video" | "audio" | "model" | "link" | "text" | "file";
   path?: string;
+  /** Asset of `path`. */
+  assetId?: ID;
   url?: string;
   text?: string;
   role?: string; // style, character, brand, music, layout, motion, script, style-dna, research, idea...
@@ -227,8 +287,12 @@ export interface Reference {
   platform?: "youtube" | "telegram" | "web" | "research" | "idea";
   externalId?: string;
   analysisPath?: string;
+  /** Asset of `analysisPath`. */
+  analysisAssetId?: ID;
   styleDnaId?: string;
   sheets?: string[];
+  /** Assets of `sheets`, same order. */
+  sheetAssetIds?: ID[];
   research?: { kind?: string; topic?: string; findings?: { claim: string; evidence?: string; url?: string; confidence?: number | string }[]; facts?: Record<string, unknown>; summary?: string };
   idea?: Record<string, unknown>;
   updatedAt?: number;
@@ -250,10 +314,12 @@ export interface Brand {
   colors?: string[];
   fonts?: string[];
   logoPath?: string;
+  /** Asset of `logoPath`. */
+  logoAssetId?: ID;
   voice?: string;
   notes?: string;
   /** Style DNA profiles studied by the research head (channel / video style the project follows). */
-  styleDna?: { id: string; source: string; path: string; summary?: string; updatedAt: number }[];
+  styleDna?: { id: string; source: string; path: string; assetId?: ID; summary?: string; updatedAt: number }[];
 }
 
 export interface ExportPreset {

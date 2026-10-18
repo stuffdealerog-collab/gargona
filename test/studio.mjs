@@ -65,18 +65,74 @@ try {
 
   // ---- URL import (data:) and raw ffmpeg ----
   const b64 = fs.readFileSync(png).toString("base64");
-  const imp = await d("media.importUrl", { url: `data:image/png;base64,${b64}`, name: "dataphoto" });
-  ok(imp.added.length === 1 && imp.added[0].kind === "image" && imp.files[0].includes("studio.assets"), `data: URL downloaded next to the project (${path.basename(imp.files[0])})`);
+  const png2 = path.join(tmp, "photo2.png");
+  spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=800x450", "-frames:v", "1", png2]);
+  const imp = await d("media.importUrl", { url: `data:image/png;base64,${fs.readFileSync(png2).toString("base64")}`, name: "dataphoto" });
+  const impAsset = engine.assets.get(imp.added[0]?.assetId);
+  ok(imp.added.length === 1 && imp.added[0].kind === "image" && imp.files[0].includes("studio.assets") && impAsset?.managed && /^studio\.assets\/downloads\//.test(impAsset.rel || ""), `data: URL downloaded next to the project as a managed asset (${path.basename(imp.files[0])}, rel ${impAsset?.rel})`);
+  const again = await d("media.importUrl", { url: `data:image/png;base64,${b64}`, name: "dataphoto-again" });
+  ok(again.added[0]?.id === photo.id && again.deduplicated?.length === 1 && again.files[0] === photo.path && fs.readdirSync(path.join(tmp, "studio.assets", "downloads")).length === 1, `E2.1: the same picture downloaded again is the media the project already has, no second copy kept (${again.files[0]})`);
   const mediaBefore = (await d("project.get")).media.length;
   const page = await d("media.importUrl", { url: "data:text/html,%3Cscript%3Ealert(1)%3C%2Fscript%3E", name: "page" });
   ok(page.added.length === 0 && page.references?.length === 1 && (await d("project.get")).media.length === mediaBefore, "a downloaded web page becomes a reference, never a motion composition");
-  let ytErr = "";
-  try {
-    await d("media.importUrl", { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });
-  } catch (e) {
-    ytErr = String(e.message || e);
+  // Note 22 §7 №6: no YouTube address is downloaded, directly or through a redirect (a local server stands
+  // in for the redirecting site; nothing here reaches the network).
+  const png3 = path.join(tmp, "photo3.png");
+  spawnSync(FF, ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180", "-frames:v", "1", png3]);
+  const http = await import("node:http");
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/r") res.writeHead(302, { Location: "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1" }).end();
+    else if (req.url === "/hop") res.writeHead(302, { Location: "/pic.png" }).end();
+    else if (req.url === "/pic.png") res.writeHead(200, { "Content-Type": "image/png" }).end(fs.readFileSync(png3));
+    else if (req.url === "/loop") res.writeHead(302, { Location: "/loop" }).end();
+    else if (req.url === "/file") res.writeHead(302, { Location: "file:///C:/Windows/win.ini" }).end();
+    else res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const port = srv.address().port;
+  const downloads = path.join(tmp, "studio.assets", "downloads");
+  const dlBefore = fs.readdirSync(downloads).length;
+  const ytUrls = [
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/dQw4w9WgXcQ",
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://gaming.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1",
+    "https://i.ytimg.com/vi/x/hq.jpg",
+    "https://youtubei.googleapis.com/youtubei/v1/player",
+    `http://127.0.0.1:${port}/r`,
+  ];
+  const ytErrs = [];
+  for (const url of ytUrls) {
+    try {
+      await d("media.importUrl", { url });
+      ytErrs.push(`${url}: imported`);
+    } catch (e) {
+      if (!/is YouTube: Gargona does not download YouTube videos.*link_marker_add/.test(String(e.message || e))) ytErrs.push(`${url}: ${e.message || e}`);
+    }
   }
-  ok(/youtube_watch/.test(ytErr), "a YouTube link points Claude to youtube_watch instead of downloading a page");
+  ok(!ytErrs.length && fs.readdirSync(downloads).length === dlBefore, `media_import_url refuses all ${ytUrls.length} YouTube addresses, also behind a redirect, and nothing lands in downloads${ytErrs.length ? `: ${ytErrs.join("; ")}` : ""}`);
+  const refusedRedirects = [];
+  for (const p of ["/loop", "/file"]) {
+    try {
+      await d("media.importUrl", { url: `http://127.0.0.1:${port}${p}` });
+      refusedRedirects.push(`${p}: imported`);
+    } catch (e) {
+      if (!/redirect/.test(String(e.message || e))) refusedRedirects.push(`${p}: ${e.message || e}`);
+    }
+  }
+  const hopped = await d("media.importUrl", { url: `http://127.0.0.1:${port}/hop`, name: "hopped" });
+  ok(!refusedRedirects.length && hopped.added.length === 1 && hopped.added[0].kind === "image", `redirects are followed by hand: a relative one is imported, an endless one and one to file: are refused${refusedRedirects.length ? ` (${refusedRedirects.join("; ")})` : ""}`);
+  let tgErr = "";
+  try {
+    await d("media.importUrl", { url: "https://t.me/durov/123" });
+  } catch (e) {
+    tgErr = String(e.message || e);
+  }
+  ok(/Telegram page: Gargona does not import media of Telegram channels/.test(tgErr), "a Telegram post link asks for the author's file instead of reading the channel");
+  await new Promise((r) => srv.close(r));
   const ffr = await d("tools.ffmpeg", { args: ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "tone.wav"], import: true });
   ok(ffr.code === 0 && ffr.outputs.some((o) => o.endsWith("tone.wav")) && ffr.imported.length === 1, "tools.ffmpeg ran and imported its output");
 

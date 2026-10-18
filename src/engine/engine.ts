@@ -11,6 +11,7 @@ import {
   DEFAULT_TEXT_STYLE,
   EFFECT_CATALOG,
   EXPORT_PRESETS,
+  PROJECT_SCHEMA,
   cappedVideoKbps,
   evenSize,
   type ActivityEntry,
@@ -30,6 +31,7 @@ import {
 import { spawn, type ChildProcess } from "node:child_process";
 import { registerStudio } from "./studio";
 import { registerResearch } from "./research";
+import { AssetLayer, assetFolder, legacyMotionPaths, migrateAssets, pathsInHtml, refreshRel, registerAssets, sameContent, type Identified } from "./assets";
 import { UZBEK_LOOKALIKES, UZBEK_STT_MODEL_SIZE, isUzbekModel, sttCacheKey, sttModelFor } from "../shared/stt";
 
 export interface MotionFrameSpec {
@@ -43,6 +45,11 @@ export interface MotionFrameSpec {
   background?: string;
   /** Bumped when the composition or its assets change (part of the cache key). */
   version?: number;
+  /**
+   * Fingerprint of the files it loads by gargona://asset (AssetLayer.assetStamp): part of the render
+   * cache key, since an asset URL stays the same when a relink points it at another file.
+   */
+  assetStamp?: string;
 }
 
 export interface MotionRenderSpec extends MotionFrameSpec {
@@ -55,6 +62,8 @@ export interface MotionRenderSpec extends MotionFrameSpec {
 export interface MotionHostLike {
   render(spec: MotionRenderSpec): Promise<string>;
   frames(spec: MotionFrameSpec, times: number[]): Promise<string[]>;
+  /** Set by the engine: the file behind gargona://asset/<id> in the open project (null: not one of its assets). */
+  resolveAsset?: (id: string) => string | null;
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|bmp|tiff?|gif|avif)$/i;
@@ -120,6 +129,7 @@ export interface Displaced {
 export function newProject(opts: Partial<Pick<Project, "name" | "width" | "height" | "fps">> = {}): Project {
   return {
     id: uid(),
+    schema: PROJECT_SCHEMA,
     name: opts.name || "Untitled",
     // H.264 / yuv420p need even sizes.
     width: evenSize(Number(opts.width), 1920),
@@ -134,6 +144,7 @@ export function newProject(opts: Partial<Pick<Project, "name" | "width" | "heigh
     ],
     markers: [],
     modifiedAt: Date.now(),
+    assets: [],
   };
 }
 
@@ -158,7 +169,9 @@ export class Engine extends EventEmitter {
   readonly cacheDir: string;
   readonly sttPython: string | null;
   readonly sttScript: string | null;
-  motionHost?: MotionHostLike;
+  /** Files of the open project by asset id (src/engine/assets.ts). */
+  readonly assets: AssetLayer;
+  private host?: MotionHostLike;
   /** Folder with SKILL.md guides (served by the guide command). */
   skillsDir?: string;
   /** Folder with motion templates (*.html with a gargona-template JSON block). */
@@ -170,9 +183,32 @@ export class Engine extends EventEmitter {
     this.sttPython = opts.sttPython || null;
     this.sttScript = opts.sttScript || null;
     fs.mkdirSync(this.cacheDir, { recursive: true });
+    this.assets = new AssetLayer(this);
     this.registerAll();
     registerStudio(this);
     registerResearch(this);
+    registerAssets(this);
+  }
+
+  /** The motion head; it serves gargona://asset/<id> from the open project's assets. */
+  get motionHost(): MotionHostLike | undefined {
+    return this.host;
+  }
+  set motionHost(h: MotionHostLike | undefined) {
+    this.host = h;
+    if (h) h.resolveAsset = (id) => this.assets.resolve(id);
+  }
+
+  /** Run `fn` between edits: never inside a command, so what it changes is never part of an undo step. */
+  whenIdle<T>(fn: () => T): Promise<T> {
+    const p = this.queue.then(fn);
+    this.queue = p.catch(() => {});
+    return p;
+  }
+
+  /** The undo and redo steps (project snapshots as JSON): what assets.gc must keep for them. */
+  historySteps(): string[] {
+    return [...this.undoStack, ...this.redoStack];
   }
 
   // ---------- plumbing ----------
@@ -245,6 +281,8 @@ export class Engine extends EventEmitter {
     const snapshot = def.mutates ? JSON.stringify(this.project) : null;
     try {
       const result = await def.handler(params, ctx);
+      // Whatever the edit wrote into a path field gets an asset, in the same undo step.
+      if (snapshot !== null) this.assets.adopt();
       let pushed = false;
       if (snapshot !== null && snapshot !== JSON.stringify(this.project)) {
         this.project.modifiedAt = Date.now();
@@ -510,7 +548,10 @@ export class Engine extends EventEmitter {
   /** Composition spec for a motion media item. */
   motionSpec(m: MediaItem): MotionFrameSpec {
     if (m.kind !== "motion" || !m.motion) throw new Error(`${m.name} is not a motion composition`);
-    return { file: m.path, width: m.width || this.project.width, height: m.height || this.project.height, fps: m.fps || this.project.fps, duration: m.duration, params: m.motion.params || {}, transparent: m.motion.transparent !== false, background: m.motion.background, version: m.motion.version };
+    // A composition whose file moved while the project was open is found through its asset.
+    const file = this.assets.compositionPath(m) || m.path;
+    const assetStamp = this.assets.assetStamp(m);
+    return { file, width: m.width || this.project.width, height: m.height || this.project.height, fps: m.fps || this.project.fps, duration: m.duration, params: m.motion.params || {}, transparent: m.motion.transparent !== false, background: m.motion.background, version: m.motion.version, ...(assetStamp ? { assetStamp } : {}) };
   }
 
   /**
@@ -851,8 +892,11 @@ export class Engine extends EventEmitter {
     for (const m of p.media) {
       const a = this.analysis.get(m.id);
       const kind = m.kind === "motion" ? ` MOTION${m.motion?.template ? `(${m.motion.template})` : ""}` : m.kind === "image" ? " IMAGE" : "";
-      L.push(`  [${m.id}]${kind} ${m.name} ${m.kind === "image" ? "" : fmt(m.duration)} ${m.hasVideo ? `${m.width}x${m.height}${m.kind === "image" ? "" : `@${m.fps.toFixed(2)}`}` : "audio-only"}${m.hasAudio || m.kind !== "av" ? "" : " (no audio)"}${a?.silences ? ` silences:${a.silences.length}` : ""}${a?.scenes ? ` scenes:${a.scenes.length}` : ""}${a?.transcript ? " transcribed" : ""} path=${m.path}`);
+      L.push(`  [${m.id}]${kind} ${m.name} ${m.kind === "image" ? "" : fmt(m.duration)} ${m.hasVideo ? `${m.width}x${m.height}${m.kind === "image" ? "" : `@${m.fps.toFixed(2)}`}` : "audio-only"}${m.hasAudio || m.kind !== "av" ? "" : " (no audio)"}${a?.silences ? ` silences:${a.silences.length}` : ""}${a?.scenes ? ` scenes:${a.scenes.length}` : ""}${a?.transcript ? " transcribed" : ""} path=${m.path}${m.assetId ? ` asset=${m.assetId}` : ""}`);
     }
+    const issues = this.assets.issues.missing.length || this.assets.issues.compositions.length ? this.assets.currentIssues() : this.assets.issues;
+    if (issues.missing.length) L.push(`Missing files (${issues.missing.length}): ${issues.missing.slice(0, 8).map((x) => `${x.name} [${x.id}]`).join(", ")} — assets_relink with the folder they moved to finds them (assets_check lists what is missing)`);
+    if (issues.compositions.length) L.push(`Compositions still naming files by absolute path (${issues.compositions.length}): ${issues.compositions.slice(0, 8).map((x) => `${x.name} [${x.mediaId}]`).join(", ")} — assets_check lists the paths; rewrite them as gargona://asset URLs with motion_update`);
     L.push(`Tracks (${p.tracks.length}):`);
     for (const t of p.tracks) {
       L.push(`  [${t.id}] ${t.name} ${t.kind}${t.muted ? " MUTED" : ""}${t.locked ? " LOCKED" : ""} — ${t.clips.length} clips`);
@@ -938,12 +982,22 @@ export class Engine extends EventEmitter {
         if (!q.path || typeof q.path !== "string") throw new Error("path required");
         let raw = fs.readFileSync(q.path, "utf8");
         if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
-        const p = normalizeProject(JSON.parse(raw));
+        const json = JSON.parse(raw);
+        const p = normalizeProject(json);
         p.path = q.path;
         this.project = p;
         this.undoStack = [];
         this.redoStack = [];
         this.setSelection([]);
+        // Moved folders, schema 1 compositions, missing files (reported to the caller).
+        const fromSchema = typeof json?.schema === "number" ? json.schema : 1;
+        const opened = await this.assets.afterOpen({ fromSchema });
+        if (opened.moved || opened.missing.length || opened.migrated.length || opened.check.length) this.report(p, { assetReport: { fromSchema, ...opened } });
+        if (fromSchema > PROJECT_SCHEMA) {
+          const warning = `This project was saved by a newer Gargona (file format ${fromSchema}, this version writes ${PROJECT_SCHEMA}): what that version added may be lost when it is saved here.`;
+          this.report(p, { warning });
+          this.emit("warn", warning);
+        }
         for (const m of p.media) this.analyzeMedia(m).catch(() => {});
         return this.project;
       },
@@ -955,6 +1009,7 @@ export class Engine extends EventEmitter {
         const target = q.path || this.project.path;
         if (!target) throw new Error("No path given and project has never been saved");
         this.project.path = target;
+        refreshRel(this.project);
         // Atomic write: a crash mid-save never leaves a truncated project file.
         fs.mkdirSync(path.dirname(target), { recursive: true });
         const tmp = `${target}.${process.pid}.tmp`;
@@ -970,7 +1025,7 @@ export class Engine extends EventEmitter {
     R("media.list", { mutates: false, handler: () => this.project.media });
     R("media.import", {
       mutates: true,
-      handler: async (q) => {
+      handler: async (q, ctx) => {
         const rawPaths: string[] = (Array.isArray(q.paths) ? q.paths : [q.path]).filter((x: any) => typeof x === "string" && x.trim());
         if (!rawPaths.length) throw new Error("paths required");
         const seen = new Set<string>();
@@ -981,8 +1036,16 @@ export class Engine extends EventEmitter {
           return true;
         });
         // Probe everything first so a bad file leaves the project untouched (atomic import).
-        const probed: (MediaItem | { existing: MediaItem })[] = [];
+        // Internal: __sources (file -> URL it was downloaded from), __downloads (fresh downloads the
+        // caller deletes when they turn out to be copies of media the project already has).
+        const sources: Record<string, string> = q.__sources && typeof q.__sources === "object" ? q.__sources : {};
+        const downloads = new Set<string>((Array.isArray(q.__downloads) ? q.__downloads : []).map((f: string) => path.resolve(f).toLowerCase()));
+        delete q.__sources;
+        delete q.__downloads;
+        type Probed = { item: MediaItem; found: Identified } | { existing: MediaItem; copy?: { found: Identified; file: string } };
+        const probed: Probed[] = [];
         const errors: string[] = [];
+        const batch = new Map<string, MediaItem>(); // content id -> media made by this import
         for (const raw of paths) {
           const pth = path.resolve(String(raw));
           if (!fs.existsSync(pth) || fs.statSync(pth).isDirectory()) {
@@ -994,33 +1057,78 @@ export class Engine extends EventEmitter {
             probed.push({ existing });
             continue;
           }
+          // A composition Claude wrote as a file (Pro mode) follows the same rule as motion_create: files
+          // by gargona://asset URL, never by absolute path. The creator's older files are migrated below.
+          if (/\.html?$/i.test(pth) && ctx.source === "claude" && !legacyMotionPaths()) {
+            let html = "";
+            try {
+              html = fs.readFileSync(pth, "utf8");
+            } catch {
+              /* unreadable: reported by the import below */
+            }
+            const refusal = this.assets.pathRefusal("media.import", pathsInHtml(html));
+            if (refusal) throw new Error(refusal);
+          }
           try {
-            if (/\.html?$/i.test(pth)) {
-              probed.push({ id: uid(), path: pth, name: path.basename(pth), duration: num(q.duration, 5), width: this.project.width, height: this.project.height, fps: this.project.fps, hasVideo: true, hasAudio: false, kind: "motion", motion: { transparent: true, params: {}, version: 1 } });
+            // The same content already in the project (a copy under another name) is that media.
+            const found = await this.assets.identify(pth);
+            let twin = found.twin ? this.project.media.find((m) => m.assetId === found.twin!.id) : undefined;
+            if (!twin) {
+              const same = batch.get(found.content.contentId);
+              if (same && (await sameContent(pth, same.path, found.content.size))) twin = same;
+            }
+            if (twin) {
+              probed.push({ existing: twin, copy: { found, file: pth } });
               continue;
             }
-            const info = await ff.probe(pth);
-            if (!info.hasVideo && !info.hasAudio) throw new Error("no audio or video streams");
-            if (IMAGE_EXT.test(pth) || (info.hasVideo && !info.hasAudio && (info.duration <= 0.05 || /^(png|mjpeg|webp|bmp|tiff|gif)$/i.test(info.codec || "") && info.duration < 0.5))) {
-              probed.push({ id: uid(), ...info, duration: 3600, fps: this.project.fps, kind: "image" });
-            } else probed.push({ id: uid(), ...info, kind: "av" });
+            let item: MediaItem;
+            if (/\.html?$/i.test(pth)) {
+              item = { id: uid(), path: pth, name: path.basename(pth), duration: num(q.duration, 5), width: this.project.width, height: this.project.height, fps: this.project.fps, hasVideo: true, hasAudio: false, kind: "motion", motion: { transparent: true, params: {}, version: 1 } };
+            } else {
+              const info = await ff.probe(pth);
+              if (!info.hasVideo && !info.hasAudio) throw new Error("no audio or video streams");
+              if (IMAGE_EXT.test(pth) || (info.hasVideo && !info.hasAudio && (info.duration <= 0.05 || /^(png|mjpeg|webp|bmp|tiff|gif)$/i.test(info.codec || "") && info.duration < 0.5))) {
+                item = { id: uid(), ...info, duration: 3600, fps: this.project.fps, kind: "image" };
+              } else item = { id: uid(), ...info, kind: "av" };
+            }
+            batch.set(found.content.contentId, item);
+            probed.push({ item, found });
           } catch (e: any) {
             errors.push(`${path.basename(pth)}: ${e?.message || e}`);
           }
         }
         if (!probed.length && errors.length) throw new Error(errors.join("; "));
         const added: MediaItem[] = [];
+        const deduplicated: { path: string; mediaId: string; assetId?: string }[] = [];
         for (const it of probed) {
           if ("existing" in it) {
+            if (it.copy) {
+              const twin = this.assets.get(it.existing.assetId);
+              const fresh = downloads.has(it.copy.file.toLowerCase());
+              if (twin) this.assets.take({ ...it.copy.found, twin, by: "content" }, { noAlt: fresh, managed: fresh });
+              deduplicated.push({ path: it.copy.file, mediaId: it.existing.id, assetId: it.existing.assetId });
+            }
             added.push(it.existing);
             continue;
           }
-          this.project.media.push(it);
-          added.push(it);
-          this.analyzeMedia(it).catch(() => {});
+          const { asset } = this.assets.take(it.found, { sourceUrl: sources[it.item.path], managed: downloads.has(path.resolve(it.item.path).toLowerCase()) });
+          it.item.assetId = asset.id;
+          if (asset.path) it.item.path = asset.path;
+          this.project.media.push(it.item);
+          if (it.item.kind === "motion" && !legacyMotionPaths()) {
+            // An older composition file naming files by absolute path: its migrated version goes into the
+            // project's asset folder (the creator's file is left as it is); what cannot be resolved is listed.
+            const mig = await this.assets.migrateComposition(it.item, { dir: path.join(assetFolder(this.project, this.cacheDir), "motion") });
+            if (mig.check) {
+              this.assets.issues.compositions = [...this.assets.issues.compositions.filter((c) => c.mediaId !== it.item.id), mig.check];
+              this.emit("warn", `${it.item.name}: still names ${mig.check.paths.length} file(s) by absolute path (${mig.check.reason})`);
+            }
+          }
+          added.push(it.item);
+          this.analyzeMedia(it.item).catch(() => {});
         }
         if (errors.length) this.emit("warn", `Skipped: ${errors.join("; ")}`);
-        return q.report ? { added, skipped: errors } : added;
+        return q.report ? { added, skipped: errors, ...(deduplicated.length ? { deduplicated } : {}) } : added;
       },
       summary: (_q, r) => `Imported ${(Array.isArray(r) ? r : r.added).map((m: MediaItem) => m.name).join(", ")}`,
     });
@@ -2117,7 +2225,11 @@ export function fmt(sec: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-/** Validate and fill defaults for a project read from disk. */
+/**
+ * Validate and fill defaults for a project read from disk, migrating older files to PROJECT_SCHEMA
+ * (schema 1 -> 2: the asset table, see migrateAssets; files are found and compositions migrated by
+ * AssetLayer.afterOpen when the project is opened).
+ */
 export function normalizeProject(raw: any): Project {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.tracks) || !Array.isArray(raw.media)) throw new Error("Not a Gargona project");
   const n = (v: any, d: number) => (typeof v === "number" && isFinite(v) ? v : d);
@@ -2128,8 +2240,9 @@ export function normalizeProject(raw: any): Project {
     height: evenSize(n(raw.height, 1080), 1080),
     fps: n(raw.fps, 30) > 0 ? n(raw.fps, 30) : 30,
     media: raw.media
-      .filter((m: any) => m && typeof m.id === "string" && typeof m.path === "string")
-      .map((m: any) => ({ ...m, name: m.name || path.basename(m.path), duration: n(m.duration, 0), width: n(m.width, 0), height: n(m.height, 0), fps: n(m.fps, 0), hasVideo: !!m.hasVideo, hasAudio: !!m.hasAudio })),
+      // A medium needs its file: a path, or (files written without paths, e.g. by the web version) an asset.
+      .filter((m: any) => m && typeof m.id === "string" && (typeof m.path === "string" || typeof m.assetId === "string"))
+      .map((m: any) => ({ ...m, path: typeof m.path === "string" ? m.path : "", name: m.name || (typeof m.path === "string" ? path.basename(m.path) : m.id), duration: n(m.duration, 0), width: n(m.width, 0), height: n(m.height, 0), fps: n(m.fps, 0), hasVideo: !!m.hasVideo, hasAudio: !!m.hasAudio })),
     tracks: raw.tracks
       .filter((t: any) => t && typeof t.id === "string" && ["video", "audio", "text"].includes(t.kind))
       .map((t: any) => ({
@@ -2173,5 +2286,6 @@ export function normalizeProject(raw: any): Project {
   if (Array.isArray(raw.notes)) p.notes = raw.notes.filter((x: any) => x && typeof x.id === "string" && typeof x.text === "string").map((x: any) => ({ ...x, time: Math.max(0, n(x.time, 0)), status: x.status === "resolved" ? "resolved" : "open" }));
   if (raw.brand && typeof raw.brand === "object") p.brand = raw.brand;
   if (typeof raw.speechLanguage === "string" && raw.speechLanguage) p.speechLanguage = raw.speechLanguage;
+  migrateAssets(p, raw);
   return p;
 }

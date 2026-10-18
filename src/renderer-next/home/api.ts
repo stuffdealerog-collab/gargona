@@ -82,6 +82,9 @@ export function mediaUrl(path: string | undefined, version?: number): string | u
   return u + (u.includes("?") ? "&" : "?") + "v=" + Math.round(version);
 }
 
+/** A project media file by its asset id (E2.1: gargona://asset/<assetId>), else by its path (mediaUrl). */
+export const assetMediaUrl = (m: { assetId?: string; path?: string }, v?: number) => (m.assetId ? `gargona://asset/${m.assetId}` + (v === undefined ? "" : `?v=${Math.round(v)}`) : mediaUrl(m.path, v));
+
 export function showInFolder(path: string): void {
   void bridge()?.showItem?.(path);
 }

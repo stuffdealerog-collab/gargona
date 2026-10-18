@@ -70,6 +70,7 @@ try {
   ok(list.recovered.some((r) => r.id === unsavedId && r.name === "Черновик"), "recovered list shows it on the dashboard");
   const rec = await d("projects.recover", { id: unsavedId });
   ok(rec.name === "Черновик" && !rec.path && engine.project.tracks.some((t) => t.clips.length), "recover reopens the unsaved project");
+  ok(engine.project.schema === 2 && engine.project.media.every((m) => m.assetId && engine.assets.resolve(m.assetId) === m.path), "the recovered project's media keep their assets");
   await d("project.save", { path: path.join(projectsRoot, "Черновик", "Черновик.gargona") });
   await sleep(200);
   ok(!fs.existsSync(path.join(home, "autosave", `${unsavedId}.gargona`)), "saving removes the recovery copy");

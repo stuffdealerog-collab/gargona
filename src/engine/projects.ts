@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { projectDuration } from "./render-graph";
 import { newProject, normalizeProject, type Engine } from "./engine";
+import { assetFolder, refreshRel } from "./assets";
 import { evenSize, type Project } from "../shared/types";
 
 export interface ProjectCard {
@@ -64,11 +65,6 @@ function safeName(name: string): string {
     .replace(/[. ]+$/, "")
     .slice(0, 80);
   return n || "Без названия";
-}
-
-/** The folder generated files of a project live in (same rule as studio.assetDir). */
-function assetsDirOf(p: Project, cacheDir: string): string {
-  return p.path ? path.join(path.dirname(p.path), `${path.basename(p.path, path.extname(p.path))}.assets`) : path.join(path.dirname(cacheDir), "workspace", p.id);
 }
 
 function countFiles(dir: string): number {
@@ -231,7 +227,7 @@ export class ProjectStore {
         /* the copy is made from memory anyway */
       }
     }
-    const fromAssets = assetsDirOf(src, this.engine.cacheDir);
+    const fromAssets = assetFolder(src, this.engine.cacheDir);
     const fromWorkspace = path.join(path.dirname(this.engine.cacheDir), "workspace", src.id);
     // «Name» -> «Name 2», «Name 2» -> «Name 3» (a year like «Name 2026» is kept); an explicit name is
     // used as is, made unique the same way.
@@ -280,6 +276,8 @@ export class ProjectStore {
     };
     walk(copy);
     copy.path = file;
+    // Asset ids stay (the copy names the same assets); their places follow the copied folder.
+    refreshRel(copy);
     const sharedFiles = copy.media.filter((m) => !path.resolve(m.path).toLowerCase().startsWith(path.resolve(toAssets).toLowerCase())).length;
     writeAtomic(file, JSON.stringify(copy, null, 2));
     this.touch(file);
@@ -367,10 +365,16 @@ export class ProjectStore {
   }
 
   recover(id: string): Project {
+    return this.recoverInfo(id).project;
+  }
+
+  /** The recovery copy and the file format it was written in (an older version's copy is migrated). */
+  recoverInfo(id: string): { project: Project; fromSchema: number } {
     const file = path.join(this.autosaveDir, `${id.replace(/[^A-Za-z0-9_-]/g, "")}.gargona`);
-    const p = normalizeProject(readJson<any>(file, null));
+    const raw = readJson<any>(file, null);
+    const p = normalizeProject(raw);
     delete p.path;
-    return p;
+    return { project: p, fromSchema: typeof raw?.schema === "number" ? raw.schema : 1 };
   }
 
   discardRecovered(id: string) {
@@ -458,13 +462,16 @@ export function registerProjects(engine: Engine, store: ProjectStore) {
   engine.registerCommand("projects.recover", {
     mutates: true,
     noUndo: true,
-    handler: (q: any) => {
+    handler: async (q: any) => {
       store.flush();
-      const p = store.recover(String(q.id || ""));
+      const { project: p, fromSchema } = store.recoverInfo(String(q.id || ""));
       engine.project = p;
       (engine as any).undoStack = [];
       (engine as any).redoStack = [];
       engine.setSelection([]);
+      // Moved folders, missing files, schema 1 compositions: reported like project.open does.
+      const opened = await engine.assets.afterOpen({ fromSchema });
+      if (opened.moved || opened.missing.length || opened.migrated.length || opened.check.length) engine.report(p, { assetReport: { fromSchema, ...opened } });
       for (const m of p.media) engine.analyzeMedia(m).catch(() => {});
       return p;
     },
