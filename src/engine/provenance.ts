@@ -132,7 +132,7 @@ export function cleanPassport(raw: unknown, fixed: { by?: GenPassport["by"]; at?
   const by = fixed.by || (["user", "claude", "system"].includes(r.by as string) ? (r.by as GenPassport["by"]) : "system");
   const at = fin(r.at);
   const g: GenPassport = { v: 1, origin, by, at: fixed.at ?? (at !== undefined && at >= 0 ? at : 0) };
-  for (const [k, max] of [["head", 64], ["connector", 64], ["tool", 80], ["provider", 64], ["model", 100], ["modelVersion", 64], ["substitutedFor", 100], ["job", 120]] as const) {
+  for (const [k, max] of [["head", 120], ["connector", 120], ["tool", 80], ["provider", 64], ["model", 100], ["modelVersion", 64], ["substitutedFor", 100], ["job", 120]] as const) {
     const s = ident(r[k], max);
     if (s) g[k] = s;
   }
@@ -1056,13 +1056,14 @@ const ttsTool = /(^|[_.\-\s])(tts|text_to_speech|speech|voice|dub|dubbing|clone)
  */
 export function connectorPassport(raw: unknown): Record<string, unknown> {
   const c = objOf(raw);
-  const head = ident(c.head ?? c.connector, 64)?.toLowerCase();
+  // a head's name up to 120 characters (the Спира's HEAD_NAME, the head import's GARGONA_IMPORT_HEAD)
+  const head = ident(c.head ?? c.connector, 120)?.toLowerCase();
   const tool = ident(c.tool, 80);
   const tariff = str(c.tariff, 60);
   const kind = typeof c.kind === "string" ? c.kind.toLowerCase() : "";
   const origin = kind === "voice" || kind === "tts" || (!!tool && ttsTool.test(tool)) ? "tts" : "generated";
   const lic = head && tariff ? CONNECTOR_LICENSES[head]?.(tariff) : undefined;
-  return prune({ origin, head, connector: ident(c.connector, 64)?.toLowerCase() ?? head, tool, license: lic ? { ...lic } : undefined, job: ident(c.job, 120) } as Record<string, unknown>);
+  return prune({ origin, head, connector: ident(c.connector, 120)?.toLowerCase() ?? head, tool, license: lic ? { ...lic } : undefined, job: ident(c.job, 120) } as Record<string, unknown>);
 }
 
 /**
