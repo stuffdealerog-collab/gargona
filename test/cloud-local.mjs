@@ -16,6 +16,8 @@ const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const local = require(path.join(root, "dist/main/main/cloud-local.js"));
 const { resetProductCache } = require(path.join(root, "dist/main/main/product.js"));
+const { Engine } = require(path.join(root, "dist/main/engine/engine.js"));
+const { registerCloud } = require(path.join(root, "dist/main/main/cloud.js"));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gargona-cloud-local-"));
 let fails = 0;
@@ -94,7 +96,7 @@ const fal = process.env.FAL_KEY || "";
 const marks = process.env.FAKE_MARKS;
 if (marks) fs.writeFileSync(path.join(marks, "pid"), String(process.pid));
 const mode = process.env.FAKE_MODE || "ok";
-if (mode === "crash") { process.stderr.write("boom " + fal + "\\n"); process.exit(3); }
+if (mode === "crash" || (mode === "flag" && fs.existsSync(path.join(marks, "crash")))) { process.stderr.write("boom " + fal + "\\n"); process.exit(3); }
 if (mode === "locked" || mode === "exit2") {
   const tries = path.join(marks, "tries");
   const n = (fs.existsSync(tries) ? Number(fs.readFileSync(tries, "utf8")) : 0) + 1;
@@ -154,6 +156,8 @@ ok(local.readyPort('{"gargonaGateway":"ready","port":0}') === null && local.read
   ok(!s.includes(CANARY_SECRET) && !s.includes("t".repeat(43)) && !s.includes("abcdefgh") && !s.includes("zzzzzzzzzz"), `the masker cuts the key, its secret part, the token, bearer values and FAL_KEY=… (${s})`);
 }
 ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
+ok(local.localGatewayState().state === "idle" && typeof local.localGatewayState().since === "number", "the state before any start is idle");
+ok(local.retryLocalGateway() === false, "nothing to retry before any start");
 
 // ---- refusals: opt-in, never in a packaged stable build ----
 {
@@ -177,6 +181,7 @@ ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
   ok(!fs.existsSync(path.join(marks, "pid")) && !fs.existsSync(path.join(home, "local-gateway")), "…and nothing was spawned or created");
   const e2 = await rejects(local.startLocalGateway({ home, log, root, entry: fakeEntry, env: { ...envOf(), GARGONA_LOCAL_GEN: "0" } }));
   ok(e2 && /opt-in/.test(e2.message), "start is refused without the opt-in");
+  ok(local.localGatewayState().state === "idle", "a refused start leaves the state idle (Gargona's gateway serves, as before)");
 }
 
 // ---- finding Node ----
@@ -201,8 +206,10 @@ ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
   const p1 = local.startLocalGateway({ home, log, root, entry: fakeEntry, env: envOf({ FAKE_MARKS: marks }) });
   const p2 = local.startLocalGateway({ home, log, root, entry: fakeEntry, env: envOf({ FAKE_MARKS: marks }) });
   const during = await rejects(local.preferLocal(async () => remote));
-  ok(during && /^cloud_unavailable: .*still starting.*not used instead/.test(during.message), `while it starts the resolver refuses instead of using the remote gateway (${during?.message})`);
+  ok(during && /^cloud_starting: .*still starting.*not used instead/.test(during.message), `while it starts the resolver refuses with cloud_starting instead of using the remote gateway (${during?.message})`);
+  ok(local.localGatewayState().state === "starting", "the state says starting");
   const ep = await p1;
+  ok(local.localGatewayState().state === "ready", "the state says ready once it answered");
   ok((await p2) === ep, "a second start while it starts gets the same endpoint");
   ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(ep.url) && ep.local === true && ep.token.length >= 32, `the endpoint is the loopback origin from the ready line, local, with a ≥ 32-char token (${ep.url})`);
   ok(local.localGatewayEndpoint() === ep, "localGatewayEndpoint() is that endpoint while it runs");
@@ -222,6 +229,7 @@ ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
   ok(exit && exit.code === 0 && !exit.killed, `closing stdin stops the child by itself (${JSON.stringify(exit)})`);
   ok(fs.existsSync(path.join(marks, "stdin-closed")), "the child saw its stdin close");
   ok(local.localGatewayEndpoint() === null && (await local.preferLocal(async () => remote)) === remote, "after the stop the resolver falls back to the remote gateway");
+  ok(local.localGatewayState().state === "stopped" && local.retryLocalGateway() === false, "the state says stopped, and a stopped gateway is not restarted by a retry");
   ok(filesWith(home, CANARY_SECRET).length === 0 && filesWith(home, ep.token).length === 0, "no file under the private home holds the key or the token");
   ok((await local.stopLocalGateway()) === null, "a second stop is a no-op");
 }
@@ -234,10 +242,15 @@ ok(local.localGatewayEndpoint() === null, "no endpoint before a start");
   ok(crash && /exit code 3/.test(crash.message), `a child that exits before ready is reported (${crash?.message})`);
   ok(!logs.join("\n").includes(CANARY_SECRET), "its last words are masked too");
   const failedRes = await rejects(local.preferLocal(async () => ({ url: "https://gateway.example", token: "t", local: false })));
-  ok(failedRes && /^cloud_unavailable: the local gateway did not start/.test(failedRes.message), `after a failed start the resolver says why and does not switch to the remote gateway (${failedRes?.message.slice(0, 90)})`);
+  ok(failedRes && /^cloud_unavailable: the local gateway did not start/.test(failedRes.message) && /reason=crashed$/.test(failedRes.message), `after a failed start the resolver says why (reason key crashed) and does not switch to the remote gateway (${failedRes?.message.slice(0, 90)} … ${failedRes?.message.slice(-16)})`);
+  const crashed = local.localGatewayState();
+  ok(crashed.state === "failed" && crashed.reason === "crashed" && /exit code 3/.test(crashed.detail || "") && !(crashed.detail || "").includes(CANARY_SECRET), `the state: failed, reason crashed, a masked detail (${JSON.stringify(crashed).slice(0, 160)})`);
   const marks = marksDir("silent");
   const silent = await rejects(local.startLocalGateway({ home, log, root, entry: fakeEntry, readyTimeoutMs: 1500, env: envOf({ FAKE_MODE: "silent", FAKE_MARKS: marks }) }));
   ok(silent && /did not report ready/.test(silent.message), "no ready line in time is a failure");
+  ok(local.localGatewayState().reason === "timeout", "…with the reason key timeout");
+  const noNode = await rejects(local.startLocalGateway({ home, log, root, entry: fakeEntry, env: envOf({ GARGONA_NODE: path.join(tmp, "no-node.exe") }) }));
+  ok(noNode && local.localGatewayState().state === "failed" && local.localGatewayState().reason === "no_node", `no Node: failed with the reason key no_node (${local.localGatewayState().reason})`);
   const pid = Number(fs.readFileSync(path.join(marks, "pid"), "utf8"));
   ok(await until(() => !alive(pid), 5000), "…and that child is stopped");
   ok(local.localGatewayEndpoint() === null, "no endpoint after a failed start");
@@ -281,9 +294,46 @@ setInterval(() => {}, 1000);
   process.kill(pid);
   ok(await until(() => local.localGatewayEndpoint() === null, 5000), "a child that exits has no endpoint");
   const gone = await rejects(local.preferLocal(async () => remote));
-  ok(gone && /^cloud_unavailable: the local gateway exited/.test(gone.message), `…and the resolver says it exited, never the remote gateway (${gone?.message.slice(0, 80)})`);
+  ok(gone && /^cloud_unavailable: the local gateway (exited|is not running)/.test(gone.message) && /reason=exited$/.test(gone.message), `…and the resolver says it exited (reason key exited), never the remote gateway (${gone?.message.slice(0, 80)})`);
+  ok(local.localGatewayState().state === "failed" && local.localGatewayState().reason === "exited", "the state: failed, reason exited");
   await local.stopLocalGateway();
   ok((await local.preferLocal(async () => remote)) === remote, "after the app's stop the resolver gives the remote gateway again");
+}
+
+{
+  // «Ещё раз»: a failed start is started again with the app's own options; cloud.status (cloud.ts) reports
+  // starting → ready → stopped, and the paid gateway is never asked while the local one starts or failed (№405).
+  const marks = marksDir("retry");
+  fs.writeFileSync(path.join(marks, "crash"), "1");
+  let paidCalls = 0;
+  const remote = async () => {
+    paidCalls++;
+    return { url: "https://gateway.example", token: "remote-token", local: false };
+  };
+  const e = new Engine({ cacheDir: path.join(tmp, "cache-status") });
+  await e.dispatch("project.new", { name: "Status", width: 640, height: 360, fps: 30 }, { source: "ui" });
+  registerCloud(e, { endpoint: () => local.preferLocal(remote), refreshToken: async () => {}, lang: "ru" });
+  const status = () => e.dispatch("cloud.status", {}, { source: "ui" });
+  const first = local.startLocalGateway({ home: path.join(tmp, "home-retry"), log, root, entry: fakeEntry, env: envOf({ FAKE_MODE: "flag", FAKE_MARKS: marks }) });
+  const s1 = await status();
+  ok(s1.state === "starting" && s1.local === true, `cloud.status while it starts: starting (${JSON.stringify(s1)})`);
+  const models1 = await rejects(e.dispatch("cloud.models", {}, { source: "ui" }));
+  ok(models1 && /^cloud_starting: /.test(models1.message), `cloud.models while it starts: cloud_starting (${models1?.message.slice(0, 60)})`);
+  ok(!!(await rejects(first)), "the flagged start crashes");
+  const s2 = await status();
+  ok(s2.state === "failed" && s2.reason === "crashed", `cloud.status after the crash: failed, reason crashed (${JSON.stringify(s2).slice(0, 120)})`);
+  const gen = await rejects(e.dispatch("cloud.generate", { kind: "image", model: "flux", prompt: "кот" }, { source: "ui" }));
+  ok(gen && /^cloud_unavailable: /.test(gen.message), `cloud.generate after the crash: cloud_unavailable before any request (${gen?.message.slice(0, 60)})`);
+  fs.rmSync(path.join(marks, "crash"));
+  const s3 = await e.dispatch("cloud.status", { retry: true }, { source: "ui" });
+  ok(s3.state === "starting", `cloud.status {retry: true} starts it again (${JSON.stringify(s3).slice(0, 120)})`);
+  ok(await until(() => local.localGatewayState().state === "ready", 10000), "…and it gets ready");
+  const s4 = await status();
+  ok(s4.state === "ready" && !s4.reason, `cloud.status: ready (${JSON.stringify(s4)})`);
+  ok(paidCalls === 0, `the paid gateway was never asked while the local one started, failed or restarted (${paidCalls} calls)`);
+  await local.stopLocalGateway();
+  const s5 = await status();
+  ok(s5.state === "stopped", `cloud.status after the app's stop: stopped (${JSON.stringify(s5)})`);
 }
 
 {
@@ -363,12 +413,13 @@ if (fs.existsSync(realEntry) && fs.existsSync(path.join(root, "gateway", "node_m
   const home = path.join(tmp, "home-real");
   let ep = null;
   try {
-    ep = await local.startLocalGateway({ home, log, root, env: envOf({ GATEWAY_OWNER_MOCK: "1" }) });
+    // the gateway's test hooks in the owner's shell never reach it (it would refuse to start on a fal URL of its own)
+    ep = await local.startLocalGateway({ home, log, root, env: envOf({ GATEWAY_OWNER_MOCK: "1", GATEWAY_OWNER_FAL_URL: "http://127.0.0.1:9", GATEWAY_OWNER_FAL_API_URL: "http://127.0.0.1:9" }) });
   } catch (e) {
     ok(false, `the real owner gateway started (${e.message}; log: ${logs.slice(-5).join(" | ")})`);
   }
   if (ep) {
-    ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(ep.url), `the real owner gateway reported ready (${ep.url})`);
+    ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(ep.url), `the real owner gateway reported ready (${ep.url}), the fal test hooks of the shell dropped`);
     ok((await get(`${ep.url}/health`)).status === 200, "its health check answers");
     const models = await get(`${ep.url}/v1/models`, { authorization: `Bearer ${ep.token}` });
     ok(models.status === 200 && /"models"|"id"/.test(models.body), "the owner token works on /v1/models");

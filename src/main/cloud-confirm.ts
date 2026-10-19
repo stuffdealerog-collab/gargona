@@ -1,7 +1,8 @@
 // The creator's yes before Gargona Cloud spends credits for anyone but the creator's own click (E6.2;
 // decisions 13 №239, №286–№293, №340; the fixed interface stream 8's dialog renders):
 //
-//   event   cloud.confirm        {id, client, kind, model, credits, priceLine, expiresAt, text, left?}
+//   event   cloud.confirm        {id, client, kind, model, credits, priceLine, expiresAt, text, left?,
+//                                 unit?, units?, unitLine?}   (a per-unit price: «8 с × 12 кр.»)
 //   event   cloud.confirmDone    {id, outcome: "yes" | "no" | "timeout"}   (the dialog closes)
 //   command cloud.confirmAnswer  {id, yes}   the creator's click in Gargona's window: source "ui" only
 //   command cloud.confirms       {}          the questions waiting now (a reloaded window): source "ui" only
@@ -51,6 +52,10 @@ export interface CloudConfirmRequest {
   text: string;
   /** The cloud brain's question above a task's allowance: credits left of it. */
   left?: number;
+  /** A per-unit price (seconds, minutes, characters, megapixels, images): the unit, how many, and the line «8 с × 12 кр.». */
+  unit?: string;
+  units?: number;
+  unitLine?: string;
 }
 
 export type ConfirmOutcome = "yes" | "no" | "timeout" | "busy";
@@ -64,6 +69,9 @@ export interface ConfirmQuestion {
   /** The question's text (default: confirmAsk in the creator's language). */
   text?: string;
   left?: number;
+  unit?: string;
+  units?: number;
+  unitLine?: string;
 }
 
 export interface CloudConfirm {
@@ -92,6 +100,10 @@ export interface GateQuestion {
   named?: string;
   credits: number;
   priceLine: string;
+  /** The per-unit facts of that price (shown under it; the yes is for `credits`, the job's maxCredits). */
+  unit?: string;
+  units?: number;
+  unitLine?: string;
 }
 
 export interface ConfirmOptions {
@@ -142,6 +154,9 @@ function createConfirm(engine: Engine, o: ConfirmOptions): CloudConfirm {
       expiresAt: now() + timeoutMs,
       text: q.text || cloudText("confirmAsk", lang(), { client: String(q.client || "External").slice(0, 64), kind: q.kind, model: q.model, price: q.priceLine }),
       ...(typeof q.left === "number" ? { left: q.left } : {}),
+      ...(typeof q.unit === "string" && q.unit ? { unit: q.unit.slice(0, 24) } : {}),
+      ...(typeof q.units === "number" && Number.isFinite(q.units) ? { units: q.units } : {}),
+      ...(typeof q.unitLine === "string" && q.unitLine.trim() ? { unitLine: q.unitLine.trim().slice(0, 200) } : {}),
     };
     return new Promise<ConfirmOutcome>((resolve) => {
       const timer = setTimeout(() => done("timeout"), timeoutMs);
@@ -188,7 +203,7 @@ function createConfirm(engine: Engine, o: ConfirmOptions): CloudConfirm {
     const client = typeof ctx?.client === "string" && ctx.client.trim() ? ctx.client.trim() : "External";
     const ticket = takeTicket(client, q.named || q.model, q.credits);
     if (ticket) return { asked: false, agreed: ticket.credits };
-    const outcome = await ask({ client, kind: q.kind, model: q.model, credits: q.credits, priceLine: q.priceLine });
+    const outcome = await ask({ client, kind: q.kind, model: q.model, credits: q.credits, priceLine: q.priceLine, ...(q.unit ? { unit: q.unit } : {}), ...(q.units !== undefined ? { units: q.units } : {}), ...(q.unitLine ? { unitLine: q.unitLine } : {}) });
     if (outcome === "yes") return { asked: true, agreed: q.credits };
     const text = outcome === "timeout" ? cloudText("confirmTimeout", lang(), { sec: Math.round(timeoutMs / 1000) }) : outcome === "busy" ? cloudText("confirmBusy", lang()) : cloudText("confirmNo", lang());
     throw new Error(`not_confirmed: ${text}`);

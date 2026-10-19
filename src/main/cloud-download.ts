@@ -12,7 +12,8 @@
 //   - the body stops at maxBytes as it streams, whatever Content-Length says or does not say; a
 //     compressed answer is refused (no decompression bomb), and the whole download has a deadline and an
 //     idle timeout;
-//   - the answer's type must be one of CLOUD_MEDIA_TYPES (a generic octet-stream takes the job's own type).
+//   - the answer's type must be one of CLOUD_MEDIA_TYPES or CLOUD_MODEL_TYPES (a 3D model: .glb), and a
+//     generic octet-stream takes the job's own type.
 // The file is written as <name>.part and renamed when complete; a refused or broken download leaves nothing.
 import fs from "node:fs";
 import http from "node:http";
@@ -57,7 +58,13 @@ export interface CloudDownloadResult {
   url: string;
 }
 
-const GENERIC = new Set(["", "application/octet-stream", "binary/octet-stream", "application/binary"]);
+export const GENERIC_TYPES: ReadonlySet<string> = new Set(["", "application/octet-stream", "binary/octet-stream", "application/binary"]);
+const GENERIC = GENERIC_TYPES;
+
+/** 3D models a Cloud job may deliver (kind 3d, sprint 5a): a binary glTF only (one file, no side files). */
+export const CLOUD_MODEL_TYPES: Readonly<Record<string, { ext: string; media: "model" }>> = { "model/gltf-binary": { ext: "glb", media: "model" } };
+/** Every type the downloader takes. */
+const TYPES: Readonly<Record<string, { ext: string; media: string }>> = { ...CLOUD_MEDIA_TYPES, ...CLOUD_MODEL_TYPES };
 
 /** An address for messages: no query (a signed address is a credential), no credentials. */
 export function shownUrl(u: URL | string): string {
@@ -173,8 +180,8 @@ export async function downloadCloudFile(address: string, dest: string, o: CloudD
     }
     const said = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
     const expected = String(o.expectedMime || "").split(";")[0].trim().toLowerCase();
-    const mime = CLOUD_MEDIA_TYPES[said] ? said : GENERIC.has(said) && CLOUD_MEDIA_TYPES[expected] ? expected : null;
-    if (!mime || (CLOUD_MEDIA_TYPES[expected] && CLOUD_MEDIA_TYPES[expected].media !== CLOUD_MEDIA_TYPES[mime].media)) {
+    const mime = TYPES[said] ? said : GENERIC.has(said) && TYPES[expected] ? expected : null;
+    if (!mime || (TYPES[expected] && TYPES[expected].media !== TYPES[mime].media)) {
       res.destroy();
       throw new CloudDownloadError("unsupported_type", `${shownUrl(cur)} answered with ${said || "no type"}${expected ? ` for a ${expected} job` : ""}`);
     }

@@ -2,7 +2,9 @@
 // Claude Desktop, Claude Code, any MCP client over the bridge, or Gargona's cloud brain above a task's
 // allowance. The main process asks (src/main/cloud-confirm.ts: the cloud.confirm event, 120 s, no answer is
 // a no) and this dialog answers with cloud.confirmAnswer {id, yes}. It shows who asks, what, the price line
-// «оптом / у нас» as the server wrote it, the credits, and a countdown.
+// «оптом / у нас» as the server wrote it, the per-unit line of a model priced by the second, minute,
+// characters or megapixels («8 с × 12 кр.», also the server's words), the credits, and a countdown. The yes
+// is for exactly those credits: the job carries them as its ceiling (maxCredits).
 //
 // Money rules of the dialog:
 //   - only a click (or Space) on «Да» says yes: Enter never does — focus starts on the question, not on a
@@ -35,6 +37,8 @@ export interface CloudConfirmRequest {
   expiresAt: number;
   text?: string;
   left?: number;
+  /** A per-unit price: «8 с × 12 кр.» in the creator's language (the main process writes it). */
+  unitLine?: string;
 }
 
 type Call = (method: string, params?: unknown) => Promise<{ result?: any; error?: string }>;
@@ -46,7 +50,7 @@ let queue: CloudConfirmRequest[] = [];
 const listeners = new Set<() => void>();
 const ping = () => listeners.forEach((l) => l());
 
-const KINDS = new Set(["image", "video", "voice", "music", "sfx"]);
+const KINDS = new Set(["image", "video", "voice", "music", "sfx", "3d"]);
 
 /** A question as the main process sends it; anything malformed is dropped (no dialog for garbage). */
 function requestOf(x: any): CloudConfirmRequest | null {
@@ -64,6 +68,7 @@ function requestOf(x: any): CloudConfirmRequest | null {
     expiresAt,
     ...(typeof x.text === "string" ? { text: x.text.slice(0, 400) } : {}),
     ...(typeof x.left === "number" && Number.isFinite(x.left) ? { left: x.left } : {}),
+    ...(typeof x.unitLine === "string" && x.unitLine.trim() ? { unitLine: x.unitLine.trim().slice(0, 200) } : {}),
   };
 }
 
@@ -246,6 +251,14 @@ export function CloudConfirmHost() {
               {q.priceLine || "—"}
             </dd>
           </div>
+          {q.unitLine && (
+            <div>
+              <dt>{t("confirm.units")}</dt>
+              <dd className="g-num" data-cloud-confirm-units="">
+                {q.unitLine}
+              </dd>
+            </div>
+          )}
           {Number.isFinite(q.credits) && (
             <div>
               <dt>{t("confirm.credits")}</dt>

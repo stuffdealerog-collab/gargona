@@ -7,6 +7,12 @@ import { appRootProblem, CHECKED_FIELDS, CLOUD_HEAD_GENERATE, CLOUD_HEAD_TOOLSET
 
 const scope = (roots?: string[], urls: string[] = [], writeRoots?: string[]) => ({ roots, writeRoots, urls: new Set(urls) });
 
+/**
+ * Tools the policy knows before stream 1 registers them (sprint 5a: CLOUD_KINDS gained 3d; the
+ * cloud_generate_3d tool is stream «cloud»'s handoff). Checked like the others once registered.
+ */
+const PENDING_TOOLS: ReadonlySet<string> = new Set(["cloud_generate_3d"]);
+
 /** The zod shape source of each registered tool (test/mcp-shapes.ts). */
 const registrations = (): Map<string, string> => new Map([...mcpRegistrations()].map(([name, r]) => [name, r.shape]));
 
@@ -22,6 +28,7 @@ describe("tool policy", () => {
   it("every tool in the creative and routine toolsets is a registered Gargona MCP tool and none is a NEVER_TOOL", () => {
     const reg = registrations();
     for (const name of [...CREATIVE_TOOLSET, ...ROUTINE_TOOLSET]) {
+      if (PENDING_TOOLS.has(name) && !reg.has(name)) continue;
       assert.ok(reg.has(name), `${name} is registered with T("${name}", ...) in src/mcp`);
       assert.ok(!NEVER_TOOL.test(name), `${name} does not match NEVER_TOOL`);
     }
@@ -30,12 +37,14 @@ describe("tool policy", () => {
     for (const name of ROUTINE_TOOLSET) assert.ok(FAST_TOOLSET.includes(name), `${name} (routine) is also in the Fast toolset`);
   });
 
-  it("the Fast run and Cloud head toolsets are stream 1's lists (FAST_TOOLS, CLOUD_TOOLS in src/mcp)", (t) => {
+  it("the Fast run and Cloud head toolsets are stream 1's lists (FAST_TOOLS, CLOUD_TOOLS and CLOUD_FAL_TOOLS in src/mcp)", (t) => {
     const fast = exportedList("FAST_TOOLS");
-    const cloud = exportedList("CLOUD_TOOLS");
-    if (!fast || !cloud) return t.skip("src/mcp does not export FAST_TOOLS and CLOUD_TOOLS");
+    const base = exportedList("CLOUD_TOOLS");
+    if (!fast || !base) return t.skip("src/mcp does not export FAST_TOOLS and CLOUD_TOOLS");
+    // fal.any's catalogue tools (owner-local only, contract A5) are registered apart: CLOUD_FAL_TOOLS.
+    const cloud = [...base, ...(exportedList("CLOUD_FAL_TOOLS") ?? [])];
     assert.deepEqual([...fast].sort(), [...FAST_RUN_TOOLSET], "update FAST_RUN_TOOLSET in src/policy.ts");
-    assert.deepEqual([...cloud].sort(), [...CLOUD_HEAD_TOOLSET], "update CLOUD_HEAD_TOOLSET in src/policy.ts");
+    assert.deepEqual([...cloud].sort(), CLOUD_HEAD_TOOLSET.filter((n) => cloud.includes(n) || !PENDING_TOOLS.has(n)), "update CLOUD_HEAD_TOOLSET in src/policy.ts");
   });
 
   it("every path, URL, folder and free-params field of a creative tool is checked", () => {
@@ -755,5 +764,24 @@ describe("web addresses", () => {
     const text = "Поставь музыку https://example.com/a.mp3\n\n<editor_context>\nproject: https://evil.example/x.mp3\n</editor_context>";
     assert.deepEqual(urlsIn(text), ["https://example.com/a.mp3"]);
     assert.ok(!creatorWords("a <editor_context>unterminated https://evil.example/y").includes("evil"));
+  });
+});
+
+describe("fal.any's free input (contract A5, the owner's local mode)", () => {
+  it("every absolute path inside fal_input of any generate tool must be in the project; ids and plain values pass; the catalogue tools are free", () => {
+    const R = String.raw`C:\Users\Creator\Videos\Shoot`;
+    const s = { roots: [R], urls: new Set<string>(), cloudCredits: 200 };
+    for (const tool of CLOUD_HEAD_GENERATE) {
+      const gen = (fal_input: Record<string, unknown>) => decideCloudTool(tool, { model: "fal.any", prompt: "a fox", fal_endpoint: "fal-ai/flux/dev", fal_input }, s, CREATIVE_TOOLSET).allow;
+      assert.equal(CHECKED_FIELDS[tool]?.some((r) => r.field === "fal_input" && r.kind === "params"), true, tool);
+      assert.equal(gen({ image_url: "m12", num_images: 2, loras: [{ scale: 1 }] }), true, tool);
+      assert.equal(gen({ image_url: String.raw`${R}\frame.png` }), true, `${tool}: a file inside the project`);
+      assert.equal(gen({ image_url: String.raw`C:\Users\Other\frame.png` }), false, `${tool}: outside the project`);
+      assert.equal(gen({ elements: [{ refs: [String.raw`D:\secret\a.png`] }] }), false, `${tool}: at any depth`);
+    }
+    for (const tool of ["cloud_fal_models", "cloud_fal_schema"]) {
+      assert.ok(CLOUD_HEAD_TOOLSET.includes(tool), tool);
+      assert.equal(decideCloudTool(tool, { q: "flux" }, { roots: [], urls: new Set<string>() }, CREATIVE_TOOLSET).allow, true, `${tool} spends nothing`);
+    }
   });
 });

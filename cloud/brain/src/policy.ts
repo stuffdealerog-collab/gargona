@@ -127,7 +127,7 @@ export const FAST_RUN_TOOLSET: readonly string[] = [
  * brain may start one only within the credits the creator allowed for the task
  * (ToolScope.cloudCredits), naming the model (its price is known before launch), and the app checks
  * the real price again before it calls the gateway (app-client.ts). Kinds as in note 03; the gateway's
- * registry has video and image models today, voice, music and sound effects come later.
+ * registry has every kind since sprint 5a: video, image, voice, music, sound effects (sfx) and 3D (a .glb from an image).
  *
  * The money rule of the cloud brain (decision proposed by stream 5 in sprint 3 for note 13; the full
  * text is on CloudTaskRequest.cloudCredits in contract.ts): within the creator's explicit allowance
@@ -136,9 +136,14 @@ export const FAST_RUN_TOOLSET: readonly string[] = [
  * desktop's own Brain asks before every generation (src/main/brain.ts); the allowance is how the
  * creator says yes in advance, for one task.
  */
-export const CLOUD_KINDS = ["image", "video", "voice", "music", "sfx"] as const;
+export const CLOUD_KINDS = ["image", "video", "voice", "music", "sfx", "3d"] as const;
 export type CloudKind = (typeof CLOUD_KINDS)[number];
-export const CLOUD_HEAD_FREE: readonly string[] = ["cloud_balance", "cloud_cancel", "cloud_job", "cloud_models"];
+/**
+ * Free Cloud head tools. cloud_fal_models / cloud_fal_schema (stream «cloud») read fal's catalogue and an
+ * endpoint's input through the owner's local gateway only (contract A5, fal.any): elsewhere the editor
+ * answers that they are not available, and they never spend.
+ */
+export const CLOUD_HEAD_FREE: readonly string[] = ["cloud_balance", "cloud_cancel", "cloud_fal_models", "cloud_fal_schema", "cloud_job", "cloud_models"];
 export const CLOUD_HEAD_GENERATE: readonly string[] = CLOUD_KINDS.map((k) => `cloud_generate_${k}`);
 export const CLOUD_HEAD_TOOLSET: readonly string[] = [...CLOUD_HEAD_FREE, ...CLOUD_HEAD_GENERATE].sort();
 
@@ -204,17 +209,37 @@ export const CHECKED_FIELDS: Readonly<Record<string, readonly FieldRule[]>> = {
   timeline_add_clips: [{ field: "items[].style", kind: "params" }],
   timeline_set_clip: [{ field: "style", kind: "params" }],
   // The Cloud head (src/mcp/cloud-tools.ts): images and videos it takes are the project's own media, an
-  // asset or media id or a file inside the project (the app uploads them for the job).
-  cloud_generate_image: [{ field: "refs", kind: "idOrPath" }],
+  // asset or media id or a file inside the project (the app uploads them for the job). fal_input (model
+  // "fal.any", the owner's local mode) is free-form: every absolute path at any depth must be readable.
+  cloud_generate_image: [
+    { field: "image", kind: "idOrPath" },
+    { field: "refs", kind: "idOrPath" },
+    { field: "fal_input", kind: "params" },
+  ],
   cloud_generate_video: [
+    { field: "image", kind: "idOrPath" },
     { field: "first_frame", kind: "idOrPath" },
+    { field: "end_image", kind: "idOrPath" },
     { field: "last_frame", kind: "idOrPath" },
     { field: "refs", kind: "idOrPath" },
+    { field: "audio", kind: "idOrPath" },
+    { field: "video", kind: "idOrPath" },
     { field: "keyframes[].image", kind: "idOrPath" },
     { field: "control_video", kind: "idOrPath" },
     { field: "control_masks[].mask", kind: "idOrPath" },
     { field: "chain.from", kind: "idOrPath" },
     { field: "guide_video", kind: "idOrPath" },
+    { field: "fal_input", kind: "params" },
+  ],
+  cloud_generate_voice: [{ field: "fal_input", kind: "params" }],
+  cloud_generate_music: [{ field: "fal_input", kind: "params" }],
+  cloud_generate_sfx: [{ field: "fal_input", kind: "params" }],
+  // Image to 3D (sprint 5a): the picture and its extra views; stream «cloud» registers cloud_generate_3d
+  // with these input names (image, refs), so the rule is in place before the tool is.
+  cloud_generate_3d: [
+    { field: "image", kind: "idOrPath" },
+    { field: "refs", kind: "idOrPath" },
+    { field: "fal_input", kind: "params" },
   ],
 };
 

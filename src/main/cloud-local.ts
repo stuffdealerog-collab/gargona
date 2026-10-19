@@ -17,9 +17,12 @@
 //     stdin closes: stopLocalGateway() closes it (and kills the child only if it does not exit in
 //     time); if the app dies, the pipe closes with it and the gateway stops on its own;
 //   - while it runs, the endpoint resolver prefers it (preferLocal); once asked for it is the only
-//     gateway (starting, failed or exited: cloud_unavailable, never a silent switch to Gargona's paid
-//     gateway); its outputs come from its own loopback origin, which the downloader trusts exactly, and
-//     only for jobs made on it (cloud.ts, trustedOrigin per job);
+//     gateway (starting: cloud_starting; failed or exited: cloud_unavailable with a reason key; never a
+//     silent switch to Gargona's paid gateway); its outputs come from its own loopback origin, which the
+//     downloader trusts exactly, and only for jobs made on it (cloud.ts, trustedOrigin per job);
+//   - localGatewayState() says where it is (idle, starting, ready, failed, stopped) with a reason key the
+//     Cloud card turns into words (cloud.status); retryLocalGateway() starts a failed one again with the
+//     options of the app's own start (the card's «Ещё раз»);
 //   - one gateway per data folder: a start while the previous child is still stopping waits for its exit;
 //     a gateway of another app process still in its exit grace makes the new one exit with code 2 «another
 //     owner gateway (pid N) uses this folder» (gateway/src/owner/mode.ts): the start tries again every 2 s
@@ -78,6 +81,8 @@ export interface LocalGatewayExit {
 interface Running {
   child: ChildProcessWithoutNullStreams;
   endpoint: CloudEndpoint | null;
+  /** It reported ready and passed its health check (an exit afterwards is «exited», not a failed start). */
+  ready?: boolean;
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   graceMs: number;
   log: (m: string) => void;
@@ -88,11 +93,42 @@ let current: Running | null = null;
 let starting: Promise<CloudEndpoint> | null = null;
 /** Bumped by every stop: a start that began before it does not spawn (the app quit while it looked for Node). */
 let stopEpoch = 0;
+/** The options of the last allowed start: retryLocalGateway() uses them again. */
+let lastStart: LocalGatewayOptions | null = null;
+
+/** Where the local gateway is: never asked for, starting, ready, failed (did not start or exited), stopped by the app. */
+export type LocalGatewayStateName = "idle" | "starting" | "ready" | "failed" | "stopped";
 /**
- * The local gateway was asked for (a start that was allowed, until a stop): then it is the only gateway,
- * and `down` says why it is not there now (starting, did not start, exited). null: never asked for.
+ * Why a start failed or the gateway is gone, as a key (the Cloud card's words, cloud.status): no_node (no
+ * Node 22.18+), no_gateway (no gateway entry in this build), timeout (no ready line in time), crashed (it
+ * exited before ready), busy (another gateway kept its data folder), spawn (it could not be launched), health
+ * (no answer to the health check), exited (it stopped after it was ready), start_failed (anything else).
  */
-let wanted: { epoch: number; down: string } | null = null;
+export type LocalGatewayReason = "no_node" | "no_gateway" | "timeout" | "crashed" | "busy" | "spawn" | "health" | "exited" | "start_failed";
+const REASONS: readonly string[] = ["no_node", "no_gateway", "timeout", "crashed", "busy", "spawn", "health", "exited", "start_failed"];
+export interface LocalGatewayState {
+  state: LocalGatewayStateName;
+  reason?: LocalGatewayReason;
+  /** The English line for logs and Claude (masked; the creator sees the reason key's words instead). */
+  detail?: string;
+  /** When it entered this state (ms since the epoch). */
+  since: number;
+}
+/**
+ * The state. Asked for (a start that was allowed, until a stop) = starting, ready or failed: then the local
+ * gateway is the only one (preferLocal). `epoch`: the stop epoch it belongs to (a start a stop overtook
+ * changes nothing).
+ */
+let status: LocalGatewayState & { epoch: number } = { state: "idle", since: Date.now(), epoch: 0 };
+function setStatus(state: LocalGatewayStateName, epoch: number, reason?: LocalGatewayReason, detail?: string): void {
+  const since = status.state === state && status.epoch === epoch ? status.since : Date.now();
+  status = { state, since, epoch, ...(reason ? { reason } : {}), ...(detail ? { detail } : {}) };
+}
+/** The error with the reason key the state takes when it ends a start (the first tag wins). */
+function tagged<E>(e: E, reason: LocalGatewayReason): E {
+  if (e && typeof e === "object" && !(e as { reason?: unknown }).reason) Object.assign(e, { reason });
+  return e;
+}
 
 /** Why the local generator may not start here, or null. */
 export function localGenRefusal(env: NodeJS.ProcessEnv = process.env, root: string = appRootDir()): string | null {
@@ -275,7 +311,11 @@ export function startLocalGateway(o: LocalGatewayOptions): Promise<CloudEndpoint
   if (starting) return starting;
   starting = launchWhileLocked(o)
     .catch((e: any) => {
-      if (wanted && wanted.epoch === stopEpoch) wanted.down = `the local gateway did not start (${String(e?.message || e).slice(0, 200)})`;
+      // what the app logs or shows of a failed start never holds the key (index.ts logs this error's message)
+      const mask = secretMasker([envGet(o.env || process.env, "FAL_KEY")]).mask;
+      if (e instanceof Error) e.message = mask(e.message);
+      if (status.epoch === stopEpoch && status.state === "starting")
+        setStatus("failed", status.epoch, REASONS.includes(e?.reason) ? e.reason : "start_failed", mask(`the local gateway did not start (${String(e?.message || e).slice(0, 200)})`));
       throw e;
     })
     .finally(() => {
@@ -303,9 +343,11 @@ async function launchWhileLocked(o: LocalGatewayOptions): Promise<CloudEndpoint>
 async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
   const env = o.env || process.env;
   const root = o.root || appRootDir();
+  // Every line this start logs is masked: the FAL_KEY from the first line on, the owner token once it exists.
+  let masker = secretMasker([envGet(env, "FAL_KEY")]);
   const log = (m: string) => {
     try {
-      o.log(m);
+      o.log(masker.mask(m));
     } catch {
       /* a logger's bug must not stop the gateway */
     }
@@ -316,8 +358,12 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
     throw new Error(refusal);
   }
   const epoch = stopEpoch;
-  wanted = { epoch, down: "the local gateway is still starting: try again in a moment" };
-  const node = await findNode(env);
+  // Before the first await: from the moment a start is allowed, preferLocal knows it was asked for.
+  lastStart = o;
+  setStatus("starting", epoch);
+  const node = await findNode(env).catch((e) => {
+    throw tagged(e, "no_node");
+  });
   if (epoch !== stopEpoch) throw new Error("the local gateway was stopped while it started");
   // A previous child still stopping (its grace period) keeps the same data folder open: never two
   // gateways on one PGlite folder, so the new one is spawned only after the old one has exited.
@@ -327,21 +373,27 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
     else await stopChild(prev);
     if (epoch !== stopEpoch) throw new Error("the local gateway was stopped while it started");
   }
-  const entry = o.entry || gatewayEntry(env, root);
+  let entry: string;
+  try {
+    entry = o.entry || gatewayEntry(env, root);
+  } catch (e) {
+    throw tagged(e, "no_gateway");
+  }
   const dataDir = path.join(o.home, "local-gateway");
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const token = crypto.randomBytes(32).toString("base64url");
   const fal = envGet(env, "FAL_KEY");
-  const masker = secretMasker([fal, token]);
+  masker = secretMasker([fal, token]);
   const falPresent = typeof fal === "string" && fal.trim() !== "";
   const mock = envGet(env, "GATEWAY_OWNER_MOCK") === "1";
   log(`starting: node ${node.version}; data ${dataDir}; fal key ${falPresent ? "present" : "absent"}${mock ? "; mock providers" : ""}`);
 
   const child = spawn(node.path, [entry], {
     cwd: path.dirname(path.dirname(entry)),
-    // The gateway's test switches never come from the app (gateway/src/owner/mode.ts: a fal URL of its own
-    // only with GATEWAY_OWNER_TEST_HOOKS=1): dropped even when the owner's shell has them.
-    env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^GATEWAY_OWNER_(FAL_URL|TEST_HOOKS)$/i.test(k))), GATEWAY_OWNER_TOKEN: token, GATEWAY_OWNER_DATA: dataDir, GATEWAY_PORT: "0", GATEWAY_HOST: "127.0.0.1" },
+    // The gateway's test switches never come from the app (gateway/src/owner/mode.ts: a fal queue or platform URL
+    // of its own only with GATEWAY_OWNER_TEST_HOOKS=1): dropped even when the owner's shell has them (without the
+    // hook a stray GATEWAY_OWNER_FAL_API_URL would only make the gateway refuse to start).
+    env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^GATEWAY_OWNER_(FAL_URL|FAL_API_URL|TEST_HOOKS)$/i.test(k))), GATEWAY_OWNER_TOKEN: token, GATEWAY_OWNER_DATA: dataDir, GATEWAY_PORT: "0", GATEWAY_HOST: "127.0.0.1" },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     // Windows: libuv puts every non-detached child in a kill-on-close job object, so the gateway would
@@ -396,7 +448,7 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
   exited.then(({ code, signal }) => {
     if (current === running) current = null;
     const how = signal ? `signal ${signal}` : `exit code ${code}`;
-    if (!running.stopping && wanted && wanted.epoch === epoch) wanted.down = `the local gateway exited (${how})`;
+    if (!running.stopping && running.ready && status.epoch === epoch && status.state === "ready") setStatus("failed", epoch, "exited", `the local gateway exited (${how})`);
     log(`stopped (${how})`);
   });
 
@@ -419,7 +471,9 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
     log(why);
     // its stderr read to the end (the exit can come before its last line): then a lock refusal is known
     if ("exit" in outcome) await Promise.race([errEnded, new Promise((r) => setTimeout(r, 1000))]);
-    throw Object.assign(new Error(why), "exit" in outcome && outcome.exit.code === 2 && lockBusy ? { lockBusy: true } : {});
+    const busy = "exit" in outcome && outcome.exit.code === 2 && lockBusy;
+    const reason: LocalGatewayReason = "timeout" in outcome ? "timeout" : spawnError ? "spawn" : busy ? "busy" : "crashed";
+    throw Object.assign(new Error(why), busy ? { lockBusy: true } : {}, { reason });
   }
   if (running.stopping) throw new Error("the local gateway was stopped while it started");
   const url = `http://127.0.0.1:${outcome.port}`;
@@ -427,10 +481,12 @@ async function launch(o: LocalGatewayOptions): Promise<CloudEndpoint> {
     await stopChild(running);
     const why = "the local gateway did not answer its health check";
     log(why);
-    throw new Error(why);
+    throw tagged(new Error(why), "health");
   }
   if (running.stopping || current !== running) throw new Error("the local gateway was stopped while it started");
   running.endpoint = { url, token, local: true };
+  running.ready = true;
+  if (status.epoch === epoch) setStatus("ready", epoch);
   log(`ready on ${url}`);
   return running.endpoint;
 }
@@ -461,7 +517,7 @@ async function stopChild(r: Running): Promise<LocalGatewayExit> {
 /** Stops the local gateway (stdin closed, then a kill after the grace period). Null when none ran. */
 export async function stopLocalGateway(): Promise<LocalGatewayExit | null> {
   stopEpoch++;
-  wanted = null;
+  if (status.state !== "idle") setStatus("stopped", stopEpoch);
   const r = current;
   if (!r) return null;
   return stopChild(r);
@@ -474,15 +530,41 @@ export function localGatewayEndpoint(): CloudEndpoint | null {
   return r.endpoint;
 }
 
+/** Where the local gateway is now (cloud.status, the Cloud card): the state, its reason key, since when. */
+export function localGatewayState(): LocalGatewayState {
+  const { epoch: _epoch, ...s } = status;
+  // ready, but the child is gone and its exit not handled yet (or it is being replaced): not ready
+  if (s.state === "ready" && !localGatewayEndpoint()) return { state: "failed", reason: "exited", detail: "the local gateway is not running", since: s.since };
+  return { ...s };
+}
+
+/**
+ * Starts a failed local gateway again with the options of the app's own start (the card's «Ещё раз»).
+ * True when a start is under way; false when it is not failed (idle, starting, ready, stopped by the app)
+ * or the app never started one. Never touches Gargona's paid gateway.
+ */
+export function retryLocalGateway(): boolean {
+  if (starting) return true;
+  if (status.state !== "failed" || !lastStart) return false;
+  void startLocalGateway(lastStart).catch(() => undefined); // the state records the outcome
+  return localGatewayState().state === "starting";
+}
+
+/** The end of every refusal: the local gateway is the only one, the paid gateway is never used instead. */
+const NO_FALLBACK = "(GARGONA_LOCAL_GEN=1: Gargona's paid gateway is not used instead)";
+
 /**
  * The endpoint resolver: the local gateway while it runs. Once it was asked for (an allowed
- * startLocalGateway, until stopLocalGateway) it is the ONLY gateway: while it starts, after it failed to
- * start or exited, this throws a cloud_unavailable error saying why, and never switches to `remote`
- * (Gargona's gateway, real credits) unannounced. Never asked for (or stopped): `remote`.
+ * startLocalGateway, until stopLocalGateway) it is the ONLY gateway: while it starts this throws
+ * cloud_starting; after it failed to start or exited, cloud_unavailable saying why, ending `reason=<key>`
+ * (LocalGatewayReason). It never switches to `remote` (Gargona's gateway, real credits) unannounced.
+ * Never asked for (or stopped by the app): `remote`.
  */
 export async function preferLocal(remote: () => Promise<CloudEndpoint | null>): Promise<CloudEndpoint | null> {
   const ep = localGatewayEndpoint();
   if (ep) return ep;
-  if (wanted) throw new Error(`cloud_unavailable: ${wanted.down} (GARGONA_LOCAL_GEN=1: Gargona's paid gateway is not used instead).`);
+  const s = localGatewayState();
+  if (s.state === "starting") throw new Error(`cloud_starting: the local gateway is still starting (its first start prepares the database, about a minute): try again in a moment ${NO_FALLBACK}.`);
+  if (s.state === "failed") throw new Error(`cloud_unavailable: ${s.detail || "the local gateway is not running"} ${NO_FALLBACK}. reason=${s.reason || "start_failed"}`);
   return remote();
 }
