@@ -116,6 +116,13 @@ export const JS_MOTION: Record<string, MotionEntry> = {
   "setup-leave": E("setup", "state", "the preparation screen hands over to the studio"),
   "theme-fade": E("theme", "state", "a theme change: one change of opacity, 0.2 s"),
   "seam-flash": E("seam-flash", "cause", "the creator's ripple: the seam flashes 80 ms"),
+  // the Spira window (sprint 5a, spira/tighten.ts): the only motion of the canvas; the person's hand is Т0
+  // Decision (spira-ui review, sprint 5a): a stage's Пряди tighten TOGETHER as one 0.24 s motion (same start,
+  // duration and easing), stages one after another. No cascade (note 27 §1.3: a cascade only at Т3 ≤ 300 ms,
+  // never in «Студийный»), the binding 0.24 s holds for any count of Пряди, and Х2 holds: the stage is the one
+  // thing that moves. The earlier per-Прядь sequence squeezed 3+ Пряди to 200/120/60 ms each and was a cascade.
+  "spira-tighten": E("М14", "progress", "a stage of a Спира's run starts: its Пряди draw taut together, one 0.24 s motion per stage, stages one at a time (SVG, no beads, Т2)"),
+  "spira-first-run": E("М14", "progress", "the first run on a profile (Х5, Т3): its first stage's Пряди tighten once at --dur-peak; any input finishes it"),
 };
 
 /** «Отклонено и почему» (note 27): CSS keyframes that must never ship again, with the reason. */

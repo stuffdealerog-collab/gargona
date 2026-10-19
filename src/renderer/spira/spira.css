@@ -1,0 +1,214 @@
+/* The Spira window (sprint 5a; DESIGN §2.1–2.2 light and meaning colours, §4.4 cards, §4.9 inspector rows).
+   No keyframe animations and no transitions here: the window is the person's hand (note 27 Т0), nothing moves at
+   rest (Х3). The ask card uses the kit's Dialog (its registered fade only); the Пряди's М14 is WAAPI in
+   tighten.ts (registered as spira-tighten / spira-first-run). */
+
+/* a full overlay over the workspace, under dialogs (the ask card, Cloud's question) and toasts */
+.sp-window {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) - 1);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-0);
+  color: var(--text-1);
+  font: var(--t-body);
+  outline: none;
+}
+
+/* the window's own top bar: the drag region of the frameless window, with room for Windows' controls */
+.sp-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--toolbar-h);
+  padding: 0 12px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+html[data-chromeless] .sp-bar {
+  padding-right: max(12px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 146px)) + 8px));
+}
+.sp-bar :is(button, input, a, [role="button"], [role="status"], .g-field, .g-input) { -webkit-app-region: no-drag; }
+.sp-title { margin: 0; font: var(--t-title); color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sp-flex { flex: 1; }
+.sp-name { width: min(280px, 28vw); min-width: 140px; }
+.sp-save { font: var(--t-caption); color: var(--text-3); white-space: nowrap; }
+.sp-save[data-spira-save="failed"] { color: var(--text-1); }
+
+/* ── the list ── */
+.sp-list { flex: 1; min-height: 0; overflow: auto; padding: 24px; }
+.sp-list > * { max-width: 720px; margin-left: auto; margin-right: auto; }
+.sp-first { margin-top: 0; margin-bottom: 16px; padding: 10px 14px; font: var(--t-read); color: var(--text-2); background: var(--bg-1); border-radius: var(--r-m); box-shadow: 0 0 0 1px var(--line-1); }
+.sp-empty { margin-top: 48px; font: var(--t-read); color: var(--text-2); max-width: 56ch; text-align: center; }
+.sp-quiet { margin: 16px 0; font: var(--t-caption); color: var(--text-3); }
+.sp-quiet > p { margin: 0 0 8px; }
+.sp-alert { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; padding: 10px 14px; font: var(--t-body); color: var(--text-1); background: var(--bg-2); border-radius: var(--r-m); box-shadow: 0 0 0 1px var(--line-2); }
+.sp-alert > p { margin: 0; flex: 1 1 280px; }
+.sp-items { list-style: none; padding: 0; display: grid; gap: 6px; }
+.sp-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 4px; background: var(--bg-1); border-radius: var(--r-l); box-shadow: 0 0 0 1px var(--line-1); }
+.sp-item:hover { box-shadow: 0 0 0 1px var(--line-3); }
+.sp-item-main { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 6px 10px; text-align: left; color: inherit; background: transparent; border: 0; border-radius: var(--r-m); cursor: pointer; font: inherit; }
+.sp-item-main:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.sp-item-name { font: var(--t-title); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-item-meta { font: var(--t-caption); color: var(--text-3); }
+
+/* ── the editor: palette | canvas | inspector ── */
+.sp-conflict { margin: 0 6px 6px; }
+.sp-editor { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 300px; gap: var(--gutter, 6px); padding: 0 var(--gutter, 6px) var(--gutter, 6px); }
+.sp-palette, .sp-inspector, .sp-canvas, .sp-journal, .sp-run { min-height: 0; background: var(--bg-1); border-radius: var(--r-l); box-shadow: 0 0 0 1px var(--line-1); }
+.sp-center { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--gutter, 6px); }
+.sp-right { min-height: 0; display: flex; flex-direction: column; gap: var(--gutter, 6px); }
+.sp-right > .sp-inspector, .sp-right > .sp-journal { flex: 1; }
+.sp-right-tabs { flex: none; }
+.sp-palette { display: flex; flex-direction: column; overflow: hidden; }
+.sp-pane-head { padding: 12px 12px 4px; }
+.sp-pane-title { margin: 0; font: var(--t-title); }
+.sp-palette-search { padding: 4px 12px 8px; }
+.sp-palette-list { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; }
+.sp-group + .sp-group { margin-top: 12px; }
+.sp-group-title { margin: 8px 0 6px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.sp-kind-title { margin: 8px 0 4px; font: var(--t-micro); color: var(--text-3); }
+.sp-card { display: grid; gap: 2px; width: 100%; margin: 0 0 6px; padding: 8px 10px; text-align: left; color: var(--text-1); background: var(--bg-2); border: 0; border-radius: var(--r-m); box-shadow: var(--e-1); cursor: pointer; font: inherit; }
+.sp-card:hover { box-shadow: 0 0 0 1px var(--line-3); }
+.sp-card:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.sp-card-name { font: var(--t-body); font-weight: 600; }
+.sp-card-variant { font: var(--t-caption); color: var(--text-3); }
+.sp-card-price { font: var(--t-caption); color: var(--text-2); }
+.sp-card-flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.sp-flag { padding: 0 6px; font: var(--t-micro); color: var(--text-2); border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--line-2); }
+
+/* the canvas: Узлы and Пряди, still at rest */
+.sp-canvas-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+.sp-canvas-wrap > .sp-canvas { flex: 1; min-width: 0; }
+.sp-canvas-tools { position: absolute; top: 8px; right: 12px; display: flex; gap: 6px; }
+.sp-canvas-notice { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); margin: 0; padding: 6px 12px; font: var(--t-body); color: var(--text-1); background: var(--bg-3); border-radius: var(--r-pill); box-shadow: var(--e-2), 0 0 0 1px var(--line-2); pointer-events: none; white-space: nowrap; max-width: calc(100% - 200px); overflow: hidden; text-overflow: ellipsis; }
+.sp-canvas[data-wiring] .sp-node { cursor: crosshair; }
+.sp-strand-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.sp-strand[data-tight] { stroke: var(--text-3); }
+.sp-strand[data-selected] { stroke: var(--select); stroke-width: 2.5; }
+.sp-wire { fill: none; stroke: var(--select); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.sp-port::before { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
+.sp-port { cursor: crosshair; }
+.sp-port:hover { background: var(--bg-5, var(--bg-4)); box-shadow: inset 0 0 0 1.5px var(--text-2); }
+.sp-node-status { font: var(--t-caption); color: var(--text-2); }
+.sp-node[data-run="done"] .sp-node-status, .sp-node[data-run="cached"] .sp-node-status { color: var(--ok); }
+.sp-node[data-run="failed"] .sp-node-status { color: var(--danger); }
+.sp-node[data-run="waiting"] .sp-node-status, .sp-node[data-run="unknown"] .sp-node-status { color: var(--warn); }
+.sp-node[data-run="running"] { box-shadow: 0 0 0 1px var(--line-3), inset 2px 0 0 var(--text-2); }
+.sp-node[data-run="waiting"] { box-shadow: 0 0 0 1px var(--warn); }
+.sp-node[data-issue] { box-shadow: 0 0 0 1.5px var(--danger); }
+.sp-results { display: grid; gap: 4px; margin-top: 4px; }
+.sp-thumbs { display: flex; gap: 4px; align-items: center; }
+.sp-thumb { width: 44px; height: 30px; object-fit: cover; border-radius: var(--r-s, 4px); background: var(--bg-4); box-shadow: 0 0 0 1px var(--line-2); }
+.sp-thumb-more { font: var(--t-micro); color: var(--text-3); }
+.sp-res-show { justify-self: start; padding: 0; font: var(--t-caption); color: var(--text-2); background: none; border: 0; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sp-res-show:hover { color: var(--text-1); }
+.sp-res-show:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 2px; }
+.sp-pick { position: absolute; z-index: 2; width: 240px; max-height: 280px; overflow: auto; padding: 6px; background: var(--bg-3); border-radius: var(--r-m); box-shadow: var(--e-3, var(--e-2)), 0 0 0 1px var(--line-2); }
+.sp-pick-title { margin: 2px 6px 6px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.sp-pick-item { display: grid; gap: 1px; width: 100%; padding: 6px 8px; text-align: left; color: var(--text-1); background: transparent; border: 0; border-radius: var(--r-s, 4px); cursor: pointer; font: inherit; }
+.sp-pick-item:hover, .sp-pick-item:focus-visible { background: var(--bg-4); outline: none; }
+.sp-pick-name { font: var(--t-body); }
+.sp-pick-price { font: var(--t-caption); color: var(--text-3); }
+/* a palette card pulled onto the canvas: a plain label under the pointer */
+.sp-ghost { position: fixed; left: 0; top: 0; z-index: var(--z-modal); padding: 4px 10px; font: var(--t-caption); color: var(--text-1); background: var(--bg-3); border-radius: var(--r-pill); box-shadow: var(--e-2), 0 0 0 1px var(--line-2); pointer-events: none; }
+
+/* the estimate and the run (note 15 §8) */
+.sp-run { flex: none; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(200px, auto); gap: 12px; padding: 10px 12px; max-height: 42%; overflow: auto; }
+.sp-run-est, .sp-run-mid, .sp-run-go { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.sp-run-go { justify-items: end; text-align: right; }
+.sp-run-label { margin: 0; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.sp-run-credits { margin: 0; font: var(--t-title); color: var(--text-1); }
+.sp-run-line { margin: 0; font: var(--t-caption); color: var(--text-2); overflow-wrap: anywhere; }
+.sp-run-warn { margin: 0; font: var(--t-caption); color: var(--warn); }
+.sp-run-hint { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.sp-run-phase { margin: 0; font: var(--t-body); font-weight: 600; color: var(--text-1); }
+.sp-run-money { margin: 0; font: var(--t-caption); color: var(--text-2); }
+.sp-run[data-phase="done"] .sp-run-phase { color: var(--ok); }
+.sp-run[data-phase="failed"] .sp-run-phase { color: var(--danger); }
+.sp-run[data-phase="waiting"] .sp-run-phase, .sp-run[data-phase="interrupted"] .sp-run-phase { color: var(--warn); }
+.sp-run-budget { display: grid; gap: 4px; }
+.sp-run-budget-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sp-run-fields { display: grid; gap: 4px; }
+.sp-run-field { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px; align-items: center; font: var(--t-caption); color: var(--text-3); }
+
+/* the run journal */
+.sp-journal { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.sp-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.sp-runrow { display: grid; gap: 4px; padding: 8px 10px; background: var(--bg-2); border-radius: var(--r-m); box-shadow: 0 0 0 1px var(--line-1); }
+.sp-runrow-head { display: grid; gap: 2px; }
+.sp-runrow-status { font: var(--t-body); font-weight: 600; }
+.sp-runrow[data-spira-runrow="done"] .sp-runrow-status { color: var(--ok); }
+.sp-runrow[data-spira-runrow="failed"] .sp-runrow-status { color: var(--danger); }
+.sp-runrow[data-spira-runrow="waiting"] .sp-runrow-status, .sp-runrow[data-spira-runrow="interrupted"] .sp-runrow-status { color: var(--warn); }
+.sp-runrow-money, .sp-runrow-meta { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.sp-runrow-why { margin: 0; font: var(--t-caption); color: var(--text-1); }
+.sp-unknown { display: grid; gap: 6px; margin-top: 4px; padding: 10px; background: var(--warn-soft); border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--warn); }
+.sp-unknown-title { margin: 0; font: var(--t-body); font-weight: 600; color: var(--text-1); }
+.sp-unknown-node, .sp-unknown-text { margin: 0; font: var(--t-caption); color: var(--text-1); }
+.sp-unknown-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.sp-unknown-note { margin: 0; font: var(--t-caption); color: var(--text-2); }
+/* «Отправить заново», step two: the price and «Да, отправить» (no motion: it simply replaces the buttons) */
+.sp-unknown-confirm { display: grid; gap: 6px; }
+.sp-unknown-ask { margin: 0; font: var(--t-caption); font-weight: 600; color: var(--text-1); overflow-wrap: anywhere; }
+.sp-canvas { position: relative; overflow: auto; outline: none; }
+.sp-canvas:focus-visible { box-shadow: 0 0 0 1px var(--line-1), var(--focus-ring); }
+.sp-canvas-inner { position: relative; min-width: 100%; min-height: 100%; }
+.sp-canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 24px; font: var(--t-body); color: var(--text-3); text-align: center; pointer-events: none; }
+.sp-strands { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.sp-strand { fill: none; stroke: var(--line-3); stroke-width: 1.5; stroke-linecap: round; }
+.sp-node { position: absolute; left: 0; top: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 8px 14px; background: var(--bg-2); border-radius: var(--r-m); box-shadow: 0 0 0 1px var(--line-2); cursor: grab; user-select: none; touch-action: none; outline: none; }
+.sp-node:active { cursor: grabbing; }
+.sp-node:focus-visible { box-shadow: 0 0 0 1px var(--line-2), var(--focus-ring); }
+.sp-node[data-selected] { box-shadow: 0 0 0 1.5px var(--select); }
+/* Claude made or changed it: a lilac edge (the ports keep their own colour) */
+.sp-node[data-by="claude"] { box-shadow: 0 0 0 1px var(--agent); }
+.sp-node[data-by="claude"][data-selected] { box-shadow: 0 0 0 1.5px var(--select), 0 0 0 3px var(--agent-line); }
+.sp-node-name { font: var(--t-body); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-node-sub { font: var(--t-caption); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-node-price { font: var(--t-caption); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-node-pin { align-self: flex-start; padding: 0 6px; font: var(--t-micro); color: var(--text-1); background: var(--bg-4); border-radius: var(--r-pill); }
+.sp-port { position: absolute; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--bg-4); box-shadow: inset 0 0 0 1px var(--line-3); }
+.sp-port[data-side="in"] { left: -4px; }
+.sp-port[data-side="out"] { right: -4px; }
+
+/* the inspector (DESIGN §4.9) */
+.sp-inspector { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.sp-insp-head { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line-1); }
+.sp-insp-name { margin: 0; font: var(--t-title); }
+.sp-insp-sub { font: var(--t-caption); color: var(--text-3); }
+.sp-insp-claude { margin: 4px 0 0; font: var(--t-caption); color: var(--agent); }
+.sp-insp-view { padding: 4px 0; }
+.sp-insp-params { display: grid; gap: 6px; }
+.sp-insp-sect { margin: 8px 0 2px; font: var(--t-caption); font-weight: 600; color: var(--text-3); }
+.sp-insp-ports { display: grid; gap: 4px; }
+.sp-insp-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line-1); }
+.sp-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 28px; }
+.sp-row:has(> .sp-row-control:only-child) { grid-template-columns: minmax(0, 1fr); }
+.sp-row-label { font: var(--t-caption); color: var(--text-3); }
+.sp-row-control { min-width: 0; font: var(--t-caption); color: var(--text-1); overflow-wrap: anywhere; }
+
+/* «Любая модель fal» in the inspector: the endpoint, a search in fal's catalogue, the endpoint's fields */
+.sp-fal { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line-1); }
+.sp-fal > .g-btn { justify-self: start; }
+.sp-fal-name { color: var(--text-1); }
+.sp-fal-cat { color: var(--text-3); }
+.sp-fal-search { display: grid; gap: 4px; }
+.sp-fal-list { display: grid; gap: 2px; max-height: 240px; overflow: auto; padding: 2px; background: var(--bg-2); border-radius: var(--r-m); box-shadow: 0 0 0 1px var(--line-1); }
+.sp-fal-list .sp-pick-item[aria-current] { background: var(--bg-4); }
+.sp-fal-fields { display: grid; gap: 6px; }
+.sp-req { color: var(--text-3); font-weight: 400; }
+
+/* the ask card (the kit's Dialog) */
+.sp-ask-body { display: grid; gap: 10px; outline: none; }
+/* focus sits on the question's text so no «Да» is under it: the text needs no ring */
+.sp-ask-body:focus, .sp-ask-body:focus-visible { outline: none; box-shadow: none; }
+.sp-ask-text { margin: 0; font: var(--t-body); color: var(--text-1); }
+.sp-ask-facts { margin: 0; display: grid; gap: 4px; }
+.sp-ask-facts > div { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 8px; align-items: baseline; font: var(--t-caption); }
+.sp-ask-facts dt { color: var(--text-3); }
+.sp-ask-facts dd { margin: 0; color: var(--text-1); overflow-wrap: anywhere; }
+.sp-ask-note { margin: 0; font: var(--t-caption); color: var(--text-3); }
+.sp-ask-warn { margin: 0; font: var(--t-caption); color: var(--warn); }

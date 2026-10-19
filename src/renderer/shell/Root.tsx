@@ -35,12 +35,13 @@ import { CoachTourHost, workspaceTour, type CoachStep } from "../../renderer-nex
 import { Home, type HeadLite, type HomeLink, type LicenceInfo, type OpenedProject } from "../../renderer-next/home";
 import { Onboarding, type ChannelRef, type ClaudeStatus, type MemberCardData, type OnboardingHead, type OnboardingResult } from "../../renderer-next/onboarding";
 import { Activation, createRpcLicenseClient, deriveLicenseView, isLicensed, type ActivationLinks, type LicenseStatus } from "../../renderer-next/activation";
-import { FLAGS, closeSetup, flag, openSetup, setFlag, setScreen, startWorkspaceTour, useScreen, useSetupOverlay, type Screen } from "./nav";
+import { FLAGS, closeSetup, closeSpiraWindow, flag, openSetup, setFlag, setScreen, startWorkspaceTour, useScreen, useSetupOverlay, useSpiraWindow, type Screen } from "./nav";
 import { WhatsNewDialog } from "../ws/link-markers";
 import { startFast } from "../ws/fast-run";
 import { fm } from "../ws/fast.messages";
 import { BetaConsentHost, startUiTelemetry } from "../ws/telemetry";
 import { CloudConfirmHost } from "../components/CloudConfirm";
+import { SpiraAskHost, SpiraWindow, resetSpira } from "../spira";
 import { RegionGate, profileOf, type AckStatus, type RegionProfile } from "../../renderer-next/region";
 import { getLang } from "../../renderer-next";
 import { ackStatus, acknowledge, brainChoice, chooseCloudBrain, declareCountry, savedCountry, serverRegion, setRegion, useRegion } from "../region";
@@ -279,6 +280,25 @@ export default function Root() {
   const afterRegion = useRef<Screen>("home");
   const region = useRegion();
   const overlay = useSetupOverlay();
+  // sprint 5a: the Spira window over the workspace (the project stays mounted under it, inert)
+  const spira = useSpiraWindow();
+  const spiraUp = screen === "workspace" && !!spira;
+  // leaving the workspace (Home, onboarding…) closes the window: it is the open project's
+  useEffect(() => {
+    if (screen !== "workspace") closeSpiraWindow();
+  }, [screen]);
+  // another project opened under the window (Claude opened it, or the person from a menu): the window and
+  // its state are the old project's — its list, its draft, its run (the engine stops the old runs) — so the
+  // window closes and starts clean; saving project A's draft into project B would fail anyway
+  const projectId = useStore((s) => s.project?.id ?? null);
+  const lastProject = useRef(projectId);
+  useEffect(() => {
+    const was = lastProject.current;
+    lastProject.current = projectId;
+    if (was === projectId || was === null) return;
+    closeSpiraWindow();
+    resetSpira();
+  }, [projectId]);
   const comps = useComponents();
   useEffect(installFfmpegGuard, []);
   useEffect(startUiTelemetry, []);
@@ -485,10 +505,11 @@ export default function Root() {
     <UiRoot>
       <Guard>
         {screen === "workspace" && (
-          <div className="shell-workspace" data-readonly={readOnly || undefined}>
+          <div className="shell-workspace" data-readonly={readOnly || undefined} inert={spiraUp || undefined}>
             <App />
           </div>
         )}
+        {spiraUp && spira && <SpiraWindow key={spira.seq} open={spira.id} />}
         {screen === "setup" && (
           <Setup
             mode="boot"
@@ -580,6 +601,8 @@ export default function Root() {
       <BetaConsentHost active={screen === "home" || screen === "workspace"} />
       {/* E6.2: another client's Cloud generation waits for the creator's yes (cloud.confirm) */}
       <CloudConfirmHost />
+      {/* sprint 5a: a paid Узел of a running Спира waits for the person's yes (spira.approve) */}
+      <SpiraAskHost />
       {screen === "workspace" && <CoachTourHost tours={TOURS} />}
       <Intro full={full} ready={ready} onPrepare={prepare} onHandoff={handoff} />
     </UiRoot>

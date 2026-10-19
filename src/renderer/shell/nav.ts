@@ -4,7 +4,7 @@
 //   activation — no valid licence while one is required (§5.13)
 //   onboarding — first run (§5.2)
 //   home       — dashboard with projects (§5.3)
-//   workspace  — the open project (§5.5)
+//   workspace  — the open project (§5.5); the Spira window opens over it (openSpiraWindow)
 import { useSyncExternalStore } from "react";
 import { openCoachTour } from "../../renderer-next/coach";
 import type { ComponentId } from "../../renderer-next/setup";
@@ -82,6 +82,44 @@ export function useSetupOverlay(): SetupOverlay | null {
     },
     () => overlay,
     () => overlay,
+  );
+}
+
+// The Spira window over the workspace (sprint 5a; src/renderer/spira): an overlay too, so the open project
+// stays mounted under it (Root makes the workspace inert while it is up); Esc closes it.
+export interface SpiraWindowState {
+  /** a Спира to open at once (else the list) */
+  id?: string;
+  /** bumps on every open, so a second open starts the window afresh */
+  seq: number;
+}
+let spiraWin: SpiraWindowState | null = null;
+let spiraSeq = 0;
+const spiraListeners = new Set<() => void>();
+
+export function openSpiraWindow(opts: { id?: string } = {}): void {
+  spiraWin = { ...(opts.id ? { id: opts.id } : {}), seq: ++spiraSeq };
+  spiraListeners.forEach((l) => l());
+}
+
+export function closeSpiraWindow(): void {
+  if (!spiraWin) return;
+  spiraWin = null;
+  spiraListeners.forEach((l) => l());
+}
+
+export function getSpiraWindow(): SpiraWindowState | null {
+  return spiraWin;
+}
+
+export function useSpiraWindow(): SpiraWindowState | null {
+  return useSyncExternalStore(
+    (cb) => {
+      spiraListeners.add(cb);
+      return () => spiraListeners.delete(cb);
+    },
+    () => spiraWin,
+    () => spiraWin,
   );
 }
 

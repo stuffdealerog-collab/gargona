@@ -34,6 +34,10 @@
 //     «Motion: Off» and playback stay quiet (an explicit flag and the editor's own store through the
 //     presence host's probe); the three files load from the bundle and are ≤ 300 ms. The ВЗ.33 video set's
 //     loudness: test/motion-sounds.mjs
+//  Y. the Spira window (sprint 5a, note 27 М14 / Х1–Х4): it appears without motion and is still 2 s later;
+//     an added Узел is there at once; a Прядь is a still SVG path without beads; during a run the Прядь into
+//     a starting stage tightens (the first run: the Т3 peak), every motion has a register id, one Т2–Т3 at a
+//     time, and 2 s after the run nothing moves and no animation frame is asked for
 //  V. frame-stepped captures (ВЗ.4b): the dev flag puts the editor's snake on a virtual clock that stands
 //     still until stepped; stepping keeps one frame loop (animation-frame requests per step stay flat)
 // Screenshots go to a temporary folder; --write puts them into docs/screens/vz-ui, GARGONA_SHOTS=<dir>
@@ -41,6 +45,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { launch, root } from "./lib/drive.mjs";
 
 const out = process.env.GARGONA_SHOTS || (process.argv.includes("--write") ? path.join(root, "docs", "screens", "vz-ui") : fs.mkdtempSync(path.join(os.tmpdir(), "gargona-vz-shots-")));
@@ -564,6 +569,100 @@ try {
   const durs = await g3.eval(`Promise.all(Object.entries(${S}.urls).map(([k, u]) => new Promise((r) => { const a = new Audio(); a.preload = 'metadata'; a.onloadedmetadata = () => r([k, a.duration]); a.onerror = () => r([k, -1]); a.src = u; })))`);
   ok(durs.length === 3 && durs.every(([, d]) => d > 0.05 && d <= 0.3), `A. strike, look and coil load from the bundle, ≤ 300 ms (${durs.map(([k, d]) => `${k} ${d.toFixed(2)} s`).join(", ")})`);
   await g3.eval(`window.__gargonaUi.setUiPrefs({ sounds: false }); ${S}.preview(false); 1`);
+} catch (e) {
+  console.error(e);
+  fails++;
+}
+
+// ── Y. the Spira window (sprint 5a; М14, Х1–Х4): a fake engine call (the dev hook), nothing reaches spira.* ──
+try {
+  const card = (type, label, family, inputs, outputs) => ({ type, version: "1", label, family, paid: false, inputs, outputs, params: {} });
+  const nodes = [card("input.files", "Files", "input", [], [{ name: "files", type: "media", list: true }]), card("output.export", "Export", "output", [{ name: "after", type: "any", multi: true, optional: true }], [{ name: "file", type: "video" }])];
+  const graph = { schema: "gargona.graph/1", id: "vz2", name: "Two knots", version: 1, nodes: [{ id: "n1", type: "input.files", version: "1", params: {} }, { id: "n2", type: "output.export", version: "1", params: {}, inputs: { after: [{ node: "n1", port: "files" }] } }] };
+  await g3.eval(`(() => {
+    window.__gargonaSpira.reset();
+    window.__gargonaSpira.mock(async (m, p) => {
+      if (m === 'spira.list') return { result: { spiras: [] } };
+      if (m === 'spira.catalog') return { result: { nodes: ${JSON.stringify(nodes)} } };
+      if (m === 'spira.create') return { result: { id: 'vz1', version: 1, graph: { schema: 'gargona.graph/1', id: 'vz1', name: p.name, version: 1, nodes: [] } } };
+      if (m === 'spira.open') return { result: { id: 'vz2', version: 1, graph: ${JSON.stringify(graph)} } };
+      // a free run of vz2 (part 2): the window prices the file, starts it; the test brings its events
+      if (m === 'spira.estimate') return { result: { estimateId: 'e' + Date.now(), validUntil: Date.now() + 600000, credits: [0, 0], claudeMaxTokens: 0, claudeContextKB: 0, cached: 0, perNode: [{ node: 'n1', credits: [0, 0], instances: 1, paid: false, cached: 0 }, { node: 'n2', credits: [0, 0], instances: 1, paid: false, cached: 0 }] } };
+      if (m === 'spira.run') return { result: { runId: 'vzr1', status: 'running', spira: 'vz2', by: { source: 'ui' }, estimate: { low: 0, high: 0 }, cap: null, text: '' } };
+      if (m === 'spira.runs') return { result: { runs: [] } };
+      if (m === 'spira.runState') return { result: { runId: 'vzr1', spira: 'vz2', name: 'Two knots', status: window.__vzRunDone ? 'done' : 'running', by: { source: 'ui' }, spent: 0, reserved: 0, cap: null, estimate: { low: 0, high: 0 }, nodes: [{ id: 'n1', status: 'done', instances: [{ inst: 'n1#0', item: 0, status: 'done' }] }, { id: 'n2', status: window.__vzRunDone ? 'done' : 'running', instances: [{ inst: 'n2#0', item: 0, status: window.__vzRunDone ? 'done' : 'running' }] }], unknownPaid: [], text: '' } };
+      return { error: 'Unknown command: ' + m };
+    });
+    return 1;
+  })()`);
+  const anims = (within = "") => g3.eval(`document.getAnimations().filter((a) => ${within ? `a.effect?.target?.closest?.(${JSON.stringify(within)})` : "true"}).map((a) => a.animationName || a.transitionProperty || a.constructor.name)`);
+  await g3.eval(`window.__gargonaSpira.open(); 1`);
+  ok(await g3.waitFor(`document.querySelector('[data-spira-window] [data-spira-empty]')`, 4000), "Y. the Spira window opens over the workspace");
+  // opening is the person's hand (Т0): the window has no entrance animation (the workspace under it may
+  // finish its own registered state change, e.g. Claude's field losing focus); 2 s later nothing moves (Х3)
+  const open0 = await anims("[data-spira-window]");
+  await sleep(2000);
+  const open2 = await anims();
+  ok(open0.length === 0 && open2.length === 0, `Y. Т0/Х3: the window appears without motion and the screen is still 2 s later (${JSON.stringify([open0, open2])})`);
+  await g3.eval(`document.querySelector('[data-spira-new]').click(); 1`);
+  await g3.waitFor(`document.querySelectorAll('[data-spira-card]').length === 2`, 4000);
+  // the frame after the clicks: the Узлы are drawn and nothing moves
+  const add = await g3.eval(`(async () => { document.querySelectorAll('[data-spira-card]').forEach((c) => c.click()); await new Promise((r) => requestAnimationFrame(() => r())); return { nodes: document.querySelectorAll('[data-spira-node]').length, anims: document.getAnimations().length }; })()`);
+  ok(add.nodes === 2 && add.anims === 0, `Y. Х4: an added Узел is there at once, nothing animates (${JSON.stringify(add)})`);
+  // М14: Пряди hang still in SVG, no beads (no moving dots, no SMIL)
+  await g3.eval(`window.__gargonaSpira.open('vz2'); 1`);
+  await g3.waitFor(`document.querySelectorAll('.sp-strand').length === 1`, 4000);
+  const strand = await g3.eval(`(() => { const svg = document.querySelector('.sp-strands'); const p = document.querySelector('.sp-strand'); return { tag: p?.tagName, smil: svg.querySelectorAll('animate, animateMotion, animateTransform, set').length, dots: svg.querySelectorAll('circle, ellipse').length, anim: getComputedStyle(p).animationName, sag: p?.getAttribute('d') }; })()`);
+  await sleep(2000);
+  const still = await anims();
+  ok(strand.tag === "path" && strand.smil === 0 && strand.dots === 0 && strand.anim === "none" && still.length === 0, `Y. М14: a Прядь is a still SVG path, no beads, nothing moves at rest (${JSON.stringify({ ...strand, still })})`);
+  // a run (part 2): the Прядь into the stage that starts tightens (the first run on a profile: the Т3 peak);
+  // Х1 every motion has a register id, Х2 one Т2–Т3 motion at a time, Х3 still and no frames 2 s after the run
+  const reg = await (async () => {
+    const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gargona-vz-reg-")), "motion-registry.mts");
+    fs.writeFileSync(tmp, fs.readFileSync(path.join(root, "src", "renderer-next", "motion-registry.ts"), "utf8"));
+    return import(pathToFileURL(tmp).href);
+  })();
+  await g3.eval(`(() => {
+    localStorage.removeItem('gargona.spira.firstRunPeak'); window.__vzRunDone = false;
+    const R = window.__vzRec = { on: true, max: 0, ids: {} };
+    const tick = () => {
+      if (!R.on) return;
+      const run = document.getAnimations().filter((a) => a.playState === 'running');
+      R.max = Math.max(R.max, run.filter((a) => a.id === 'spira-tighten' || a.id === 'spira-first-run' || a.effect?.target?.closest?.('[data-peak]')).length);
+      for (const a of run) { const k = a.id || a.animationName || a.transitionProperty || 'anonymous'; R.ids[k] = (R.ids[k] || 0) + 1; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return 1;
+  })()`);
+  await g3.waitFor(`document.querySelector('[data-spira-run-btn]') && !document.querySelector('[data-spira-run-btn]').disabled`, 4000);
+  const btn = await g3.eval(`document.querySelector('[data-spira-run-btn]').textContent.trim()`);
+  await g3.eval(`document.querySelector('[data-spira-run-btn]').click(); 1`);
+  await g3.waitFor(`window.__gargonaSpira.state().run?.runId === 'vzr1'`, 3000);
+  const ev = (e) => g3.eval(`window.__gargonaSpira.event(${JSON.stringify(e)}); 1`);
+  await ev({ type: "run", runId: "vzr1", status: "running", spent: 0, reserved: 0 });
+  await ev({ type: "progress", runId: "vzr1", node: "n1", inst: "n1#0", status: "running" });
+  await sleep(150);
+  await ev({ type: "progress", runId: "vzr1", node: "n1", inst: "n1#0", status: "done", credits: 0 });
+  await ev({ type: "progress", runId: "vzr1", node: "n2", inst: "n2#0", status: "running" });
+  const mid = await g3.eval(`(async () => { await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const a = document.getAnimations().find((x) => x.id === 'spira-first-run'); return { id: a?.id || null, peak: !!document.querySelector('.sp-strand[data-peak]'), tight: !!document.querySelector('.sp-strand[data-tight]') }; })()`);
+  await sleep(1500);
+  await g3.eval(`window.__vzRunDone = true; 1`);
+  await ev({ type: "progress", runId: "vzr1", node: "n2", inst: "n2#0", status: "done", credits: 0 });
+  await ev({ type: "run", runId: "vzr1", status: "done", spent: 0, reserved: 0 });
+  await g3.waitFor(`document.querySelector('[data-spira-phase="done"]')`, 3000);
+  const rec = await g3.eval(`(() => { const R = window.__vzRec; R.on = false; return { max: R.max, ids: R.ids }; })()`);
+  const unregistered = Object.keys(rec.ids).filter((k) => !reg.JS_MOTION[k] && !reg.CSS_MOTION[k]);
+  ok(btn === "Run · free" && mid.id === "spira-first-run" && mid.peak && mid.tight, `Y. М14: the stage that starts tightens its Прядь at once in the DOM, the first run plays the Т3 peak (${JSON.stringify({ btn, ...mid })})`);
+  ok(unregistered.length === 0 && rec.ids["spira-first-run"] > 0, `Y. Х1: every motion of the run has a register id with what it shows (${JSON.stringify(rec.ids)}${unregistered.length ? `; unregistered ${unregistered.join(", ")}` : ""})`);
+  ok(rec.max <= 1, `Y. Х2: at most one Т2–Т3 motion at a time during the run (${rec.max})`);
+  await sleep(2000);
+  const quiet = await g3.eval(`(async () => { const anims = document.getAnimations().length; const raf = window.requestAnimationFrame; let n = 0; window.requestAnimationFrame = function (f) { n++; return raf.call(window, f); }; await new Promise((r) => setTimeout(r, 1000)); window.requestAnimationFrame = raf; return { anims, frames: n }; })()`);
+  ok(quiet.anims === 0 && quiet.frames === 0, `Y. Х3: 2 s after the run nothing moves and no frame is asked for (${JSON.stringify(quiet)})`);
+  await g3.eval(`document.querySelector('[data-spira-window]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); 1`);
+  ok(await g3.waitFor(`!document.querySelector('[data-spira-window]')`, 2000), "Y. Esc closes the window");
+  await g3.eval(`window.__gargonaSpira.mock(null); window.__gargonaSpira.reset(); 1`);
 } catch (e) {
   console.error(e);
   fails++;

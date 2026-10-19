@@ -7,6 +7,8 @@
 //   await g.resize(1280, 800); await g.setUi({ lang: "en" });   // lang/theme/contrast/motion → reload
 //   await g.eval("document.title");       // run JS in the editor page (dev builds only)
 //   await g.rpc("timeline.addText", { content: "Hi" });          // any engine command (counts as an external client)
+//   await g.uiRpc("spira.approve", { askId, yes: true });         // the same through the page's own bridge (source "ui")
+//   await g.shot("spira-list", out, { maxWidth: 1000 });          // a smaller PNG (docs screenshots: ≤ 1000 px wide)
 //   g.close();
 //
 // lang: ru|uz|en for this launch (else the saved/auto language). rendererDir: a renderer built elsewhere (`npx vite build --outDir <dir>`); default dist/renderer.
@@ -82,6 +84,13 @@ export async function launch(opts = {}) {
     waitFor,
     sleep,
     log: () => log,
+    /**
+     * An engine command through the page's window.gargona.rpc: it carries the window's own context (source
+     * "ui", like a click in Gargona), unlike g.rpc (an external client). Resolves {result} or {error}.
+     */
+    uiRpc(method, params = {}) {
+      return evalJs(`window.gargona.rpc(${JSON.stringify(method)}, ${JSON.stringify(params)})`);
+    },
     /** Window content size in CSS px. */
     async resize(width, height) {
       return rpc("editor.resize", { width, height });
@@ -96,9 +105,10 @@ export async function launch(opts = {}) {
       if (patch.lang) await evalJs(`window.__gargonaUi && window.__gargonaUi.setUiPrefs({ lang: ${JSON.stringify(patch.lang)} }, { persist: false }); 1`).catch(() => {});
       await sleep(opts.settle ?? 900);
     },
-    async shot(name, outDir) {
+    /** opts.maxWidth: scale the PNG down to this width (default 3840, i.e. the window as it is). */
+    async shot(name, outDir, opts = {}) {
       fs.mkdirSync(outDir, { recursive: true });
-      const s = await rpc("editor.screenshot", { maxWidth: 3840 });
+      const s = await rpc("editor.screenshot", { maxWidth: opts.maxWidth || 3840 });
       const dst = path.join(outDir, `${name}.png`);
       fs.copyFileSync(s.path, dst);
       return dst;

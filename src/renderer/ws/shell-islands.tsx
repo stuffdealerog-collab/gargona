@@ -1,6 +1,7 @@
 // The workspace islands the shell owns (DESIGN §5.5, §3.6, §4.3, §4.13): the Claude island
-// (Claude · Доска · Текст · Головы, rail, drawer), the side island (Медиа over the Inspector, the Ревью
-// notes rail, the Моушн Inspector), the splitters in the gutters and the Stage mode bar.
+// (Claude · Доска · Текст · Головы, rail, drawer; its «Спиры» button opens the Spira window), the side
+// island (Медиа over the Inspector, the Ревью notes rail, the Моушн Inspector), the splitters in the
+// gutters and the Stage mode bar.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent } from "react";
 import MediaBin from "../components/MediaBin";
 import Inspector from "../components/Inspector";
@@ -19,6 +20,8 @@ import { isServiceClient } from "./client-names";
 import { useCrown } from "./shell-status";
 import { setSideUi } from "./side-state";
 import { m } from "./shell.messages";
+import { openSpiraWindow } from "../shell/nav";
+import { sm } from "../spira/spira.messages";
 
 /** Show a tab of the Claude island (as a drawer when the window keeps the island a rail). */
 export function openTab(t: VoicesTab) {
@@ -168,6 +171,15 @@ function IslandTabs({ items, value, onChange, label }: { items: TabDef[]; value:
   );
 }
 
+/**
+ * «Спиры» (sprint 5a): the Spira window with the list, one press from the Claude island (its head or its
+ * rail); the window opens over the workspace (nav.ts openSpiraWindow).
+ */
+function SpiraEntry() {
+  const st = sm.useT();
+  return <IconButton icon="ouroboros" label={st("entry")} data-spira-entry="" onClick={() => openSpiraWindow()} />;
+}
+
 export function ClaudeIsland({ mode, drawer }: { mode: IslandMode; drawer: boolean }) {
   const tm = m.useT();
   const tab = useStore((s) => s.prefs.voicesTab);
@@ -206,6 +218,7 @@ export function ClaudeIsland({ mode, drawer }: { mode: IslandMode; drawer: boole
           />
         ))}
         <span className="ws-flex" />
+        <SpiraEntry />
         <IconButton icon="list" label={tm("activity")} pressed={showActivity} onClick={() => setState({ showActivity: !getState().showActivity })} />
         <IconButton icon="panelLeft" label={tm("expand")} kbd="Ctrl+J" data-drawer-toggle="" onClick={() => toggleClaude()} />
       </div>
@@ -213,6 +226,7 @@ export function ClaudeIsland({ mode, drawer }: { mode: IslandMode; drawer: boole
         <header className="ws-island-head ws-claude-head">
           <IslandTabs items={tabs} value={tab} onChange={pick} label={tm("tabsLabel")} />
           <span className="ws-flex" />
+          <SpiraEntry />
           <IconButton icon="list" label={tm("activity")} pressed={showActivity} onClick={() => setState({ showActivity: !getState().showActivity })} />
           <IconButton icon={drawer ? "close" : "panelLeft"} label={drawer ? tm("close") : tm("collapse")} kbd="Ctrl+J" onClick={collapse} />
         </header>
