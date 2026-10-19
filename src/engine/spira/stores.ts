@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { RESERVED_DEVICE } from "./kit";
 import type { Item } from "./types";
 
 export interface JournalEntry {
@@ -129,7 +130,7 @@ const pidAlive = (pid: number): boolean => {
 
 export function fileJournal(dir: string): SpiraJournal {
   const checked = (runId: string) => {
-    if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${runId}`);
+    if (!RUN_ID.test(runId) || RESERVED_DEVICE.test(runId)) throw new Error(`not a run id: ${runId}`);
     return runId;
   };
   const file = (runId: string) => path.join(dir, `${checked(runId)}.jsonl`);

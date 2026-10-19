@@ -31,8 +31,15 @@ import type { CommandContext, Engine } from "../engine";
 import { contentIdOf } from "../assets";
 import { assetDir } from "../studio";
 import { canonical } from "./graph";
+import { HEAD_NAME } from "./head-node";
 import { localPathProblem } from "./nodes";
-import { SPIRA_METHODS, type Item, type SpiraApproval, type SpiraCallContext, type SpiraChoice, type SpiraClaudeTask, type SpiraHost, type SpiraMediaFacts, type SpiraMethod, type SpiraQuote } from "./types";
+import { SPIRA_METHODS, type Item, type SpiraApproval, type SpiraCallContext, type SpiraChoice, type SpiraClaudeTask, type SpiraHeadResult, type SpiraHeadTask, type SpiraHost, type SpiraMediaFacts, type SpiraMethod, type SpiraQuote } from "./types";
+
+/**
+ * What a head Узел's import may say of its files (a passport naming the head: provenance connectorPassport).
+ * The head's name follows the head Узел's own rule (head-node.ts HEAD_NAME), so no head the Узел accepts loses its passport.
+ */
+const HEAD_KINDS = ["image", "video", "audio", "3d", "text"];
 
 export interface EngineHostOptions {
   /** The app's own context: reads, and the commands of runs the person or the app started (default source "system", client «Спира»). */
@@ -51,7 +58,14 @@ export interface EngineHostOptions {
    */
   importPaths?: (paths: string[], run: SpiraCallContext) => Promise<true | string>;
   choose?: (q: SpiraChoice) => Promise<number | null>;
-  claude?: (q: SpiraClaudeTask) => Promise<{ text: string; usd?: number } | null>;
+  claude?: (q: SpiraClaudeTask) => Promise<{ text: string; usd?: number; credits?: number } | null>;
+  /** A head step (head.task, Contract D); none: every head step waits. */
+  head?: (q: SpiraHeadTask) => Promise<SpiraHeadResult | null>;
+  /**
+   * The cloud brain's price of one Claude step (credits: the top; low: the typical cost) while it takes
+   * Claude's steps (claudeMode "cloud"); none or null: no price, so a paid Claude Узел never runs.
+   */
+  claudeQuote?: (q: { hook: string; maxTokens: number; contextKB: number }) => Promise<{ credits: number; low?: number; priceLine?: string } | null>;
   /** cloud.generate makes at most one job per idempotencyKey (src/main/cloud.ts takes the key; default false). */
   idempotentPaid?: boolean;
   /** Credits the Спира may hold now (default: cloud.balance total, 0 without the cloud). */
@@ -151,11 +165,28 @@ export function engineHost(engine: Engine, o: EngineHostOptions = {}): SpiraHost
           const d = await o.importPaths(paths as string[], { ...run });
           if (d !== true) throw new Error(typeof d === "string" && d ? d : "the import was not allowed");
         }
-        return engine.dispatch(method, { paths, report: true }, ctxOf(run));
+        // a head Узел's files: the passport names the head (nothing else of the caller's passport crosses)
+        const c = params?.connector as Record<string, unknown> | undefined;
+        const connector = c && typeof c === "object" && typeof c.head === "string" && HEAD_NAME.test(c.head) ? { head: c.head, ...(typeof c.kind === "string" && HEAD_KINDS.includes(c.kind) ? { kind: c.kind } : {}), tool: "spira" } : undefined;
+        return engine.dispatch(method, { paths, report: true, ...(connector ? { connector } : {}) }, ctxOf(run));
       }
       return engine.dispatch(method, params, ctxOf(run));
     },
     async quote(q): Promise<SpiraQuote | null> {
+      // a Claude step on the cloud brain: its own estimate (nothing else prices it)
+      if (q.kind === "claude") {
+        if (!o.claudeQuote) return null;
+        let c: { credits: number; low?: number; priceLine?: string } | null = null;
+        try {
+          c = await o.claudeQuote({ hook: String(q.hook ?? "decide").slice(0, 40), maxTokens: Math.max(1, Math.floor(Number(q.maxTokens) || 1000)), contextKB: Math.max(1, Math.floor(Number(q.contextKB) || 64)) });
+        } catch {
+          return null;
+        }
+        if (!c || typeof c.credits !== "number" || !Number.isFinite(c.credits) || c.credits < 0) return null;
+        const low = typeof c.low === "number" && Number.isFinite(c.low) && c.low >= 0 ? Math.min(c.low, c.credits) : undefined;
+        const line = typeof c.priceLine === "string" ? c.priceLine.replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩؜]/g, " ").trim().slice(0, 200) : "";
+        return { model: "claude", credits: c.credits, unit: "task", ...(low !== undefined ? { low } : {}), ...(line ? { priceLine: line } : {}) };
+      }
       if (!has("cloud.models")) return null;
       let r: any;
       try {
@@ -242,8 +273,9 @@ export function engineHost(engine: Engine, o: EngineHostOptions = {}): SpiraHost
     },
     async approve(q) {
       const yes = o.approve ? (await o.approve(q)) === true : false;
-      // the person's yes in the Спира window is the ticket for cloud-confirm's gate (one question, not two)
-      if (yes && q.by?.source === "claude" && o.approveOnce && typeof q.model === "string" && q.model) o.approveOnce({ client: spiraClient(q.by.client), model: q.model, credits: q.credits });
+      // the person's yes in the Спира window is the ticket for cloud-confirm's gate (one question, not two);
+      // a head's yes spends nothing of ours and is never a ticket
+      if (yes && (q.kind ?? "spend") === "spend" && q.by?.source === "claude" && o.approveOnce && typeof q.model === "string" && q.model) o.approveOnce({ client: spiraClient(q.by.client), model: q.model, credits: q.credits });
       return yes;
     },
     async choose(q) {
@@ -251,6 +283,9 @@ export function engineHost(engine: Engine, o: EngineHostOptions = {}): SpiraHost
     },
     async claude(q) {
       return o.claude ? o.claude(q) : null;
+    },
+    async head(q) {
+      return o.head ? o.head(q) : null;
     },
   };
 }

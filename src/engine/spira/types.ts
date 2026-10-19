@@ -94,17 +94,28 @@ export interface Item {
 export type ParamSpec =
   /** line: one line the person reads (a name, a question): no line breaks or tabs either. */
   | { t: "string"; max: number; min?: number; pattern?: RegExp; required?: boolean; default?: string; line?: boolean }
-  | { t: "number"; min: number; max: number; integer?: boolean; required?: boolean; default?: number }
+  /** values: only these numbers (a model's fixed lengths, e.g. 5 or 10 s). */
+  | { t: "number"; min: number; max: number; integer?: boolean; required?: boolean; default?: number; values?: readonly number[] }
   | { t: "boolean"; default?: boolean }
   | { t: "enum"; values: readonly string[]; required?: boolean; default?: string }
-  | { t: "strings"; max: number; itemMax: number; required?: boolean };
+  | { t: "strings"; max: number; itemMax: number; required?: boolean }
+  /** A JSON object of at most maxBytes (fal.any's input): its fields are the Узел's own check (NodeDef.check). */
+  | { t: "object"; maxBytes: number; required?: boolean };
 
-export type NodeFamily = "input" | "ears" | "generate" | "edit" | "motion" | "claude" | "control" | "output";
+/** head: one connected head (head.task, note 15 §15). */
+export type NodeFamily = "input" | "ears" | "generate" | "edit" | "motion" | "claude" | "head" | "control" | "output";
 
 // ------------------------------------------------------------------ the host (the boundary)
 
-/** Engine commands a Узел may ask for: nothing else crosses the boundary (rights, keys, settings never). */
-export const SPIRA_METHODS = ["media.import", "media.transcribe", "timeline.autoCutSilence", "cloud.generate", "cloud.job", "cloud.cancel", "motion.export", "export.start", "export.status", "export.cancel"] as const;
+/**
+ * Engine commands a Узел may ask for: nothing else crosses the boundary (rights, keys, settings never).
+ * cloud.models, cloud.quote, cloud.fal.schema and cloud.fal.estimate only read (the catalogue, prices, a fal
+ * endpoint's input schema): they create and reserve nothing. The studio Узлы of part 3 (studio-nodes.ts) add
+ * captions.generate, motion.templates and motion.fromTemplate, timeline.addClips, timeline.removeWords,
+ * timeline.removeRanges, and export.presets (output.export checks its preset): each lands in the project as
+ * the same command from the interface would (the edit queue, undo, the provenance journal).
+ */
+export const SPIRA_METHODS = ["media.import", "media.transcribe", "timeline.autoCutSilence", "cloud.generate", "cloud.job", "cloud.cancel", "cloud.models", "cloud.quote", "cloud.fal.schema", "cloud.fal.estimate", "motion.export", "export.start", "export.status", "export.cancel", "captions.generate", "motion.templates", "motion.fromTemplate", "timeline.addClips", "timeline.removeWords", "timeline.removeRanges", "export.presets"] as const;
 export type SpiraMethod = (typeof SPIRA_METHODS)[number];
 
 /** The price of one generation before launch (the gateway's quote). */
@@ -112,11 +123,155 @@ export interface SpiraQuote {
   model: string;
   /** Credits per job at these params (a per-second model: for durationSec). */
   credits: number;
+  /** The low end when the price is a range (a Claude step on the cloud brain: its typical cost; credits is the top). */
+  low?: number;
   /** A per-second model: credits per second (then the upper bound is perSecond × the longest duration). */
   perSecond?: number;
   maxDurationSec?: number;
   modelVersion?: string;
   provider?: string;
+  /** What one unit of the price is (cloud.quote): job, second, minute, 1k_chars, megapixel. */
+  unit?: string;
+  /** The gateway's own line («оптом $X · у нас N кр.»). */
+  priceLine?: string;
+  /** false: the model is not available for this person now (nothing runs on it). */
+  available?: boolean;
+}
+
+// ------------------------------------------------------------------ the generation catalogue (model Узлы)
+
+/** One input a model takes (the gateway's ModelInputs entry): its range, values, default. */
+export interface SpiraModelInput {
+  min?: number;
+  max?: number;
+  values?: readonly (string | number)[];
+  default?: unknown;
+  required?: boolean;
+  /** voice: any voice id of the provider. */
+  free?: boolean;
+}
+
+/** A model of the gateway's catalogue (cloud.models), cleaned (models.ts viewOf): one Узел type gen:<model> each. */
+export interface SpiraModelView {
+  model: string;
+  kind: string;
+  title: string;
+  /** Credits at the default inputs (the catalogue price). */
+  credits?: number;
+  priceLine?: string;
+  pricing?: { unit: string };
+  /** The inputs the model takes; absent: an older gateway that lists none (nothing is checked by name). */
+  inputs?: Record<string, SpiraModelInput>;
+  maxDurationSec?: number;
+  creditsPerSecond?: number;
+  unverified?: boolean;
+  retireAt?: string;
+  /** Shown and served only by the owner's local gateway. */
+  ownerLocalOnly?: boolean;
+  available?: boolean;
+  reason?: string;
+}
+
+/** One field of a fal endpoint's input (a JSON Schema property, bounded). */
+export interface FalField {
+  type?: "string" | "number" | "integer" | "boolean" | "array" | "object";
+  enum?: readonly unknown[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  maxItems?: number;
+  items?: { type?: string; enum?: readonly unknown[] };
+  default?: unknown;
+  /** A file field: it comes only through the Узел's port, as a project medium. */
+  /** "any": a picture, a video or a sound (the app names no media kind). */
+  file?: "image" | "video" | "audio" | "any";
+  /** Any other address field (a LoRA, a file of no media kind): a Спира never fills it (the owner's fal account would fetch it). */
+  url?: boolean;
+}
+
+/** A fal endpoint's input schema (cloud.fal.schema, owner-local only), cleaned (models.ts falSchemaOf). */
+export interface FalSchema {
+  endpointId: string;
+  /** What it makes (cloud.generate's kind); absent: the Узел's params.kind says. */
+  kind?: string;
+  title?: string;
+  /** false: the endpoint delivers no file Gargona takes (cloud.fal.schema runs:false): a Узел on it never runs. */
+  runs?: false;
+  fields: Record<string, FalField>;
+  required: string[];
+}
+
+/**
+ * What the check and the run know of the generation catalogue (a snapshot: validateGraph is synchronous).
+ * models null: not known now (model Узлы are not checked by name; with no price they do not run either).
+ * fal: per endpoint id, its schema, "local_only" (not the owner's local mode) or null (not known now).
+ */
+export interface SpiraCatalog {
+  models: ReadonlyMap<string, SpiraModelView> | null;
+  fal: ReadonlyMap<string, FalSchema | "local_only" | null>;
+  /**
+   * Which brain takes a Claude Узел's task now (wiring.claudeMode): "cloud" makes the Claude Узлы paid (a
+   * question, the cloud brain's price, a reserve); "claude" (the creator's own, from the subscription) and
+   * absent: free; "none": they wait for a brain.
+   */
+  claudeMode?: "claude" | "cloud" | "none";
+  /**
+   * The cloud brain bills Claude's steps to the plan's USD budget, not credits (the app gives no claudeQuote):
+   * with claudeMode "cloud" the Claude Узлы are then free for the Спира's credit meter — no question, reserve
+   * or key; a plan out of budget makes the step wait for Claude (spira-main's decision, sprint 5a integration).
+   */
+  claudePlan?: boolean;
+  /** The heads the app lists (wiring.heads); null or absent: not known (head Узлы are not checked by name). */
+  heads?: readonly SpiraHeadInfo[] | null;
+}
+
+// ------------------------------------------------------------------ heads (Contract D)
+
+/** A head the app lists (wiring.heads): its server name, kind, label, and whether it can run now. */
+export interface SpiraHeadInfo {
+  name: string;
+  type: string;
+  label: string;
+  connected: boolean;
+}
+
+/** A head task (head.task, Contract D): spira-main runs it on a connected head. */
+export interface SpiraHeadTask {
+  runId: string;
+  node: string;
+  head: string;
+  instruction: string;
+  /** What the step must bring back: image, video, audio, 3d or text. */
+  expect: string;
+  maxTokens: number;
+  inputs: Item[];
+  by: SpiraRunBy;
+  /** The Спира's tick policy.thirdPartySpend[head] (note 15 §15): the head may spend the person's credits in its own service. */
+  spend: boolean;
+  /** The person said yes to this step in this run (the engine asked, kind "head"): the app asks no second time. */
+  approved: boolean;
+  /** What the person reads for the Узел: its own name, else «Голова · <head>» (never its id). */
+  label?: string;
+  /** The input was cut to fit the Claude context bound. */
+  contextCut?: boolean;
+}
+
+/** What a head step brought back: media already in the project (mediaIds) and files to import (full local paths). */
+export interface SpiraHeadResult {
+  text: string;
+  mediaIds?: string[];
+  files?: string[];
+  usd?: number;
+}
+
+/** What a paid Узел's price may depend on besides its params (models.ts): the Узел, its known inputs, the read-only commands. */
+export interface CostExtra {
+  node: GraphNode;
+  /** This instance's inputs when they are known now (the run; an estimate with values and fields only). */
+  inputs?: Record<string, Item[]>;
+  /** A read-only engine command in the run's context (cloud.quote, cloud.fal.estimate). */
+  call: (method: SpiraMethod, params: Record<string, unknown>) => Promise<any>;
 }
 
 export interface SpiraMediaFacts {
@@ -148,10 +303,16 @@ export interface SpiraApproval {
   spira: string;
   node: string;
   type: string;
+  /** spend (default): a paid instance; head: a head step at every run (note 15 §15), no credits of ours. */
+  kind?: "spend" | "head";
+  /** The head a "head" question names (its server name). */
+  head?: string;
   /** The model the generation names (cloud-confirm's approveOnce ticket names it too). */
   model?: string;
   /** The instance's upper bound: the yes covers up to this much. */
   credits: number;
+  /** The price in the gateway's words («оптом  · у нас N кр.»): the card shows it beside the credits. */
+  priceLine?: string;
   text: string;
   by: SpiraRunBy;
 }
@@ -167,13 +328,22 @@ export interface SpiraChoice {
 export interface SpiraClaudeTask {
   runId: string;
   node: string;
+  /** What the step is: claude.hook's own name (decide…), prompt, script, judge. */
   hook: string;
   instruction: string;
   maxTokens: number;
-  /** The context, bounded (nodes.ts CLAUDE_CONTEXT_BYTES in total, cut per item). */
+  /** The context, bounded (kit.ts CLAUDE_CONTEXT_BYTES in total, cut per item). */
   inputs: Item[];
   /** Some of the context was cut to fit. */
   contextCut?: boolean;
+  /** What the answer must be: text (default), a generation prompt, or a verdict as JSON {pass, notes}. */
+  expect?: "text" | "prompt" | "verdict";
+  /** The cloud brain only: the step's reserve; it never charges above it (note 15 §8 «списание не выше резерва»). */
+  maxCredits?: number;
+  /** The cloud brain only: the instance's idempotency key. */
+  idempotencyKey?: string;
+  /** Who started the run (a Claude run acts as Claude with client «Спира · <client>», 13 №381). */
+  by?: SpiraRunBy;
 }
 
 export interface SpiraHostCapabilities {
@@ -189,8 +359,11 @@ export interface SpiraHost {
   capabilities(): Promise<SpiraHostCapabilities>;
   /** An engine command in the run's context: a run Claude started runs its generations as Claude's (cloud-confirm asks). */
   invoke(method: SpiraMethod, params: Record<string, unknown>, run: SpiraCallContext): Promise<any>;
-  /** null: no price now (then nothing paid runs: no quote, no job). */
-  quote(q: { kind: string; model: string; durationSec?: number }): Promise<SpiraQuote | null>;
+  /**
+   * null: no price now (then nothing paid runs: no quote, no job). kind "claude": a Claude step on the cloud
+   * brain (its estimate for maxTokens and the context bound; credits is the top, low the typical cost).
+   */
+  quote(q: { kind: string; model: string; durationSec?: number; maxTokens?: number; contextKB?: number; hook?: string }): Promise<SpiraQuote | null>;
   media(mediaId: string): Promise<SpiraMediaFacts | null>;
   /** The content id of an item's medium or file; undefined: not known (then no cache for it). */
   contentId(item: Item): Promise<string | undefined>;
@@ -213,8 +386,14 @@ export interface SpiraHost {
   approve(q: SpiraApproval): Promise<boolean>;
   /** The person's choice (index into options); null: no answer yet (the run waits). */
   choose(q: SpiraChoice): Promise<number | null>;
-  /** A Claude task with a hard token cap; null: Claude is unavailable now (the run waits). */
-  claude(q: SpiraClaudeTask): Promise<{ text: string; usd?: number } | null>;
+  /**
+   * A Claude task with a hard token cap; null: Claude is unavailable now (the run waits). usd: its cost at API
+   * prices (the creator's own Claude); credits: what the cloud brain charged (a paid step); cut: the answer was cut
+   * at the step's token cap (its API cost is then not known).
+   */
+  claude(q: SpiraClaudeTask): Promise<{ text: string; usd?: number; credits?: number; cut?: boolean } | null>;
+  /** A head step (head.task); null: the head is not there now (the run waits). A refusal is thrown. */
+  head(q: SpiraHeadTask): Promise<SpiraHeadResult | null>;
 }
 
 /** The host as a Узел sees it: the executor adds the run's context to every engine command itself. */
@@ -231,6 +410,10 @@ export interface NodeResult {
   jobId?: string;
   /** A Claude task's cost at API prices (from the creator's subscription or key). */
   claudeUsd?: number;
+  /** A Claude or head task's input was cut to fit the context bound (13 №386): journaled, shown on the instance. */
+  contextCut?: boolean;
+  /** A Claude task's answer was cut at its token cap: its cost at API prices is not known (journaled, said on the instance). */
+  claudeCut?: boolean;
 }
 
 /** What the journal knows about an instance (a resumed run). */
@@ -238,7 +421,8 @@ export interface InstanceState {
   inst: string;
   node: string;
   item: number;
-  status: "running" | "done" | "cached" | "failed" | "waiting";
+  /** skipped: the person chose «Пропустить» for a paid call of unknown outcome (nothing sent again, no outputs, the run goes on). */
+  status: "running" | "done" | "cached" | "failed" | "waiting" | "skipped";
   attempt: number;
   key?: string;
   seed?: number;
@@ -247,9 +431,13 @@ export interface InstanceState {
   part?: string;
   jobId?: string;
   jobCredits?: number;
+  /** The gateway an «unknown» cloud.generate answer named: the resend gives it back with the same key (13 №400). */
+  gateway?: { local: boolean; url: string };
   approved?: boolean;
   /** What the person's yes covered: a higher upper bound now asks again. */
   approvedCredits?: number;
+  /** A paid call of unknown outcome the person chose to send again: a new spend, so it always asks. */
+  resend?: boolean;
   /** The output file this instance was given (outputPath), reused when it runs again after a crash. */
   output?: string;
   choice?: number;
@@ -258,6 +446,8 @@ export interface InstanceState {
   cacheKey?: string;
   error?: string;
   claudeUsd?: number;
+  contextCut?: boolean;
+  claudeCut?: boolean;
 }
 
 export interface NodeRunCtx {
@@ -282,8 +472,10 @@ export interface NodeRunCtx {
   capabilities: SpiraHostCapabilities;
   host: NodeHost;
   lang: SpiraLang;
+  /** Who started the run (journaled): a Claude or head task carries it to the app. */
+  by: SpiraRunBy;
   /** Journal a step inside the instance before going on (a paid submit, a job id, the output file it writes). */
-  mark(ev: "submit" | "unsent" | "job" | "output", data: Record<string, unknown>): Promise<void>;
+  mark(ev: "submit" | "unsent" | "unknown" | "job" | "output", data: Record<string, unknown>): Promise<void>;
   stopped(): boolean;
   sleep(ms: number): Promise<void>;
 }
@@ -309,8 +501,27 @@ export interface NodeDef {
   check?(node: GraphNode, add: (path: string, code: string, vars?: Record<string, unknown>) => void): void;
   /** How many items a list output gives (for the estimate before the run); default: up to MAX_ITEMS. */
   listCount?(node: GraphNode, inputLength: (port: string) => number): number;
-  /** The price of one instance (paid Узлы). */
-  cost?(params: Record<string, any>, host: SpiraHost): Promise<{ low: number; high: number; quote: SpiraQuote } | null>;
+  /** The price of one instance (paid Узлы). null: no price now (nothing paid runs). */
+  cost?(params: Record<string, any>, host: SpiraHost, extra?: CostExtra): Promise<{ low: number; high: number; quote: SpiraQuote } | null>;
+  /** The price depends on the instance's inputs (a text's length): the estimate prices each instance. */
+  costByInput?: boolean;
+  /** A model Узел (gen:<model>, fal.any): the model or endpoint the generation names (the question, cloud-confirm's ticket). */
+  model?: string;
+  /** A generation Узел's kind (image, video, voice, music, sfx, 3d). */
+  kind?: string;
+  /** Runs only in the owner's local mode (fal.any). */
+  localOnly?: boolean;
+  /** The main params (note 15 §4.3 «основные»); the rest are «все». */
+  main?: readonly string[];
+  /**
+   * A question at every run before this Узел's first instance runs, whatever the budget or who started it
+   * (note 15 §15: a head step). The yes is journaled (node.permit) and holds for this Узел in this run.
+   */
+  permit?(params: Record<string, any>): { kind: "head"; head: string } | null;
+  /** The third party whose credits this Узел may spend (a head): the Спира needs policy.thirdPartySpend[it] = true. */
+  thirdPartyHead?(node: GraphNode): string | undefined;
+  /** Cut off by a crash while running (not paid, not rerun-safe): the reason the run waits with (default edit_unknown). */
+  interrupted?: string;
   /** The meaningful parts of the cache key besides type, version and input content ids; null: do not cache. */
   cacheParts?(ctx: NodeRunCtx): Promise<Record<string, unknown> | null>;
   run(ctx: NodeRunCtx): Promise<NodeResult>;

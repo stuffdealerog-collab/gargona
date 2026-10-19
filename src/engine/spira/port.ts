@@ -1,7 +1,9 @@
 // The Spira executor across a message port (E14.2: «работает в utilityProcess»). Two channels share one
 // port: the executor's calls to the host (the app: engine commands, prices, the reserve, the person's
 // answers) and the app's calls to the runner (estimate, start, resume, stop, status). Everything that
-// crosses is plain JSON (structured clone), errors included: a SpiraError keeps its code and details.
+// crosses is plain JSON (structured clone), errors included: a SpiraError keeps its code and details, and a
+// SpiraHalt (a host step that ends the run waiting or stopped: spira-wiring's stopped, head_interrupted) its
+// reason, status and vars — the executor on the other side reads it as the same halt, not as a failure.
 //
 //   main process                               utilityProcess / worker
 //   serveHost(engineHost(engine), port)  <——  portHost(port)  → new SpiraRunner(host, stores)
@@ -13,7 +15,7 @@
 // Arguments cross as they are: invoke's third one, the run's context {runId, source, client}, reaches the
 // app's host, so a run Claude started spends as Claude there (engine-host.ts) on either side of the port.
 import { SpiraError, type SpiraEstimate, type SpiraResumeOptions, type SpiraRunOptions, type SpiraRunResult, type SpiraRunner } from "./executor";
-import type { SpiraHost } from "./types";
+import { SpiraHalt, type SpiraHost } from "./types";
 
 export interface SpiraPort {
   post(msg: unknown): void;
@@ -37,7 +39,7 @@ export function portOf(p: { postMessage(m: unknown): void; on(ev: "message", fn:
   };
 }
 
-const HOST_METHODS = ["capabilities", "invoke", "quote", "media", "contentId", "alive", "tools", "outputPath", "hold", "capture", "release", "approve", "choose", "claude"] as const;
+const HOST_METHODS = ["capabilities", "invoke", "quote", "media", "contentId", "alive", "tools", "outputPath", "hold", "capture", "release", "approve", "choose", "claude", "head"] as const;
 const RUNNER_METHODS = ["estimate", "start", "resume", "stop", "status"] as const;
 type Chan = "host" | "runner";
 
@@ -56,7 +58,15 @@ interface Reply {
   id: number;
   ok: boolean;
   value?: unknown;
-  error?: { message: string; code?: string; details?: Record<string, unknown> };
+  error?: { message: string; code?: string; details?: Record<string, unknown>; halt?: { reason: string; status: "waiting" | "stopped"; vars: Record<string, unknown> } };
+}
+
+/** A halt from the other side, by its fields (a reason word, waiting or stopped), or null. */
+function haltOf(h: unknown): SpiraHalt | null {
+  if (!h || typeof h !== "object") return null;
+  const x = h as Record<string, unknown>;
+  if (typeof x.reason !== "string" || !/^[a-z_]{1,64}$/.test(x.reason) || (x.status !== "waiting" && x.status !== "stopped")) return null;
+  return new SpiraHalt(x.reason, x.status, x.vars && typeof x.vars === "object" && !Array.isArray(x.vars) ? (x.vars as Record<string, unknown>) : {});
 }
 
 const isMsg = (m: unknown, chan: Chan, t: "call" | "reply"): boolean => !!m && typeof m === "object" && (m as any).spira === 1 && (m as any).chan === chan && (m as any).t === t;
@@ -71,7 +81,7 @@ function client(port: SpiraPort, chan: Chan) {
     if (!w) return;
     waiting.delete(r.id);
     if (r.ok) w.resolve(r.value);
-    else w.reject(r.error?.code ? new SpiraError(r.error.code, r.error.message, r.error.details ?? {}) : new Error(r.error?.message ?? "the other side failed"));
+    else w.reject(haltOf(r.error?.halt) ?? (r.error?.code ? new SpiraError(r.error.code, r.error.message, r.error.details ?? {}) : new Error(r.error?.message ?? "the other side failed")));
   });
   return {
     call(method: string, args: unknown[]): Promise<any> {
@@ -104,7 +114,17 @@ function server(port: SpiraPort, chan: Chan, allowed: readonly string[], impl: (
       .then(() => impl(c.method, c.args))
       .then(
         (value) => reply({ ok: true, value: value === undefined ? null : value }),
-        (e: any) => reply({ ok: false, error: { message: String(e?.message || e), ...(e instanceof SpiraError || typeof e?.code === "string" ? { code: String(e.code) } : {}), ...(e?.details ? { details: JSON.parse(JSON.stringify(e.details)) } : {}) } }),
+        (e: any) =>
+          reply({
+            ok: false,
+            error: {
+              message: String(e?.message || e),
+              ...(e instanceof SpiraError || typeof e?.code === "string" ? { code: String(e.code) } : {}),
+              ...(e?.details ? { details: JSON.parse(JSON.stringify(e.details)) } : {}),
+              // a halt keeps what it is across the port (the class itself does not cross)
+              ...(e instanceof SpiraHalt || (e?.name === "Error" && typeof e?.reason === "string" && (e?.status === "waiting" || e?.status === "stopped")) ? { halt: { reason: String(e.reason), status: e.status, vars: JSON.parse(JSON.stringify(e.vars ?? {})) } } : {}),
+            },
+          }),
       );
   });
 }

@@ -12,109 +12,40 @@
 //   output.export    → the timeline exported to a file                         free
 //   claude.hook      context → text Claude writes (a hard max_tokens cap)       a Claude task
 //   user.choose      options → the one the person picks                        waits for the person
-import crypto from "node:crypto";
-import type { GraphNode, Item, ItemKind, NodeDef, NodeRunCtx, NodeResult, SpiraMediaFacts } from "./types";
+//
+// Part 3 of sprint 5a adds, each in its own file (they share kit.ts, never import this one):
+//   claude-nodes.ts  claude.prompt, claude.script, claude.judge (a Claude task each; paid with a question
+//                    when the cloud brain takes Claude's steps)
+//   studio-nodes.ts  captions.generate, motion.template, edit.place, edit.removeWords, edit.removeRange
+//   head-node.ts     head.task: one connected head (built per head from the catalogue, like gen:<model>)
+//
+// The generation Узлы of every model (gen:<model>, one per model of the gateway's catalogue) and «Любая
+// модель fal» (fal.any) are built from the catalogue at check and run time: models.ts. cloud.generate v1
+// stays for old files; every generation goes through generateAndWait below (one money rule).
+import type { GraphNode, Item, ItemKind, NodeDef, NodeResult, NodeRunCtx } from "./types";
 import { SpiraHalt } from "./types";
+import { CLAUDE_CONTEXT_BYTES, ID_RE, LINE_UNSAFE, UNSAFE_CHARS, boundContext, gatewayOf, hasInput, itemOfMedia, localPathProblem, mediaOf, p, sha } from "./kit";
+import { CLAUDE_DEFS, CLAUDE_HOOK } from "./claude-nodes";
+import { STUDIO_DEFS } from "./studio-nodes";
 
-const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const MEDIA_KINDS: readonly string[] = ["video", "audio", "image", "motion"];
+export { CLAUDE_CONTEXT_BYTES, LINE_UNSAFE, UNSAFE_CHARS, boundContext, hasInput, itemOfMedia, localPathProblem, p, sha };
+
 /** How long a poll of a job waits at most per call (cloud.job's own cap is 40 s). */
 const JOB_WAIT_SEC = 30;
 /** A job the gateway never finishes: the instance fails after this long (note 15 §9.2: 2× the provider's top time). */
 const JOB_TIMEOUT_MS = 30 * 60_000;
 
-export const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
-const itemKindOf = (kind: string): ItemKind => (MEDIA_KINDS.includes(kind) ? (kind as ItemKind) : "file");
-
-/**
- * Characters no text of an untrusted Спира may carry: C0 controls but tab and line breaks, DEL and C1,
- * and the bidi marks, embeddings, overrides and isolates (U+200E/F, U+202A–202E, U+2066–2069, U+061C)
- * that could reorder what the person reads next to a price.
- */
-export const UNSAFE_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/;
-/** One line the person reads (a name, a question): no line breaks or tabs either. */
-export const LINE_UNSAFE = /[\t\n\r\u2028\u2029]/;
-const RESERVED_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com\d|lpt\d)(\.[^\\/]*)?$/i;
-
-/**
- * Why a path a Спира names is not a full local file path, or null when it is one. Refused: network and
- * device paths (\\host\share, //host, \\?\, \\.\), addresses (file://host, smb:, http:), relative paths,
- * Windows device names, invisible characters. A UNC path would make the file system and FFprobe contact a
- * server (on Windows that leaks the account's NTLM hash), so a stranger's Спира never names one.
- */
-export function localPathProblem(p: string): "chars" | "network" | "address" | "relative" | "device" | null {
-  if (typeof p !== "string" || UNSAFE_CHARS.test(p) || LINE_UNSAFE.test(p)) return "chars";
-  if (/^[\\/]{2}/.test(p)) return "network";
-  if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(p)) return "address";
-  if (!/^[A-Za-z]:[\\/]/.test(p) && !/^\/(?!\/)/.test(p)) return "relative";
-  const base = p.split(/[\\/]/).pop() ?? "";
-  if (RESERVED_DEVICE.test(base.trim())) return "device";
-  return null;
-}
-
-/** What one Claude task may read (note 15 §8 rule 1: nothing grows without a cap): the whole context. */
-export const CLAUDE_CONTEXT_BYTES = 64 * 1024;
-
-const cutText = (s: string, bytes: number): string => {
-  let t = s.slice(0, bytes);
-  while (t && Buffer.byteLength(t) > bytes) t = t.slice(0, Math.floor(t.length * 0.9));
-  return t;
-};
-
-/** A Claude task's context within `max` bytes: each item gets its share (text cut, a big data part left out), the rest beyond `max` is dropped. */
-export function boundContext(items: Item[], max = CLAUDE_CONTEXT_BYTES): { items: Item[]; cut: boolean } {
-  const share = Math.max(512, Math.floor(max / Math.max(1, items.length)));
-  const out: Item[] = [];
-  let total = 0;
-  let cut = false;
-  for (const it of items) {
-    const x: Item = { ...it };
-    if (typeof x.text === "string" && Buffer.byteLength(x.text) > share) {
-      x.text = cutText(x.text, share);
-      cut = true;
-    }
-    if (x.data !== undefined) {
-      let size = Infinity;
-      try {
-        size = Buffer.byteLength(JSON.stringify(x.data) ?? "");
-      } catch {}
-      if (size + Buffer.byteLength(x.text ?? "") > share) {
-        delete x.data;
-        cut = true;
-      }
-    }
-    const size = Buffer.byteLength(JSON.stringify(x));
-    if (total + size > max) {
-      cut = true;
-      break;
-    }
-    total += size;
-    out.push(x);
-  }
-  return { items: out, cut };
-}
-
-export function itemOfMedia(m: SpiraMediaFacts): Item {
-  return { kind: itemKindOf(m.kind), mediaId: m.id, name: m.name, ...(m.contentId ? { contentId: m.contentId } : {}) };
-}
-
-/** The media of an instance's input: each item must be a project medium. */
-async function mediaOf(ctx: NodeRunCtx, port: string): Promise<SpiraMediaFacts | null> {
-  const it = ctx.inputs[port]?.[0];
-  if (!it) return null;
-  if (!it.mediaId) throw new Error(`input ${port} is not a project medium`);
-  const m = await ctx.host.media(it.mediaId);
-  if (!m) throw new Error(`medium ${it.mediaId} is no longer in the project`);
-  return m;
-}
-
 /**
  * cloud.generate's refusals that mean no job exists and nothing was reserved: the codes of
- * CLOUD_NOT_STARTED (src/main/cloud-vendor/cloud-head.ts; the engine core does not import main, and
- * test/spira-core.mjs checks the two lists are the same). Any other error may have reached the gateway.
+ * CLOUD_NOT_STARTED (src/main/cloud-vendor/cloud-head.ts) and the codes of sprint 5a that src/main/cloud.ts
+ * NOT_STARTED adds — cloud_starting (the owner's local gateway is still starting), local_only (an
+ * owner-local method elsewhere), upload_failed and input_too_large (a media input did not go up), and the
+ * gateway's refusals of a job's uploads (CLOUD_UPLOAD_NOT_STARTED). The engine core does not import main;
+ * test/spira-core.mjs checks the lists are the same. Any other error may have reached the gateway: the
+ * instance stays sent (paid_unknown), never «not started».
  */
-export const CLOUD_REFUSALS: readonly string[] = ["invalid_params", "unknown_model", "region_closed", "no_route", "insufficient_credits", "moderation_cooldown", "unsupported_inputs", "kind_mismatch", "no_quote", "cloud_unavailable", "unauthorized", "account_on_hold", "not_confirmed", "price_changed"];
-const refusalCode = (e: unknown): string => {
+export const CLOUD_REFUSALS: readonly string[] = ["invalid_params", "unknown_model", "region_closed", "no_route", "insufficient_credits", "moderation_cooldown", "unsupported_inputs", "kind_mismatch", "no_quote", "cloud_unavailable", "unauthorized", "account_on_hold", "not_confirmed", "price_changed", "cloud_starting", "local_only", "upload_failed", "input_too_large", "upload_not_found", "upload_expired", "input_too_large_local"];
+export const refusalCode = (e: unknown): string => {
   const msg = String((e as any)?.message ?? e ?? "").trim();
   let code = /^([a-z_]+):/.exec(msg)?.[1] ?? "";
   if (!code && msg.startsWith("{")) {
@@ -125,11 +56,118 @@ const refusalCode = (e: unknown): string => {
   return CLOUD_REFUSALS.includes(code) ? code : "";
 };
 
-/** A generation kind's output item kind. */
-const GEN_KIND: Record<string, ItemKind> = { image: "image", video: "video", voice: "audio", music: "audio", sfx: "audio" };
+/** How often a waiting generation looks whether the run was stopped. */
+const STOP_CHECK_MS = 250;
+const STOPPED = Symbol("stopped");
+/** A promise that resolves once the run is stopped (checked every STOP_CHECK_MS; real timers, unref'd), and its end. */
+function stopWatch(ctx: NodeRunCtx): { stopped: Promise<typeof STOPPED>; done: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let over = false;
+  const stopped = new Promise<typeof STOPPED>((resolve) => {
+    const tick = () => {
+      if (over) return;
+      if (ctx.stopped()) return resolve(STOPPED);
+      timer = setTimeout(tick, STOP_CHECK_MS);
+      timer.unref?.();
+    };
+    tick();
+  });
+  return { stopped, done: () => ((over = true), timer && clearTimeout(timer)) };
+}
 
-const hasInput = (node: GraphNode, port: string) => Array.isArray(node.inputs?.[port]) && node.inputs![port].length > 0;
-const p = (node: GraphNode) => (node.params && typeof node.params === "object" ? node.params : {}) as Record<string, any>;
+/** A generation kind's output item kind (a 3D model is a file). */
+export const GEN_KIND: Record<string, ItemKind> = { image: "image", video: "video", voice: "audio", music: "audio", sfx: "audio", "3d": "file" };
+
+
+/**
+ * One paid generation through cloud.generate, then its job until the medium is in the project (every
+ * generation Узел: cloud.generate v1, gen:<model>, fal.any). The money rule: the submit is journaled first
+ * (with the instance's idempotency key), a refusal that means «nothing started» is journaled as unsent,
+ * anything else after the submit keeps the instance sent (paid_unknown: the person decides, never a blind
+ * resend). `body` is cloud.generate's params without the key and the ceiling: those come from the instance.
+ */
+export async function generateAndWait(ctx: NodeRunCtx, body: Record<string, unknown>, out: { port: string; kind: ItemKind; name?: string }): Promise<NodeResult> {
+  const quote = ctx.quote;
+  let jobId = ctx.prior?.jobId;
+  let credits = ctx.prior?.jobCredits;
+  let model = quote?.model ?? (typeof body.model === "string" ? body.model : typeof body.falEndpoint === "string" ? body.falEndpoint : "");
+  if (!jobId) {
+    // Sent before and the host cannot tell a second send from a new job: ask the person, never send blind.
+    if (ctx.prior?.submitted && !ctx.capabilities.idempotentPaid) throw new SpiraHalt("paid_unknown", "waiting");
+    await ctx.mark("submit", { key: ctx.key });
+    let r: any;
+    // an earlier «unknown» answer's gateway goes back with the same key: the resend goes there and nowhere else
+    const prior = gatewayOf(ctx.prior?.gateway);
+    try {
+      r = await ctx.host.invoke("cloud.generate", { ...body, idempotencyKey: ctx.key, maxCredits: ctx.reserved, ...(prior ? { gateway: prior } : {}) });
+    } catch (e) {
+      const code = refusalCode(e);
+      // anything but a refusal may have made a job: the instance stays sent, the person decides
+      if (!code) throw new SpiraHalt("paid_unknown", "waiting");
+      await ctx.mark("unsent", { code });
+      // the new price is in the gateway's words only: the text names the reserve it grew above
+      if (code === "price_changed") throw new SpiraHalt("price_over_reserve", "waiting", { reserved: ctx.reserved });
+      if (code === "insufficient_credits") throw new SpiraHalt("reserve", "stopped", { credits: ctx.reserved });
+      if (code === "not_confirmed") throw new SpiraHalt("approval", "waiting", { credits: ctx.reserved });
+      // the owner's local gateway is still starting: nothing was sent, the run goes on from here later
+      if (code === "cloud_starting") throw new SpiraHalt("cloud_starting", "waiting");
+      throw e;
+    }
+    if (!r?.jobId) {
+      // «unknown» (the job may exist): its gateway is journaled with the instance, for the resend after a restart
+      const at = gatewayOf(r?.gateway);
+      if (at) await ctx.mark("unknown", { gateway: at });
+      throw new SpiraHalt("paid_unknown", "waiting");
+    }
+    jobId = String(r.jobId);
+    credits = typeof r.credits === "number" ? r.credits : undefined;
+    if (typeof r.model === "string") model = r.model;
+    await ctx.mark("job", { jobId, credits: credits ?? null });
+  }
+  const started = Date.now();
+  const stop = async (): Promise<never> => {
+    try {
+      await ctx.host.invoke("cloud.cancel", { jobId });
+    } catch {}
+    throw new SpiraHalt("stopped", "stopped");
+  };
+  for (;;) {
+    if (ctx.stopped()) await stop();
+    // the long poll races «Стоп всё»: a stop ends the wait within STOP_CHECK_MS, not when the poll comes back
+    const poll = ctx.host.invoke("cloud.job", { jobId, waitSec: JOB_WAIT_SEC });
+    poll.catch(() => {});
+    const watch = stopWatch(ctx);
+    let j: any;
+    try {
+      j = await Promise.race([poll, watch.stopped]);
+    } finally {
+      watch.done();
+    }
+    if (j === STOPPED) await stop();
+    const status = String(j?.status ?? "");
+    const price = typeof j?.priceCredits === "number" ? j.priceCredits : credits;
+    // a job that made several media (numImages) gives each; one medium otherwise
+    const ids: string[] = Array.isArray(j?.mediaIds) && j.mediaIds.length ? j.mediaIds.slice(0, 20).map(String) : j?.mediaId ? [String(j.mediaId)] : [];
+    if (status === "succeeded" && ids.length) {
+      const items: Item[] = [];
+      for (const id of ids) {
+        const item: Item = { kind: out.kind, mediaId: id, ...(out.name ? { name: out.name } : {}) };
+        const cid = await ctx.host.contentId(item);
+        if (cid) item.contentId = cid;
+        items.push(item);
+      }
+      return { outputs: { [out.port]: items }, credits: price ?? 0, model, ...(quote?.modelVersion ? { modelVersion: quote.modelVersion } : {}), ...(j?.provider || quote?.provider ? { provider: String(j?.provider ?? quote?.provider) } : {}), jobId };
+    }
+    if (status === "failed" || status === "refunded" || status === "canceled" || status === "cancelled" || (status === "succeeded" && j?.imported === false)) {
+      const e: any = new Error(`the generation ${status === "succeeded" ? "did not come into the project" : status}${j?.error ? `: ${String(j.error).slice(0, 300)}` : j?.note ? `: ${String(j.note).slice(0, 300)}` : ""}`);
+      e.refunded = j?.refunded === true || status === "refunded" || status === "canceled";
+      e.credits = e.refunded ? 0 : (price ?? 0);
+      throw e;
+    }
+    if (Date.now() - started > JOB_TIMEOUT_MS) throw new Error(`the generation takes longer than ${JOB_TIMEOUT_MS / 60000} min`);
+    await ctx.sleep(250);
+  }
+}
 
 const inputFiles: NodeDef = {
   type: "input.files",
@@ -149,7 +187,7 @@ const inputFiles: NodeDef = {
     for (const [i, id] of (Array.isArray(q.mediaIds) ? q.mediaIds : []).entries()) if (typeof id === "string" && !ID_RE.test(id)) add(`params.mediaIds[${i}]`, "type", { field: "mediaIds", expect: "id" });
     // a Спира is untrusted (Hub, a stranger's file): only full local paths, never a network share or a device
     for (const [i, f] of (Array.isArray(q.paths) ? q.paths : []).entries())
-      if (typeof f === "string" && localPathProblem(f)) add(`params.paths[${i}]`, "path_local", { file: f.replace(new RegExp(UNSAFE_CHARS.source, "g"), "?").replace(/[\t\n\r]/g, " ").slice(0, 120) });
+      if (typeof f === "string" && localPathProblem(f)) add(`params.paths[${i}]`, "path_local", { file: f.replace(new RegExp(UNSAFE_CHARS.source, "gu"), "?").replace(/[\t\n\r]/g, " ").slice(0, 120) });
   },
   listCount(node, inputLength) {
     const q = p(node);
@@ -284,71 +322,17 @@ const cloudGenerate: NodeDef = {
     const q = ctx.params;
     const prompt = String(ctx.inputs.prompt?.[0]?.text ?? q.prompt ?? "").trim();
     if (!prompt) throw new Error("the prompt is empty");
-    const quote = ctx.quote;
-    let jobId = ctx.prior?.jobId;
-    let credits = ctx.prior?.jobCredits;
-    let model = quote?.model ?? q.model;
-    if (!jobId) {
-      // Sent before and the host cannot tell a second send from a new job: ask the person, never send blind.
-      if (ctx.prior?.submitted && !ctx.capabilities.idempotentPaid) throw new SpiraHalt("paid_unknown", "waiting");
-      await ctx.mark("submit", { key: ctx.key });
-      let r: any;
-      try {
-        r = await ctx.host.invoke("cloud.generate", {
-          kind: q.kind,
-          model: q.model,
-          prompt,
-          ...(q.negative ? { negative: q.negative } : {}),
-          ...(q.durationSec !== undefined ? { duration: q.durationSec } : {}),
-          ...(q.aspect ? { aspect: q.aspect } : {}),
-          ...(ctx.seed !== undefined ? { seed: ctx.seed } : {}),
-          ...(q.name ? { name: q.name } : {}),
-          idempotencyKey: ctx.key,
-          maxCredits: ctx.reserved,
-        });
-      } catch (e) {
-        const code = refusalCode(e);
-        // anything but a refusal may have made a job: the instance stays sent, the person decides
-        if (!code) throw new SpiraHalt("paid_unknown", "waiting");
-        await ctx.mark("unsent", { code });
-        // the new price is in the gateway's words only: the text names the reserve it grew above
-        if (code === "price_changed") throw new SpiraHalt("price_over_reserve", "waiting", { reserved: ctx.reserved });
-        if (code === "insufficient_credits") throw new SpiraHalt("reserve", "stopped", { credits: ctx.reserved });
-        if (code === "not_confirmed") throw new SpiraHalt("approval", "waiting", { credits: ctx.reserved });
-        throw e;
-      }
-      if (!r?.jobId) throw new SpiraHalt("paid_unknown", "waiting");
-      jobId = String(r.jobId);
-      credits = typeof r.credits === "number" ? r.credits : undefined;
-      if (typeof r.model === "string") model = r.model;
-      await ctx.mark("job", { jobId, credits: credits ?? null });
-    }
-    const started = Date.now();
-    for (;;) {
-      if (ctx.stopped()) {
-        try {
-          await ctx.host.invoke("cloud.cancel", { jobId });
-        } catch {}
-        throw new SpiraHalt("stopped", "stopped");
-      }
-      const j = await ctx.host.invoke("cloud.job", { jobId, waitSec: JOB_WAIT_SEC });
-      const status = String(j?.status ?? "");
-      const price = typeof j?.priceCredits === "number" ? j.priceCredits : credits;
-      if (status === "succeeded" && j?.mediaId) {
-        const item: Item = { kind: GEN_KIND[q.kind] ?? "file", mediaId: String(j.mediaId), ...(q.name ? { name: q.name } : {}) };
-        const cid = await ctx.host.contentId(item);
-        if (cid) item.contentId = cid;
-        return { outputs: { media: [item] }, credits: price ?? 0, model, ...(quote?.modelVersion ? { modelVersion: quote.modelVersion } : {}), ...(j?.provider || quote?.provider ? { provider: String(j?.provider ?? quote?.provider) } : {}), jobId };
-      }
-      if (status === "failed" || status === "refunded" || status === "canceled" || status === "cancelled" || (status === "succeeded" && j?.imported === false)) {
-        const e: any = new Error(`the generation ${status === "succeeded" ? "did not come into the project" : status}${j?.error ? `: ${String(j.error).slice(0, 300)}` : j?.note ? `: ${String(j.note).slice(0, 300)}` : ""}`);
-        e.refunded = j?.refunded === true || status === "refunded" || status === "canceled";
-        e.credits = e.refunded ? 0 : (price ?? 0);
-        throw e;
-      }
-      if (Date.now() - started > JOB_TIMEOUT_MS) throw new Error(`the generation takes longer than ${JOB_TIMEOUT_MS / 60000} min`);
-      await ctx.sleep(250);
-    }
+    const body = {
+      kind: q.kind,
+      model: q.model,
+      prompt,
+      ...(q.negative ? { negative: q.negative } : {}),
+      ...(q.durationSec !== undefined ? { duration: q.durationSec } : {}),
+      ...(q.aspect ? { aspect: q.aspect } : {}),
+      ...(ctx.seed !== undefined ? { seed: ctx.seed } : {}),
+      ...(q.name ? { name: q.name } : {}),
+    };
+    return generateAndWait(ctx, body, { port: "media", kind: GEN_KIND[q.kind] ?? "file", ...(q.name ? { name: q.name } : {}) });
   },
 };
 
@@ -412,6 +396,14 @@ const outputExport: NodeDef = {
   rerunSafe: true, // an export writes its own file again (the journal keeps which one: inst.output)
   async run(ctx) {
     const q = ctx.params;
+    // the preset is one the editor has (export.presets), checked before any file is named or written
+    if (q.preset && q.format !== "png") {
+      const list = await ctx.host.invoke("export.presets", {});
+      const ids = (Array.isArray(list) ? list : []).map((x: any) => x?.id).filter((x: unknown): x is string => typeof x === "string");
+      // an empty or unreadable list checks nothing: a named preset is refused rather than passed unchecked
+      if (!ids.length) throw new Error(`the export presets could not be read, so the preset ${q.preset} is not checked: export without a preset or try again`);
+      if (!ids.includes(q.preset)) throw new Error(`there is no export preset ${q.preset} (presets: ${ids.join(", ").slice(0, 200)})`);
+    }
     const outputPath = await ctx.host.outputPath(q.name, q.format, ctx.prior?.output);
     await ctx.mark("output", { path: outputPath });
     const job = await ctx.host.invoke("export.start", { outputPath, ...(q.preset ? { preset: q.preset } : {}), ...(q.draft ? { draft: true } : {}) });
@@ -431,34 +423,6 @@ const outputExport: NodeDef = {
       }
       await ctx.sleep(200);
     }
-  },
-};
-
-const claudeHook: NodeDef = {
-  type: "claude.hook",
-  version: "1",
-  family: "claude",
-  label: { ru: "Решает Claude", uz: "Claude hal qiladi", en: "Claude decides" },
-  inputs: [{ name: "context", type: "any", list: true, multi: true, optional: true }],
-  outputs: [{ name: "text", type: "text" }],
-  params: {
-    hook: { t: "string", max: 40, pattern: /^[a-z][a-z0-9-]{0,39}$/, default: "decide" },
-    instruction: { t: "string", max: 2000, min: 1, required: true },
-    /** The hard cap of the task (note 15 §8, rule 1): nothing in a Спира grows without one. */
-    maxTokens: { t: "number", min: 64, max: 8000, integer: true, default: 1000 },
-  },
-  repeat: "claude",
-  paid: false,
-  cacheable: false,
-  claudeTask: true,
-  rerunSafe: true,
-  async run(ctx) {
-    const q = ctx.params;
-    // the input is capped like the output: up to 20 sources × 20 items of transcripts would be megabytes
-    const context = boundContext(ctx.inputs.context || []);
-    const r = await ctx.host.claude({ runId: ctx.runId, node: ctx.node.id, hook: q.hook, instruction: q.instruction, maxTokens: q.maxTokens, inputs: context.items, ...(context.cut ? { contextCut: true } : {}) });
-    if (!r || typeof r.text !== "string") throw new SpiraHalt("claude_unavailable", "waiting");
-    return { outputs: { text: [{ kind: "text", text: r.text.slice(0, 8000) }] }, ...(typeof r.usd === "number" ? { claudeUsd: r.usd } : {}) };
   },
 };
 
@@ -488,7 +452,7 @@ const userChoose: NodeDef = {
   },
 };
 
-export const NODE_DEFS: readonly NodeDef[] = [inputFiles, earsTranscribe, editCutSilence, cloudGenerate, motionRender, outputExport, claudeHook, userChoose];
+export const NODE_DEFS: readonly NodeDef[] = [inputFiles, earsTranscribe, editCutSilence, cloudGenerate, motionRender, outputExport, CLAUDE_HOOK, userChoose, ...CLAUDE_DEFS, ...STUDIO_DEFS];
 const BY_TYPE = new Map<string, NodeDef[]>();
 for (const d of NODE_DEFS) BY_TYPE.set(d.type, [...(BY_TYPE.get(d.type) ?? []), d]);
 

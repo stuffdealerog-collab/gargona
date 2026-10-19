@@ -4,9 +4,10 @@
 // ignored, sizes are bounded, and what the executor cannot do yet (loops, bypass, sub-Спиры) is said
 // plainly instead of half-run.
 import crypto from "node:crypto";
-import { LINE_UNSAFE, NODE_DEFS, UNSAFE_CHARS, nodeDef, nodeTypes, nodeVersions } from "./nodes";
+import { lookupDef } from "./models";
+import { LINE_UNSAFE, NODE_DEFS, UNSAFE_CHARS, nodeTypes, nodeVersions } from "./nodes";
 import { expectText, issueText, runText, whereText, type SpiraLang } from "./texts";
-import { GRAPH_SCHEMA, PORT_TYPES, type Graph, type GraphNode, type NodeDef, type ParamSpec, type PortSpec, type PortType, type Source } from "./types";
+import { GRAPH_SCHEMA, PORT_TYPES, type Graph, type GraphNode, type NodeDef, type ParamSpec, type PortSpec, type PortType, type Source, type SpiraCatalog } from "./types";
 
 /** Узлы in one Спира (phase 1, without the canvas). */
 export const MAX_NODES = 50;
@@ -82,7 +83,7 @@ function checkParam(spec: ParamSpec, v: unknown): string | null {
       return null;
     case "number":
       if (typeof v !== "number" || !Number.isFinite(v) || v < spec.min || v > spec.max || (spec.integer && !Number.isInteger(v))) return spec.integer ? "integer" : "number";
-      return null;
+      return spec.values?.length && !spec.values.includes(v) ? "values" : null;
     case "boolean":
       return typeof v === "boolean" ? null : "boolean";
     case "enum":
@@ -90,7 +91,28 @@ function checkParam(spec: ParamSpec, v: unknown): string | null {
     case "strings":
       if (!(Array.isArray(v) && v.length <= spec.max && v.every((x) => typeof x === "string" && x.trim() && x.length <= spec.itemMax))) return "strings";
       return v.some((x) => charsBad(x, true)) ? "chars" : null;
+    case "object": {
+      if (!isObj(v)) return "object";
+      let size = Infinity;
+      try {
+        size = Buffer.byteLength(canonical(v));
+      } catch {
+        return "object";
+      }
+      if (size > spec.maxBytes) return "object_size";
+      // every text inside it, keys too: no invisible or control characters (line breaks are fine in a prompt)
+      return deepCharsBad(v, 0) ? "chars" : null;
+    }
   }
+}
+
+/** Some string inside a JSON value (a key or a value, at any depth up to 16) carries invisible or control characters. */
+function deepCharsBad(v: unknown, depth: number): boolean {
+  if (depth > 16) return true;
+  if (typeof v === "string") return charsBad(v, false);
+  if (Array.isArray(v)) return v.some((x) => deepCharsBad(x, depth + 1));
+  if (isObj(v)) return Object.entries(v).some(([k, x]) => charsBad(k, true) || deepCharsBad(x, depth + 1));
+  return false;
 }
 
 function expectFor(spec: ParamSpec, code: string, lang: SpiraLang): string {
@@ -98,7 +120,10 @@ function expectFor(spec: ParamSpec, code: string, lang: SpiraLang): string {
     case "string":
       return expectText("string", lang, { max: spec.max });
     case "number":
+      if (code === "values") return expectText("enum", lang, { values: (spec.values ?? []).join(", ") });
       return expectText(code, lang, { min: spec.min, max: spec.max });
+    case "object":
+      return code === "object_size" ? expectText("object_size", lang, { kb: Math.round(spec.maxBytes / 1024) }) : expectText("object", lang);
     case "enum":
       return expectText("enum", lang, { values: spec.values.join(", ") });
     case "strings":
@@ -118,7 +143,7 @@ const POLICY_KEYS = new Set(["budgetCredits", "weeklyCeilingCredits", "approvals
  * Check a Спира. ok: the same Спира (a clean copy) and the order its Узлы run in; otherwise every issue
  * with its path and a message in the person's language.
  */
-export function validateGraph(input: unknown, o: { lang?: SpiraLang } = {}): GraphCheck {
+export function validateGraph(input: unknown, o: { lang?: SpiraLang; catalog?: SpiraCatalog | null } = {}): GraphCheck {
   const lang = o.lang ?? "ru";
   const issues: GraphIssue[] = [];
   const nodeIdx = new Map<string, number>();
@@ -225,15 +250,25 @@ export function validateGraph(input: unknown, o: { lang?: SpiraLang } = {}): Gra
     if (typeof n.id !== "string" || !ID_RE.test(n.id)) add(`${at}.id`, "type", { field: "id", expect: expectText("id", lang) }, i);
     else if (nodeIdx.has(n.id)) add(`${at}.id`, "duplicate_id", { id: n.id }, i);
     else nodeIdx.set(n.id, i);
-    if (typeof n.type !== "string" || !nodeVersions(n.type).length) {
-      add(`${at}.type`, "unknown_type", { type: typeof n.type === "string" ? n.type.slice(0, 60) : "?", types: nodeTypes().join(", ") }, i);
+    // a built-in Узел, a model of the generation catalogue (gen:<model>) or fal.any of its endpoint
+    const found = lookupDef(n, o.catalog);
+    const typeShown = typeof n.type === "string" ? n.type.replace(new RegExp(UNSAFE_CHARS.source, "gu"), "?").slice(0, 60) : "?";
+    if (found.issue === "unknown_type") {
+      add(`${at}.type`, "unknown_type", { type: typeShown, types: [...nodeTypes(), "gen:<model>", "fal.any", "head.task"].join(", ") }, i);
       return;
     }
-    const def = typeof n.version === "string" ? nodeDef(n.type, n.version) : undefined;
-    if (!def) {
-      add(`${at}.version`, "version", { version: typeof n.version === "string" ? n.version.slice(0, 20) : "?", type: n.type, versions: nodeVersions(n.type as string).join(", ") }, i);
+    if (found.issue === "version") {
+      add(`${at}.version`, "version", { version: typeof n.version === "string" ? n.version.slice(0, 20) : "?", type: typeShown, versions: String(found.vars.versions ?? nodeVersions(typeShown).join(", ")) }, i);
       return;
     }
+    // a model that left the catalogue: the Спира still saves, it never runs (refused here, before any reserve)
+    if (found.issue === "model_unknown") {
+      add(`${at}.type`, "model_unknown", { model: String(found.vars.model) }, i);
+      return;
+    }
+    // fal.any outside the owner's local mode: its ports still check, the Спира does not run
+    if (found.issue === "local_only") add(`${at}.type`, "local_only", {}, i);
+    const def = found.def!;
     defs[i] = def;
     if (n.params !== undefined && !isObj(n.params)) add(`${at}.params`, "type", { field: "params", expect: expectText("object", lang) }, i);
     const params = isObj(n.params) ? n.params : {};
@@ -281,6 +316,12 @@ export function validateGraph(input: unknown, o: { lang?: SpiraLang } = {}): Gra
     }
     for (const spec of def.inputs) if (!spec.optional && !(Array.isArray(ins[spec.name]) && (ins[spec.name] as unknown[]).length)) add(`${at}.inputs.${spec.name}`, "missing_input", { port: spec.name }, i);
     def.check?.(n as unknown as GraphNode, (path, code, vars = {}) => add(`${at}.${path}`, code, typeof vars.expect === "string" ? { ...vars, expect: expectText(vars.expect, lang, vars) } : vars, i));
+    // a Узел that may spend a third party's credits (a head) runs only with the Спира's tick for it (note 15 §15)
+    const third = def.thirdPartyHead?.(n as unknown as GraphNode);
+    if (third !== undefined) {
+      const ticks = isObj(g.policy) && isObj(g.policy.thirdPartySpend) ? g.policy.thirdPartySpend : {};
+      if (ticks[third] !== true) add(`${at}.params.head`, "head_spend", { head: third.replace(new RegExp(UNSAFE_CHARS.source, "gu"), "?").slice(0, 120) }, i);
+    }
   });
 
   function checkSource(src: Source, spec: PortSpec, at: string, i: number) {

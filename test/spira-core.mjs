@@ -249,8 +249,9 @@ async function main() {
     const gw = gateway(null, init);
     const host = fakeHost(gw, { media: MEDIA, ...o });
     const cache = S.memoryCache();
-    const runner = new S.SpiraRunner(host, { journal: S.memoryJournal(), cache }, quiet);
-    return { gw, host, cache, runner };
+    const journal = S.memoryJournal();
+    const runner = new S.SpiraRunner(host, { journal, cache }, quiet);
+    return { gw, host, cache, journal, runner };
   };
   const totalCharges = (gw) => Object.values(gw.st.chargeCount).reduce((s, x) => s + x, 0);
 
@@ -426,8 +427,31 @@ async function main() {
       const s1 = await sk.runner.start(G([gen("g1", "a")]), UI);
       const s2 = await sk.runner.resume(s1.runId);
       ok(s1.reason === "paid_unknown" && s2.status === "waiting" && s2.reason === "paid_unknown" && /отправить её заново или пропустить/.test(s2.text), `without the person's word the run keeps waiting, and says what to decide: ${s2.text}`);
-      const s3 = await sk.runner.resume(s1.runId, { unknownPaid: { g1: "skip" } });
-      ok(s3.status === "failed" && s3.node === "g1" && sk.gw.st.calls.generate === 1 && /не получился/.test(s3.text), `«skip» fails the Узел and sends nothing: ${s3.text}`);
+      const s3 = await sk.runner.resume(s1.runId, { unknownPaid: { "g1#0#0": "skip" } });
+      const skipped = s3.instances.find((i) => i.inst === "g1#0#0");
+      ok(s3.status === "done" && skipped?.status === "skipped" && skipped.credits === 0 && sk.gw.st.calls.generate === 1 && s3.spent === 0 && !s3.outputs.g1, `«skip» (keyed by the instance) sends nothing, charges nothing by us, gives no outputs and the run goes on: ${s3.text}`);
+      const skJournal = await sk.runner.status(s1.runId);
+      ok(skJournal.instances.find((i) => i.inst === "g1#0#0")?.status === "skipped", "the skip is journaled (inst.skip): the run's status reads it back");
+      // a skipped item of a list: the rest of the list goes on, the next Узел gets the others
+      const sk2 = fresh({ throwAfterCharge: "socket hang up", idempotent: false });
+      const listG = G([gen("g1", "a", { prompt: undefined }), { id: "after", type: "claude.hook", version: "1", params: { instruction: "sum up" }, inputs: { context: [{ node: "g1", port: "media" }] } }]);
+      listG.nodes[0].inputs = { prompt: [{ value: ["one", "two"] }] };
+      const l1 = await sk2.runner.start(listG, UI);
+      const l2 = await sk2.runner.resume(l1.runId, { unknownPaid: { g1: "skip" } });
+      ok(l1.reason === "paid_unknown" && l2.status === "done" && l2.instances.filter((i) => i.node === "g1" && i.status === "done").length === 1 && sk2.host.log.claude[0]?.inputs.length === 1, `a skipped list item leaves the other item to the next Узел (${l2.text})`);
+    }
+    {
+      // note 15 §8 rule 7: the estimate against the fact; a miss above 15 % is journaled
+      const gw = gateway(null);
+      const host = fakeHost(gw, { media: MEDIA });
+      const journal = S.memoryJournal();
+      const runner = new S.SpiraRunner(host, { journal, cache: S.memoryCache() }, quiet);
+      const g = G([{ id: "hook", type: "claude.hook", version: "1", params: { instruction: "a prompt" } }, { id: "g", type: "cloud.generate", version: "1", params: { kind: "image", model: "img", seed: 3 }, inputs: { prompt: [{ node: "hook", port: "text" }] } }]);
+      const m1 = await runner.start(g, UI);
+      const m2 = await runner.start(g, UI); // the cache answers; the estimate could not know (the prompt comes from Claude)
+      const miss1 = journal.runs.get(m1.runId).some((e) => e.ev === "estimate.miss");
+      const miss2 = journal.runs.get(m2.runId).find((e) => e.ev === "estimate.miss");
+      ok(m1.spent === 2 && !miss1 && m2.spent === 0 && m2.cached === 1 && miss2 && miss2.low === 2 && miss2.high === 2 && miss2.spent === 0, `a fact outside the estimate by more than 15 % is journaled (estimate.miss ${JSON.stringify(miss2 && { low: miss2.low, spent: miss2.spent })}); a fact inside it is not`);
     }
 
     {
@@ -541,12 +565,14 @@ async function main() {
       ok(Object.values(gw.st.holds).every((h) => h.released), "the reserve came back at the stop");
       const capOpt = await rejects(fresh().runner.start(G([gen("g1", "a"), gen("g2", "b")]), { capCredits: 3 }));
       ok(capOpt && capOpt.code === "over_cap", "the run's own cap refuses the start too");
-      // the run's own cap, raised on resume: the done Узлы are not paid again
+      // the run's own cap, raised on resume by the person: the done Узлы are not paid again
       const own = fresh();
       const four100 = { ...four, policy: { budgetCredits: 100, approvals: "over-budget" } };
-      const s1 = await own.runner.start(four100, { capCredits: 5, allowPartial: true });
+      const s1 = await own.runner.start(four100, { ...UI, capCredits: 5, allowPartial: true });
       ok(s1.status === "stopped" && s1.reason === "cap" && totalCharges(own.gw) === 2, "the run's own cap stops it too");
-      const s2 = await own.runner.resume(s1.runId, { capCredits: 100 });
+      const appRaise = await rejects(own.runner.resume(s1.runId, { capCredits: 100 }));
+      ok(appRaise && appRaise.code === "ui_only" && /только человек/.test(appRaise.message) && totalCharges(own.gw) === 2, `the app cannot raise the cap on resume (13 №380): ${appRaise?.message}`);
+      const s2 = await own.runner.resume(s1.runId, { ...UI, capCredits: 100 });
       ok(s2.status === "done" && totalCharges(own.gw) === 4 && Object.values(own.gw.st.chargeCount).every((n) => n === 1) && s2.spent === 8, "raised on resume, the rest runs and nothing is paid twice");
       const capped = await rejects(own.runner.resume(s1.runId));
       ok(capped && capped.code === "finished", "a finished run cannot be resumed");
@@ -576,8 +602,10 @@ async function main() {
     {
       // cloud.generate's refusals: no job, nothing charged, the run waits; an unknown error may have made a job
       const nodes = S.CLOUD_REFUSALS;
-      const { CLOUD_NOT_STARTED } = require(path.join(root, "dist/main/main/cloud-vendor/cloud-head.js"));
-      ok(JSON.stringify([...nodes].sort()) === JSON.stringify([...CLOUD_NOT_STARTED].sort()), "the executor's refusal codes are cloud.generate's CLOUD_NOT_STARTED");
+      const { CLOUD_NOT_STARTED, CLOUD_UPLOAD_NOT_STARTED } = require(path.join(root, "dist/main/main/cloud-vendor/cloud-head.js"));
+      const { NOT_STARTED } = require(path.join(root, "dist/main/main/cloud.js"));
+      const sprint5a = ["cloud_starting", "local_only", "upload_failed", "input_too_large", ...CLOUD_UPLOAD_NOT_STARTED];
+      ok(JSON.stringify([...nodes].sort()) === JSON.stringify([...new Set([...CLOUD_NOT_STARTED, ...sprint5a])].sort()) && JSON.stringify([...nodes].sort()) === JSON.stringify([...NOT_STARTED].sort()), "the executor's refusal codes are cloud.generate's not-started codes (CLOUD_NOT_STARTED and sprint 5a's: cloud.ts NOT_STARTED, the upload refusals included)");
       const p = fresh({ overcharge: 3 });
       const r = await p.runner.start(G([gen("g1", "a")]));
       ok(r.status === "waiting" && r.reason === "price_over_reserve" && totalCharges(p.gw) === 0 && r.text.includes("Сверх резерва кредиты не списываются"), `a price above the reserve waits, nothing charged: ${r.text}`);
@@ -633,15 +661,36 @@ async function main() {
       grow.gw.st.prices.img = { credits: 3 };
       const g2 = await grow.runner.resume(g1.runId);
       ok(g2.status === "done" && grow.host.log.approve.length === 2 && grow.host.log.approve[1].credits === 3, "the price grew above the yes (2 → 3 cr.): the person is asked again before it runs");
-      // the person's run, resumed by Claude with a raised cap: the rest asks; resumed by the person: it does not
-      const two = G([gen("g1", "a"), gen("g2", "b")]);
-      const pr = fresh({ approve: () => false });
+      // 13 №380: the person's run resumed by Claude. Claude cannot raise the cap (only keep or lower it), and from
+      // Claude's resume on the rest of the run asks at every paid step for good, the person's own resume included
+      const two = G([gen("g1", "a"), gen("g2", "b"), gen("g3", "c")], { policy: { approvals: "over-budget" } });
+      const say = { yes: false };
+      const pr = fresh({ approve: () => say.yes });
       const p1 = await pr.runner.start(two, { ...UI, capCredits: 2, allowPartial: true });
       ok(p1.status === "stopped" && p1.reason === "cap" && pr.host.log.approve.length === 0 && pr.gw.charged() === 2, "the person's run stops at its own cap without a question");
-      const p2 = await pr.runner.resume(p1.runId, { capCredits: 100, ...CLAUDE });
-      ok(p2.status === "waiting" && p2.reason === "approval" && pr.host.log.approve.length === 1 && pr.gw.st.calls.generate === 1, "Claude raising the cap on resume does not spend without the person's yes");
-      const p3 = await pr.runner.resume(p1.runId, UI);
-      ok(p3.status === "done" && pr.host.log.approve.length === 1 && pr.gw.charged() === 4, "the person's own resume keeps the budget's waiver");
+      const raised = await rejects(pr.runner.resume(p1.runId, { capCredits: 1000, ...CLAUDE }));
+      const j0 = (await pr.journal.read(p1.runId)).length;
+      ok(raised && raised.code === "ui_only" && raised.details?.cap === 2 && pr.gw.st.calls.generate === 1, `Claude cannot raise the person's cap on resume: refused, nothing sent (${raised?.message})`);
+      const p2 = await pr.runner.resume(p1.runId, { capCredits: 1, ...CLAUDE });
+      ok(p2.status === "stopped" && p2.reason === "cap" && p2.cap === 1 && pr.host.log.approve.length === 0 && pr.gw.st.calls.generate === 1 && (await pr.journal.read(p1.runId)).length > j0, "Claude may lower the cap: the run stops at it, nothing sent");
+      const p3 = await pr.runner.resume(p1.runId, { ...UI, capCredits: 10 });
+      ok(p3.status === "waiting" && p3.reason === "approval" && p3.cap === 10 && pr.host.log.approve.length === 1 && pr.gw.st.calls.generate === 1, "after Claude's resume the person's own resume asks at the next paid step (the waiver is gone for good)");
+      say.yes = true;
+      const p4 = await pr.runner.resume(p1.runId, UI);
+      ok(p4.status === "done" && pr.host.log.approve.length === 3 && pr.host.log.approve.slice(1).map((a) => a.node).join() === "g2,g3" && pr.gw.charged() === 6 && p4.cap === 10, `and at every paid step after it, under the person's cap (${pr.host.log.approve.length} questions, cap ${p4.cap})`);
+      const folded = S.foldRun(await pr.journal.read(p1.runId));
+      ok(folded.approvals === "each-paid" && folded.by.source === "ui", "the journal folds to «each-paid» after a resume by Claude (it is kept on disk, not in memory)");
+      // an instance outside the journaled plan (priced only now: not in the estimate the person saw) asks, budget or not
+      const out = fresh({ approve: () => false });
+      const og = S.validateGraph(G([gen("g1", "a")])).graph;
+      const oj = S.memoryJournal();
+      await oj.append("run_out", { ev: "run.start", t: 1, runId: "run_out", graph: og, digest: S.graphDigest(og), order: ["g1"], fields: {}, cap: 100, approvals: "over-budget", by: { source: "ui" }, chunkItems: 10, lang: "ru", estimate: { low: 0, high: 0 }, plan: [] });
+      const ro = await new S.SpiraRunner(out.host, { journal: oj }, quiet).resume("run_out", UI);
+      ok(ro.status === "waiting" && ro.reason === "approval" && out.host.log.approve.length === 1 && out.gw.st.calls.generate === 0, `a paid instance the estimate did not plan asks even in the person's run with a budget (${ro.text})`);
+      // the price grew between the estimate the person accepted and the start: price_up, nothing journaled or sent
+      const up = fresh();
+      const upErr = await rejects(up.runner.start(G([gen("g1", "a")]), { ...UI, maxHigh: 1, runId: "run_up" }));
+      ok(upErr && upErr.code === "price_up" && upErr.details?.was === 1 && upErr.details?.now === 2 && !(await up.journal.read("run_up")) && up.gw.st.calls.generate === 0, `a start above the accepted bound is refused: ${upErr?.message}`);
     }
     {
       // the person's choice and Claude: the run waits and continues from the journal
@@ -670,7 +719,10 @@ async function main() {
       const er = new S.SpiraRunner(e.host, { journal }, quiet);
       const w = await er.resume("run_edit");
       ok(w.status === "waiting" && w.reason === "edit_unknown" && e.host.log.cuts === 0, `an edit cut off mid-way waits for the person: ${w.text}`);
-      const w2 = await er.resume("run_edit", { rerunEdits: true });
+      const wc = await er.resume("run_edit", { ...CLAUDE, rerunEdits: true });
+      const wa = await er.resume("run_edit", { rerunEdits: true });
+      ok(wc.status === "waiting" && wc.reason === "edit_unknown" && wa.status === "waiting" && wa.reason === "edit_unknown" && e.host.log.cuts === 0, "Claude's or the app's rerunEdits is ignored: running an edit of unknown outcome again is the person's word");
+      const w2 = await er.resume("run_edit", { ...UI, rerunEdits: true });
       ok(w2.status === "done" && e.host.log.cuts === 1, "on the person's word the edit runs again, once");
       ok(eg.nodes[0].id === "cut" && S.validateGraph(eg).order.join(",") === "files,cut", "the order follows the inputs, not the file");
     }
@@ -692,7 +744,7 @@ async function main() {
       const texts = S.allSpiraTexts();
       const bad = texts.filter((t) => /graph|workflow|граф|нод[аыу]|воркфлоу|рецепт/i.test(t.text));
       ok(bad.length === 0, `no 'graph' or 'workflow' in any text (${bad.map((t) => `${t.key}/${t.lang}`).join(", ") || "none"})`);
-      const fragments = new Set(["more", "cached", "estimate_claude", "estimate_cached"]);
+      const fragments = new Set(["more", "cached", "estimate_claude", "estimate_cached", "estimate_heads"]);
       const run = texts.filter((t) => t.table === "RUN" && !fragments.has(t.key));
       const word = { ru: /[Сс]пир|Узел|узл/, uz: /[Ss]pira|[Tt]ugun/, en: /Spira|Knot/ };
       const miss = run.filter((t) => !word[t.lang].test(t.text));
@@ -722,6 +774,17 @@ async function main() {
         ok(e && e.code === "invalid" && e.details.issues[0].path === "nodes[0].type", "a refusal crosses the port with its code and path");
         const st = await R.status(r.runId);
         ok(st && st.status === "done", "status crosses the port");
+        // a host step's halt (spira-wiring: stopped, head_interrupted) crosses the port as the same halt
+        {
+          const a = new MessageChannel();
+          const hp = S.portOf(a.port1);
+          S.serveHost({ claude: async () => { throw new S.SpiraHalt("head_interrupted", "waiting", { head: "Tripo 3D" }); } }, hp);
+          const ph = S.portHost(S.portOf(a.port2));
+          const h = await rejects(ph.claude({ runId: "r", node: "n", hook: "prompt", instruction: "x", maxTokens: 10, inputs: [] }));
+          a.port1.close();
+          a.port2.close();
+          ok(h instanceof S.SpiraHalt && h.reason === "head_interrupted" && h.status === "waiting" && h.vars.head === "Tripo 3D", `a SpiraHalt crosses the port as a halt (${h?.constructor?.name} ${h?.reason}/${h?.status})`);
+        }
       } finally {
         await worker.terminate();
       }
@@ -803,6 +866,13 @@ async function main() {
         ok(r2.status === "done" && r2.cached === 1 && seen.length === 1 && r2.spent === 0, "the second in-app run takes the generation from the cache: the command is not called");
         const refused = await rejects(host.invoke("rights.set", {}));
         ok(refused && /does not call rights.set/.test(refused.message), "the host refuses commands outside the Спира's list");
+        // a head Узел's files: the passport names the head for every name the head Узел accepts (HEAD_NAME, up to 120)
+        const headPng = path.join(tmp, "eng-head.png");
+        png(headPng, "yellow");
+        const longHead = `h${"x".repeat(99)}`;
+        const headImp = await host.invoke("media.import", { paths: [headPng], connector: { head: longHead, kind: "image" } }, { runId: "run_head", source: "system" });
+        const hm = e.project.media.find((m) => m.id === headImp?.added?.[0]?.id);
+        ok(S.HEAD_NAME.test(longHead) && hm?.gen?.head && longHead.startsWith(hm.gen.head) && hm.gen.origin === "generated", `a head name of ${longHead.length} characters keeps its passport (head «${hm?.gen?.head?.slice(0, 12)}…», ${hm?.gen?.head?.length} characters kept by provenance)`);
         const out = await host.outputPath("../../etc/evil:name", "mp4");
         ok(path.dirname(out) === exportsDir && !out.includes(".."), `an output name cannot leave the exports folder: ${path.basename(out)}`);
         ok((await rejects(host.outputPath("x", "exe"))) !== null && safeFileName("CON") === "CON_", "only media extensions; reserved names are made safe");

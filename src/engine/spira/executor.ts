@@ -29,7 +29,14 @@
 //     the host's yes gave);
 //   - the instance may spend at most its upper bound: the generation gets it as maxCredits, a price that
 //     grew above it waits for the person, and a charge above it (a host that broke the rule) stops every
-//     paid Узел after it.
+//     paid Узел after it;
+//   - a Узел that may spend a third party's credits (head.task, note 15 §15) asks the person before its first
+//     instance at every run, whatever the budget or who started it (NodeDef.permit; host.approve kind
+//     "head"); the yes is journaled (node.permit) and holds for that Узел in that run.
+//
+// A free instance that stops by itself (a head or Claude not there) is journaled inst.wait: the resume runs
+// it again. One cut off by a crash while it edits waits for the person (edit_unknown, a head: head_interrupted)
+// and runs again only with rerunEdits.
 //
 // Crash and resume. Every step is journaled (stores.ts) before the executor goes on: inst.start, for a paid
 // call inst.submit (before the call) and inst.job (after it), inst.done with the outputs. resume() folds the
@@ -37,7 +44,8 @@
 // with a job is only polled, one that was sent without an answer is sent again with the SAME idempotency
 // key when the host promises the gateway makes one job per key (capabilities.idempotentPaid), and waits
 // for the person otherwise: after checking the balance they resume with unknownPaid «resend» (a new
-// attempt, a new key) or «skip» (the instance fails, nothing is sent). An edit cut off in the middle waits
+// attempt, a new key) or «skip» (the instance is skipped: nothing is sent, nothing charged by us, it gives
+// no outputs and the run goes on; both decisions are journaled). An edit cut off in the middle waits
 // for the person (rerunEdits). The Спира itself is in the journal, and a resume with a changed Спира is
 // refused. One runner at a time: the journal's lock (stores.ts) keeps a second process off a run.
 //
@@ -46,16 +54,23 @@
 // without the provider's model version is trusted for 30 days.
 import crypto from "node:crypto";
 import { MAX_ITEMS, canonical, graphDigest, paramsOf, validateGraph } from "./graph";
-import { CLAUDE_CONTEXT_BYTES, LINE_UNSAFE, UNSAFE_CHARS, itemOfMedia, nodeDef } from "./nodes";
+import { defFor, labelFor, loadCatalog } from "./models";
+import { CLAUDE_CONTEXT_BYTES, LINE_UNSAFE, UNSAFE_CHARS, boundContext, itemOfMedia } from "./nodes";
+import { gatewayOf } from "./kit";
 import { cacheKeyOf, idempotencyKey } from "./keys";
 import { expectText, langOf, runText, type SpiraLang } from "./texts";
 import type { JournalEntry, SpiraCache, SpiraJournal } from "./stores";
-import { SPIRA_METHODS, SpiraHalt, type Graph, type GraphNode, type InstanceState, type Item, type NodeDef, type NodeHost, type NodeRunCtx, type PortSpec, type SpiraCallContext, type SpiraHost, type SpiraHostCapabilities, type SpiraRunBy, type Source } from "./types";
+import { SPIRA_METHODS, SpiraHalt, type CostExtra, type Graph, type GraphNode, type InstanceState, type Item, type NodeDef, type NodeHost, type NodeRunCtx, type PortSpec, type SpiraCallContext, type SpiraCatalog, type SpiraHost, type SpiraHostCapabilities, type SpiraQuote, type SpiraRunBy, type Source } from "./types";
+
+/** The gateway's price line as one safe line of up to 200 characters, or undefined. */
+const priceLineOf = (x: unknown): string | undefined => (typeof x === "string" && x.trim() ? String(x).replace(new RegExp(UNSAFE_CHARS.source, "gu"), "").replace(new RegExp(LINE_UNSAFE.source, "g"), " ").trim().slice(0, 200) || undefined : undefined);
 
 /** Paid instances per reserve part (note 15 §8 rule 2: «частями по 10 элементов»). */
 export const CHUNK_ITEMS = 10;
 /** A cached generation without the provider's model version is trusted this long (note 15 §9.1). */
 export const CACHE_TTL_MS = 30 * 24 * 3600_000;
+/** The estimate against the fact (note 15 §8 rule 7): a miss above this share is journaled (estimate.miss). */
+export const ESTIMATE_MISS = 0.15;
 const EPS = 1e-9;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -87,13 +102,22 @@ export interface SpiraRunOptions {
    * A run Claude starts (graph_run) passes {source: "claude", client}: every paid instance asks.
    */
   by?: SpiraRunBy;
+  /** A run of one Узел and what it depends on (spira.step): the Узел's id, journaled in run.start. */
+  step?: string;
+  /** The Спира file this run comes from (spira.run): journaled in run.start for the run list. */
+  file?: string;
+  /**
+   * The upper bound the person accepted in the estimate they saw (spira.run with an estimateId): the start's
+   * own estimate above it is refused as price_up, so a price that grew in between never starts unseen.
+   */
+  maxHigh?: number;
 }
 
 /** The run's initiator, cleaned: an unknown source is the app's; the client's name is one safe line. */
 export function runBy(v: unknown): SpiraRunBy {
   const o = isObj(v) ? v : {};
   const source = o.source === "ui" || o.source === "claude" ? o.source : "system";
-  const client = typeof o.client === "string" ? o.client.replace(new RegExp(UNSAFE_CHARS.source, "g"), "").replace(new RegExp(LINE_UNSAFE.source, "g"), " ").trim().slice(0, 64) : "";
+  const client = typeof o.client === "string" ? o.client.replace(new RegExp(UNSAFE_CHARS.source, "gu"), "").replace(new RegExp(LINE_UNSAFE.source, "g"), " ").trim().slice(0, 64) : "";
   return { source, ...(client ? { client } : {}) };
 }
 
@@ -103,17 +127,22 @@ export interface SpiraResumeOptions {
   graph?: unknown;
   /** Answers for Узлы «user.choose» that wait: node id → option index. */
   choices?: Record<string, number>;
-  /** After a crash in the middle of an edit, the person looked at the timeline: run the Узел again. */
+  /**
+   * After a crash in the middle of an edit or a head step, the person looked: run the Узел again. The
+   * person's word only (a resume by Claude or the app ignores it); a head step asks its question again.
+   */
   rerunEdits?: boolean;
   /** Run failed instances again as a new attempt (a new idempotency key). */
   retryFailed?: boolean;
   /**
    * A paid instance sent without an answer (paid_unknown) on a host that cannot promise one job per key:
-   * the person checked the balance and decides per Узел — "resend" runs it as a new attempt (a new
-   * idempotency key: if the first call did make a job, this is a second one), "skip" fails it, nothing sent.
+   * the person checked the balance and decides per instance (key: the instance id «<node>#0#<item>») or
+   * per Узел (key: the Узел id; an instance's own key wins) — "resend" runs it as a new attempt (a new
+   * idempotency key: if the first call did make a job, this is a second one), "skip" skips it: nothing is
+   * sent, nothing charged by us, no outputs, and the run goes on.
    */
   unknownPaid?: Record<string, "resend" | "skip">;
-  /** A new cap for the rest of the run (the person raised it). */
+  /** A new cap for the rest of the run: the person may raise it, Claude or the app may only lower it (ui_only otherwise). */
   capCredits?: number;
   /**
    * Who resumes (default: the app). Only the person ("ui") keeps a budget's waiver of the question: a run
@@ -134,6 +163,12 @@ export interface SpiraEstimateNode {
   model?: string;
   /** The upper bound of one instance is above the Узел's own maxCredits. */
   overCap?: boolean;
+  /** A Claude task whose context is known now (values, fields) and does not fit CLAUDE_CONTEXT_BYTES: it will be cut (13 №386). */
+  contextCut?: boolean;
+  /** A step that may spend a third party's credits in its own service (a head): it asks at the run (note 15 §15). */
+  thirdParty?: { head: string };
+  /** The price in the gateway's words («оптом  · у нас N кр.»), one safe line. */
+  priceLine?: string;
 }
 
 export interface SpiraEstimate {
@@ -144,6 +179,8 @@ export interface SpiraEstimate {
   claudeMaxTokens: number;
   /** What one Claude task may read at most (KB). */
   claudeContextKB: number;
+  /** Which brain takes the Claude tasks (the catalogue snapshot): "cloud" prices them in credits. */
+  claudeMode?: "claude" | "cloud" | "none";
   cachedFree: number;
   cap: number | null;
   fitsCap: boolean;
@@ -151,6 +188,11 @@ export interface SpiraEstimate {
   overCapNode?: { node: string; high: number; cap: number };
   /** Paid instances in run order with their upper bounds (the reserve parts follow it). */
   paid: { inst: string; node: string; high: number }[];
+  /**
+   * Steps that may spend a third party's credits (head Узлы, note 15 §15): each asks the person at the run,
+   * whatever the budget, and what it spends in the head's service is not in `credits`.
+   */
+  thirdParty?: { node: string; head: string }[];
   text: string;
 }
 
@@ -175,8 +217,8 @@ export interface SpiraRunResult {
   cached: number;
 }
 
-/** A run as its journal tells it. */
-interface RunState {
+/** A run as its journal tells it (foldRun; the Спира window's run state is built from it, commands.ts). */
+export interface RunState {
   runId: string;
   graph: Graph;
   digest: string;
@@ -195,6 +237,8 @@ interface RunState {
   openPart?: string;
   /** Узлы whose every instance is done (node.done in the journal). */
   doneNodes: Set<string>;
+  /** Узлы the person allowed in this run (node.permit: a head step's yes, note 15 §15). */
+  permits: Set<string>;
   spent: number;
   status: SpiraRunStatus;
   reason?: string;
@@ -203,6 +247,13 @@ interface RunState {
   /** The person looked after an edit was cut off (resume option, not journaled as a fact of the run). */
   rerunEdits?: boolean;
   choices?: Record<string, number>;
+  /** The generation catalogue this start or resume read (model Узлы are built from it; never journaled). */
+  catalog?: SpiraCatalog;
+}
+
+/** Fold a run's journal into its state (nothing runs). Throws on a journal that does not start with run.start. */
+export function foldRun(entries: JournalEntry[]): RunState {
+  return fold(entries);
 }
 
 function fold(entries: JournalEntry[]): RunState {
@@ -227,6 +278,7 @@ function fold(entries: JournalEntry[]): RunState {
     parts: new Map(),
     partSeq: 0,
     doneNodes: new Set(),
+    permits: new Set(),
     spent: 0,
     status: "running",
   };
@@ -262,6 +314,12 @@ function fold(entries: JournalEntry[]): RunState {
       case "inst.unsent":
         if (cur) cur.submitted = false;
         break;
+      case "inst.unknown": {
+        // the gateway an «unknown» answer named: the resend gives it back with the same key (13 №400)
+        const at = gatewayOf(e.gateway);
+        if (cur && at) cur.gateway = at;
+        break;
+      }
       case "inst.job":
         if (cur) {
           cur.jobId = String(e.jobId);
@@ -269,7 +327,7 @@ function fold(entries: JournalEntry[]): RunState {
         }
         break;
       case "inst.done":
-        st.inst.set(id, { ...(cur ?? { inst: id, node: String(e.node), item: Number(e.item) || 0, attempt: 0 }), status: e.cached ? "cached" : "done", outputs: e.outputs as Record<string, Item[]>, credits: Number(e.credits) || 0, ...(typeof e.cacheKey === "string" ? { cacheKey: e.cacheKey } : {}), ...(typeof e.claudeUsd === "number" ? { claudeUsd: e.claudeUsd } : {}) } as InstanceState);
+        st.inst.set(id, { ...(cur ?? { inst: id, node: String(e.node), item: Number(e.item) || 0, attempt: 0 }), status: e.cached ? "cached" : "done", outputs: e.outputs as Record<string, Item[]>, credits: Number(e.credits) || 0, ...(typeof e.cacheKey === "string" ? { cacheKey: e.cacheKey } : {}), ...(typeof e.claudeUsd === "number" ? { claudeUsd: e.claudeUsd } : {}), ...(e.contextCut === true ? { contextCut: true } : {}), ...(e.claudeCut === true ? { claudeCut: true } : {}) } as InstanceState);
         st.spent = r3(st.spent + (Number(e.credits) || 0));
         break;
       case "inst.fail":
@@ -280,8 +338,17 @@ function fold(entries: JournalEntry[]): RunState {
         }
         st.spent = r3(st.spent + (Number(e.credits) || 0));
         break;
+      case "inst.skip":
+        // the person's «Пропустить» for a paid call of unknown outcome: nothing charged by us, no outputs
+        if (cur) Object.assign(cur, { status: "skipped", credits: 0, submitted: false });
+        break;
+      case "inst.wait":
+        // a free instance that stopped by itself (not cut off by a crash): the resume runs it again
+        if (cur && cur.status === "running") cur.status = "waiting";
+        break;
       case "inst.retry":
-        if (cur) st.inst.set(id, { inst: id, node: cur.node, item: cur.item, status: "running", attempt: Number(e.attempt) || cur.attempt + 1, ...(cur.seed !== undefined ? { seed: cur.seed } : {}), ...(cur.output ? { output: cur.output } : {}) });
+        // a paid call of unknown outcome sent again on the person's word: a new spend, so it always asks
+        if (cur) st.inst.set(id, { inst: id, node: cur.node, item: cur.item, status: "running", attempt: Number(e.attempt) || cur.attempt + 1, ...(cur.seed !== undefined ? { seed: cur.seed } : {}), ...(cur.output ? { output: cur.output } : {}), ...(e.why === "unknown_resend" ? { resend: true } : {}) });
         break;
       case "hold":
         st.parts.set(String(e.part), { credits: Number(e.credits) || 0, used: 0, left: Number(e.n) || 1, released: false });
@@ -305,9 +372,15 @@ function fold(entries: JournalEntry[]): RunState {
       case "node.done":
         st.doneNodes.add(String(e.node));
         break;
+      case "node.permit":
+        st.permits.add(String(e.node));
+        break;
       case "run.resume":
         st.status = "running";
         st.reason = st.node = st.text = undefined;
+        // 13 №380: once Claude or the app resumed the run, the rest of it asks at every paid step for good,
+        // the person's own later resume included (a journal without `by` asks too)
+        if (runBy(e.by).source !== "ui") st.approvals = "each-paid";
         break;
       case "run.done":
       case "run.stop":
@@ -334,6 +407,12 @@ export interface SpiraRunnerOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   newRunId?: () => string;
+  /**
+   * The generation catalogue a Спира needs (model Узлы, fal endpoints), read before every check of an
+   * estimate, a start and a resume. Default: models.ts loadCatalog through the host's read-only commands
+   * (cloud.models, cloud.fal.schema). The spira.* commands pass their session copy.
+   */
+  catalog?: (graph: unknown, run: SpiraCallContext) => Promise<SpiraCatalog>;
 }
 
 export class SpiraRunner {
@@ -352,15 +431,24 @@ export class SpiraRunner {
     this.lang = o.lang ?? "ru";
   }
 
-  /** The check alone (validateGraph in the runner's language). */
-  validate(graph: unknown, lang?: SpiraLang) {
-    return validateGraph(graph, { lang: lang ?? this.lang });
+  /** The check alone (validateGraph in the runner's language; with a catalogue, model Узлы are checked by it). */
+  validate(graph: unknown, lang?: SpiraLang, catalog?: SpiraCatalog) {
+    return validateGraph(graph, { lang: lang ?? this.lang, ...(catalog ? { catalog } : {}) });
   }
 
-  private checked(graph: unknown, lang: SpiraLang) {
-    const check = validateGraph(graph, { lang });
+  /** The generation catalogue for a Спира (never an error: what fails is «not known now»). */
+  private async catalogFor(graph: unknown, run: SpiraCallContext): Promise<SpiraCatalog> {
+    if (this.o.catalog) return this.o.catalog(graph, run);
+    const call = { ...run };
+    return loadCatalog(graph, (method, params) => this.host.invoke(method, params, { ...call }));
+  }
+
+  /** The check with the catalogue read now: a model that left it is refused here, before any reserve or job. */
+  private async checked(graph: unknown, lang: SpiraLang, by: SpiraRunBy, runId: string) {
+    const catalog = await this.catalogFor(graph, { runId, ...by });
+    const check = validateGraph(graph, { lang, catalog });
     if (!check.ok) throw new SpiraError("invalid", check.message, { issues: check.issues });
-    return check;
+    return { ...check, catalog };
   }
 
   private capOf(graph: Graph, capCredits: number | undefined): number | null {
@@ -410,12 +498,12 @@ export class SpiraRunner {
   }
 
   /** Instances of each Узел and the lengths of its outputs before the run (upper bounds). */
-  private counts(graph: Graph, order: string[], fields: Record<string, Item[]>) {
+  private counts(graph: Graph, order: string[], fields: Record<string, Item[]>, catalog: SpiraCatalog) {
     const res = new Map<string, { n: number; out: Record<string, number> }>();
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
     for (const id of order) {
       const node = byId.get(id)!;
-      const def = nodeDef(node.type, node.version)!;
+      const def = defFor(node, catalog)!;
       const lenOf = (s: Source): number => ("node" in s ? (res.get(s.node)?.out[s.port] ?? 1) : "value" in s ? (Array.isArray(s.value) ? s.value.length : 1) : (fields[s.field]?.length ?? 1));
       let n = 1;
       for (const spec of def.inputs) if (!spec.list && !spec.multi) for (const s of node.inputs?.[spec.name] ?? []) n = Math.max(n, lenOf(s));
@@ -463,6 +551,7 @@ export class SpiraRunner {
       capabilities: caps,
       host,
       lang: st.lang,
+      by: { ...st.by },
       mark: async () => {},
       stopped: () => flag.stop,
       sleep: this.sleep,
@@ -492,17 +581,42 @@ export class SpiraRunner {
    */
   async estimate(graph: unknown, o: SpiraRunOptions = {}): Promise<SpiraEstimate> {
     const lang = o.lang ?? this.lang;
-    const check = this.checked(graph, lang);
+    const check = await this.checked(graph, lang, runBy(o.by), o.runId ?? "estimate");
     const fields = await this.resolveFields(check.graph, o.fields, lang, false);
-    return this.estimateChecked(check.graph, check.order, fields, o, lang);
+    return this.estimateChecked(check.graph, check.order, fields, o, lang, check.catalog);
   }
 
-  private async estimateChecked(g: Graph, order: string[], fields: Record<string, Item[]>, o: SpiraRunOptions, lang: SpiraLang): Promise<SpiraEstimate> {
-    const counts = this.counts(g, order, fields);
+  /**
+   * What a paid Узел's price may read: the Узел, its known inputs, the read-only commands in the run's context.
+   * memo: one estimate asks each price once (instances of a list with the same params share it).
+   */
+  private costExtra(node: GraphNode, inputs: Record<string, Item[]> | undefined, host: NodeHost, memo?: Map<string, Promise<any>>): CostExtra {
+    const call: CostExtra["call"] = (method, params) => {
+      if (!memo) return host.invoke(method, params);
+      let key = "";
+      try {
+        key = `${method}|${canonical(params)}`;
+      } catch {
+        return host.invoke(method, params);
+      }
+      let p = memo.get(key);
+      if (!p) {
+        p = host.invoke(method, params);
+        memo.set(key, p);
+      }
+      return p;
+    };
+    return { node, ...(inputs ? { inputs } : {}), call };
+  }
+
+  private async estimateChecked(g: Graph, order: string[], fields: Record<string, Item[]>, o: SpiraRunOptions, lang: SpiraLang, catalog: SpiraCatalog): Promise<SpiraEstimate> {
+    const counts = this.counts(g, order, fields, catalog);
     const byId = new Map(g.nodes.map((n) => [n.id, n]));
     const caps = await this.host.capabilities();
+    const by = runBy(o.by);
     const nodes: SpiraEstimateNode[] = [];
     const paid: SpiraEstimate["paid"] = [];
+    const thirdParty: NonNullable<SpiraEstimate["thirdParty"]> = [];
     let low = 0;
     let high = 0;
     let claudeTasks = 0;
@@ -510,38 +624,67 @@ export class SpiraRunner {
     let cachedFree = 0;
     let noQuote: SpiraEstimate["noQuote"];
     let overCapNode: SpiraEstimate["overCapNode"];
+    // only a generation Узел names a model by its params (a Claude Узел's forModel is a hint, never a model it runs)
+    const modelOf = (def: NodeDef, params: Record<string, any>) => String(def.model ?? (def.family === "generate" ? (params.model ?? params.endpointId) : undefined) ?? (def.claudeTask ? "Claude" : ""));
+    // the read-only price commands of this estimate, each asked once
+    const memo = new Map<string, Promise<any>>();
     for (const id of order) {
       const node = byId.get(id)!;
-      const def = nodeDef(node.type, node.version)!;
+      const def = defFor(node, catalog)!;
       const params = paramsOf(def, node);
       const n = counts.get(id)!.n;
       const row: SpiraEstimateNode = { node: id, type: def.type, instances: n, credits: [0, 0], paid: def.paid, cached: 0, claudeTasks: def.claudeTask ? n : 0 };
+      // a head step: free in credits here, but it asks at the run and may spend in the head's own service (note 15 §15)
+      const permit = def.permit?.(params);
+      if (permit) {
+        row.thirdParty = { head: permit.head };
+        thirdParty.push({ node: id, head: permit.head });
+      }
       claudeTasks += row.claudeTasks;
       if (row.claudeTasks) claudeMaxTokens += row.claudeTasks * (Number(params.maxTokens) || 0);
+      // a Claude task's context known now (values, fields) that does not fit the bound: flagged before the run
+      if (def.claudeTask && Object.values(node.inputs ?? {}).every((list) => list.every((s) => !("node" in s)))) {
+        const items: Item[] = [];
+        for (const spec of def.inputs) for (const s of node.inputs?.[spec.name] ?? []) items.push(...("value" in s ? itemsOfValue(s.value, spec) : "field" in s ? (fields[s.field] ?? []) : []));
+        if (items.length && boundContext(items).cut) row.contextCut = true;
+      }
       if (def.paid && def.cost) {
-        const c = await def.cost(params, this.host);
-        if (!c) {
-          noQuote ??= { node: id, model: String(params.model ?? "") };
+        const host = this.guardedHost(id, lang, { runId: o.runId ?? "estimate", ...by });
+        // the inputs of instance i when every source is known now (values, fields): the cache and a text's price read them
+        const staticInputs = Object.values(node.inputs ?? {}).every((list) => list.every((s) => !("node" in s)));
+        const inputsOf = (i: number): Record<string, Item[]> => {
+          const inputs: Record<string, Item[]> = {};
+          for (const spec of def.inputs) {
+            const items: Item[] = [];
+            for (const s of node.inputs?.[spec.name] ?? []) items.push(...("value" in s ? itemsOfValue(s.value, spec) : "field" in s ? (fields[s.field] ?? []) : []));
+            inputs[spec.name] = !spec.list && !spec.multi && items.length > 1 ? [items[i] ?? items[0]] : items;
+          }
+          return inputs;
+        };
+        // one price per Узел, or per instance when it depends on the instance's input (a text's length)
+        const perInstance = !!def.costByInput && staticInputs && n > 1;
+        const costs: ({ low: number; high: number; quote: SpiraQuote } | null)[] = [];
+        for (let i = 0; i < (perInstance ? n : 1); i++) costs.push(await def.cost(params, this.host, this.costExtra(node, staticInputs ? inputsOf(i) : undefined, host, memo)));
+        const costAt = (i: number) => costs[perInstance ? i : 0];
+        if (costs.some((c) => !c)) {
+          noQuote ??= { node: id, model: modelOf(def, params) };
           nodes.push(row);
           continue;
         }
-        row.model = c.quote.model;
-        if (typeof params.maxCredits === "number" && c.high > params.maxCredits + EPS) {
+        row.model = costAt(0)!.quote.model;
+        const line0 = priceLineOf(costAt(0)!.quote.priceLine);
+        if (line0) row.priceLine = line0;
+        const top = Math.max(...costs.map((c) => c!.high));
+        if (typeof params.maxCredits === "number" && top > params.maxCredits + EPS) {
           row.overCap = true;
-          overCapNode ??= { node: id, high: r3(c.high), cap: params.maxCredits };
+          overCapNode ??= { node: id, high: r3(top), cap: params.maxCredits };
         }
-        // a result already in the cache costs nothing: only for instances whose inputs are known now
-        const staticInputs = Object.values(node.inputs ?? {}).every((list) => list.every((s) => !("node" in s)));
         for (let i = 0; i < n; i++) {
+          const c = costAt(i)!;
           let hit = false;
+          // a result already in the cache costs nothing: only for instances whose inputs are known now
           if (staticInputs && this.stores.cache && def.cacheable && params.seed !== undefined) {
-            const inputs: Record<string, Item[]> = {};
-            for (const spec of def.inputs) {
-              const items: Item[] = [];
-              for (const s of node.inputs?.[spec.name] ?? []) items.push(...("value" in s ? itemsOfValue(s.value, spec) : "field" in s ? (fields[s.field] ?? []) : []));
-              inputs[spec.name] = !spec.list && !spec.multi && items.length > 1 ? [items[i] ?? items[0]] : items;
-            }
-            const ctx = this.ctxFor({ runId: "estimate", graph: g, lang, by: runBy(o.by) }, node, def, inputs, i, caps, { seed: params.seed, quote: c.quote }, { stop: false });
+            const ctx = this.ctxFor({ runId: "estimate", graph: g, lang, by }, node, def, inputsOf(i), i, caps, { seed: params.seed, quote: c.quote }, { stop: false });
             const key = await cacheKeyOf(def, ctx);
             hit = !!key && !!(await this.cacheHit(def, key));
           }
@@ -562,24 +705,29 @@ export class SpiraRunner {
     low = r3(low);
     high = r3(high);
     const claudeContextKB = CLAUDE_CONTEXT_BYTES / 1024;
-    const text = runText("estimate", lang, { nodes: g.nodes.length, low, high, claude: claudeTasks ? runText("estimate_claude", lang, { n: claudeTasks, tokens: claudeMaxTokens, kb: claudeContextKB }) : "", cachedLine: cachedFree ? runText("estimate_cached", lang, { n: cachedFree }) : "" });
-    return { credits: [low, high], nodes, claudeTasks, claudeMaxTokens, claudeContextKB, cachedFree, cap, fitsCap: cap === null || high <= cap + EPS, ...(noQuote ? { noQuote } : {}), ...(overCapNode ? { overCapNode } : {}), paid, text };
+    const heads = [...new Set(thirdParty.map((t) => this.headShown(catalog, t.head)))];
+    const headsLine = heads.length ? runText("estimate_heads", lang, { heads: heads.join(", ") }) : "";
+    const text = runText("estimate", lang, { nodes: g.nodes.length, low, high, claude: claudeTasks ? runText("estimate_claude", lang, { n: claudeTasks, tokens: claudeMaxTokens, kb: claudeContextKB }) : "", cachedLine: cachedFree ? runText("estimate_cached", lang, { n: cachedFree }) : "" }) + headsLine;
+    return { credits: [low, high], nodes, claudeTasks, claudeMaxTokens, claudeContextKB, ...(catalog.claudeMode ? { claudeMode: catalog.claudeMode } : {}), cachedFree, cap, fitsCap: cap === null || high <= cap + EPS, ...(noQuote ? { noQuote } : {}), ...(overCapNode ? { overCapNode } : {}), paid, ...(thirdParty.length ? { thirdParty } : {}), text };
   }
 
   /** Start a run: check, estimate, refuse what the money rules refuse, journal the start, run. */
   async start(graph: unknown, o: SpiraRunOptions = {}): Promise<SpiraRunResult> {
     const lang = o.lang ?? this.lang;
-    const check = this.checked(graph, lang);
+    const by = runBy(o.by);
+    const runId = o.runId ?? this.o.newRunId?.() ?? `run_${crypto.randomBytes(8).toString("hex")}`;
+    // the check with the catalogue read now: a model gone from it never reaches the reserve or a job
+    const check = await this.checked(graph, lang, by, runId);
     const g = check.graph;
     const fields = await this.resolveFields(g, o.fields, lang, true);
-    const est = await this.estimateChecked(g, check.order, fields, o, lang);
+    const est = await this.estimateChecked(g, check.order, fields, { ...o, runId }, lang, check.catalog);
     if (est.noQuote) throw new SpiraError("no_quote", runText("no_quote", lang, est.noQuote), est.noQuote);
     if (!est.fitsCap && !o.allowPartial) throw new SpiraError("over_cap", runText("over_cap_start", lang, { high: est.credits[1], cap: est.cap }), { high: est.credits[1], cap: est.cap });
     if (est.overCapNode && !o.allowPartial) throw new SpiraError("node_over_cap", runText("node_over_cap", lang, est.overCapNode), est.overCapNode);
-    const runId = o.runId ?? this.o.newRunId?.() ?? `run_${crypto.randomBytes(8).toString("hex")}`;
+    // the price grew after the estimate the person accepted (between their check and this start): nothing starts unseen
+    if (typeof o.maxHigh === "number" && Number.isFinite(o.maxHigh) && est.credits[1] > o.maxHigh + EPS) throw new SpiraError("price_up", runText("price_grew", lang, { was: o.maxHigh, now: est.credits[1] }), { was: o.maxHigh, now: est.credits[1] });
     if (this.active.has(runId)) throw new SpiraError("busy", runText("busy", lang));
     const chunkItems = Math.max(1, Math.min(CHUNK_ITEMS * 10, Math.floor(o.chunkItems ?? CHUNK_ITEMS)));
-    const by = runBy(o.by);
     // A budget waives the question only for the person's own start (they saw this estimate); a file's
     // budget never waives it for Claude or the app, and "each-paid" in the file always asks.
     const approvals = by.source === "ui" && est.cap !== null && g.policy?.approvals !== "each-paid" ? "over-budget" : "each-paid";
@@ -598,6 +746,8 @@ export class SpiraRunner {
       lang,
       estimate: { low: est.credits[0], high: est.credits[1] },
       plan: est.paid,
+      ...(typeof o.step === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(o.step) ? { step: o.step } : {}),
+      ...(typeof o.file === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(o.file) ? { file: o.file } : {}),
     };
     this.active.set(runId, { stop: false });
     let unlock: (() => Promise<void>) | null = null;
@@ -605,7 +755,7 @@ export class SpiraRunner {
       unlock = await this.lockRun(runId, lang);
       if (await this.stores.journal.read(runId)) throw new SpiraError("busy", runText("busy", lang));
       await this.stores.journal.append(runId, head);
-      return await this.execute(fold([head]));
+      return await this.execute({ ...fold([head]), catalog: check.catalog });
     } finally {
       this.active.delete(runId);
       await unlock?.();
@@ -636,16 +786,23 @@ export class SpiraRunner {
       const lang = o.lang ?? st.lang;
       st.lang = lang;
       if (st.status === "done") throw new SpiraError("finished", runText("finished", lang));
-      // the journal is a file on disk: its Спира is checked again, and must be the one it was started with
-      const check = validateGraph(st.graph, { lang });
+      // the journal is a file on disk: its Спира is checked again (with the catalogue as it is now), and must
+      // be the one it was started with; a model that left the catalogue since is refused before anything runs
+      const resumer = runBy(o.by);
+      const catalog = await this.catalogFor(st.graph, { runId, ...resumer });
+      const check = validateGraph(st.graph, { lang, catalog });
+      if (!check.ok && check.issues.some((i) => ["model_unknown", "local_only", "head_unknown", "head_offline"].includes(i.code))) throw new SpiraError("invalid", check.message, { issues: check.issues });
       if (!check.ok || graphDigest(check.graph) !== st.digest || canonical(check.order) !== canonical(st.order)) throw new SpiraError("changed", runText("changed", lang));
       if (o.graph !== undefined) {
-        const now = validateGraph(o.graph, { lang });
+        const now = validateGraph(o.graph, { lang, catalog });
         if (!now.ok || graphDigest(now.graph) !== st.digest) throw new SpiraError("changed", runText("changed", lang));
       }
+      st.catalog = catalog;
       const add = (e: Omit<JournalEntry, "t">) => this.stores.journal.append(runId, { ...e, t: this.now() } as JournalEntry);
       if (typeof o.capCredits === "number" && Number.isFinite(o.capCredits) && o.capCredits >= 0) {
         const cap = st.graph.policy?.budgetCredits !== undefined ? Math.min(st.graph.policy.budgetCredits, o.capCredits) : o.capCredits;
+        // 13 №380: only the person raises a run's cap; Claude or the app may keep or lower it (nothing journaled on a refusal)
+        if (resumer.source !== "ui" && st.cap !== null && cap > st.cap + EPS) throw new SpiraError("ui_only", runText("cap_raise", lang, { cap: st.cap }), { cap: st.cap, asked: cap });
         await add({ ev: "cap", cap });
         st.cap = cap;
       }
@@ -659,20 +816,21 @@ export class SpiraRunner {
       if (isObj(o.unknownPaid))
         for (const s of [...st.inst.values()]) {
           if (s.status !== "running" || !s.submitted || s.jobId) continue;
-          const how = (o.unknownPaid as Record<string, unknown>)[s.node];
+          const decided = o.unknownPaid as Record<string, unknown>;
+          const how = Object.hasOwn(decided, s.inst) ? decided[s.inst] : Object.hasOwn(decided, s.node) ? decided[s.node] : undefined;
           if (how === "resend") {
             await add({ ev: "inst.retry", inst: s.inst, attempt: s.attempt + 1, why: "unknown_resend" });
-            st.inst.set(s.inst, { inst: s.inst, node: s.node, item: s.item, status: "running", attempt: s.attempt + 1, ...(s.seed !== undefined ? { seed: s.seed } : {}) });
+            st.inst.set(s.inst, { inst: s.inst, node: s.node, item: s.item, status: "running", attempt: s.attempt + 1, ...(s.seed !== undefined ? { seed: s.seed } : {}), resend: true });
           } else if (how === "skip") {
-            const error = "the person chose not to send the generation again";
-            await add({ ev: "inst.fail", inst: s.inst, node: s.node, item: s.item, error, credits: 0, why: "unknown_skip" });
-            Object.assign(s, { status: "failed", error, credits: 0 });
+            await add({ ev: "inst.skip", inst: s.inst, node: s.node, item: s.item, credits: 0, why: "unknown_skip" });
+            Object.assign(s, { status: "skipped", credits: 0, submitted: false });
           }
         }
-      st.rerunEdits = !!o.rerunEdits;
+      // running an edit or a head step of unknown outcome again is the person's word only (a head step then asks again)
+      st.rerunEdits = o.rerunEdits === true && resumer.source === "ui";
       st.choices = isObj(o.choices) ? (o.choices as Record<string, number>) : undefined;
-      // a resume by Claude or the app never spends inside the budget without a question (a raised cap included)
-      const resumer = runBy(o.by);
+      // a resume by Claude or the app never spends inside the budget without a question, and from it on the run
+      // asks for good: the run.resume journaled below folds to "each-paid" for every later resume (13 №380)
       if (resumer.source !== "ui") st.approvals = "each-paid";
       const from = st.order.find((id) => !st.doneNodes.has(id)) ?? st.order[st.order.length - 1];
       await add({ ev: "run.resume", from, by: resumer });
@@ -683,6 +841,19 @@ export class SpiraRunner {
       this.active.delete(runId);
       await unlock?.();
     }
+  }
+
+  /** What a question names a Узел by: its own name (params.name), else its type's label (a model's title…), never its id; one safe line. */
+  private nodeShown(st: RunState, node: GraphNode, lang: SpiraLang): string {
+    const own = typeof node.params?.name === "string" ? node.params.name : "";
+    const label = own.trim() || labelFor(node, lang, st.catalog);
+    return String(label).replace(new RegExp(UNSAFE_CHARS.source, "gu"), "").replace(new RegExp(LINE_UNSAFE.source, "g"), " ").trim().slice(0, 120);
+  }
+
+  /** A head's label for the person (the catalogue's list), else its name, one safe line. */
+  private headShown(catalog: SpiraCatalog | undefined, head: string): string {
+    const label = catalog?.heads?.find((h) => h.name === head)?.label || head;
+    return String(label).replace(new RegExp(UNSAFE_CHARS.source, "gu"), "").replace(new RegExp(LINE_UNSAFE.source, "g"), " ").slice(0, 120);
   }
 
   /** «Стоп всё»: the run stops before its next instance (a running generation is cancelled). */
@@ -753,6 +924,14 @@ export class SpiraRunner {
     const end = async (status: Exclude<SpiraRunStatus, "running">, reason: string, node: string | undefined, vars: Record<string, unknown> = {}): Promise<SpiraRunResult> => {
       await releasePart();
       const text = runText(reason, lang, { node, done: nodesDone(), total, spent: r3(st.spent), ...vars });
+      // note 15 §8 rule 7: the estimate against the fact; a miss above 15 % is journaled (the estimate model is corrected from it)
+      if (status === "done") {
+        const { low, high } = st.estimate;
+        const spent = r3(st.spent);
+        const over = high > 0 ? spent > high * (1 + ESTIMATE_MISS) + EPS : spent > EPS;
+        const under = low > 0 && spent < low * (1 - ESTIMATE_MISS) - EPS;
+        if (over || under) await journal({ ev: "estimate.miss", low, high, spent, ratio: r3(over ? (high > 0 ? spent / high : 0) : spent / low) });
+      }
       st.status = status;
       st.reason = reason === "done" ? undefined : reason;
       st.node = node;
@@ -768,7 +947,9 @@ export class SpiraRunner {
       const outputs: Record<string, Record<string, Item[]>> = {};
       for (const nodeId of st.order) {
         const node = byId.get(nodeId)!;
-        const def = nodeDef(node.type, node.version)!;
+        const def = defFor(node, st.catalog);
+        // checked at the start or resume with this catalogue: a missing definition is a bug, never a paid call
+        if (!def) return await end("failed", "failed", nodeId, { error: `knot type ${node.type} is not known` });
         const params = paramsOf(def, node);
         // this Узел's inputs, by port
         const portVals: Record<string, Item[]> = {};
@@ -801,15 +982,37 @@ export class SpiraRunner {
             for (const [port, items] of Object.entries(prior.outputs ?? {})) nodeOut[port] = [...(nodeOut[port] ?? []), ...items];
             continue;
           }
+          // skipped by the person («Пропустить»): no outputs, nothing sent, the run goes on
+          if (prior?.status === "skipped") continue;
           if (flag.stop) return await end("stopped", "stopped", nodeId);
           if (prior?.status === "failed") return await end("failed", "failed", nodeId, { error: prior.error ?? "" });
-          if (prior?.status === "running" && !def.paid && !def.rerunSafe && !st.rerunEdits) return await end("waiting", "edit_unknown", nodeId);
+          if (prior?.status === "running" && !def.paid && !def.rerunSafe && !st.rerunEdits) return await end("waiting", def.interrupted ?? "edit_unknown", nodeId, def.interrupted ? { head: this.headShown(st.catalog, String(params.head ?? "")) } : {});
+          // a step that may spend a third party's credits (a head): the person's yes at every run, whatever
+          // the budget or who started it (note 15 §15); journaled, it holds for this Узел in this run
+          const permit = def.permit?.(params);
+          // ...but not for running it again after it was cut off while the head worked: the head may have spent
+          // already, so the yes from before the crash covers nothing now (asked again, a fresh node.permit)
+          if (permit && prior?.status === "running") st.permits.delete(nodeId);
+          if (permit && !st.permits.has(nodeId)) {
+            const head = this.headShown(st.catalog, permit.head);
+            let yes = false;
+            try {
+              yes = (await this.host.approve({ runId, spira: st.graph.name, node: nodeId, type: def.type, kind: "head", head: permit.head, credits: 0, text: runText("head_question", lang, { spira: st.graph.name, node: this.nodeShown(st, node, lang), head }), by: { ...st.by } })) === true;
+            } catch {
+              yes = false;
+            }
+            if (flag.stop) return await end("stopped", "stopped", nodeId);
+            if (!yes) return await end("waiting", "head_declined", nodeId, { head });
+            await journal({ ev: "node.permit", node: nodeId, kind: permit.kind, head: permit.head });
+            st.permits.add(nodeId);
+          }
           if (prior && st.choices && st.choices[nodeId] !== undefined && def.type === "user.choose") prior = { ...prior, choice: st.choices[nodeId] };
           else if (!prior && st.choices && st.choices[nodeId] !== undefined && def.type === "user.choose") prior = { inst, node: nodeId, item, status: "running", attempt: 0, choice: st.choices[nodeId] };
           const attempt = prior?.attempt ?? 0;
           const key = idempotencyKey(runId, nodeId, 0, item, attempt);
           let seed: number | undefined;
-          if (def.type === "cloud.generate") {
+          // a generation that takes a seed gets one (kept by the Спира: a repeat hits the cache)
+          if (def.paid && def.cacheable && Object.hasOwn(def.params, "seed")) {
             seed = typeof params.seed === "number" ? params.seed : prior?.seed;
             if (seed === undefined) {
               seed = crypto.randomInt(0, 2147483647);
@@ -822,8 +1025,9 @@ export class SpiraRunner {
           const inFlight = !!(prior?.submitted || prior?.jobId);
 
           if (def.paid) {
-            const cost = def.cost ? await def.cost(params, this.host) : null;
-            if (!cost) return await end("waiting", "no_quote", nodeId, { model: params.model });
+            // the price right before it runs, with this instance's own inputs (a text's real length)
+            const cost = def.cost ? await def.cost(params, this.host, this.costExtra(node, inputs, ctx.host)) : null;
+            if (!cost) return await end("waiting", "no_quote", nodeId, { model: def.model ?? params.model ?? params.endpointId });
             ctx.quote = cost.quote;
             if (!inFlight && def.cacheable) {
               cacheKey = await cacheKeyOf(def, ctx);
@@ -862,14 +1066,23 @@ export class SpiraRunner {
               part = st.openPart;
               // a yes given before (this attempt) covers its own upper bound only: a higher one asks again
               const covered = !!prior?.approved && typeof prior.approvedCredits === "number" && high <= prior.approvedCredits + EPS;
-              if ((st.approvals === "each-paid" || st.cap === null) && !covered) {
-                const q = { runId, spira: st.graph.name, node: nodeId, type: def.type, ...(typeof params.model === "string" ? { model: params.model } : {}), credits: high, text: runText("approve_question", lang, { spira: st.graph.name, node: nodeId, credits: high }), by: { ...st.by } };
+              // the budget waives the question only for what the person saw in the estimate (the journaled plan):
+              // an instance outside it (a Claude step priced only now, a cache entry gone since) asks
+              // ...and a resend of a paid call of unknown outcome is a new spend: it always asks (the window says so)
+              const planned = st.plan.some((x) => x.inst === inst) && !prior?.resend;
+              if ((st.approvals === "each-paid" || st.cap === null || !planned) && !covered) {
+                // the model the generation names: cloud-confirm's approveOnce ticket for a Claude run names it too
+                // (only a generation Узел names one: a Claude Узел's ticket would let a real generation through)
+                const model = def.model ?? (def.family === "generate" && typeof params.model === "string" ? params.model : undefined);
+                const q = { runId, spira: st.graph.name, node: nodeId, type: def.type, ...(model ? { model } : {}), credits: high, ...(priceLineOf(cost.quote?.priceLine) ? { priceLine: priceLineOf(cost.quote?.priceLine) } : {}), text: runText("approve_question", lang, { spira: st.graph.name, node: this.nodeShown(st, node, lang), credits: high }), by: { ...st.by } };
                 let yes = false;
                 try {
                   yes = (await this.host.approve(q)) === true;
                 } catch {
                   yes = false;
                 }
+                // «Стоп всё» while the question was open: the run stops (the question was closed as a no)
+                if (flag.stop) return await end("stopped", "stopped", nodeId);
                 if (!yes) return await end("waiting", "approval", nodeId, { credits: high });
                 await journal({ ev: "inst.approved", inst, node: nodeId, item, attempt, credits: high });
                 if (prior) Object.assign(prior, { approved: true, approvedCredits: high });
@@ -894,6 +1107,10 @@ export class SpiraRunner {
             await journal({ ev: `inst.${ev}`, inst, ...data, ...(part ? { part } : {}) });
             const cur = st.inst.get(inst);
             if (cur && ev === "unsent") cur.submitted = false;
+            if (cur && ev === "unknown") {
+              const at = gatewayOf(data.gateway);
+              if (at) cur.gateway = at;
+            }
             if (cur && ev === "submit") {
               cur.submitted = true;
               if (part) cur.part = part;
@@ -911,7 +1128,16 @@ export class SpiraRunner {
             res = await def.run(ctx);
           } catch (e: any) {
             // the halt's own numbers win: the quote and the reserve only fill what it did not say
-            if (e instanceof SpiraHalt) return await end(e.status, e.reason, nodeId, { credits: ctx.quote?.credits, reserved: ctx.reserved, ...e.vars });
+            if (e instanceof SpiraHalt) {
+              // a free instance that stopped by itself (the head or Claude not there, the person's choice) was
+              // not cut off in the middle: journaled, so the resume runs it again instead of waiting as interrupted
+              if (!def.paid) {
+                await journal({ ev: "inst.wait", inst, node: nodeId, item, reason: e.reason });
+                const cur = st.inst.get(inst);
+                if (cur && cur.status === "running") cur.status = "waiting";
+              }
+              return await end(e.status, e.reason, nodeId, { credits: ctx.quote?.credits, reserved: ctx.reserved, ...e.vars });
+            }
             const credits = def.paid ? Math.max(0, Number(e?.credits) || 0) : 0;
             const error = String(e?.message || e).slice(0, 500);
             await journal({ ev: "inst.fail", inst, node: nodeId, item, error, credits });
@@ -935,8 +1161,8 @@ export class SpiraRunner {
               p.left--;
             }
           }
-          await journal({ ev: "inst.done", inst, node: nodeId, item, outputs: res.outputs, credits, ms: this.now() - t0, ...(cacheKey ? { cacheKey } : {}), ...(res.model ? { model: res.model } : {}), ...(res.provider ? { provider: res.provider } : {}), ...(res.jobId ? { jobId: res.jobId } : {}), ...(res.claudeUsd !== undefined ? { claudeUsd: res.claudeUsd } : {}) });
-          st.inst.set(inst, { ...(st.inst.get(inst) ?? { inst, node: nodeId, item, attempt }), status: "done", outputs: res.outputs, credits, ...(cacheKey ? { cacheKey } : {}) } as InstanceState);
+          await journal({ ev: "inst.done", inst, node: nodeId, item, outputs: res.outputs, credits, ms: this.now() - t0, ...(cacheKey ? { cacheKey } : {}), ...(res.model ? { model: res.model } : {}), ...(res.provider ? { provider: res.provider } : {}), ...(res.jobId ? { jobId: res.jobId } : {}), ...(res.claudeUsd !== undefined ? { claudeUsd: res.claudeUsd } : {}), ...(res.contextCut ? { contextCut: true } : {}), ...(res.claudeCut ? { claudeCut: true } : {}) });
+          st.inst.set(inst, { ...(st.inst.get(inst) ?? { inst, node: nodeId, item, attempt }), status: "done", outputs: res.outputs, credits, ...(cacheKey ? { cacheKey } : {}), ...(res.claudeUsd !== undefined ? { claudeUsd: res.claudeUsd } : {}), ...(res.contextCut ? { contextCut: true } : {}), ...(res.claudeCut ? { claudeCut: true } : {}) } as InstanceState);
           st.spent = r3(st.spent + credits);
           for (const [port, items] of Object.entries(res.outputs)) nodeOut[port] = [...(nodeOut[port] ?? []), ...items];
           if (def.cacheable && cacheKey && this.stores.cache) await this.stores.cache.put({ key: cacheKey, type: def.type, outputs: res.outputs, credits, createdAt: this.now(), ...(res.model ? { model: res.model } : {}), ...(res.modelVersion ? { modelVersion: res.modelVersion } : {}), ...(res.provider ? { provider: res.provider } : {}) });
