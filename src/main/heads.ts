@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 // claudeCodeConfigFile: the same file install.ts reads and writes (CLAUDE_CONFIG_DIR, and a test's fake
 // profile in GARGONA_CLAUDE_CONFIG_DIR, so a private instance never reads the owner's Claude Code config).
-import { claudeCodeConfigFile, claudeDesktopConfigLocations, findClaudeCli, readJsonConfig } from "./install";
+import { claudeCodeConfigFile, claudeDesktopConfigLocations, findClaudeCli, isBridgeKey, readJsonConfig } from "./install";
 import { gargonaHome } from "../shared/paths";
 import { OWN_SUFFIX, PinStore, commandLine, identifyWhy, type HeadType, type PinStatus } from "./mcp-manager";
 
@@ -143,7 +143,18 @@ function describeServer(name: string): Pick<Head, "label" | "role" | "blurb" | "
   return { label, role: "connected MCP server (not a creative head)", blurb: "A connected tool. Gargona's Brain does not use it.", how: "Use its tools; bring any files it produces in with media_import / media_import_url.", kind: "other", creative: false };
 }
 
-const IGNORE = /^(gargona|fablecut)$/i;
+/** Gargona's own bridges (the product's `gargona`, the QA build's `gargona-qa`) and the old name: never heads. */
+const IGNORE = { test: (name: string) => isBridgeKey(name) || /^fablecut$/i.test(name.trim()) };
+
+/** A server list with servers in it stays fresh this long (`claude mcp list` is slow: it starts every server). */
+export const FULL_TTL_MS = 12 * 3600 * 1000;
+/**
+ * An empty list stays fresh only this long, in memory and on disk (QA 19.10 (b)): a check that found
+ * nothing was cached for 12 h, and Heads said «пока ни одной» while Claude Code had 15 servers.
+ */
+export const EMPTY_TTL_MS = 5 * 60 * 1000;
+/** Background re-checks (opening the Heads tab, Claude's heads_list) start at most this often. */
+export const RECHECK_GAP_MS = 30 * 1000;
 
 /**
  * An «own» head (not recognised by the static map v0) keeps its own server name in Heads and on cards:
@@ -201,8 +212,17 @@ export interface BrainAccess {
 export class HeadsRegistry {
   private cache: { at: number; code: { name: string; status: Head["status"] }[] } | null = null;
   private refreshing: Promise<void> | null = null;
+  /** When the last `claude mcp list` started (RECHECK_GAP_MS). */
+  private lastStart = 0;
   private checked = false;
   private cliFound = true;
+  /**
+   * When `claude mcp list` last printed a list Gargona could not read (the CLI changed its format): the old
+   * list is kept, and background re-checks wait EMPTY_TTL_MS instead of starting every server again.
+   */
+  private unreadAt = 0;
+  /** A private instance (a test run, a second copy: index.ts PRIVATE_INSTANCE) never runs the real CLI. */
+  private privateInstance: boolean;
   private file = path.join(gargonaHome(), "heads.json");
   /** Confirmed launch records (<GARGONA_HOME>/connectors.json). */
   readonly pins = new PinStore();
@@ -210,7 +230,8 @@ export class HeadsRegistry {
   live = new Map<string, string>();
   sttReady = () => true;
 
-  constructor() {
+  constructor(o: { privateInstance?: boolean } = {}) {
+    this.privateInstance = o.privateInstance === true;
     try {
       const c = JSON.parse(fs.readFileSync(this.file, "utf8"));
       if (c && typeof c.at === "number" && Array.isArray(c.code)) {
@@ -222,9 +243,30 @@ export class HeadsRegistry {
     }
   }
 
-  /** True when the cached server list is recent enough to skip a background re-check. */
-  fresh(maxAgeMs = 12 * 3600 * 1000): boolean {
-    return !!this.cache && Date.now() - this.cache.at < maxAgeMs;
+  /**
+   * True when the cached server list is recent enough to skip a background re-check: a list with servers
+   * for `maxAgeMs` (12 h), an empty one for EMPTY_TTL_MS at most. The same rule holds for a list read
+   * from heads.json at start. A check dated in the future (the clock went back) is not trusted.
+   */
+  fresh(maxAgeMs = FULL_TTL_MS, now = Date.now()): boolean {
+    const c = this.cache;
+    if (!c) return false;
+    const age = now - c.at;
+    if (age < -60_000) return false;
+    return age < (c.code.length ? maxAgeMs : Math.min(maxAgeMs, EMPTY_TTL_MS));
+  }
+
+  /**
+   * Should a background re-check start now (the Heads tab opened, Claude asked heads_list)? Yes when the
+   * list is stale or empty, unless a check runs already or one started less than RECHECK_GAP_MS ago:
+   * opening the tab again and again never queues checks (one per open at most, no loop).
+   */
+  needsRecheck(now = Date.now()): boolean {
+    if (this.refreshing) return false;
+    if (now - this.lastStart < RECHECK_GAP_MS) return false;
+    if (this.unreadAt && now - this.unreadAt >= 0 && now - this.unreadAt < EMPTY_TTL_MS) return false;
+    if (!this.fresh(FULL_TTL_MS, now)) return true;
+    return !!this.cache && !this.cache.code.length && now - this.cache.at >= RECHECK_GAP_MS;
   }
 
   /** Record a server status reported by Claude Code (names as Claude Code prints them). */
@@ -235,7 +277,15 @@ export class HeadsRegistry {
   /** `claude mcp list` is slow (it health-checks every server): run it in the background. */
   refresh(): Promise<void> {
     if (this.refreshing) return this.refreshing;
+    this.lastStart = Date.now();
     this.refreshing = new Promise<void>((resolve) => {
+      // A stand-in Claude profile (tests, GARGONA_CLAUDE_CONFIG_DIR) or a private instance (a test run with its
+      // own GARGONA_HOME, a second copy) without a stand-in CLI: the real `claude mcp list` would read the
+      // owner's ~/.claude.json and start every server in it. Not run.
+      if ((process.env.GARGONA_CLAUDE_CONFIG_DIR?.trim() || this.privateInstance) && !process.env.GARGONA_CLAUDE?.trim()) {
+        this.checked = true;
+        return resolve();
+      }
       const cli = findClaudeCli();
       if (!cli) {
         this.cliFound = false;
@@ -270,9 +320,18 @@ export class HeadsRegistry {
       child.on("close", (code) => {
         clearTimeout(timer);
         const list = parseMcpList(out);
-        // An empty list is a valid answer (no servers configured): cache it too, or the registry would
-        // say "still being discovered" forever and re-run the slow check on every launch.
-        if (code === 0 || list.length) {
+        // A list Gargona cannot read (the CLI printed something, none of it parsed, and Claude Code's config has
+        // servers): not «no servers». The old list stays, the user-scope servers show as configured (list()),
+        // and background re-checks wait EMPTY_TTL_MS (needsRecheck) instead of starting every server again.
+        const unreadable = code === 0 && !list.length && /\S/.test(out.replace(/Checking MCP server health\.*/gi, "")) && !/no mcp servers configured/i.test(out) && Object.keys(this.claudeCodeServers()).some((n) => !IGNORE.test(n));
+        if (unreadable) {
+          this.unreadAt = Date.now();
+          console.warn(`[gargona] heads: \`claude mcp list\` printed a list Gargona could not read; the previous list is kept (${out.trim().split(/\r?\n/).slice(-1)[0]?.slice(0, 120) || "?"})`);
+        } else if (code === 0 || list.length) {
+          this.unreadAt = 0;
+          // An empty list is a valid answer (no servers configured): cache it too, or the registry would
+          // say "still being discovered" forever. It stays fresh only EMPTY_TTL_MS (fresh()): an empty answer
+          // may also be a check that ran too early, so the next start or opening Heads checks again.
           this.cache = { at: Date.now(), code: list };
           try {
             fs.writeFileSync(this.file, JSON.stringify(this.cache, null, 2));
@@ -339,6 +398,17 @@ export class HeadsRegistry {
       const d = describeServer(s.name);
       const pin = d.creative ? this.pinOf(s.name, source, entry) : undefined;
       heads.push({ id: s.name, ...d, ...ownLabel(s.name, pin), source, status: live || s.status, tools: toolPrefix(s.name), ...(pin ? { pin } : {}) });
+    }
+    // Claude Code's user-scope servers the last check did not report (not checked yet, a list Gargona could not
+    // read, added since): listed as configured, the way Claude Desktop's servers are below. Heads never says
+    // «пока ни одной» while Claude Code has servers.
+    for (const [name, entry] of Object.entries<any>(code)) {
+      if (IGNORE.test(name) || name.startsWith("plugin:") || seen.has(name.toLowerCase()) || !entry || typeof entry !== "object") continue;
+      seen.add(name.toLowerCase());
+      const live = liveStatus(this.live.get(serverKey(name)));
+      const d = describeServer(name);
+      const pin = d.creative ? this.pinOf(name, "claude-code", entry) : undefined;
+      heads.push({ id: name, ...d, ...ownLabel(name, pin), source: "claude-code", status: live || "configured", tools: toolPrefix(name), ...(pin ? { pin } : {}) });
     }
     let desktop: Record<string, any> = {};
     try {

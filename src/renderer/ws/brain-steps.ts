@@ -91,6 +91,8 @@ const AREA: Record<string, Area> = {
   link_marker_add: "edit", link_marker_update: "edit", link_marker_remove: "edit", link_marker_list: "research",
   web_research: "research", research_save: "research", style_dna: "research", media_analyze_style: "research", ideas_save: "research",
   idea_check: "research", content_plan: "research", channel_report: "research",
+  graph_list: "project", graph_catalog: "project", graph_get: "project", graph_create: "project", graph_save_recipe: "project", graph_estimate: "project",
+  graph_run: "project", graph_step: "project", graph_status: "project", graph_cancel: "project", graph_resume: "project",
   WebSearch: "research", WebFetch: "research",
   Read: "files", Write: "files", Edit: "files", Bash: "files", PowerShell: "files", tools_ffmpeg: "files",
 };
@@ -100,6 +102,7 @@ const SERVICE = new Set([
   "ToolSearch", "editor_status", "editor_focus", "editor_recent_activity", "project_get", "project_workspace", "heads_list", "gargona_guide",
   "storyboard_get", "refs_list", "notes_list", "motion_templates", "motion_get", "export_status", "selection_set", "playback_seek", "playback_play",
   "playback_pause", "tools_ffprobe", "research_list", "ideas_list", "research_job", "gaze_status", "TodoWrite", "Glob", "Grep", "LS", "content_plan",
+  "graph_list", "graph_catalog", "graph_get", "graph_status",
 ]);
 
 /** Tool calls that change the project (an engine undo snapshot each). */
@@ -145,6 +148,8 @@ const ICON: Record<string, IconName> = {
   WebSearch: "search", WebFetch: "globe", Read: "file", Write: "file", Edit: "file", Glob: "search", Grep: "search", Bash: "command", PowerShell: "command",
   tools_ffmpeg: "wand", tools_ffprobe: "info", ToolSearch: "search", editor_status: "list", editor_focus: "monitor", editor_recent_activity: "list",
   heads_list: "heads", gargona_guide: "learn", selection_set: "cursor", playback_seek: "play", playback_play: "play", playback_pause: "pause", TodoWrite: "list",
+  graph_list: "ouroboros", graph_catalog: "ouroboros", graph_get: "ouroboros", graph_create: "ouroboros", graph_save_recipe: "ouroboros", graph_estimate: "ouroboros",
+  graph_run: "play", graph_step: "play", graph_status: "ouroboros", graph_cancel: "stop", graph_resume: "play",
 };
 
 type HeadKind = "image" | "editImage" | "voice" | "music" | "sfx" | "video" | "3d" | "code" | "look" | "check";
@@ -342,7 +347,11 @@ function paramsOf(t: StepTool, p: Project | null): Params {
   const num = (v: unknown) => (typeof v === "number" && isFinite(v) ? v : undefined);
   switch (n) {
     case "project_new":
+    case "graph_create":
       out.name = i.name ? clip1(i.name, 36) : undefined;
+      break;
+    case "graph_save_recipe":
+      out.name = i.graph?.name ? clip1(i.graph.name, 36) : undefined;
       break;
     case "project_open":
       out.name = fileOf(i.path).replace(/\.gargona$/i, "") || undefined;
@@ -546,10 +555,10 @@ const RU_PAST = /^[А-ЯЁа-яё]+(?:л|ла|ло|ли|лся|лась|лось
 /** EN: past-tense first words of the step labels → base form («Added» → «add»). */
 const EN_BASE: Record<string, string> = {
   added: "add", adjusted: "adjust", analysed: "analyse", analyzed: "analyze", assembled: "assemble", attached: "attach", brought: "bring", browsed: "browse",
-  cancelled: "cancel", changed: "change", checked: "check", closed: "close", created: "create", cut: "cut", designed: "design", edited: "edit", found: "find", fixed: "fix",
+  cancelled: "cancel", changed: "change", estimated: "estimate", checked: "check", closed: "close", created: "create", cut: "cut", designed: "design", edited: "edit", found: "find", fixed: "fix",
   got: "get", imported: "import", inspected: "inspect", left: "leave", looked: "look", made: "make", moved: "move", opened: "open", paused: "pause",
   placed: "place", planned: "plan", processed: "process", ran: "run", read: "read", redid: "redo", refined: "refine", removed: "remove", rendered: "render",
-  resolved: "resolve", saved: "save", searched: "search", selected: "select", set: "set", started: "start", studied: "study", transcribed: "transcribe",
+  resolved: "resolve", resumed: "resume", saved: "save", searched: "search", selected: "select", set: "set", started: "start", stopped: "stop", studied: "study", transcribed: "transcribe",
   trimmed: "trim", undid: "undo", updated: "update", voiced: "voice", watched: "watch", wrote: "write", split: "split", put: "put", took: "take", gave: "give",
 };
 

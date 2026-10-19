@@ -364,6 +364,63 @@ const finalScope = { roots: [], urls: new Set(), hosts: new Set(), final: true }
   for (const t of ["fast_get", "fast_start", "fast_plan", "fast_step", "fast_draft_new", "fast_draft_ready", "fast_draft_show", "fast_draft_look", "fast_compare", "fast_choose", "fast_open_pro", "fast_stop"]) ok(S(g(t), {}, scope).allow, `${t}: runs`);
 }
 
+// ---------------------------------------------------------------- Спира (sprint 5a): graph_* decisions and labels
+{
+  const { GRAPH_POLICY, spendsCredits } = require(path.join(root, "dist/main/main/brain.js"));
+  const { GRAPH_TOOLS } = require(path.join(root, "dist/main/mcp/graph-tools.js"));
+  const g = (name) => `mcp__gargona__${name}`;
+  const proj = path.join(tmp, "spira-proj");
+  fs.mkdirSync(proj, { recursive: true });
+  const scope = { roots: [proj], writeRoots: [proj], urls: new Set(), hosts: new Set() };
+  ok(GRAPH_TOOLS.length === 11 && GRAPH_TOOLS.every((t) => GRAPH_POLICY[t]) && Object.keys(GRAPH_POLICY).every((t) => GRAPH_TOOLS.includes(t)), "every graph_* tool the bridge offers has a Brain decision (and no decision names a tool that does not exist)");
+  ok(!GRAPH_TOOLS.some((t) => /approve|delete|asks/.test(t)), "no graph_* tool answers a Спира question, lists them or deletes a Спира (ui only)");
+  const args = { graph_list: {}, graph_catalog: { lang: "uz" }, graph_get: { id: "sp_1" }, graph_estimate: { id: "sp_1", fields: { topic: "плов" } }, graph_status: { runId: "run_1" }, graph_cancel: { all: true }, graph_create: { name: "Рилс", from: { nodes: [] } }, graph_save_recipe: { graph: { name: "Рилс", nodes: [{ id: "g", type: "cloud.generate", version: "1", params: { kind: "image", model: "m", prompt: "p" } }] }, version: 1 }, graph_run: { id: "sp_1", estimateId: "est_1" }, graph_step: { id: "sp_1", node: "g" }, graph_resume: { runId: "run_1" } };
+  for (const t of GRAPH_TOOLS) {
+    const s = S(g(t), args[t], scope);
+    const f = F(g(t), args[t], scope);
+    const kind = GRAPH_POLICY[t];
+    ok(s.allow && !s.ask && f.allow && !f.ask, `${t} (${kind}): runs in Studio and Full with no Brain card${kind === "spend" ? " — the Спира asks per paid instance itself (one question, not two)" : kind === "edit" ? " — an edit of the project's Спира, like a timeline edit" : " — free"}`);
+  }
+  for (const t of ["graph_list", "graph_catalog", "graph_get", "graph_estimate", "graph_status", "graph_cancel"]) ok(GRAPH_POLICY[t] === "free" && !spendsCredits(g(t)), `${t}: free, not counted as spending`);
+  for (const t of ["graph_create", "graph_save_recipe"]) ok(GRAPH_POLICY[t] === "edit" && !spendsCredits(g(t)), `${t}: an edit, not counted as spending`);
+  for (const t of ["graph_run", "graph_step", "graph_resume"]) ok(GRAPH_POLICY[t] === "spend" && spendsCredits(g(t)), `${t}: counted as spending in the turn's journal line`);
+  ok(spendsCredits(g("cloud_generate_image")) && !spendsCredits(g("media_import")) && !spendsCredits("mcp__tripo__text_to_model") && !spendsCredits("graph_run") && !spendsCredits("mcp__other__graph_run"), "spendsCredits: Gargona's cloud generations and Спира runs only (a head's spending has its own card and journal)");
+  // paths a graph or its fields carry: never secrets, Gargona's data or Claude's settings. decideTool is the in-app
+  // Brain's early refusal (Studio; Full pre-approves mcp__gargona, and outside clients never pass here): the gate
+  // for every client is the engine's import guard (test/graph-tools.mjs §5, test/spira-wiring.mjs §3)
+  const secret = path.join(os.homedir(), ".ssh", "id_rsa");
+  const claudeCfg = path.join(os.homedir(), ".claude", ".credentials.json");
+  const withPath = (p) => ({ graph: { name: "x", nodes: [{ id: "in", type: "input.files", version: "1", params: { paths: [p] } }] }, version: 1 });
+  for (const [t, inp] of [["graph_save_recipe", withPath(secret)], ["graph_create", { name: "x", from: withPath(claudeCfg).graph }], ["graph_estimate", withPath(secret)], ["graph_run", { id: "sp_1", fields: { clip: secret } }], ["graph_step", { id: "sp_1", node: "in", fields: { clip: claudeCfg } }]]) {
+    const s = S(g(t), inp, scope);
+    const f = F(g(t), inp, scope);
+    ok(!s.allow && !s.ask && !f.allow && !f.ask && /Спира/.test(s.message), `${t}: a secret or Claude's settings in the graph or its fields is refused in every tier (${s.message?.slice(0, 90)})`);
+  }
+  // a graph padded past the strings the Brain checks cannot hide a path behind them: refused (fails closed)
+  const padded = { graph: { name: "x", nodes: [{ id: "pad", type: "text.value", version: "1", params: { junk: Array.from({ length: 4100 }, (_, i) => `j${i}`) } }, { id: "in", type: "input.files", version: "1", params: { paths: [secret] } }] }, version: 1 };
+  const deep = { graph: { name: "x", nodes: [{ id: "in", type: "input.files", version: "1", params: { paths: [JSON.parse(`${"[".repeat(30)}${JSON.stringify(secret)}${"]".repeat(30)}`)] } }] }, version: 1 };
+  const pd = S(g("graph_save_recipe"), padded, scope);
+  const dp = S(g("graph_save_recipe"), deep, scope);
+  ok(!pd.allow && !pd.ask && /too large/.test(pd.message) && !dp.allow && !dp.ask, `a graph with more than 4,000 values or nested too deep is refused, not passed unchecked (${pd.message?.slice(0, 70)})`);
+  ok(S(g("graph_save_recipe"), { graph: { name: "x", nodes: [{ id: "pad", type: "text.value", version: "1", params: { junk: Array.from({ length: 3000 }, (_, i) => `j${i}`) } }] }, version: 1 }, scope).allow, "a big graph under the limit still saves");
+  const outside = path.join(tmp, "elsewhere-spira", "clip.mp4");
+  ok(S(g("graph_save_recipe"), withPath(outside), scope).allow && S(g("graph_run"), { id: "sp_1", fields: { clip: outside } }, scope).allow, "a file outside the project in a graph is saved and run: the run's import asks for it once (13 №445), not the Brain as well");
+  // labels: ru, uz (with ʻ) and en, past and running forms (src/renderer/ws/brain.messages.ts, the steps table)
+  const src = fs.readFileSync(path.join(root, "src", "renderer", "ws", "brain.messages.ts"), "utf8");
+  const from = src.indexOf("export const sm = defineMessages(");
+  const end = src.indexOf("export const am = defineMessages(", from);
+  const tables = src.slice(from, end).split(/\n {2}\},\n {2}\{\n/);
+  ok(tables.length === 3, `the steps table has ru, uz and en (${tables.length})`);
+  const [ru, uz, en] = tables;
+  const label = (table, key) => table.match(new RegExp(`\\n\\s*"${key.replace(/\./g, "\\.")}": "([^"]*)"`))?.[1];
+  for (const t of GRAPH_TOOLS) {
+    const forms = [t, `${t}.ing`].map((k) => [label(ru, k), label(uz, k), label(en, k)]);
+    ok(forms.every((f) => f.every((x) => typeof x === "string" && x.length > 3)), `${t}: labels in ru, uz and en (${forms[0].join(" | ")})`);
+  }
+  const uzAll = GRAPH_TOOLS.flatMap((t) => [label(uz, t), label(uz, `${t}.ing`)]).join(" ");
+  ok(/ʻ/.test(uzAll) && !/['‘’`]/.test(uzAll) && /[Сс]пир/.test(GRAPH_TOOLS.map((t) => label(ru, t)).join(" ")) && /Spira/.test(GRAPH_TOOLS.map((t) => label(en, t)).join(" ")), "uz labels use ʻ (U+02BB) and no other apostrophe; ru says спира, en Spira");
+}
+
 console.log(fails ? `\n${fails} FAILED` : "\nall chat-policy checks passed");
 try {
   fs.rmSync(tmp, { recursive: true, force: true });

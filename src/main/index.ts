@@ -9,9 +9,12 @@ import { ControlServer } from "./control-server";
 import { registerCraftCommands } from "./craft-commands";
 import { registerCloud, type CloudEndpoint, type CloudGatewayRef } from "./cloud";
 import { cloudConfirmFor } from "./cloud-confirm";
-import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, privateInstance, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, unregisterClaude } from "./install";
+import { installClaudeDesktop, installStatus, isClaudeDesktopRunning, keepClaudeDesktopRegistration, migrateLegacyBridgeKey, privateInstance, refreshInstalledSkills, reregisterIfMoved, restartClaudeDesktop, restoreClaudeCodeRegistration, unregisterClaude } from "./install";
 import { Brain, type FastRunState } from "./brain";
 import { createCloudBrain } from "./cloud-brain";
+import { spiraWiring } from "./spira-wiring";
+import type { SpiraHandle, SpiraWiring } from "../engine/spira/commands";
+import type { SpiraLang } from "../engine/spira/texts";
 import { adviceHeadsFor, registerAdviceCommands } from "./mcp-manager-advice";
 import { MotionHost } from "./motion-host";
 import { HeadsRegistry } from "./heads";
@@ -38,7 +41,7 @@ const shippedFile = (...p: string[]) => {
 };
 
 // Command-line modes that never open a window (the uninstaller, the Setup):
-//   --unregister-claude  remove this installation's `gargona` entries from Claude Desktop / Claude Code;
+//   --unregister-claude  remove this installation's entries (`gargona`, the QA build's `gargona-qa`) from Claude Desktop / Claude Code;
 //                        exit 0, or 3 when an entry was removed while Claude Desktop runs (it may write the
 //                        entry back from memory: the uninstaller then asks the user to restart Claude)
 //   --register-claude    connect this installation to Claude Desktop and Claude Code (+ skills)
@@ -543,6 +546,26 @@ function localGateway(): LocalGatewayModule | null {
   return localGatewayLoaded;
 }
 
+/** spira-engine's command module (src/engine/spira/commands.ts, Contract C). */
+interface SpiraEngineModule {
+  registerSpiraCommands(engine: Engine, wiring: SpiraWiring): SpiraHandle;
+}
+let spiraLoaded: SpiraEngineModule | null | undefined;
+/** The Спира's questions and its runs' end (registerSpiraCommands' handle): closed on quit. */
+let spiraHandle: SpiraHandle | null = null;
+/** The Спира engine module, loaded lazily like the local gateway; null in a build without it (no spira.* commands). */
+function spiraEngine(): SpiraEngineModule | null {
+  if (spiraLoaded !== undefined) return spiraLoaded;
+  try {
+    const m = require("../engine/spira/commands") as Partial<SpiraEngineModule>;
+    spiraLoaded = typeof m.registerSpiraCommands === "function" ? (m as SpiraEngineModule) : null;
+  } catch (e: any) {
+    console.error(`[gargona] the Spira engine could not load: ${e?.message || e}`);
+    spiraLoaded = null;
+  }
+  return spiraLoaded;
+}
+
 async function start() {
   // Managed tools first (Settings › Components, components.ts): initComponents() points GARGONA_FFMPEG /
   // _FFPROBE / _STT_PYTHON at installed components (or system ones) before the engine looks; the yt-dlp
@@ -577,7 +600,9 @@ async function start() {
   eng.skillsDir = path.join(appRoot, "skills");
   // Heads: built-in + every MCP server the user connected to Claude Code / claude.ai / Claude Desktop.
   // Optional: a broken Claude Desktop/Code config or a missing CLI must never keep the editor from opening.
-  const heads = new HeadsRegistry();
+  // A private instance (a test run, a second copy) never runs the real `claude mcp list` (it would start every
+  // server in the owner's ~/.claude.json) unless it has a stand-in CLI (GARGONA_CLAUDE).
+  const heads = new HeadsRegistry({ privateInstance: PRIVATE_INSTANCE });
   // The speech component may be installed while the editor runs (applyToEngine updates eng.sttPython).
   heads.sttReady = () => {
     const py = eng.sttPython || sttPython;
@@ -591,10 +616,16 @@ async function start() {
       return [];
     }
   };
+  // A list with servers stays fresh 12 h, an empty one 5 min (heads.ts EMPTY_TTL_MS, QA 19.10 (b)).
   if (!heads.fresh()) setTimeout(() => heads.refresh().then(() => send("heads", headsList())).catch(() => {}), 4000);
+  /** Re-check a stale or empty server list in the background (throttled in heads.ts); the answer arrives on "heads". */
+  const recheckHeads = () => {
+    if (heads.needsRecheck()) heads.refresh().then(() => send("heads", headsList())).catch(() => {});
+  };
   eng.registerCommand("heads.list", {
     mutates: false,
     handler: () => {
+      recheckHeads();
       try {
         return heads.describe();
       } catch (e: any) {
@@ -629,6 +660,28 @@ async function start() {
   projects.enableAutosave();
   // «Брак» (E1.4): craft.review and craft.panel / fix / mark / unmark / feedback / recheck (craft-commands.ts).
   registerCraftCommands(eng);
+  // Sprint 5a «Спира»: the spira.* commands (spira-engine, Contract C) with the app's wiring (spira-wiring.ts,
+  // Contract D): cloud-confirm tickets, imports through command-guard, Claude and head steps through the Brain
+  // (read when a step runs: the Brain starts further down). Registered before the control server starts, so the
+  // bridge's first hello lists them. The run events reach the window on the "spira" channel (below).
+  const spiraMod = spiraEngine();
+  if (spiraMod) {
+    try {
+      spiraHandle = spiraMod.registerSpiraCommands(
+        eng,
+        spiraWiring({
+          engine: eng,
+          brain: () => brain,
+          heads,
+          handle: () => spiraHandle,
+          lang: () => uiLang() as SpiraLang,
+          motionRuntime: () => `gargona ${app.getVersion()} · chromium ${process.versions.chrome || "?"}`,
+        }),
+      );
+    } catch (e: any) {
+      console.error(`[gargona] the Spira commands could not register: ${e?.message || e}`);
+    }
+  }
   // МП0б: Claude's connectors_advise (heads.advise) and the creator's advice journal (connectors.adviceLog,
   // connectors.whyNot); connected heads by the static map's identity — the ones the asking brain can call
   // (the app's Brain: confirmed heads only; Claude Desktop / Code: their own config) — the cloud by its commands.
@@ -645,8 +698,11 @@ async function start() {
   });
   eng.registerCommand("heads.get", {
     mutates: false,
+    // refresh: «Проверить снова» waits for a new check. recheck: opening the Heads tab — a stale or empty
+    // list is re-checked in the background and the list returns at once (registry.checking says so).
     handler: async (q: any) => {
       if (q?.refresh) await heads.refresh().catch(() => {});
+      else if (q?.recheck) recheckHeads();
       return headsList();
     },
   });
@@ -798,6 +854,12 @@ async function start() {
   // end reach the window's dialog (CloudConfirm.tsx) on the "cloud" channel.
   eng.on("cloud.confirm", (r) => send("cloud", { type: "confirm", request: r }));
   eng.on("cloud.confirmDone", (d) => send("cloud", { type: "confirmDone", id: d?.id }));
+  // Sprint 5a «Спира»: the engine host's run events (registerSpiraCommands, spira-engine) reach the window on the
+  // "spira" channel as { type: progress | run | ask | askDone, ...event } (the channel's type wins over an event
+  // field of that name). Harmless before the commands exist: nothing emits these events then.
+  for (const type of ["progress", "run", "ask", "askDone"] as const) {
+    eng.on(`spira.${type}`, (e: any) => send("spira", { ...(e && typeof e === "object" ? e : { value: e }), type }));
+  }
 
   protocol.handle("gargona", (req) => {
     const url = new URL(req.url);
@@ -1084,9 +1146,24 @@ async function start() {
       try {
         const moved = reregisterIfMoved(appRoot);
         if (moved) eng.emit("activity", { id: `r${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Gargona moved: Claude now starts it from the new folder (${moved.desktop.length} Claude Desktop config${moved.desktop.length === 1 ? "" : "s"}; ${moved.claudeCode})`, ok: true });
+        // QA 19.10 (c): an older QA build had taken the `gargona` key; its migration moved it to `gargona-qa`.
+        const restored = restoreClaudeCodeRegistration(appRoot);
+        if (restored) eng.emit("activity", { id: `c${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Gargona registered in Claude Code again (${restored})`, ok: true });
         refreshInstalledSkills(appRoot);
       } catch (e: any) {
         console.error(`[gargona] re-registration failed: ${e?.message || e}`);
+      }
+    }, 5000).unref?.();
+  }
+  // QA 19.10 (c): the QA build registers under its own key `gargona-qa`. Its old registration under the product's
+  // key `gargona` (this copy's root or the QA home) moves there once; a `gargona` entry of another root stays.
+  if (app.isPackaged && product().channel === "qa" && !PRIVATE_INSTANCE) {
+    setTimeout(() => {
+      try {
+        const m = migrateLegacyBridgeKey(appRoot);
+        if (m) eng.emit("activity", { id: `q${Date.now()}`, at: Date.now(), source: "system", method: "claude.register", summary: `Gargona QA now uses its own Claude key «gargona-qa» (${m.desktop.length} Claude Desktop config${m.desktop.length === 1 ? "" : "s"}${m.claudeCode ? `; ${m.claudeCode}` : ""})`, ok: true });
+      } catch (e: any) {
+        console.error(`[gargona] QA key migration failed: ${e?.message || e}`);
       }
     }, 5000).unref?.();
   }
@@ -1101,6 +1178,11 @@ function shutdown() {
   stopKeeper?.();
   license?.stop();
   control?.stop();
+  // the Спира's runs stop before their next step and its questions close (their journals let them resume)
+  try {
+    spiraHandle?.close();
+  } catch {}
+  spiraHandle = null;
   brain?.dispose();
   engine?.shutdown();
   // after the engine: no cloud call is left to ask for an endpoint once the local gateway is stopped. The

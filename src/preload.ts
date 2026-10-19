@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
-const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "region", "components", "update", "ytplayer", "cloud"];
+const channels = ["project", "analysis", "activity", "playback", "export", "selection", "clients", "warn", "brain", "stt", "heads", "motion-progress", "saved", "research", "license", "region", "components", "update", "ytplayer", "cloud", "spira"];
 // Per-launch key for gargona://file (see main/index.ts); only the editor's main frame gets it.
 const mediaKey = (process.argv.find((a) => a.startsWith("--gargona-media-key=")) || "").slice("--gargona-media-key=".length);
 // App identity from the main process (packaged build, version, opened by Gargona-Setup).

@@ -16,13 +16,34 @@
 // Claude file this module reads or writes (AppData\Roaming\Claude, AppData\Local\Packages\Claude_*,
 // .claude.json, .claude\skills). With it set the Claude Code CLI is never run: its config is edited
 // directly, so a test can never reach the real ~/.claude.json.
+//
+// Flavours (QA 19.10 (c)): the product registers its bridge under the key `gargona`, the QA flavour under
+// `gargona-qa` (bridgeKey), in Claude Desktop and in Claude Code alike. Each flavour reads, writes and
+// removes only its own key; a QA build that finds its old registration under `gargona` (its own root or
+// home) moves it to `gargona-qa` (migrateLegacyBridgeKey) and never touches a `gargona` entry of another root.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gargonaHome, isPrivateHome } from "../shared/paths";
-import { product, unpackedPath } from "./product";
+import { flavorHome, product, unpackedPath } from "./product";
 import { sysExe } from "../shared/sysexe";
+
+/** Keys a Gargona bridge is registered under: the product's and the QA flavour's. */
+export const BRIDGE_KEYS = ["gargona", "gargona-qa"] as const;
+export type BridgeKey = (typeof BRIDGE_KEYS)[number];
+/** The key every build used before the QA flavour got its own. */
+const PRODUCT_KEY: BridgeKey = "gargona";
+
+/** This flavour's key in Claude Desktop's and Claude Code's mcpServers: `gargona`, or `gargona-qa` for the QA build. */
+export function bridgeKey(appRoot?: string): BridgeKey {
+  return product(appRoot).channel === "qa" ? "gargona-qa" : PRODUCT_KEY;
+}
+
+/** Is this server name a Gargona bridge (either flavour)? Heads and the advice never treat one as a head. */
+export function isBridgeKey(name: unknown): boolean {
+  return typeof name === "string" && /^gargona(-qa)?$/i.test(name.trim());
+}
 
 export interface ConfigLocation {
   path: string;
@@ -163,7 +184,7 @@ export function bridgeEntry(appRoot: string, clientName: string, opts: { package
   const packaged = opts.packaged ?? isPackagedRoot(appRoot);
   if (packaged) {
     // The QA flavour keeps its data in its own home (~/.gargona-qa): its bridge must look there too.
-    const home = opts.home !== undefined ? opts.home : product().channel === "qa" ? process.env.GARGONA_HOME || null : null;
+    const home = opts.home !== undefined ? opts.home : product(appRoot).channel === "qa" ? process.env.GARGONA_HOME || null : null;
     return { command: opts.execPath || process.execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: "1", GARGONA_CLIENT_NAME: clientName, ...(home ? { GARGONA_HOME: home } : {}) } };
   }
   return { command: findNode(), args: [script], env: { GARGONA_CLIENT_NAME: clientName } };
@@ -247,17 +268,20 @@ function sameEntry(a: any, b: { command: string; args: string[]; env?: Record<st
   }
 }
 
-export function claudeCodeEntry(): any {
-  return readJsonConfig(claudeCodeConfigFile()).mcpServers?.gargona;
+/** The Claude Code user-scope entry under `key` (default: this flavour's key). */
+export function claudeCodeEntry(key: BridgeKey = bridgeKey()): any {
+  return readJsonConfig(claudeCodeConfigFile()).mcpServers?.[key];
 }
 
 // desktopInstalled means "Gargona is registered in every Claude Desktop config that matters";
 // desktopPresent means "Claude Desktop is on this machine", so the UI can offer to connect it.
-export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; desktopPresent: boolean; claudeCodeInstalled: boolean; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
+// Flavour-aware: the QA build reports its `gargona-qa` entries, the product its `gargona` ones.
+export function installStatus(appRoot: string): { desktopConfig: string; desktopInstalled: boolean; desktopPresent: boolean; claudeCodeInstalled: boolean; key: BridgeKey; locations: { path: string; kind: string; registered: boolean; broken?: boolean }[] } {
   const want = serverEntry(appRoot);
+  const key = bridgeKey(appRoot);
   const locations = claudeDesktopConfigLocations().map((l) => {
     let registered = false;
-    if (l.exists) registered = sameEntry(readJsonConfig(l.path).mcpServers?.gargona, want);
+    if (l.exists) registered = sameEntry(readJsonConfig(l.path).mcpServers?.[key], want);
     // A config that exists but is not valid JSON: Claude Desktop will not load Gargona from it.
     const broken = l.exists && configIsBroken(l.path);
     return { path: l.path, kind: l.kind, registered, ...(broken ? { broken: true } : {}) };
@@ -268,14 +292,21 @@ export function installStatus(appRoot: string): { desktopConfig: string; desktop
     desktopConfig: primary?.path || "",
     desktopInstalled,
     desktopPresent: desktopInstalled || claudeDesktopPresent(),
-    claudeCodeInstalled: sameEntry(claudeCodeEntry(), want) && claudeCodeEntry()?.env?.GARGONA_CLIENT_NAME === "Claude Code",
+    claudeCodeInstalled: sameEntry(claudeCodeEntry(key), want) && claudeCodeEntry(key)?.env?.GARGONA_CLIENT_NAME === "Claude Code",
+    key,
     locations,
   };
 }
 
-function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: { backup?: boolean } = {}): { ok: boolean; backup?: string; error?: string; changed?: boolean } {
+/**
+ * Put `entry` under `key` in a Claude config. Only that key is written: the other flavour's entry and every
+ * other server keep their values (the file is parsed and written back as a whole, atomically).
+ */
+function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: { backup?: boolean } = {}, key: BridgeKey = PRODUCT_KEY): { ok: boolean; backup?: string; error?: string; changed?: boolean } {
   let cfg: any = {};
   let backup: string | undefined;
+  // The previous product name's entry is the product's to clean up, never the QA build's.
+  const dropLegacyName = key === PRODUCT_KEY;
   if (fs.existsSync(file)) {
     try {
       cfg = readJsonConfigStrict(file);
@@ -283,7 +314,8 @@ function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: {
       return { ok: false, error: `${file} is not valid JSON (${e?.message || e}); fix it or remove it, then retry. It was left untouched.` };
     }
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return { ok: false, error: `${file} does not contain a JSON object; left untouched.` };
-    if (sameEntry(cfg.mcpServers?.gargona, entry) && JSON.stringify(cfg.mcpServers.gargona.env || {}) === JSON.stringify(entry.env) && !cfg.mcpServers?.fablecut) return { ok: true, changed: false };
+    const cur = cfg.mcpServers?.[key];
+    if (sameEntry(cur, entry) && JSON.stringify(cur.env || {}) === JSON.stringify(entry.env) && !(dropLegacyName && cfg.mcpServers?.fablecut)) return { ok: true, changed: false };
     if (opts.backup !== false) {
       backup = `${file}.bak-${Date.now()}`;
       fs.copyFileSync(file, backup);
@@ -292,8 +324,8 @@ function writeEntry(file: string, entry: ReturnType<typeof serverEntry>, opts: {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
   cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
-  delete cfg.mcpServers.fablecut; // previous product name
-  cfg.mcpServers.gargona = entry;
+  if (dropLegacyName) delete cfg.mcpServers.fablecut; // previous product name
+  cfg.mcpServers[key] = entry;
   atomicJson(file, cfg);
   return { ok: true, backup, changed: true };
 }
@@ -305,10 +337,10 @@ function atomicJson(file: string, value: any) {
 }
 
 /**
- * Remove `mcpServers.gargona` from a config when it starts this installation's bridge. Entries of
+ * Remove `mcpServers[key]` from a config when it starts this installation's bridge. Entries of
  * another copy (a developer checkout, another install folder) are left alone.
  */
-function removeOwnEntry(file: string, appRoot: string, opts: { backup?: boolean } = {}): { removed: boolean; reason?: string; backup?: string } {
+function removeOwnEntry(file: string, appRoot: string, opts: { backup?: boolean } = {}, key: BridgeKey = PRODUCT_KEY): { removed: boolean; reason?: string; backup?: string } {
   if (!fs.existsSync(file)) return { removed: false, reason: "no config" };
   let cfg: any;
   try {
@@ -316,7 +348,7 @@ function removeOwnEntry(file: string, appRoot: string, opts: { backup?: boolean 
   } catch {
     return { removed: false, reason: "not valid JSON (left untouched)" };
   }
-  const e = cfg?.mcpServers?.gargona;
+  const e = cfg?.mcpServers?.[key];
   if (!e) return { removed: false, reason: "not registered" };
   if (!entryBelongsTo(e, appRoot)) return { removed: false, reason: "registered for another copy of Gargona (left alone)" };
   let backup: string | undefined;
@@ -328,9 +360,87 @@ function removeOwnEntry(file: string, appRoot: string, opts: { backup?: boolean 
       backup = undefined;
     }
   }
-  delete cfg.mcpServers.gargona;
+  delete cfg.mcpServers[key];
   atomicJson(file, cfg);
   return { removed: true, backup };
+}
+
+/**
+ * Keys this installation removes on uninstall: its own key, and for the QA build also an old `gargona`
+ * entry that starts THIS copy's bridge (registered before the QA flavour had its own key).
+ */
+function ownKeys(appRoot: string): BridgeKey[] {
+  const key = bridgeKey(appRoot);
+  return key === PRODUCT_KEY ? [key] : [key, PRODUCT_KEY];
+}
+
+/**
+ * Is a `gargona` entry the QA build's own old registration? It starts this copy's bridge, or it carries the
+ * QA home (GARGONA_HOME=~/.gargona-qa: a QA build installed in another folder before). The product's and a
+ * developer checkout's entries never carry a GARGONA_HOME (bridgeEntry), so they never match.
+ */
+function legacyQaEntry(entry: any, appRoot: string): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  if (entryBelongsTo(entry, appRoot)) return true;
+  const h = entry.env?.GARGONA_HOME;
+  if (typeof h !== "string" || !h.trim()) return false;
+  const homes = [flavorHome(product(appRoot)), process.env.GARGONA_HOME].filter((x): x is string => !!x && !!x.trim());
+  return homes.some((x) => samePath(h, x));
+}
+
+/** Move the QA build's old `gargona` entry of one Claude Desktop config to `key` (`gargona-qa`). */
+function moveLegacyEntry(file: string, appRoot: string, key: BridgeKey, entry: ServerEntry): boolean {
+  let cfg: any;
+  try {
+    cfg = readJsonConfigStrict(file);
+  } catch {
+    return false; // not valid JSON: left untouched
+  }
+  const servers = cfg?.mcpServers;
+  if (!servers || typeof servers !== "object" || !legacyQaEntry(servers[PRODUCT_KEY], appRoot)) return false;
+  try {
+    fs.copyFileSync(file, `${file}.bak-${Date.now()}`);
+  } catch {
+    /* no backup: the move is still safe (only our own entry changes) */
+  }
+  delete servers[PRODUCT_KEY];
+  // An entry already under our key is the newer one: keep it.
+  if (!servers[key]) servers[key] = entry;
+  atomicJson(file, cfg);
+  return true;
+}
+
+/**
+ * QA 19.10 (c): the QA build used to register under the product's key `gargona` and so replaced the
+ * product's entry. When THIS QA build finds such an entry (its root or its home), it moves it to
+ * `gargona-qa` in every Claude Desktop config and in Claude Code. A `gargona` entry of another root (the
+ * product, a developer checkout) is never changed: the product re-registers itself on its next start.
+ * The product build does nothing here (null).
+ */
+export function migrateLegacyBridgeKey(appRoot: string): { desktop: string[]; claudeCode?: string } | null {
+  const key = bridgeKey(appRoot);
+  if (key === PRODUCT_KEY) return null;
+  const desktop: string[] = [];
+  for (const l of claudeDesktopConfigLocations()) {
+    if (!l.exists) continue;
+    try {
+      if (moveLegacyEntry(l.path, appRoot, key, serverEntry(appRoot, "Claude Desktop"))) desktop.push(l.path);
+    } catch {
+      /* mid-write by Claude Desktop: the next start retries */
+    }
+  }
+  let claudeCode: string | undefined;
+  const cc = readJsonConfig(claudeCodeConfigFile()).mcpServers;
+  if (legacyQaEntry(cc?.[PRODUCT_KEY], appRoot)) {
+    if (fakeClaudeHome()) {
+      claudeCode = moveLegacyEntry(claudeCodeConfigFile(), appRoot, key, claudeCodeJsonEntry(serverEntry(appRoot, "Claude Code"))) ? `Claude Code: moved the QA bridge to "${key}"` : undefined;
+    } else if (findClaudeCli()) {
+      // Through the CLI (Claude Code may be running): drop the old key, then register ours unless it is there.
+      const r = runClaudeCli(["mcp", "remove", "--scope", "user", PRODUCT_KEY]);
+      if (r.status === 0 || !claudeCodeEntry(PRODUCT_KEY)) claudeCode = claudeCodeEntry(key) ? `Claude Code: removed the old "${PRODUCT_KEY}" entry of the QA build` : registerClaudeCode(appRoot);
+    }
+  }
+  return desktop.length || claudeCode ? { desktop, ...(claudeCode ? { claudeCode } : {}) } : null;
 }
 
 // Lives in this instance's home: a test or private instance (GARGONA_HOME) has its own, empty one.
@@ -346,12 +456,23 @@ function setWanted(appRoot: string) {
   }
 }
 
-function readWanted(): { wanted: boolean; appRoot?: string } {
+function readWanted(): { wanted: boolean; appRoot?: string; codeRestored?: boolean } {
   try {
     const j = JSON.parse(fs.readFileSync(wantFile(), "utf8"));
-    return { wanted: !!j?.wanted, appRoot: typeof j?.appRoot === "string" && j.appRoot ? j.appRoot : undefined };
+    return { wanted: !!j?.wanted, appRoot: typeof j?.appRoot === "string" && j.appRoot ? j.appRoot : undefined, ...(j?.codeRestored ? { codeRestored: true } : {}) };
   } catch {
     return { wanted: false };
+  }
+}
+
+/** Add facts to the wanted file, keeping what it says (one-time marks such as codeRestored). */
+function markWanted(extra: Record<string, unknown>) {
+  try {
+    const j = JSON.parse(fs.readFileSync(wantFile(), "utf8"));
+    if (!j || typeof j !== "object" || Array.isArray(j)) return;
+    fs.writeFileSync(wantFile(), JSON.stringify({ ...j, ...extra }, null, 2));
+  } catch {
+    /* no wanted file: nothing to mark */
   }
 }
 
@@ -385,12 +506,14 @@ export function keepClaudeDesktopRegistration(appRoot: string, onRestore: (file:
   // a run from another checkout would otherwise repoint Claude Desktop at that checkout.
   if (isPrivateHome() && process.env.GARGONA_KEEP_REGISTRATION !== "1") return () => {};
   const entry = serverEntry(appRoot, "Claude Desktop");
+  const key = bridgeKey(appRoot);
   const watchers: fs.FSWatcher[] = [];
   const timers = new Map<string, NodeJS.Timeout>();
   const check = (file: string) => {
     if (!isWantedBy(appRoot) || !fs.existsSync(file)) return;
     try {
-      const r = writeEntry(file, entry, { backup: false });
+      // Only this flavour's key: the keeper never writes the other flavour's entry back over its own.
+      const r = writeEntry(file, entry, { backup: false }, key);
       if (r.ok && r.changed) onRestore(file);
     } catch {
       /* the file may be mid-write; the next change event retries */
@@ -459,23 +582,30 @@ export function findClaudeCli(): { script: string; node?: string } | null {
   return null;
 }
 
+/** Register this flavour's bridge in Claude Code (user scope) under its own key (bridgeKey). */
 export function registerClaudeCode(appRoot: string): string {
   const entry = serverEntry(appRoot, "Claude Code");
-  if (fakeClaudeHome()) return writeClaudeCodeJson(entry);
-  // Drop the registration made under the previous product name.
-  if (readJsonConfig(claudeCodeConfigFile()).mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
-  const current = claudeCodeEntry();
+  const key = bridgeKey(appRoot);
+  if (fakeClaudeHome()) return writeClaudeCodeJson(entry, key);
+  // Drop the registration made under the previous product name (the product's, never the QA build's).
+  if (key === PRODUCT_KEY && readJsonConfig(claudeCodeConfigFile()).mcpServers?.fablecut) runClaudeCli(["mcp", "remove", "--scope", "user", "fablecut"]);
+  const current = claudeCodeEntry(key);
   if (sameEntry(current, entry) && current?.env?.GARGONA_CLIENT_NAME === "Claude Code") return "Claude Code: already registered";
   if (!findClaudeCli()) return "Claude Code CLI not found (skipped)";
-  if (current) runClaudeCli(["mcp", "remove", "--scope", "user", "gargona"]);
+  if (current) runClaudeCli(["mcp", "remove", "--scope", "user", key]);
   // add-json takes the whole entry as one argument (the variadic -e of `mcp add` would swallow the name).
-  const r = runClaudeCli(["mcp", "add-json", "--scope", "user", "gargona", JSON.stringify({ type: "stdio", command: entry.command, args: entry.args, env: entry.env })]);
+  const r = runClaudeCli(["mcp", "add-json", "--scope", "user", key, JSON.stringify(claudeCodeJsonEntry(entry))]);
   if (r.status === 0) return "Claude Code: registered (user scope)";
   return `Claude Code: registration failed (${r.out.trim().split(/\r?\n/).slice(-1)[0] || "unknown error"})`;
 }
 
-/** Write the Claude Code user-scope entry straight into the (stand-in) .claude.json. */
-function writeClaudeCodeJson(entry: ServerEntry): string {
+/** The shape Claude Code keeps a stdio server in. */
+function claudeCodeJsonEntry(entry: ServerEntry): ServerEntry & { type: "stdio" } {
+  return { type: "stdio", command: entry.command, args: entry.args, env: entry.env };
+}
+
+/** Write the Claude Code user-scope entry straight into the (stand-in) .claude.json, under `key` only. */
+function writeClaudeCodeJson(entry: ServerEntry, key: BridgeKey): string {
   const file = claudeCodeConfigFile();
   let cfg: any = {};
   if (fs.existsSync(file)) {
@@ -485,25 +615,54 @@ function writeClaudeCodeJson(entry: ServerEntry): string {
       return `Claude Code: ${file} is not valid JSON (left untouched)`;
     }
   } else fs.mkdirSync(path.dirname(file), { recursive: true });
-  const current = cfg?.mcpServers?.gargona;
+  const current = cfg?.mcpServers?.[key];
   if (sameEntry(current, entry) && current?.env?.GARGONA_CLIENT_NAME === "Claude Code") return "Claude Code: already registered";
   cfg.mcpServers = cfg.mcpServers && typeof cfg.mcpServers === "object" ? cfg.mcpServers : {};
-  cfg.mcpServers.gargona = { type: "stdio", command: entry.command, args: entry.args, env: entry.env };
+  cfg.mcpServers[key] = claudeCodeJsonEntry(entry);
   atomicJson(file, cfg);
   return "Claude Code: registered (user scope)";
 }
 
-/** Remove this installation's Claude Code registration (the CLI when present, else the JSON). */
-export function unregisterClaudeCode(appRoot: string): string {
-  const current = claudeCodeEntry();
+/** Remove this installation's entry under one key from Claude Code (the CLI when present, else the JSON). */
+function unregisterClaudeCodeKey(appRoot: string, key: BridgeKey): string {
+  const current = claudeCodeEntry(key);
   if (!current) return "Claude Code: not registered";
   if (!entryBelongsTo(current, appRoot)) return "Claude Code: registered for another copy of Gargona (left alone)";
   if (!fakeClaudeHome() && findClaudeCli()) {
-    const r = runClaudeCli(["mcp", "remove", "--scope", "user", "gargona"]);
-    if (r.status === 0 || !claudeCodeEntry()) return "Claude Code: removed";
+    const r = runClaudeCli(["mcp", "remove", "--scope", "user", key]);
+    if (r.status === 0 || !claudeCodeEntry(key)) return "Claude Code: removed";
   }
-  const r = removeOwnEntry(claudeCodeConfigFile(), appRoot, { backup: false });
+  const r = removeOwnEntry(claudeCodeConfigFile(), appRoot, { backup: false }, key);
   return r.removed ? "Claude Code: removed" : `Claude Code: ${r.reason || "not removed"}`;
+}
+
+/**
+ * Remove this installation's Claude Code registration: its own key; the QA build also removes an old
+ * `gargona` entry when it starts THIS copy (never the product's).
+ */
+export function unregisterClaudeCode(appRoot: string): string {
+  const [own, ...legacy] = ownKeys(appRoot);
+  const msg = unregisterClaudeCodeKey(appRoot, own);
+  for (const k of legacy) if (entryBelongsTo(claudeCodeEntry(k), appRoot) && unregisterClaudeCodeKey(appRoot, k) === "Claude Code: removed") return "Claude Code: removed";
+  return msg;
+}
+
+/**
+ * The product re-registers itself in Claude Code on start when the creator had connected THIS copy, its
+ * key is gone and the other flavour's key is there (an older QA build took the `gargona` key, and the QA
+ * build's migration moved it to `gargona-qa`). Only an absent key is filled: an entry of another copy is
+ * never replaced, and a creator who removed Gargona from Claude Code by hand (no QA entry) is left alone.
+ * It happens once per connection (a flag in the wanted file; connecting again clears it): a creator who
+ * removes `gargona` by hand afterwards, while a `gargona-qa` entry is there, does not get it back every start.
+ */
+export function restoreClaudeCodeRegistration(appRoot: string): string | null {
+  const key = bridgeKey(appRoot);
+  const other = BRIDGE_KEYS.find((k) => k !== key)!;
+  if (!isWantedBy(appRoot) || readWanted().codeRestored || claudeCodeEntry(key) || !claudeCodeEntry(other)) return null;
+  if (!fakeClaudeHome() && !findClaudeCli()) return null;
+  const r = registerClaudeCode(appRoot);
+  markWanted({ codeRestored: Date.now() });
+  return r;
 }
 
 /** Gargona's skills shipped with this copy (folder names with a SKILL.md). */
@@ -581,6 +740,13 @@ export function installSkills(appRoot: string): { installed: string[]; dir: stri
 
 export function installClaudeDesktop(appRoot: string): { ok: boolean; desktopConfig: string; written: string[]; errors: string[]; backup?: string; claudeCode?: string; skills?: string[]; message: string; claudeRunning: boolean } {
   const entry = serverEntry(appRoot, "Claude Desktop");
+  const key = bridgeKey(appRoot);
+  // The QA build first moves its old `gargona` registration (its own root or home) to `gargona-qa`.
+  try {
+    migrateLegacyBridgeKey(appRoot);
+  } catch {
+    /* a config mid-write: the entries below are still written under our key */
+  }
   const locs = claudeDesktopConfigLocations();
   const written: string[] = [];
   const errors: string[] = [];
@@ -589,7 +755,7 @@ export function installClaudeDesktop(appRoot: string): { ok: boolean; desktopCon
   for (const l of locs) {
     // The classic file is only written when it already exists or when no MSIX copy exists.
     if (l.kind === "classic" && !l.exists && locs.some((x) => x.kind === "msix")) continue;
-    const r = writeEntry(l.path, entry);
+    const r = writeEntry(l.path, entry, {}, key);
     if (r.ok) {
       written.push(l.path);
       backup = backup || r.backup;
@@ -613,13 +779,17 @@ export interface UnregisterResult {
 
 /**
  * Undo «Connect to Claude» for THIS installation (the uninstaller runs `Gargona.exe --unregister-claude`):
- * remove `gargona` from every Claude Desktop config and from Claude Code when it starts this copy's
- * bridge, and remove Gargona's skills when no other copy of Gargona stays registered.
+ * remove this flavour's key (`gargona` / `gargona-qa`) from every Claude Desktop config and from Claude
+ * Code when it starts this copy's bridge (the QA build also its old `gargona` entry of this copy), never the
+ * other flavour's entry, and remove Gargona's skills when no Gargona bridge of either flavour stays registered.
  */
 export function unregisterClaude(appRoot: string): UnregisterResult {
+  const [own, ...legacy] = ownKeys(appRoot);
   const desktop = claudeDesktopConfigLocations().map((l) => {
     try {
-      const r = removeOwnEntry(l.path, appRoot);
+      const r = removeOwnEntry(l.path, appRoot, {}, own);
+      const old = legacy.map((k) => removeOwnEntry(l.path, appRoot, {}, k)).some((x) => x.removed);
+      if (old && !r.removed) return { path: l.path, removed: true };
       return { path: l.path, removed: r.removed, ...(r.reason ? { reason: r.reason } : {}) };
     } catch (e: any) {
       return { path: l.path, removed: false, reason: String(e?.message || e) };
@@ -632,8 +802,9 @@ export function unregisterClaude(appRoot: string): UnregisterResult {
     claudeCode = `Claude Code: ${e?.message || e}`;
   }
   clearWanted(appRoot);
-  // Skills are shared by every copy: keep them while Claude still has another Gargona registered.
-  const stillRegistered = claudeDesktopConfigLocations().some((l) => !!readJsonConfig(l.path).mcpServers?.gargona) || !!claudeCodeEntry();
+  // Skills are shared by every copy and both flavours: keep them while Claude still has a Gargona registered.
+  const anyBridge = (servers: any) => BRIDGE_KEYS.some((k) => !!servers?.[k]);
+  const stillRegistered = claudeDesktopConfigLocations().some((l) => anyBridge(readJsonConfig(l.path).mcpServers)) || anyBridge(readJsonConfig(claudeCodeConfigFile()).mcpServers);
   const skills: string[] = [];
   if (!stillRegistered) {
     for (const name of shippedSkills(appRoot)) {
@@ -659,20 +830,21 @@ export function reregisterIfMoved(appRoot: string): { desktop: string[]; claudeC
   const w = readWanted();
   if (!w.wanted || !w.appRoot || samePath(w.appRoot, appRoot) || !isPackagedRoot(w.appRoot) || !isPackagedRoot(appRoot)) return null;
   const entry = serverEntry(appRoot, "Claude Desktop");
+  const key = bridgeKey(appRoot);
   const desktop: string[] = [];
   for (const l of claudeDesktopConfigLocations()) {
     if (!l.exists) continue;
-    const cur = readJsonConfig(l.path).mcpServers?.gargona;
+    const cur = readJsonConfig(l.path).mcpServers?.[key];
     // Only move entries that still point at the old copy (the user may have changed them by hand).
     if (cur && !entryBelongsTo(cur, w.appRoot)) continue;
     try {
-      if (writeEntry(l.path, entry).ok) desktop.push(l.path);
+      if (writeEntry(l.path, entry, {}, key).ok) desktop.push(l.path);
     } catch {
       /* mid-write: the keeper retries */
     }
   }
   let claudeCode = "Claude Code: unchanged";
-  const cc = claudeCodeEntry();
+  const cc = claudeCodeEntry(key);
   if (cc && entryBelongsTo(cc, w.appRoot)) claudeCode = registerClaudeCode(appRoot);
   setWanted(appRoot);
   return { desktop, claudeCode, from: w.appRoot };

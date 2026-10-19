@@ -24,6 +24,7 @@
 //     left, the creator's yes for that one generation: the same question as for outside clients
 //     (cloud.confirm, 120 s, no answer is a no). Credits come back to the allowance only when
 //     cloud.generate says nothing started (a CLOUD_NOT_STARTED code).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -234,8 +235,36 @@ export interface CloudBrainTask extends Omit<ClientTask, "project"> {
   project?: string;
 }
 
+/** A one-shot task (a Спира's Claude step, brain.ts spiraTask): no tools, no remembered conversation. */
+export interface CloudOneShotTask {
+  prompt: string;
+  /** Credits the person approved for this step: Cloud head generations up to this (0: none). */
+  cloudCredits: number;
+  lang?: string;
+  signal?: AbortSignal;
+}
+
+/** The editor of a one-shot task: no tools at all (the brain sees an empty list; a call is refused). */
+export const NO_TOOLS_EDITOR: LocalEditor = {
+  async listTools() {
+    return { tools: [] };
+  },
+  async callTool(name) {
+    return { content: [{ type: "text", text: `Error: ${String(name).slice(0, 80)} is not available: this step of a Спира has no tools.` }], isError: true };
+  },
+};
+
+/** Remembers nothing: a one-shot task never continues, and never pushes out, the creator's conversations. */
+const NO_MEMORY: ConversationMemory = { get: () => null, set: () => undefined, delete: () => undefined };
+
 export interface CloudBrain {
   run(task: CloudBrainTask): Promise<ClientOutcome>;
+  /**
+   * A Спира's Claude step: one routine task without tools, folders or a remembered conversation, whose
+   * generation allowance is what the person approved for the step (a Claude step's 0: no generation; above
+   * it the answer is a no, never a question).
+   */
+  oneShot(task: CloudOneShotTask): Promise<ClientOutcome>;
   /** Forget a project's conversation of one kind (default: the open project, creative). */
   forget(project?: string, kind?: "creative" | "routine"): Promise<void>;
   /** Stop the bridge child (app quit). */
@@ -305,6 +334,15 @@ export function createCloudBrain(deps: CloudBrainDeps): CloudBrain {
       };
     return client.c;
   };
+  let single: { url: string; c: CloudBrainClient } | null = null;
+  const oneShotClientFor = (url: string) => {
+    if (single?.url !== url)
+      single = {
+        url,
+        c: new CloudBrainClient({ baseUrl: url, token: () => token, editor: NO_TOOLS_EDITOR, conversations: NO_MEMORY, quote, approveSpend: async () => false, lang: lang(), ...(deps.client || {}) }),
+      };
+    return single.c;
+  };
   const signedOut = (l: string | undefined): ClientOutcome => ({
     ok: false,
     restarted: false,
@@ -327,6 +365,23 @@ export function createCloudBrain(deps: CloudBrainDeps): CloudBrain {
         if (!ep) return signedOut(l);
         token = ep.token;
         out = await clientFor(ep.url).run(full);
+      }
+      return out;
+    },
+    async oneShot(t) {
+      const l = t.lang ?? lang();
+      let ep = await deps.endpoint();
+      if (!ep) return signedOut(l);
+      token = ep.token;
+      const credits = Math.max(0, Math.min(10_000, Math.floor(Number(t.cloudCredits) || 0)));
+      const task: ClientTask = { project: `spira:${crypto.randomUUID()}`, prompt: t.prompt, kind: "routine", interactive: false, maxTasks: 1, lang: l, roots: [], writeRoots: [], cloudCredits: credits, newConversation: true, ...(t.signal ? { signal: t.signal } : {}) };
+      let out = await oneShotClientFor(ep.url).run(task);
+      if (!out.ok && out.error.code === "auth" && out.error.status === 401 && deps.refreshToken && !t.signal?.aborted) {
+        await deps.refreshToken().catch(() => undefined);
+        ep = await deps.endpoint();
+        if (!ep) return signedOut(l);
+        token = ep.token;
+        out = await oneShotClientFor(ep.url).run(task);
       }
       return out;
     },

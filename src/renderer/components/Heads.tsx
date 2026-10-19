@@ -2,7 +2,7 @@
 // eye and a job line while a head works. Creative heads only; other connected tools (mail, files,
 // databases, deploy, docs) are listed apart and never used by the in-app Brain. Connecting a head is
 // a guide (copy the command or open the official page): Gargona never stores third-party credentials.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, HEAD_ICON, Icon, MenuButton, Progress, SlitEye, Tooltip, fmt, toast as gToast, useLang, type EyeState, type IconName, type MenuEntry } from "../../renderer-next";
 import { draftToBrain, rpc, setPrefs, setState, useStore, type HeadInfo } from "../store";
 import { VoSection, useHeadJobs, useWidth, type HeadJob } from "../ws/voices-shared";
@@ -333,6 +333,14 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
     if (r) setState({ heads: r });
     setBusy(false);
   };
+  // QA 19.10 (b): opening Heads re-checks a stale or empty server list in the background (main decides and
+  // throttles). Render is not blocked: the list shows at once, the empty state reads a static «checking» line
+  // while registry.checking, and the new list arrives on the "heads" channel.
+  useEffect(() => {
+    void rpc<HeadInfo[]>("heads.get", { recheck: true }, { silent: true }).then((r) => {
+      if (r) setState({ heads: r });
+    });
+  }, []);
   const built = heads.filter((h) => h.source === "built-in");
   const registry = built[0]?.registry;
   const connected = heads.filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.creative !== false);
@@ -362,6 +370,8 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
   const other = heads.filter((h) => h.source !== "built-in" && h.source !== "suggested" && h.creative === false);
   const suggested = heads.filter((h) => h.source === "suggested");
   const checking = busy || !!registry?.checking || (registry ? !registry.checked : false);
+  // A background check (start, opening the tab) shows static text only; the spinner is for «Проверить снова» (X3).
+  const spinning = busy;
   const connectedN = [...built, ...creative].filter(ok).length;
   const workingN = [...built, ...creative].filter((h) => ok(h) && (jobs.get(h.id)?.length || 0) > 0).length;
   const summary = [t("heads.connected", { n: connectedN }), workingN ? t("heads.working", { n: workingN }) : null].filter(Boolean).join(" · ");
@@ -384,10 +394,10 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
         <span className="vo-spacer" />
         {compact ? (
           <Tooltip label={checking ? t("heads.checking") : t("heads.refresh")}>
-            <Button size="s" variant="ghost" icon="refresh" loading={checking} disabled={busy} aria-label={checking ? t("heads.checking") : t("heads.refresh")} className="vo-heads-refresh" onClick={() => void refresh()} />
+            <Button size="s" variant="ghost" icon="refresh" loading={spinning} disabled={busy} aria-label={checking ? t("heads.checking") : t("heads.refresh")} className="vo-heads-refresh" onClick={() => void refresh()} />
           </Tooltip>
         ) : (
-          <Button size="s" variant="ghost" icon="refresh" loading={checking} disabled={busy} onClick={() => void refresh()}>
+          <Button size="s" variant="ghost" icon="refresh" loading={spinning} disabled={busy} onClick={() => void refresh()}>
             {checking ? t("heads.checking") : t("heads.refresh")}
           </Button>
         )}
@@ -427,7 +437,13 @@ export default function Heads({ onAsk = draftToBrain }: { onAsk?: (text: string)
         </VoSection>
       )}
       <VoSection id="vo-heads-connected" title={t("heads.connectedGroup")} meta={creative.length || undefined}>
-        {creative.length ? grid(creative) : <p className="vo-hint vo-pad">{checking ? t("heads.empty.checking") : registry && !registry.cli ? t("heads.empty.nocli") : t("heads.empty.none")}</p>}
+        {creative.length ? (
+          grid(creative)
+        ) : (
+          <p className="vo-hint vo-pad" data-heads-empty={checking ? "checking" : registry && !registry.cli ? "nocli" : "none"}>
+            {checking ? t("heads.empty.checking") : registry && !registry.cli ? t("heads.empty.nocli") : t("heads.empty.none")}
+          </p>
+        )}
       </VoSection>
       {suggested.length > 0 && (
         <VoSection id="vo-heads-suggested" title={t("heads.suggested")} meta={suggested.length}>

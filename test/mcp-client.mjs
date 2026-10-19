@@ -101,6 +101,8 @@ const hasCloud = commands.includes("cloud.generate");
 assert(names2.includes("fast_draft_new") === hasFast && names2.includes("fast_start") === hasFast, `fast_* tools listed exactly when the editor offers fast.start (${hasFast})`);
 assert(names2.includes("cloud_generate_video") === hasCloud, `cloud_* tools listed exactly when the editor offers cloud.generate (${hasCloud})`);
 assert(!hasCloud && !names2.some((n) => /^cloud_/.test(n)), "an editor without a gateway offers no cloud.generate, and no cloud_* tool is listed");
+// Sprint 5a «Спира»: graph_* follow the editor's spira.run (every build has it; test/graph-tools.mjs drives them).
+assert(commands.includes("spira.run") && !names.some((n) => /^graph_/.test(n)) && ["graph_list", "graph_estimate", "graph_run", "graph_resume"].every((n) => names2.includes(n)) && !names2.some((n) => /approve/.test(n)), "graph_* tools are listed once the editor offers spira.run (none before; no approve tool)");
 
 await call("project_new", { name: "MCP e2e", width: 1280, height: 720, fps: 30 });
 const imp = await call("media_import", { paths: [path.join(here, "media/talk.mp4")] });
@@ -152,6 +154,24 @@ const act = (await call("editor_recent_activity", { limit: 5 })).json;
 assert(Array.isArray(act) && act.some((a) => a.source === "claude"), "activity log attributes actions to the external client");
 const actAll = (await call("editor_recent_activity", { limit: 100 })).json;
 assert(actAll.some((a) => a.method === "timeline.addClip" && a.target?.clipId === clip.id && a.undoable === true), "activity names the clip timeline_add_clip created and marks it undoable");
+// Sprint 5a «Спира»: a head step's bridge (brain.ts headTask) offers media_import only (GARGONA_TOOLS_ONLY;
+// job_result comes along) and its imports carry a passport naming the head (GARGONA_IMPORT_HEAD).
+{
+  const tH = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist/main/mcp/server.js")], env: { ...baseEnv, GARGONA_CLIENT_NAME: "Gargona Brain · Спира", GARGONA_TOOLS_ONLY: "media_import", GARGONA_IMPORT_HEAD: "tripo@studio:v2" }, stderr: "pipe" });
+  const cH = new Client({ name: "gargona-test-head", version: "0.0.1" });
+  await cH.connect(tH);
+  const only = (await cH.listTools()).tools.map((t) => t.name).sort();
+  assert(JSON.stringify(only) === '["job_result","media_import"]', `GARGONA_TOOLS_ONLY=media_import: the bridge lists media_import and job_result only (${only.join(", ")})`);
+  const headFile = path.join(home, "workspace-head-music.mp3");
+  fs.copyFileSync(path.join(here, "media/music.mp3"), headFile);
+  const rH = await cH.callTool({ name: "media_import", arguments: { paths: [headFile] } });
+  const jH = JSON.parse(rH.content[0].text);
+  const idH = (jH.added || jH)[0]?.id;
+  const proj = (await call("project_get")).json;
+  const mH = proj.media.find((m) => m.id === idH);
+  assert(idH && mH?.gen?.head === "tripo@studio:v2", `GARGONA_IMPORT_HEAD=tripo@studio:v2: the imported medium's passport names the head with the characters a head name may have (head-node HEAD_NAME: @ and : kept) (${JSON.stringify(mH?.gen?.head)})`);
+  await cH.close();
+}
 await client.close();
 // GARGONA_CLOUD_TOOLS=1 registers the cloud head's tools at start (stream 5 switches its backend on).
 {

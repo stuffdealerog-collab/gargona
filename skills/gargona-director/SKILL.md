@@ -1,6 +1,6 @@
 ---
 name: gargona-director
-description: Run a video project end to end in Gargona — from a one-line idea, references or raw files to a finished, exported video. Use when the user asks to make, produce, generate or "собери" a video, reel, ad, clip, intro, explainer or trailer, or to turn photos/footage/music into a finished piece in Gargona. Covers the idea and structure, the storyboard, choosing which head (GPT image, ElevenLabs, Higgsfield, Tripo, Blender, motion, user footage) makes each shot, assembling, reviewing against templated looks and delivering per platform, with the price before every paid generation and honest advice on which services are worth connecting.
+description: Run a video project end to end in Gargona — from a one-line idea, references or raw files to a finished, exported video. Use when the user asks to make, produce, generate or "собери" a video, reel, ad, clip, intro, explainer or trailer, or to turn photos/footage/music into a finished piece in Gargona. Covers the idea and structure, the storyboard, choosing which head (GPT image, ElevenLabs, Higgsfield, Tripo, Blender, motion, user footage) makes each shot, assembling, reviewing against templated looks and delivering per platform, with the price before every paid generation and honest advice on which services are worth connecting. Also for building, editing, estimating and running a Спира (Spira) — a saved workflow, воркфлоу or рецепт of nodes (ноды, Узлы) — and for repeating a job on new material.
 ---
 
 # Gargona director
@@ -146,6 +146,7 @@ Advise one only when it changes the result of this task, never as an upsell.
 - Notes: `notes_list(open)` → `notes_look` → fix → `notes_resolve` with a one-line reply.
 
 ## 7. Spiras (workflows)
+Спира — это workflow, узел — node.
 A **Спира** (Spira) is a workflow: the plan of a job saved as **Узлы** (Knots, nodes) joined by cords. For a
 beginner a node is a **Шаг** (Step). Old words — «workflow», «воркфлоу», «нода», «рецепт» — mean the same
 things. «Сценарий» usually means a video script; it means a Spira only when the creator talks about repeating
@@ -153,6 +154,25 @@ a job.
 When a creator asks to repeat a job on new material, repeat the decision-making, not the frozen values:
 re-decide what depends on the material (cuts, timing, framing, music edits) and keep what the creator fixed
 (brand, format, rubric structure).
+
+Building one (the graph_* tools):
+- Plan it by stages first (input, preparation, generation, edit, check, output): what each Узел does, on which
+  model and for how much. Tell the creator the plan in a few lines; they correct it before you build.
+- Build from the catalogue's Узлы (`graph_catalog`), not from scratch: `graph_create`, then
+  `graph_save_recipe` with the whole graph and the version you read. Give every Узел two lines the creator can
+  read: what it does and why. Lift what changes from run to run into 2–5 fields the creator fills at each run
+  (`graph.recipe.fields`).
+- Fix every issue the save reports before a run; `graph_get` shows them again.
+- Money: `graph_estimate` before every `graph_run` / `graph_step`, and say the range in one line («2–6 кр.»),
+  naming the 2–3 Узлы that make most of the price and a cheaper choice for them. Pass its estimateId to the run.
+- Every paid step asks the creator in Gargona's Спира window, once, with its price; you cannot answer it and
+  never ask again in chat. Nothing is spent above the run's reserve; `budgetCredits` lowers the ceiling.
+- `graph_run` answers at once with a runId: follow it with `graph_status`, look at what each step made, fix
+  the Спира and run only the step that changed (`graph_step`; finished steps come from the cache, free).
+- A run that waits or was interrupted continues with `graph_resume`: every paid step still to run asks again.
+  A paid step whose outcome is unknown (sent before a crash), or an edit or head step cut off mid-way, is the
+  creator's call in the window: tell them, never repeat it yourself. After your resume every paid step of that
+  run asks, and `budgetCredits` can only keep or lower its ceiling. «Стоп всё» is `graph_cancel`.
 
 ## 8. Deliver
 - `export_start` with the platform preset and `loudness` (Platform facts).

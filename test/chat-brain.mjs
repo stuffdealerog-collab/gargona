@@ -142,6 +142,14 @@ ok(toolFinal("mcp__claude_ai_ElevenLabs__delete_voice")?.status === "denied", "E
 ok(toolFinal("mcp__gargona__editor_status")?.status === "done", "Gargona tool approved by the policy");
 const startEv = events.find((e) => e.kind === "tool" && e.status === "running");
 ok(startEv && typeof startEv.startedAt === "number" && typeof toolFinal("mcp__gargona__editor_status")?.endedAt === "number", "tool chips carry their own start and end times");
+// 3b. Спира (sprint 5a): estimate, run and status run with no Brain card (the Спира asks per paid instance
+// itself: one question, not two); the run counts as spending in the turn's journal line.
+events = [];
+r = brain.send(`tool:mcp__gargona__graph_estimate,mcp__gargona__graph_run,mcp__gargona__graph_status${ctx("P1")}`, { model: "sonnet", effort: "low", autonomy: "studio" });
+d = await doneOf(r.turnId);
+const spiraEntry = brain.usage({ limit: 1 }).entries[0];
+ok(["mcp__gargona__graph_estimate", "mcp__gargona__graph_run", "mcp__gargona__graph_status"].every((n) => toolFinal(n)?.status === "done") && !events.some((e) => e.kind === "approval"), "Спира: graph_estimate, graph_run and graph_status run without a Brain card");
+ok(spiraEntry?.turnId === r.turnId && spiraEntry.spends === 1, `Спира: the run counts as spending in the turn's journal line (spends ${spiraEntry?.spends})`);
 
 // 4. Stop: the tool becomes 'stopped', the turn ends as stopped, the process stays.
 events = [];

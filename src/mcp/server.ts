@@ -16,6 +16,7 @@ import { registerFastTools, registerStudioTools } from "./studio-tools";
 import { registerResearchTools } from "./research-tools";
 import { registerCloudTools } from "./cloud-tools";
 import { registerConnectorsTools } from "./connectors-tools";
+import { registerGraphTools } from "./graph-tools";
 
 const appRoot = path.resolve(__dirname, "..", "..", "..");
 const clientId = crypto.randomBytes(6).toString("hex");
@@ -142,10 +143,10 @@ async function ensureApp(): Promise<Bridge> {
 
 /**
  * Tool groups that exist only when the editor offers their commands (its session.hello lists them):
- * the «Быстрый» run (engine fast.*, E10.1) and the «Облако» head (cloud.*, E6.2). They are registered
- * on the first hello that lists the command (MCP clients get notifications/tools/list_changed), so
- * Claude never sees tools this editor cannot run. GARGONA_FAST_TOOLS / GARGONA_CLOUD_TOOLS: "1" registers
- * at start, "0" never. The editor registers cloud.* (main/index.ts registerCloudHead → cloud.ts) only in a
+ * the «Быстрый» run (engine fast.*, E10.1), the «Облако» head (cloud.*, E6.2) and the Спира (spira.*,
+ * sprint 5a: graph_*). They are registered on the first hello that lists the command (MCP clients get
+ * notifications/tools/list_changed), so Claude never sees tools this editor cannot run.
+ * GARGONA_FAST_TOOLS / GARGONA_CLOUD_TOOLS / GARGONA_SPIRA_TOOLS: "1" registers at start, "0" never. The editor registers cloud.* (main/index.ts registerCloudHead → cloud.ts) only in a
  * build with a gateway, so a build without one never lists cloud_*. `done` means «registered already».
  */
 const gatedGroups: { command: string; env: string; register: () => void; done: boolean }[] = [];
@@ -214,6 +215,7 @@ const server = new McpServer(
       "Speech in Uzbek: always media_transcribe with language 'uz' (dedicated Uzbek model). Auto-detection reports Uzbek as az/tr/kk/tk/hy.",
       "Motion design has no limits: motion_create writes any HTML/CSS/SVG/canvas/WebGL animation designed for this brief; motion_look shows frames; motion_update edits code or params. Templates (motion_templates, motion_from_template) only when the creator asks for one or the project is in Fast mode.",
       "3D: previz and blockouts you build yourself (three.js in motion_create, or primitives in Blender). Tripo, asset libraries and 3D generation are for final shots and only when they clearly help; they may spend the creator's money or credits.",
+      "Спира — это workflow, узел — node. A Спира (Spira; workflow, воркфлоу, рецепт) is a saved plan of a job made of Узлы (nodes, ноды): when the creator says workflow, нода or рецепт, or wants a job repeated on new material, use the graph_* tools: graph_list / graph_get, graph_catalog to build, graph_create / graph_save_recipe, graph_estimate before every run (tell the creator the price), graph_run or graph_step, graph_status, graph_cancel, graph_resume. Every paid step asks the creator in Gargona's window once; never ask again in chat; nothing is spent above the run's reserve.",
       "The creator gives feedback as review notes pinned to frames: notes_list(open) -> notes_look -> fix -> notes_resolve with a reply.",
       "Always verify visually with timeline_look / motion_look before saying something is done. Everything is undoable (history_undo). When the editor has no command for something, tools_ffmpeg runs FFmpeg directly. Save generated files under project_workspace.",
       "Long work (transcription, renders, big downloads) keeps running in Gargona: a call that takes longer than about 45 s answers with a job id instead of its result; then call job_result with that id (repeat while it says still running). Never repeat the original call: it would do the work twice.",
@@ -296,8 +298,30 @@ function progressTicker(extra: any, label: string, startedAt: number): () => voi
   return () => clearInterval(timer);
 }
 
-const T = (name: string, description: string, shape: Record<string, z.ZodTypeAny>, handler: (a: any) => Promise<any>) =>
-  server.registerTool(name, { description, inputSchema: shape }, async (args: any, extra: any) => {
+/**
+ * A Спира head step's bridge (src/main/brain.ts headTask, sprint 5a): GARGONA_TOOLS_ONLY names the only tools
+ * this bridge offers (comma-separated; job_result always comes along for a call that detaches), and
+ * GARGONA_IMPORT_HEAD names the connected head whose files media_import brings in: their passport names it
+ * (the engine's connector facts). Unset in every other client: all tools, no head.
+ */
+const TOOLS_ONLY: Set<string> | null = (() => {
+  const raw = (process.env.GARGONA_TOOLS_ONLY || "").trim();
+  if (!raw) return null;
+  const s = new Set(
+    raw
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean),
+  );
+  s.add("job_result");
+  return s;
+})();
+// a head's server name as head-node.ts HEAD_NAME allows it (letters, digits and _ . : @ -, up to 120)
+const IMPORT_HEAD = (process.env.GARGONA_IMPORT_HEAD || "").trim().replace(/[^A-Za-z0-9_.:@-]/g, "").slice(0, 120);
+
+const T = (name: string, description: string, shape: Record<string, z.ZodTypeAny>, handler: (a: any) => Promise<any>) => {
+  if (TOOLS_ONLY && !TOOLS_ONLY.has(name)) return undefined;
+  return server.registerTool(name, { description, inputSchema: shape }, async (args: any, extra: any) => {
     const startedAt = Date.now();
     // Errors become isError results; the promise itself never rejects (it may outlive this request).
     const work = (async () => {
@@ -319,6 +343,7 @@ const T = (name: string, description: string, shape: Record<string, z.ZodTypeAny
       stop();
     }
   });
+};
 
 T(
   "job_result",
@@ -355,7 +380,7 @@ T("project_duplicate", "Copy the open project (with its generated assets) into t
 });
 
 // ---------- media ----------
-T("media_import", "Import media files into the project: video, audio, still images (png/jpg/webp...; placed as stills of any length) and .html motion compositions. Returns media ids, durations and stream info, plus any files that could not be imported.", { paths: z.array(z.string()).min(1).describe("Absolute file paths") }, async (a) => text(await rpc("media.import", { ...a, report: true })));
+T("media_import", "Import media files into the project: video, audio, still images (png/jpg/webp...; placed as stills of any length) and .html motion compositions. Returns media ids, durations and stream info, plus any files that could not be imported.", { paths: z.array(z.string()).min(1).describe("Absolute file paths") }, async (a) => text(await rpc("media.import", { ...a, report: true, ...(IMPORT_HEAD ? { connector: { head: IMPORT_HEAD } } : {}) })));
 T("media_detect_silence", "Detect silent ranges in a media file's audio (source-time seconds).", { mediaId: z.string(), noiseDb: z.number().optional().describe("Threshold, default -30"), minDuration: z.number().optional().describe("Minimum silence length in seconds, default 0.5") }, async (a) => text(await rpc("media.silence", a)));
 T("media_detect_scenes", "Detect scene cuts (shot changes) in a media file. Returns source-time seconds.", { mediaId: z.string(), threshold: z.number().optional().describe("0..1, default 0.4; lower = more cuts") }, async (a) => text(await rpc("media.scenes", a)));
 T("media_frames", "SEE the footage: sample frames from a media file as images. Give either explicit `times` (source seconds) or `count` evenly spaced frames.", { mediaId: z.string(), times: z.array(z.number()).optional(), count: z.number().int().min(1).max(24).optional(), maxWidth: z.number().int().optional() }, async (a) => {
@@ -503,6 +528,8 @@ registerConnectorsTools(T, rpc);
 gatedGroups.push(
   { command: "fast.start", env: "GARGONA_FAST_TOOLS", register: () => registerFastTools(studioT, studioRpc), done: false },
   { command: "cloud.generate", env: "GARGONA_CLOUD_TOOLS", register: () => registerCloudTools(T, rpc), done: false },
+  // Sprint 5a «Спира» (graph-tools.ts): listed when the editor offers spira.run.
+  { command: "spira.run", env: "GARGONA_SPIRA_TOOLS", register: () => registerGraphTools(T, rpc), done: false },
 );
 // Forced on by the environment: registered before the client connects (listed in the first tools/list).
 enableGroups();
