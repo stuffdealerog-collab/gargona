@@ -431,6 +431,28 @@ CREATE INDEX IF NOT EXISTS ledger_line_push_created ON ledger_line_push (created
 CREATE INDEX IF NOT EXISTS ledger_txns_created ON ledger_txns (created_at);
 `,
   },
+  {
+    version: 11,
+    name: "uploads",
+    sql: `
+-- Contract A4: media a user uploaded for job inputs (POST /v1/uploads). One row per (user, file digest):
+-- the same file twice is the same upload. The file lives in the upload folder under its id; the hourly
+-- uploads.sweep deletes rows and files past expires_at (24 h). screened_by: the media moderator that
+-- already screened the file (it is not asked again when a job uses it).
+CREATE TABLE IF NOT EXISTS uploads (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  mime         TEXT NOT NULL,
+  bytes        BIGINT NOT NULL,
+  screened_by  TEXT,
+  created_at   BIGINT NOT NULL,
+  expires_at   BIGINT NOT NULL,
+  UNIQUE (user_id, sha256)
+);
+CREATE INDEX IF NOT EXISTS uploads_expires ON uploads (expires_at);
+`,
+  },
 ];
 
 /** Key of the Postgres advisory lock that serialises migrations of several gateway processes. */

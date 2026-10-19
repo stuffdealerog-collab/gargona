@@ -15,7 +15,7 @@ import { createGateway } from "../src/gateway.ts";
 import { createFfprobe, factsFromFfprobe, ipv6Bytes, isPublicAddress, ProbeError, type MediaFacts, type MediaProbe } from "../src/media/probe.ts";
 import { createMockProvider, type MockProvider } from "../src/providers/mock.ts";
 import type { RouteRequest } from "../src/registry/route.ts";
-import { createClock, DAY, openTestDb, seqIds } from "./helpers.ts";
+import { createClock, DAY, openTestDb, seqIds, testRegistry } from "./helpers.ts";
 
 const probeErr = (code: string) => (e: unknown) => e instanceof ProbeError && e.code === code;
 
@@ -134,11 +134,11 @@ async function harness(probe: MediaProbe) {
   const clock = createClock();
   const mocks: Record<string, MockProvider> = {};
   for (const id of ["runpod", "fal", "google", "byteplus", "minimax"]) mocks[id] = createMockProvider(id, { durationSec: null });
-  const gw = await createGateway({ config: loadConfig({ GATEWAY_PROVIDERS: "mock" }), db: await openTestDb(), adapters: new Map(Object.entries(mocks)), now: clock.fn, ids: seqIds("m"), probe });
+  const gw = await createGateway({ registry: testRegistry(), config: loadConfig({ GATEWAY_PROVIDERS: "mock" }), db: await openTestDb(), adapters: new Map(Object.entries(mocks)), now: clock.fn, ids: seqIds("m"), probe });
   await gw.ledger.grant({ userId: "u1", bucket: "bonus", amount: 500, expiresAt: clock.now + 90 * DAY, source: "beta" });
   const uz: RouteRequest = { declared: { country: "UZ" }, ip: { country: "UZ" }, at: clock.now };
   const run = async (k: string, model = "video.wan22.720p") => {
-    const j = await gw.jobs.create({ userId: "u1", model, params: { prompt: "a fox", durationSec: 5 }, location: uz, idempotencyKey: k });
+    const j = await gw.jobs.create({ userId: "u1", model, params: model.startsWith("image.") ? { prompt: "a fox" } : { prompt: "a fox", durationSec: 5 }, location: uz, idempotencyKey: k });
     return gw.jobs.refresh(j.id);
   };
   return { gw, mocks, run };

@@ -50,7 +50,7 @@ export interface MediaProbe {
 }
 
 /** Kinds whose length is measured (images and 3D have none). */
-export const TIMED_KINDS: ReadonlySet<ModelKind> = new Set(["video", "voice", "music"]);
+export const TIMED_KINDS: ReadonlySet<ModelKind> = new Set(["video", "voice", "music", "sfx"]);
 
 interface FfStream {
   codec_type?: string;

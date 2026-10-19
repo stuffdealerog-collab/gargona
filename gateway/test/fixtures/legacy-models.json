@@ -1,0 +1,40 @@
+{
+  "$comment": "The per-job entries of the registry before sprint 5a (one price per clip, two or three offerings each), kept as test fixtures: the router's mechanics (an outage falls through to the next offering, the owner's terms per offering, daily caps per provider, substitutes) need models with several providers, which the shipped per-model entries no longer have (direct-provider offerings wait for adapters that map every input). Loaded only by test/helpers.ts testRegistry(); estimates adjusted where the 04 §4.2 floor check now applies (fal Seedream 0.038, fal Nano Banana 0.07).",
+  "models": [
+    {
+      "id": "video.veo31.fast.720p", "title": "Veo 3.1 Fast · 720p · 5 s", "kind": "video", "tier": "premium", "credits": 75, "durationSec": 5, "enabled": true, "licence": "provider-terms", "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "google", "providerModel": "veo-3.1-fast-generate-preview", "weights": "api", "estCostUsd": 0.5, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/veo3.1/fast", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.5, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.kling30.720p", "title": "Kling 3.0 · 720p · 5 s", "kind": "video", "tier": "premium", "credits": 65, "durationSec": 5, "enabled": true, "licence": "provider-terms", "substitutes": ["video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "fal", "providerModel": "fal-ai/kling-video/v3/standard/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.42, "priority": 1 },
+        { "provider": "kling", "providerModel": "kling-v3", "weights": "api", "estCostUsd": 0.42, "priority": 2 }
+      ]
+    },
+    {
+      "id": "video.seedance25.720p", "title": "Seedance 2.5 · 720p · 5 s", "kind": "video", "tier": "premium", "credits": 175, "durationSec": 5, "enabled": true, "licence": "provider-terms", "substitutes": ["video.kling30.720p", "video.wan22.720p.now"],
+      "offerings": [
+        { "provider": "byteplus", "providerModel": "seedance-2-5-pro", "weights": "api", "estCostUsd": 1.15, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedance/v2.5/pro/text-to-video", "weights": "api", "estCostUsd": 1.2, "priority": 2 }
+      ]
+    },
+    {
+      "id": "image.seedream50.lite", "title": "Seedream 5.0 Lite · image", "kind": "image", "tier": "mid", "credits": 7, "durationSec": null, "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "offerings": [
+        { "provider": "byteplus", "providerModel": "seedream-5-0-lite", "weights": "api", "estCostUsd": 0.035, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedream/v5/lite/text-to-image", "weights": "api", "estCostUsd": 0.038, "priority": 2 }
+      ]
+    },
+    {
+      "id": "image.nanobanana2", "title": "Nano Banana 2 · 1K image", "kind": "image", "tier": "mid", "credits": 13, "durationSec": null, "enabled": true, "licence": "provider-terms", "substitutes": ["image.seedream50.lite"],
+      "offerings": [
+        { "provider": "google", "providerModel": "gemini-3.1-flash-image-preview", "weights": "api", "estCostUsd": 0.067, "priority": 1 },
+        { "provider": "fal", "providerModel": "fal-ai/nano-banana-2", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.07, "priority": 2 }
+      ]
+    }
+  ]
+}

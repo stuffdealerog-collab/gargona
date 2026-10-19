@@ -14,12 +14,20 @@
  *   GATEWAY_OWNER_MOCK=1      mocks for every provider: no network, no key used
  *   GATEWAY_OWNER_GEO         UZ (default): the owner's country for routing (E6.5 still applies)
  *   GATEWAY_POLL_MIN_INTERVAL_MS 3000: GET /v1/jobs/:id asks the provider at most this often
+ *   GATEWAY_INPUT_HASHLIST    the input hash list of uploads (moderation/hashes.ts), as on the server
+ *
+ * Uploads (POST /v1/uploads) are kept in GATEWAY_OWNER_DATA/uploads and reach fal as data URIs (≤ 5 MB):
+ * fal cannot fetch from this loopback gateway.
  *
  * stdout carries exactly one line, {"gargonaGateway":"ready","port":N}; everything else goes to stderr,
  * with the token and the key cut out. The process exits when stdin closes (the app's pipe) or on
  * SIGINT/SIGTERM. A refused setting: a message on stderr and exit code 2, no ready line. One gateway per
  * GATEWAY_OWNER_DATA (<dir>/owner-local.lock): a second start on a folder in use is refused the same way.
- * GATEWAY_OWNER_FAL_URL (a loopback fake of fal) is a test hook, refused without GATEWAY_OWNER_TEST_HOOKS=1.
+ * GATEWAY_OWNER_FAL_URL and GATEWAY_OWNER_FAL_API_URL (loopback fakes of fal's queue and Platform APIs) are
+ * test hooks, refused without GATEWAY_OWNER_TEST_HOOKS=1 (№425).
+ *
+ * With FAL_KEY: fal.any — any fal endpoint at fal's own price on the owner's key, with fal's catalogue,
+ * schemas and estimates under /v1/owner/fal/* (owner/fal-any.ts, contract A5; the normal gateway has none).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,6 +36,7 @@ import { serve } from "@hono/node-server";
 import { createHttpsFetcher, type OutputFetcher } from "./check/download.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { createApp } from "./http/app.ts";
+import { FalAnyService } from "./owner/fal-any.ts";
 import {
   acquireOwnerLock,
   OWNER_POOL,
@@ -82,7 +91,9 @@ export async function startOwnerLocal(o: OwnerLocalOptions): Promise<OwnerLocal>
     const built = ownerAdapters(s, registry, { falKey: o.env.FAL_KEY, fetch: o.fetch, log: o.log });
     comfyui = built.comfyui;
     const limits = new SpendLimits({ [OWNER_POOL]: s.dailyUsd }, now, {}, { pool: OWNER_POOL });
-    gw = await createGateway({ config, registry, adapters: built.adapters, limits, probe: null, now, fetch: o.fetch, ...(o.db ? { db: o.db } : {}) });
+    // fal.any counts against the same pool: its estimate is reserved like any fal job's (№412).
+    const falAny = built.falPlatform ? new FalAnyService({ platform: built.falPlatform, creditUsd: registry.creditUsd, now }) : null;
+    gw = await createGateway({ config, registry, adapters: built.adapters, limits, probe: null, now, fetch: o.fetch, falAny, ...(o.db ? { db: o.db } : {}) });
   } catch (e) {
     releaseLock();
     throw e;
@@ -182,7 +193,7 @@ async function main(): Promise<void> {
   }
   const s = running.settings;
   process.stderr.write(
-    `[owner-local] http://${s.host}:${running.port} · store: ${running.gw.db.dialect} · fal: ${s.mock ? "mock" : s.fal ? (s.falBaseUrl ? "test fake (GATEWAY_OWNER_TEST_HOOKS)" : "live") : "off"} · comfyui: ${s.mock ? "mock" : s.comfyui ? (s.comfyui.dryRun ? "dry run" : s.comfyui.url) : "off"} · daily cap $${s.dailyUsd}\n`,
+    `[owner-local] http://${s.host}:${running.port} · store: ${running.gw.db.dialect} · fal: ${s.mock ? "mock" : s.fal ? (s.falBaseUrl || s.falApiBaseUrl ? "test fake (GATEWAY_OWNER_TEST_HOOKS)" : "live, fal.any on") : "off"} · comfyui: ${s.mock ? "mock" : s.comfyui ? (s.comfyui.dryRun ? "dry run" : s.comfyui.url) : "off"} · daily cap $${s.dailyUsd}\n`,
   );
   process.stdout.write(`${JSON.stringify({ gargonaGateway: "ready", port: running.port })}\n`);
   let stopping = false;

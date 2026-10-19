@@ -25,8 +25,22 @@
  *   POST /v1/jobs/:id/check/blind     { answer } | { flagged: ["A", …] } | { unavailable: true }   judge or admin:
  *                                     the blind judge's answer (E1.3, 17 §8.1 p. 1; stream 4's worker protocol, step 3)
  *   GET  /v1/route/:provider          route_ok for this request: reason and its category («Почему?»)
+ *   POST /v1/uploads                  users: the raw file (Content-Type image/png|jpeg|webp, audio/mpeg|wav, video/mp4|webm;
+ *                                     X-Content-Sha256) → { uploadId, mime, bytes, expiresAt } (201; 200: the same file again);
+ *                                     400 invalid_upload { reason }, 422 content_refused, 503 uploads_unavailable (contract A4)
+ *   GET  /v1/uploads/:id              users: their own upload (anyone else's is 404)
+ *   GET  /v1/uploads/:id/:sig         no bearer: the provider's HMAC-signed link (≤ 1 h) to an upload a job uses; 403 when
+ *                                     tampered or expired
  *   GET  /v1/jobs/:id/output/:n       only with an output server (the owner-local gateway): the n-th delivered file,
  *                                     streamed from this origin; job views then carry this URL (http/outputs.ts)
+ *   GET  /v1/owner/fal/models?q&category&status&cursor&limit≤50     owner-local only (404 elsewhere, before auth; contract A5,
+ *   GET  /v1/owner/fal/schema?endpointId=                           owner/fal-any.ts): fal's catalogue, an endpoint's inputs and
+ *   POST /v1/owner/fal/estimate { endpointId, input }               output kind, fal's estimate → credits ×1 (404 fal_not_found,
+ *                                     400 fal_refused, 429 fal_rate_limited, 503 fal_not_configured without FAL_KEY, 502 fal_unavailable).
+ *                                     POST /v1/jobs takes model "fal.any" with params { falEndpoint, falInput } there: nothing is
+ *                                     started on 503 fal_not_configured (no FAL_KEY, or fal refused it), 404 fal_not_found (fal does
+ *                                     not list the endpoint; field falEndpoint), 422 fal_unpriced, 503 fal_unavailable, 400
+ *                                     invalid_params (field falInput.<name>); on the normal gateway it is 404 unknown_model
  *   POST /admin/grants                bonus credits (beta keys) and other buckets   Idempotency-Key required
  *   PUT  /admin/users/:id             declared country / region / KYB, only the fields sent (placeholder until the site syncs profiles)
  *   GET  /admin/audit | /admin/spend | /admin/costs | /admin/registry | /admin/blocked | /admin/queue | /admin/brain ;  POST /admin/expire
@@ -77,16 +91,19 @@ import { LedgerCursorError, userLedgerLines } from "../ledger/lines.ts";
 import { LEDGER_LINES_SYNC } from "../site/ledger-lines.ts";
 import { microsToUsd, utcDay } from "../providers/limits.ts";
 import { isClosedRequest, routeOk, snapshotFor, type RouteRequest } from "../registry/route.ts";
+import { modelSpec } from "../registry/price.ts";
 import { registryTable } from "../registry/table.ts";
 import type { LogicalModel } from "../registry/types.ts";
 import { int } from "../storage/db.ts";
 import { requestLocation } from "./geo.ts";
+import { UploadError } from "../uploads/service.ts";
+import { FalPlatformError } from "../providers/fal-platform.ts";
 import { OutputUnavailable, ownOutputPath, type OutputServer } from "./outputs.ts";
 
 export type AppEnv = { Variables: { principal: Principal } };
 type Ctx = Context<AppEnv>;
 
-const JOB_STATUS: Record<string, 400 | 402 | 403 | 404 | 409 | 422 | 429> = {
+const JOB_STATUS: Record<string, 400 | 402 | 403 | 404 | 409 | 410 | 413 | 422 | 429 | 503> = {
   invalid_params: 400,
   unknown_model: 404,
   region_closed: 403,
@@ -100,6 +117,23 @@ const JOB_STATUS: Record<string, 400 | 402 | 403 | 404 | 409 | 422 | 429> = {
   cancel_limit: 429,
   not_cancelable: 409,
   price_changed: 409,
+  upload_not_found: 404,
+  upload_expired: 410,
+  input_too_large_local: 413,
+  fal_unavailable: 503,
+  fal_unpriced: 422,
+  fal_not_configured: 503,
+  fal_not_found: 404,
+};
+
+/** fal's Platform APIs on the owner's gateway (contract A5): their refusals as our answers. */
+const FAL_PLATFORM: Record<string, { status: 400 | 404 | 429 | 502 | 503; error: string }> = {
+  not_found: { status: 404, error: "fal_not_found" },
+  invalid: { status: 400, error: "fal_refused" },
+  rate_limited: { status: 429, error: "fal_rate_limited" },
+  not_configured: { status: 503, error: "fal_not_configured" },
+  unavailable: { status: 502, error: "fal_unavailable" },
+  bad_response: { status: 502, error: "fal_unavailable" },
 };
 const LEDGER_STATUS: Record<string, 400 | 402 | 404 | 409> = {
   insufficient_credits: 402,
@@ -202,13 +236,19 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     if (err instanceof ModerationError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
     if (err instanceof CheckError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : err.code === "invalid_state" ? 409 : 503);
     if (err instanceof OutputUnavailable) return c.json({ error: "output_unavailable", message: err.message }, 502);
+    if (err instanceof UploadError) return c.json({ error: err.code, message: err.message, ...err.details }, err.status);
+    if (err instanceof FalPlatformError) {
+      const m = FAL_PLATFORM[err.code] ?? FAL_PLATFORM.unavailable;
+      return c.json({ error: m.error, message: err.message }, m.status);
+    }
     if (err instanceof SiteGrantError) return c.json({ error: err.code, message: err.message }, err.code === "not_found" ? 404 : 409);
     if (isContractError(err)) return c.json(err.toJSON(), err.status as 400 | 404 | 409);
     console.error("[gateway] unhandled", err);
     return c.json({ error: "internal" }, 500);
   });
   app.notFound((c) => c.json({ error: "not_found" }, 404));
-  // Bodies: 64 KB everywhere except the brain task (the contract's 256 KB) and relay replies (16 MB: frames).
+  // Bodies: 64 KB everywhere except the brain task (the contract's 256 KB), relay replies (16 MB: frames) and
+  // uploads (their own caps per type, enforced while the file streams in: uploads/service.ts).
   const tooLarge = (c: Context) => c.json({ error: "payload_too_large" }, 413);
   const limits = gw.brain?.limits;
   const smallBody = bodyLimit({ maxSize: DEFAULT_BODY_LIMIT, onError: tooLarge });
@@ -218,6 +258,7 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     const p = c.req.path;
     if (p === "/v1/brain/tasks") return taskBody(c, next);
     if (/^\/v1\/brain\/tasks\/[^/]+\/relay$/.test(p)) return relayBody(c, next);
+    if (p === "/v1/uploads" && c.req.method === "POST") return next();
     return smallBody(c, next);
   });
 
@@ -299,16 +340,23 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     };
   };
 
+  /**
+   * One model of the catalogue: the price line at the default inputs, then contract A1 — kind, family,
+   * variant, pricing (with the wholesale price per unit), the inputs a Spira node shows, the flags.
+   */
   const modelView = (m: LogicalModel, loc: RouteRequest) => {
     const plan = gw.jobs.plan(m, loc, true);
+    const credits = plan.servedCredits ?? 0;
     return {
       ...gw.jobs.quote(m),
+      ...modelSpec(m),
       available: plan.served?.id === m.id,
       // Shown before launch with its price and text (д) of 23 §2.5; POST /v1/jobs names it in allowSubstitute.
-      substitute: plan.served && plan.served.id !== m.id ? { model: plan.served.id, credits: plan.served.credits, note: substitutionText(m, plan.served) } : null,
+      substitute: plan.served && plan.served.id !== m.id ? { model: plan.served.id, credits, note: substitutionText(m, plan.served, credits) } : null,
       reasons: plan.served?.id === m.id ? [] : plan.decisions.filter((d) => d.model === m.id).map((d) => ({ provider: d.provider, reason: d.reason, basis: d.route.basis })),
     };
   };
+  const listed = (m: LogicalModel) => m.enabled && gw.jobs.visible(m);
 
   /**
    * Snapshots have no expiry date of their own; the weekly check (23 §3.13) is not automated yet, so
@@ -354,6 +402,8 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
       worker: gw.config.worker,
       moderation: { denyList: gw.moderation.denyListVersion, moderator: gw.moderation.hookId },
       genCheck: gw.checks ? gw.checks.checkerId : "off",
+      uploads: gw.uploads ? gw.uploads.delivery : "off",
+      inputScreen: { hashList: gw.moderation.inputHashListVersion, moderator: gw.moderation.mediaHookId },
       site: {
         sync: gw.siteGrants.enabled,
         grantsLastOkAt: grantsSync?.lastOkAt ?? null,
@@ -378,6 +428,23 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     });
   });
 
+  /**
+   * A provider fetches a job's upload here (no bearer token: the HMAC signature of the link is the
+   * authority, ≤ 1 h). Registered before the auth middleware, which it ends.
+   */
+  app.get("/v1/uploads/:id/:sig", async (c) => {
+    if (!gw.uploads) throw new HttpError(404, "not_found");
+    const file = await gw.uploads.open(c.req.param("id"), c.req.param("sig"));
+    return new Response(file.body, {
+      status: 200,
+      headers: { "content-type": file.mime, "content-length": String(file.bytes), "cache-control": "private, no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
+    });
+  });
+
+  // Contract A5: fal's catalogue, schemas and estimates exist on the owner's gateway only (fal ToS 4(b)(2)):
+  // elsewhere every /v1/owner/* path is a 404, before the token is even read.
+  if (!gw.config.ownerLocal) app.all("/v1/owner/*", (c) => c.json({ error: "not_found" }, 404));
+
   app.use("/v1/*", auth);
   app.use("/admin/*", auth, role("admin"));
 
@@ -386,13 +453,13 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
   app.get("/v1/models", async (c) => {
     const loc = await locate(c);
     const closed = isClosedRequest(gw.registry, loc).closed;
-    const models = [...gw.registry.models.values()].filter((m) => m.enabled).map((m) => modelView(m, loc));
+    const models = [...gw.registry.models.values()].filter(listed).map((m) => modelView(m, loc));
     return c.json({ closed, creditUsd: gw.registry.creditUsd, models });
   });
 
   app.get("/v1/models/:id", async (c) => {
     const m = gw.registry.models.get(c.req.param("id"));
-    if (!m || !m.enabled) throw new JobError("unknown_model", `unknown model ${c.req.param("id")}`);
+    if (!m || !listed(m)) throw new JobError("unknown_model", `unknown model ${c.req.param("id")}`);
     return c.json(modelView(m, await locate(c)));
   });
 
@@ -413,6 +480,47 @@ export function createApp(gw: Gateway, opts: AppOptions = {}): Hono<AppEnv> {
     const d = routeOk(gw.registry, c.req.param("provider"), await locate(c));
     return c.json({ provider: d.provider, ok: d.ok, reason: d.reason, basis: d.basis, snapshot: d.snapshotId, checkedAt: d.checkedAt });
   });
+
+  // ----- uploads (contract A4) ----------------------------------------------------------------
+
+  app.post("/v1/uploads", role("user"), async (c) => {
+    if (!gw.uploads) throw new UploadError("uploads_unavailable", "this gateway takes no uploads (GATEWAY_UPLOAD_DIR, GATEWAY_PUBLIC_URL, GATEWAY_UPLOAD_SIGNING_KEY)");
+    // 23 §2.1: no cloud service for a closed territory, storing its files included.
+    const closed = isClosedRequest(gw.registry, await locate(c));
+    if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
+    const len = c.req.header("content-length");
+    const r = await gw.uploads.put({
+      userId: c.get("principal").id,
+      contentType: c.req.header("content-type"),
+      sha256: c.req.header("x-content-sha256"),
+      contentLength: len !== undefined && /^[0-9]{1,15}$/.test(len.trim()) ? Number(len.trim()) : null,
+      body: c.req.raw.body,
+    });
+    return c.json(r.upload, r.created ? 201 : 200);
+  });
+
+  app.get("/v1/uploads/:id", role("user"), async (c) => {
+    const v = gw.uploads ? await gw.uploads.view(c.get("principal").id, c.req.param("id") ?? "") : null;
+    if (!v) throw new HttpError(404, "not_found", "no such upload");
+    return c.json(v);
+  });
+
+  // ----- owner-local: any fal endpoint (contract A5) ---------------------------------------------
+
+  if (gw.config.ownerLocal) {
+    const fal = () => {
+      if (!gw.falAny) throw new FalPlatformError("not_configured", "fal.any needs FAL_KEY on the owner's gateway");
+      return gw.falAny;
+    };
+    app.get("/v1/owner/fal/models", role("user"), async (c) =>
+      c.json(await fal().models({ q: c.req.query("q"), category: c.req.query("category"), status: c.req.query("status"), cursor: c.req.query("cursor"), limit: c.req.query("limit") })),
+    );
+    app.get("/v1/owner/fal/schema", role("user"), async (c) => c.json(await fal().schema(c.req.query("endpointId") ?? "")));
+    app.post("/v1/owner/fal/estimate", role("user"), async (c) => {
+      const body = await jsonBody(c);
+      return c.json(await fal().estimate(body.endpointId, body.input));
+    });
+  }
 
   // ----- jobs -------------------------------------------------------------------------------
 

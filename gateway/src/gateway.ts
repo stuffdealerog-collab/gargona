@@ -8,8 +8,9 @@ import { createCraftChecker, type GenChecker } from "./check/craft.ts";
 import { createHttpsFetcher, type DownloadAuth, type OutputFetcher } from "./check/download.ts";
 import { GOOGLE_API_HOST } from "./providers/google.ts";
 import { GenCheckService } from "./check/service.ts";
+import { loadHashList, type InputHashList } from "./moderation/hashes.ts";
 import { loadDenyList, type DenyList } from "./moderation/screen.ts";
-import { ModerationService, type ModerationHook } from "./moderation/service.ts";
+import { ModerationService, type MediaModerationHook, type ModerationHook } from "./moderation/service.ts";
 import { createSiteClient, type SiteClient } from "./site/client.ts";
 import { OwnerDecisionSync } from "./site/decisions.ts";
 import { LedgerLineSync } from "./site/ledger-lines.ts";
@@ -21,6 +22,7 @@ import { SqlConversationStore } from "./brain/conversations.ts";
 import type { BrainModule } from "./brain/types.ts";
 import type { GatewayConfig } from "./config.ts";
 import { JobService } from "./jobs/service.ts";
+import type { FalAnyService } from "./owner/fal-any.ts";
 import { Ledger } from "./ledger/ledger.ts";
 import { createFfprobe, type MediaProbe } from "./media/probe.ts";
 import { createAdapters } from "./providers/index.ts";
@@ -32,6 +34,7 @@ import { Worker } from "./queue/worker.ts";
 import { loadRegistry } from "./registry/load.ts";
 import type { Registry } from "./registry/types.ts";
 import { openSqlite, type SqlDb } from "./storage/db.ts";
+import { UploadService } from "./uploads/service.ts";
 import { migrate } from "./storage/migrations.ts";
 import { openPostgres } from "./storage/pg.ts";
 import { openPglite } from "./storage/pglite.ts";
@@ -51,8 +54,12 @@ export interface Gateway {
   brainTasks: BrainTasks;
   /** Brain tasks running in this process. */
   brainActive: Set<string>;
-  /** E22.6: hold, prompt screen, external moderator, the owner's review of cases. */
+  /** E22.6: hold, prompt screen, external moderator, the input screen of uploads, the owner's review of cases. */
   moderation: ModerationService;
+  /** Contract A4: uploaded job inputs (null when this gateway has no upload store). */
+  uploads: UploadService | null;
+  /** Contract A5: fal's catalogue, schemas, estimates and fal.any jobs — the owner-local gateway with FAL_KEY only. */
+  falAny: FalAnyService | null;
   /** E1.3: the judge's check of delivered files (null when GATEWAY_GEN_CHECK=off). */
   checks: GenCheckService | null;
   /** E8.3: bonus credit grants of the site → the ledger. */
@@ -90,6 +97,10 @@ export interface CreateGatewayOptions {
   denyList?: DenyList;
   /** An external moderator (none by default). */
   moderationHook?: ModerationHook | null;
+  /** Digests of refused input files (default: GATEWAY_INPUT_HASHLIST, else empty); tests pass a list they change. */
+  inputHashList?: InputHashList;
+  /** A media moderator for uploads (none by default). */
+  mediaModerationHook?: MediaModerationHook | null;
   alerts?: OwnerAlerts;
   /** The check of delivered files (tests pass a fake; default from GATEWAY_GEN_CHECK). */
   checker?: GenChecker | null;
@@ -98,6 +109,8 @@ export interface CreateGatewayOptions {
   checkTmpRoot?: string;
   /** The site's internal API (tests pass a fake; default from GATEWAY_SITE_URL). */
   siteClient?: SiteClient | null;
+  /** fal.any and fal's Platform APIs (owner-local.ts passes it with FAL_KEY; never on the normal gateway). */
+  falAny?: FalAnyService | null;
 }
 
 /** The store GATEWAY_DATABASE_URL / GATEWAY_DB names. */
@@ -141,6 +154,8 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     db,
     denyList: opts.denyList ?? loadDenyList(config.moderation.denyListFile),
     hook: opts.moderationHook ?? null,
+    inputHashes: opts.inputHashList ?? loadHashList(config.moderation.inputHashListFile),
+    mediaHook: opts.mediaModerationHook ?? null,
     alerts,
     retainDays: config.moderation.retainDays,
     onHold: (userId) => stopBrainTasks?.(userId),
@@ -148,6 +163,7 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     now,
     ids,
   });
+  const uploads = config.uploads ? new UploadService({ db, config: config.uploads, moderation, now }) : null;
   const checker =
     opts.checker !== undefined ? opts.checker : config.genCheck.mode === "craft" ? createCraftChecker({ script: config.genCheck.script }) : null;
   const jobs = new JobService({
@@ -168,6 +184,10 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     schedule: jobPollScheduler(queue),
     scheduleCheck: checker ? jobCheckScheduler(queue) : null,
     moderation,
+    ownerLocal: !!config.ownerLocal,
+    uploads,
+    // fal ToS 4(b)(2): fal's API reaches nobody but the owner — only the owner-local configuration takes it.
+    falAny: config.ownerLocal ? (opts.falAny ?? null) : null,
   });
   const checks = checker
     ? new GenCheckService({
@@ -236,6 +256,7 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
         await moderation.purge();
         await revocationSync.purge();
       },
+      uploadsSweep: async () => uploads?.sweep(),
       // Both halves run even when one fails; the periodic wrapper logs the failure and runs again.
       brainSweep: async () => {
         const results = await Promise.allSettled([brainTasks.sweep(brainActive), conversations.purgeExpired()]);
@@ -261,6 +282,8 @@ export async function createGateway(opts: CreateGatewayOptions): Promise<Gateway
     brainTasks,
     brainActive,
     moderation,
+    uploads,
+    falAny: config.ownerLocal ? (opts.falAny ?? null) : null,
     checks,
     siteGrants,
     revocationSync,

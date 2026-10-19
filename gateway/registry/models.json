@@ -1,229 +1,377 @@
 {
-  "$comment": "Logical models of the cloud head (03 catalogue) with prices in credits from 04 §4.3 (1 credit = $0.01 in a subscription) and 2-3 offerings each. An offering's licence is its own `licence`, else the model licence for open weights on our GPUs, else `provider-terms`. Router order = `priority`. `estCostUsd` is our cost per request before measurement (E6.3); an offering whose cost exceeds the price of the reservation is never used as a fallback (switching only within the reservation, 18 E6.5). Own-GPU costs are ceilings until the E6.3 measurement. `durationSec` is the clip length the price covers: a request may ask for less, never more. `ownerTerms` marks a partner model on an aggregator: route_ok must hold for the model owner as well (Veo and Nano Banana on fal → google, Kling on fal → kling). Seedance and Seedream on fal carry none: fal distributes them as ByteDance's partner and BytePlus's availability list governs BytePlus's own platform, not the model (decision of 2026-10-18, to confirm in E9.14). A substitute never costs more than the model it replaces.",
+  "$comment": "Logical models of the cloud head (03 catalogue; Спира: one node per model) with open-markup prices (04 §4.2-4.4; 1 credit = $0.01 in a subscription). A model with `pricing` prices per unit (job | second | minute | 1k_chars | megapixel): `creditsPerUnit`, or a `table` over the values of its `by` inputs (a key missing = a combination not offered), `usdPerUnit` / `usdTable` = the wholesale price per unit of the reference API offering (fal costs of 19.10.2026), credits = max(minCredits, ceil(units × rate)); `inputs` lists exactly what the model takes (a param outside them is refused). Tiers: own GPUs ×2-4, mid API ×1.8-2, premium API ×1.5 and never below ×1.4 at the most units a request can have (the loader checks every API offering), never above ×2 (mid) / ×1.5 (premium) of the wholesale price at any unit count beyond rounding up to a whole credit (the loader checks that too). MiniMax H3 and H3 Max on fal are mid: their licence is not settled, so the API sells at the mid price (04 §4.2). `numImages` is at most 1: a job delivers one file (ProviderPoll carries one output) until multi-output exists, so a price × images would bill files never delivered. Models without `pricing` use the legacy shorthand: `credits` per job covering up to `durationSec`. An offering's licence is its own `licence`, else the model licence for open weights on our GPUs, else `provider-terms`. Router order = `priority`; `estCostUsd` is our cost at the model's default inputs (scaled like the wholesale price for other inputs); an offering dearer than the job's reservation is never used. `ownerTerms` marks a partner model on an aggregator: route_ok must hold for the model owner as well (google: Veo, Nano Banana, Lyria, Gemini TTS; kling; minimax; openai; elevenlabs). Seedance and Seedream on fal carry none (decision of 2026-10-18, to confirm in E9.14). `unverified`: the endpoint id or the price was not confirmed on fal's page on 19.10.2026 (or fal marks it tentative): such a model is enabled only with `ownerLocalOnly` (fal ToS 4(b)(2): never shown to end users) at a placeholder no lower than its family's highest verified rate. `retireAt`: hidden from that UTC day on. Direct-provider offerings (BytePlus, Google, Kling, MiniMax, OpenAI) are left out of the per-model entries until their adapters map every input. A substitute never costs more than the model it replaces (at the default inputs; per request the router skips a dearer one).",
   "creditUsd": 0.01,
   "models": [
     {
-      "id": "video.wan22.720p",
-      "title": "Wan 2.2 · 720p · 5 s · background queue (our GPUs)",
-      "kind": "video",
-      "tier": "own",
-      "credits": 8,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "apache-2.0",
-      "analogueApiUsd": [0.25, 0.5],
-      "substitutes": [],
+      "id": "video.wan22.720p", "title": "Wan 2.2 · 720p · 5 s · background queue (our GPUs)", "kind": "video", "tier": "own", "credits": 8, "durationSec": 5, "enabled": true, "licence": "apache-2.0", "analogueApiUsd": [0.25, 0.5], "substitutes": [],
       "offerings": [
         { "provider": "runpod", "providerModel": "wan22-t2v-720p-4step", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.04, "priority": 1 },
         { "provider": "fal", "providerModel": "fal-ai/wan/v2.2-a14b/text-to-video", "weights": "api", "licence": "apache-2.0", "estCostUsd": 0.4, "priority": 2 }
       ]
     },
     {
-      "id": "video.wan22.720p.now",
-      "title": "Wan 2.2 · 720p · 5 s · right away (our GPUs)",
-      "kind": "video",
-      "tier": "own",
-      "credits": 12,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "apache-2.0",
-      "analogueApiUsd": [0.25, 0.5],
-      "substitutes": [],
-      "offerings": [
-        { "provider": "runpod", "providerModel": "wan22-t2v-720p-4step", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }
-      ]
+      "id": "video.wan22.720p.now", "title": "Wan 2.2 · 720p · 5 s · right away (our GPUs)", "kind": "video", "tier": "own", "credits": 12, "durationSec": 5, "enabled": true, "licence": "apache-2.0", "analogueApiUsd": [0.25, 0.5], "substitutes": [],
+      "offerings": [{ "provider": "runpod", "providerModel": "wan22-t2v-720p-4step", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }]
     },
     {
-      "id": "video.ltx2.720p",
-      "title": "LTX-2.3 · 720p · up to 6.7 s · right away (our GPUs)",
-      "kind": "video",
-      "tier": "own",
-      "credits": 25,
-      "durationSec": 6.7,
-      "enabled": true,
-      "licence": "ltx-2",
-      "analogueApiUsd": [0.25, 0.5],
-      "substitutes": ["video.wan22.720p.now"],
-      "offerings": [
-        { "provider": "runpod", "providerModel": "ltx23-ic-lora-720p", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.12, "priority": 1 }
-      ]
+      "id": "video.ltx2.720p", "title": "LTX-2.3 · 720p · up to 6.7 s · right away (our GPUs)", "kind": "video", "tier": "own", "credits": 25, "durationSec": 6.7, "enabled": true, "licence": "ltx-2", "analogueApiUsd": [0.25, 0.5], "substitutes": ["video.wan22.720p.now"],
+      "offerings": [{ "provider": "runpod", "providerModel": "ltx23-ic-lora-720p", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.12, "priority": 1 }]
     },
     {
-      "id": "video.h3.turbo",
-      "title": "MiniMax H3 turbo · 5 s",
-      "kind": "video",
-      "tier": "mid",
-      "credits": 25,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "minimax-h3",
-      "attribution": "MiniMax H3",
-      "substitutes": ["video.wan22.720p.now"],
+      "id": "video.h3.turbo", "title": "MiniMax H3 turbo · 5 s", "kind": "video", "tier": "mid", "credits": 25, "durationSec": 5, "enabled": true, "licence": "minimax-h3", "attribution": "MiniMax H3", "substitutes": ["video.wan22.720p.now"],
       "offerings": [
         { "provider": "runpod", "providerModel": "h3-turbo-open-weights", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.1, "priority": 1 },
         { "provider": "minimax", "providerModel": "MiniMax-H3-turbo", "weights": "api", "estCostUsd": 0.125, "priority": 2 }
       ]
     },
     {
-      "id": "video.h3.768p",
-      "title": "MiniMax H3 768p · 5 s · first and last frame",
-      "kind": "video",
-      "tier": "premium",
-      "credits": 60,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "minimax-h3",
-      "attribution": "MiniMax H3",
-      "substitutes": ["video.ltx2.720p"],
-      "offerings": [
-        { "provider": "minimax", "providerModel": "MiniMax-H3-768p", "weights": "api", "estCostUsd": 0.4, "priority": 1 }
-      ]
+      "id": "video.veo31.lite.720p", "title": "Veo 3.1 Lite · 720p · 5 s · with sound", "kind": "video", "tier": "mid", "credits": 50, "durationSec": 5, "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": ["video.wan22.720p.now"],
+      "offerings": [{ "provider": "google", "providerModel": "veo-3.1-lite-generate-preview", "weights": "api", "estCostUsd": 0.25, "priority": 1 }]
+    },
+
+    {
+      "id": "video.seedance25.t2v", "title": "Seedance 2.5 · text to video", "family": "seedance25", "variant": "t2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 33.075, "720p": 70.95, "1080p": 174.6 }, "usdTable": { "480p": 0.2205, "720p": 0.473, "1080p": 1.164 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 4, "max": 20, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], "default": "16:9" }, "resolution": { "values": ["480p", "720p", "1080p"], "default": "720p" }, "seed": {}, "generateAudio": { "default": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedance-2.5/us/text-to-video", "weights": "api", "estCostUsd": 2.365, "priority": 1 }]
     },
     {
-      "id": "video.veo31.lite.720p",
-      "title": "Veo 3.1 Lite · 720p · 5 s · with sound",
-      "kind": "video",
-      "tier": "mid",
-      "credits": 50,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": ["video.wan22.720p.now"],
-      "offerings": [
-        { "provider": "google", "providerModel": "veo-3.1-lite-generate-preview", "weights": "api", "estCostUsd": 0.25, "priority": 1 }
-      ]
+      "id": "video.seedance25.i2v", "title": "Seedance 2.5 · image to video", "family": "seedance25", "variant": "i2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 33.075, "720p": 70.95, "1080p": 174.6 }, "usdTable": { "480p": 0.2205, "720p": 0.473, "1080p": 1.164 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 4, "max": 20, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], "default": "16:9" }, "resolution": { "values": ["480p", "720p", "1080p"], "default": "720p" }, "seed": {}, "generateAudio": { "default": true }, "image": { "required": true }, "endImage": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedance-2.5/us/image-to-video", "weights": "api", "estCostUsd": 2.365, "priority": 1 }]
     },
     {
-      "id": "video.veo31.fast.720p",
-      "title": "Veo 3.1 Fast · 720p · 5 s",
-      "kind": "video",
-      "tier": "premium",
-      "credits": 75,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": ["video.wan22.720p.now"],
-      "offerings": [
-        { "provider": "google", "providerModel": "veo-3.1-fast-generate-preview", "weights": "api", "estCostUsd": 0.5, "priority": 1 },
-        { "provider": "fal", "providerModel": "fal-ai/veo3.1/fast", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.5, "priority": 2 }
-      ]
+      "id": "video.seedance25.r2v", "title": "Seedance 2.5 · reference to video (price unverified)", "family": "seedance25", "variant": "r2v", "kind": "video", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 33.075, "720p": 70.95, "1080p": 174.6 }, "usdTable": { "480p": 0.2205, "720p": 0.473, "1080p": 1.164 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 4, "max": 20, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], "default": "16:9" }, "resolution": { "values": ["480p", "720p", "1080p"], "default": "720p" }, "seed": {}, "generateAudio": { "default": true }, "refs": { "max": 4 } },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedance-2.5/us/reference-to-video", "weights": "api", "estCostUsd": 2.365, "priority": 1 }]
+    },
+
+    {
+      "id": "video.kling30.pro.t2v", "title": "Kling 3.0 Pro · text to video", "family": "kling30", "variant": "pro.t2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["generateAudio"], "table": { "false": 16.8, "true": 25.2 }, "usdTable": { "false": 0.112, "true": 0.168 } },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" }, "generateAudio": { "default": false } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/pro/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.56, "priority": 1 }]
     },
     {
-      "id": "video.kling30.720p",
-      "title": "Kling 3.0 · 720p · 5 s",
-      "kind": "video",
-      "tier": "premium",
-      "credits": 65,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": ["video.wan22.720p.now"],
-      "offerings": [
-        { "provider": "fal", "providerModel": "fal-ai/kling-video/v3/standard/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.42, "priority": 1 },
-        { "provider": "kling", "providerModel": "kling-v3", "weights": "api", "estCostUsd": 0.42, "priority": 2 }
-      ]
+      "id": "video.kling30.pro.i2v", "title": "Kling 3.0 Pro · image to video", "family": "kling30", "variant": "pro.i2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["generateAudio"], "table": { "false": 16.8, "true": 25.2 }, "usdTable": { "false": 0.112, "true": 0.168 } },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "generateAudio": { "default": false }, "image": { "required": true }, "endImage": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/pro/image-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.56, "priority": 1 }]
     },
     {
-      "id": "video.seedance25.720p",
-      "title": "Seedance 2.5 · 720p · 5 s",
-      "kind": "video",
-      "tier": "premium",
-      "credits": 175,
-      "durationSec": 5,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": ["video.kling30.720p", "video.wan22.720p.now"],
-      "offerings": [
-        { "provider": "byteplus", "providerModel": "seedance-2-5-pro", "weights": "api", "estCostUsd": 1.15, "priority": 1 },
-        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedance/v2.5/pro/text-to-video", "weights": "api", "estCostUsd": 1.2, "priority": 2 }
-      ]
+      "id": "video.kling30.std.t2v", "title": "Kling 3.0 Standard · text to video", "family": "kling30", "variant": "std.t2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["generateAudio"], "table": { "false": 12.6, "true": 18.9 }, "usdTable": { "false": 0.084, "true": 0.126 } },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" }, "generateAudio": { "default": false } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/standard/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.42, "priority": 1 }]
     },
     {
-      "id": "image.seedream50.lite",
-      "title": "Seedream 5.0 Lite · image",
-      "kind": "image",
-      "tier": "mid",
-      "credits": 7,
-      "durationSec": null,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": [],
-      "offerings": [
-        { "provider": "byteplus", "providerModel": "seedream-5-0-lite", "weights": "api", "estCostUsd": 0.035, "priority": 1 },
-        { "provider": "fal", "providerModel": "fal-ai/bytedance/seedream/v5/lite/text-to-image", "weights": "api", "estCostUsd": 0.04, "priority": 2 }
-      ]
+      "id": "video.kling30.std.i2v", "title": "Kling 3.0 Standard · image to video", "family": "kling30", "variant": "std.i2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["generateAudio"], "table": { "false": 12.6, "true": 18.9 }, "usdTable": { "false": 0.084, "true": 0.126 } },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "generateAudio": { "default": false }, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/standard/image-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.42, "priority": 1 }]
     },
     {
-      "id": "image.nanobanana2",
-      "title": "Nano Banana 2 · 1K image",
-      "kind": "image",
-      "tier": "mid",
-      "credits": 13,
-      "durationSec": null,
-      "enabled": true,
-      "licence": "provider-terms",
-      "substitutes": ["image.seedream50.lite"],
-      "offerings": [
-        { "provider": "google", "providerModel": "gemini-3.1-flash-image-preview", "weights": "api", "estCostUsd": 0.067, "priority": 1 },
-        { "provider": "fal", "providerModel": "fal-ai/nano-banana-2", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.08, "priority": 2 }
-      ]
+      "id": "video.kling30.turbo.t2v", "title": "Kling 3.0 Turbo · text to video (endpoint and price unverified)", "family": "kling30", "variant": "turbo.t2v", "kind": "video", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 25.2, "usdPerUnit": 0.168 },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/turbo/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.84, "priority": 1 }]
     },
     {
-      "id": "image.gptimage2.medium",
-      "title": "GPT Image 2 medium",
-      "kind": "image",
-      "tier": "mid",
-      "credits": 11,
-      "durationSec": null,
-      "enabled": false,
-      "licence": "provider-terms",
-      "substitutes": ["image.seedream50.lite"],
-      "offerings": [
-        { "provider": "openai", "providerModel": "gpt-image-2", "weights": "api", "estCostUsd": 0.053, "priority": 1 }
-      ]
+      "id": "video.kling30.4k.t2v", "title": "Kling 3.0 4K · text to video (endpoint and price unverified)", "family": "kling30", "variant": "4k.t2v", "kind": "video", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 50.4, "usdPerUnit": 0.336 },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/4k/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 1.68, "priority": 1 }]
     },
     {
-      "id": "image.qwen",
-      "title": "Qwen-Image (our GPUs; image endpoint is stage 1, images go through APIs in v0)",
-      "kind": "image",
-      "tier": "own",
-      "credits": 1,
-      "durationSec": null,
-      "enabled": false,
-      "licence": "apache-2.0",
-      "analogueApiUsd": [0.034, 0.067],
-      "substitutes": [],
-      "offerings": [
-        { "provider": "runpod", "providerModel": "qwen-image", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }
-      ]
+      "id": "video.kling30.motion", "title": "Kling 3.0 motion control (endpoint and price unverified)", "family": "kling30", "variant": "motion", "kind": "video", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 25.2, "usdPerUnit": 0.168 },
+      "inputs": { "prompt": { "max": 2500, "required": false }, "durationSec": { "min": 3, "max": 20, "default": 10 }, "image": { "required": true }, "video": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/v3/pro/motion-control", "weights": "api", "ownerTerms": "kling", "estCostUsd": 1.68, "priority": 1 }]
     },
     {
-      "id": "image.krea2.turbo",
-      "title": "Krea 2 Turbo (after the licence answer)",
-      "kind": "image",
-      "tier": "own",
-      "credits": 1,
-      "durationSec": null,
-      "enabled": false,
-      "licence": "krea-2",
-      "substitutes": ["image.qwen"],
-      "offerings": [
-        { "provider": "runpod", "providerModel": "krea2-turbo", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }
-      ]
+      "id": "video.kling.o3.t2v", "title": "Kling O3 · text to video (endpoint and price unverified)", "family": "kling-o3", "variant": "t2v", "kind": "video", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 25.2, "usdPerUnit": 0.168 },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/kling-video/o3/pro/text-to-video", "weights": "api", "ownerTerms": "kling", "estCostUsd": 0.84, "priority": 1 }]
+    },
+
+    {
+      "id": "video.h3.t2v", "title": "MiniMax H3 · text to video", "family": "h3", "variant": "t2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "minimax-h3", "attribution": "MiniMax H3", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 10, "768p": 12, "2K": 26, "4K": 32 }, "usdTable": { "480p": 0.05, "768p": 0.06, "2K": 0.13, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 5, "max": 10, "default": 6 }, "resolution": { "values": ["480p", "768p", "2K", "4K"], "default": "768p" } },
+      "offerings": [{ "provider": "fal", "providerModel": "minimax/h3/text-to-video", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.36, "priority": 1 }]
     },
     {
-      "id": "3d.hunyuan3d21",
-      "title": "Hunyuan3D 2.1 (not used on our GPUs: licence territory)",
-      "kind": "3d",
-      "tier": "own",
-      "credits": 20,
-      "durationSec": null,
-      "enabled": false,
-      "licence": "hunyuan3d-2.1",
-      "substitutes": [],
-      "offerings": [
-        { "provider": "runpod", "providerModel": "hunyuan3d-2.1", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }
-      ]
+      "id": "video.h3.i2v", "title": "MiniMax H3 · image to video, first and last frame", "family": "h3", "variant": "i2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "minimax-h3", "attribution": "MiniMax H3", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 10, "768p": 12, "2K": 26, "4K": 32 }, "usdTable": { "480p": 0.05, "768p": 0.06, "2K": 0.13, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 5, "max": 10, "default": 6 }, "resolution": { "values": ["480p", "768p", "2K", "4K"], "default": "768p" }, "image": { "required": true }, "endImage": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "minimax/h3/image-to-video", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.36, "priority": 1 }]
+    },
+    {
+      "id": "video.h3max.t2v", "title": "MiniMax H3 Max · text to video", "family": "h3max", "variant": "t2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "minimax-h3", "attribution": "MiniMax H3", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 10, "768p": 16, "2K": 32, "4K": 32 }, "usdTable": { "480p": 0.05, "768p": 0.08, "2K": 0.16, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 5, "max": 10, "default": 6 }, "resolution": { "values": ["480p", "768p", "2K", "4K"], "default": "768p" } },
+      "offerings": [{ "provider": "fal", "providerModel": "minimax/h3-max/text-to-video", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.48, "priority": 1 }]
+    },
+    {
+      "id": "video.h3max.i2v", "title": "MiniMax H3 Max · image to video (price unverified)", "family": "h3max", "variant": "i2v", "kind": "video", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "minimax-h3", "attribution": "MiniMax H3", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 10, "768p": 16, "2K": 32, "4K": 32 }, "usdTable": { "480p": 0.05, "768p": 0.08, "2K": 0.16, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 5, "max": 10, "default": 6 }, "resolution": { "values": ["480p", "768p", "2K", "4K"], "default": "768p" }, "image": { "required": true }, "endImage": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "minimax/h3-max/image-to-video", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.48, "priority": 1 }]
+    },
+
+    {
+      "id": "video.veo31.fast.t2v", "title": "Veo 3.1 Fast · text to video", "family": "veo31", "variant": "fast.t2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution", "generateAudio"], "table": { "720p|false": 15, "720p|true": 22.5, "1080p|false": 15, "1080p|true": 22.5, "4k|false": 45, "4k|true": 52.5 }, "usdTable": { "720p|false": 0.1, "720p|true": 0.15, "1080p|false": 0.1, "1080p|true": 0.15, "4k|false": 0.3, "4k|true": 0.35 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/veo3.1/fast", "weights": "api", "ownerTerms": "google", "estCostUsd": 1.2, "priority": 1 }]
+    },
+    {
+      "id": "video.veo31.fast.i2v", "title": "Veo 3.1 Fast · image to video", "family": "veo31", "variant": "fast.i2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution", "generateAudio"], "table": { "720p|false": 15, "720p|true": 22.5, "1080p|false": 15, "1080p|true": 22.5, "4k|false": 45, "4k|true": 52.5 }, "usdTable": { "720p|false": 0.1, "720p|true": 0.15, "1080p|false": 0.1, "1080p|true": 0.15, "4k|false": 0.3, "4k|true": 0.35 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true }, "seed": {}, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/veo3.1/fast/image-to-video", "weights": "api", "ownerTerms": "google", "estCostUsd": 1.2, "priority": 1 }]
+    },
+    {
+      "id": "video.veo31.t2v", "title": "Veo 3.1 · text to video", "family": "veo31", "variant": "t2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution", "generateAudio"], "table": { "720p|false": 30, "720p|true": 60, "1080p|false": 30, "1080p|true": 60, "4k|false": 60, "4k|true": 90 }, "usdTable": { "720p|false": 0.2, "720p|true": 0.4, "1080p|false": 0.2, "1080p|true": 0.4, "4k|false": 0.4, "4k|true": 0.6 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/veo3.1", "weights": "api", "ownerTerms": "google", "estCostUsd": 3.2, "priority": 1 }]
+    },
+    {
+      "id": "video.veo31.i2v", "title": "Veo 3.1 · image to video", "family": "veo31", "variant": "i2v", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution", "generateAudio"], "table": { "720p|false": 30, "720p|true": 60, "1080p|false": 30, "1080p|true": 60, "4k|false": 60, "4k|true": 90 }, "usdTable": { "720p|false": 0.2, "720p|true": 0.4, "1080p|false": 0.2, "1080p|true": 0.4, "4k|false": 0.4, "4k|true": 0.6 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true }, "seed": {}, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/veo3.1/image-to-video", "weights": "api", "ownerTerms": "google", "estCostUsd": 3.2, "priority": 1 }]
+    },
+    {
+      "id": "video.veo31.flf", "title": "Veo 3.1 · first and last frame to video", "family": "veo31", "variant": "flf", "kind": "video", "tier": "premium", "enabled": true, "licence": "provider-terms", "retireAt": "2026-11-17", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution", "generateAudio"], "table": { "720p|false": 30, "720p|true": 60, "1080p|false": 30, "1080p|true": 60, "4k|false": 60, "4k|true": 90 }, "usdTable": { "720p|false": 0.2, "720p|true": 0.4, "1080p|false": 0.2, "1080p|true": 0.4, "4k|false": 0.4, "4k|true": 0.6 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true }, "seed": {}, "image": { "required": true }, "endImage": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/veo3.1/first-last-frame-to-video", "weights": "api", "ownerTerms": "google", "estCostUsd": 3.2, "priority": 1 }]
+    },
+
+    {
+      "id": "video.wan22.api.t2v", "title": "Wan 2.2 A14B · text to video (API)", "family": "wan22", "variant": "api.t2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "apache-2.0", "substitutes": ["video.wan22.720p.now"],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 8, "580p": 12, "720p": 16 }, "usdTable": { "480p": 0.04, "580p": 0.06, "720p": 0.08 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 10, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" }, "resolution": { "values": ["480p", "580p", "720p"], "default": "720p" }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/wan/v2.2-a14b/text-to-video", "weights": "api", "licence": "apache-2.0", "estCostUsd": 0.4, "priority": 1 }]
+    },
+    {
+      "id": "video.wan22.api.i2v", "title": "Wan 2.2 A14B · image to video (API)", "family": "wan22", "variant": "api.i2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "apache-2.0", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "480p": 8, "580p": 12, "720p": 16 }, "usdTable": { "480p": 0.04, "580p": 0.06, "720p": 0.08 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "durationSec": { "min": 3, "max": 10, "default": 5 }, "aspect": { "values": ["16:9", "9:16", "1:1"], "default": "16:9" }, "resolution": { "values": ["480p", "580p", "720p"], "default": "720p" }, "seed": {}, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/wan/v2.2-a14b/image-to-video", "weights": "api", "licence": "apache-2.0", "estCostUsd": 0.4, "priority": 1 }]
+    },
+
+    {
+      "id": "video.ltx25.fast.t2v", "title": "LTX 2.5 Fast · text to video", "family": "ltx25", "variant": "fast.t2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "ltx-2", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "720p": 18, "1080p": 26 }, "usdTable": { "720p": 0.09, "1080p": 0.13 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 6, "max": 10, "values": [6, 8, 10], "default": 6 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p"], "default": "720p" } },
+      "offerings": [{ "provider": "fal", "providerModel": "lightricks/ltx-2.5/text-to-video/fast", "weights": "api", "estCostUsd": 0.54, "priority": 1 }]
+    },
+    {
+      "id": "video.ltx25.fast.i2v", "title": "LTX 2.5 Fast · image to video", "family": "ltx25", "variant": "fast.i2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "ltx-2", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "720p": 18, "1080p": 26 }, "usdTable": { "720p": 0.09, "1080p": 0.13 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 6, "max": 10, "values": [6, 8, 10], "default": 6 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p"], "default": "720p" }, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "lightricks/ltx-2.5/image-to-video/fast", "weights": "api", "estCostUsd": 0.54, "priority": 1 }]
+    },
+    {
+      "id": "video.ltx25.pro.t2v", "title": "LTX 2.5 Pro · text to video", "family": "ltx25", "variant": "pro.t2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "ltx-2", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "720p": 24, "1080p": 34 }, "usdTable": { "720p": 0.12, "1080p": 0.17 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 6, "max": 10, "values": [6, 8, 10], "default": 6 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p"], "default": "720p" } },
+      "offerings": [{ "provider": "fal", "providerModel": "lightricks/ltx-2.5/text-to-video/pro", "weights": "api", "estCostUsd": 0.72, "priority": 1 }]
+    },
+    {
+      "id": "video.ltx25.pro.i2v", "title": "LTX 2.5 Pro · image to video", "family": "ltx25", "variant": "pro.i2v", "kind": "video", "tier": "mid", "enabled": true, "licence": "ltx-2", "substitutes": [],
+      "pricing": { "unit": "second", "by": ["resolution"], "table": { "720p": 24, "1080p": 34 }, "usdTable": { "720p": 0.12, "1080p": 0.17 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 6, "max": 10, "values": [6, 8, 10], "default": 6 }, "aspect": { "values": ["16:9", "9:16"], "default": "16:9" }, "resolution": { "values": ["720p", "1080p"], "default": "720p" }, "image": { "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "lightricks/ltx-2.5/image-to-video/pro", "weights": "api", "estCostUsd": 0.72, "priority": 1 }]
+    },
+
+    {
+      "id": "image.seedream5.pro.t2i", "title": "Seedream 5 Pro · image (price tentative on fal)", "family": "seedream5", "variant": "pro.t2i", "kind": "image", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["resolution"], "table": { "1.5K": 11, "2K": 21 }, "usdTable": { "1.5K": 0.0675, "2K": 0.135 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1.5K", "2K"], "default": "1.5K" }, "numImages": { "max": 1 }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/pro/text-to-image", "weights": "api", "estCostUsd": 0.0675, "priority": 1 }]
+    },
+    {
+      "id": "image.seedream5.pro.edit", "title": "Seedream 5 Pro · edit (price tentative on fal)", "family": "seedream5", "variant": "pro.edit", "kind": "image", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["resolution"], "table": { "1.5K": 11, "2K": 21 }, "usdTable": { "1.5K": 0.0675, "2K": 0.135 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1.5K", "2K"], "default": "1.5K" }, "numImages": { "max": 1 }, "seed": {}, "image": { "required": true }, "refs": { "max": 9 } },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/pro/edit", "weights": "api", "estCostUsd": 0.0675, "priority": 1 }]
+    },
+    {
+      "id": "image.seedream5.lite.t2i", "title": "Seedream 5 Lite · image", "family": "seedream5", "variant": "lite.t2i", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 7, "usdPerUnit": 0.035 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "numImages": { "max": 1 }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/lite/text-to-image", "weights": "api", "estCostUsd": 0.035, "priority": 1 }]
+    },
+    {
+      "id": "image.seedream5.lite.edit", "title": "Seedream 5 Lite · edit", "family": "seedream5", "variant": "lite.edit", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 7, "usdPerUnit": 0.035 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "numImages": { "max": 1 }, "seed": {}, "image": { "required": true }, "refs": { "max": 9 } },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/lite/edit", "weights": "api", "estCostUsd": 0.035, "priority": 1 }]
+    },
+    {
+      "id": "image.seedream5.flash.t2i", "title": "Seedream 5 Flash · image", "family": "seedream5", "variant": "flash.t2i", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 5, "usdPerUnit": 0.027 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "numImages": { "max": 1 }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/flash/text-to-image", "weights": "api", "estCostUsd": 0.027, "priority": 1 }]
+    },
+    {
+      "id": "image.seedream5.flash.edit", "title": "Seedream 5 Flash · edit", "family": "seedream5", "variant": "flash.edit", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 5, "usdPerUnit": 0.027 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "numImages": { "max": 1 }, "seed": {}, "image": { "required": true }, "refs": { "max": 9 } },
+      "offerings": [{ "provider": "fal", "providerModel": "bytedance/seedream/v5/flash/edit", "weights": "api", "estCostUsd": 0.027, "priority": 1 }]
+    },
+
+    {
+      "id": "image.gptimage2.t2i", "title": "GPT Image 2 · image", "family": "gptimage2", "variant": "t2i", "kind": "image", "tier": "premium", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["quality", "resolution"], "table": { "low|1K": 1, "medium|1K": 8, "high|1K": 32, "high|4K": 61 }, "usdTable": { "low|1K": 0.006, "medium|1K": 0.053, "high|1K": 0.211, "high|4K": 0.401 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4"], "default": "1:1" }, "quality": { "values": ["low", "medium", "high"], "default": "medium" }, "resolution": { "values": ["1K", "4K"], "default": "1K" } },
+      "offerings": [{ "provider": "fal", "providerModel": "openai/gpt-image-2", "weights": "api", "ownerTerms": "openai", "estCostUsd": 0.053, "priority": 1 }]
+    },
+    {
+      "id": "image.gptimage2.edit", "title": "GPT Image 2 · edit (price unverified: input-image tokens)", "family": "gptimage2", "variant": "edit", "kind": "image", "tier": "premium", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["quality", "resolution"], "table": { "low|1K": 1, "medium|1K": 8, "high|1K": 32, "high|4K": 61 }, "usdTable": { "low|1K": 0.006, "medium|1K": 0.053, "high|1K": 0.211, "high|4K": 0.401 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4"], "default": "1:1" }, "quality": { "values": ["low", "medium", "high"], "default": "medium" }, "resolution": { "values": ["1K", "4K"], "default": "1K" }, "image": { "required": true }, "refs": { "max": 9 } },
+      "offerings": [{ "provider": "fal", "providerModel": "openai/gpt-image-2/edit", "weights": "api", "ownerTerms": "openai", "estCostUsd": 0.053, "priority": 1 }]
+    },
+
+    {
+      "id": "image.nanobanana2.t2i", "title": "Nano Banana 2 · image", "family": "nanobanana2", "variant": "t2i", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": ["image.seedream5.lite.t2i"],
+      "pricing": { "unit": "job", "by": ["resolution"], "table": { "0.5K": 12, "1K": 16, "2K": 24, "4K": 32 }, "usdTable": { "0.5K": 0.06, "1K": 0.08, "2K": 0.12, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["0.5K", "1K", "2K", "4K"], "default": "1K" }, "numImages": { "max": 1 } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/nano-banana-2", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.08, "priority": 1 }]
+    },
+    {
+      "id": "image.nanobanana2.edit", "title": "Nano Banana 2 · edit", "family": "nanobanana2", "variant": "edit", "kind": "image", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": ["image.seedream5.lite.edit"],
+      "pricing": { "unit": "job", "by": ["resolution"], "table": { "0.5K": 12, "1K": 16, "2K": 24, "4K": 32 }, "usdTable": { "0.5K": 0.06, "1K": 0.08, "2K": 0.12, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["0.5K", "1K", "2K", "4K"], "default": "1K" }, "numImages": { "max": 1 }, "image": { "required": true }, "refs": { "max": 9 } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/nano-banana-2/edit", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.08, "priority": 1 }]
+    },
+
+    {
+      "id": "image.qwen.api", "title": "Qwen-Image · image (API, per megapixel)", "family": "qwen", "variant": "api", "kind": "image", "tier": "mid", "enabled": true, "licence": "apache-2.0", "substitutes": [],
+      "pricing": { "unit": "megapixel", "creditsPerUnit": 4, "usdPerUnit": 0.02 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "negative": { "max": 2000 }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1K", "2K"], "default": "1K" }, "numImages": { "max": 1 }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/qwen-image", "weights": "api", "licence": "apache-2.0", "estCostUsd": 0.02, "priority": 1 }]
+    },
+    {
+      "id": "image.qwen", "title": "Qwen-Image (our GPUs; image endpoint is stage 1, images go through APIs in v0)", "kind": "image", "tier": "own", "credits": 1, "durationSec": null, "enabled": false, "licence": "apache-2.0", "analogueApiUsd": [0.034, 0.067], "substitutes": [],
+      "offerings": [{ "provider": "runpod", "providerModel": "qwen-image", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }]
+    },
+
+    {
+      "id": "image.krea2.large", "title": "Krea 2 Large · image", "family": "krea2", "variant": "large", "kind": "image", "tier": "mid", "enabled": true, "licence": "krea-2", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["refs"], "table": { "false": 12, "true": 13 }, "usdTable": { "false": 0.06, "true": 0.065 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "seed": {}, "refs": { "max": 4 } },
+      "offerings": [{ "provider": "fal", "providerModel": "krea/v2/large/text-to-image", "weights": "api", "estCostUsd": 0.06, "priority": 1 }]
+    },
+    {
+      "id": "image.krea2.medium", "title": "Krea 2 Medium · image", "family": "krea2", "variant": "medium", "kind": "image", "tier": "mid", "enabled": true, "licence": "krea-2", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 6, "usdPerUnit": 0.03 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "krea/v2/medium/text-to-image", "weights": "api", "estCostUsd": 0.03, "priority": 1 }]
+    },
+    {
+      "id": "image.krea2.turbo.api", "title": "Krea 2 Turbo · image (API, per megapixel)", "family": "krea2", "variant": "turbo.api", "kind": "image", "tier": "mid", "enabled": true, "licence": "krea-2", "substitutes": [],
+      "pricing": { "unit": "megapixel", "creditsPerUnit": 1.6, "usdPerUnit": 0.008, "minCredits": 2 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1K", "2K"], "default": "1K" }, "seed": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/krea-2/turbo", "weights": "api", "estCostUsd": 0.008, "priority": 1 }]
+    },
+    {
+      "id": "image.krea2.turbo", "title": "Krea 2 Turbo (our GPUs, after the licence answer)", "kind": "image", "tier": "own", "credits": 1, "durationSec": null, "enabled": false, "licence": "krea-2", "substitutes": ["image.qwen"],
+      "offerings": [{ "provider": "runpod", "providerModel": "krea2-turbo", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.0025, "priority": 1 }]
+    },
+
+    {
+      "id": "voice.elevenlabs.v4", "title": "ElevenLabs v4 · voice-over", "family": "elevenlabs-tts", "variant": "v4", "kind": "voice", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 14.4, "usdPerUnit": 0.08 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "free": true }, "language": { "values": ["en", "ru", "uz", "kk", "ky", "tr", "uk", "de", "fr", "es", "it", "pt", "pl", "ar", "hi", "ja", "ko", "zh"] } },
+      "offerings": [{ "provider": "fal", "providerModel": "elevenlabs/tts/eleven-v4", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.08, "priority": 1 }]
+    },
+    {
+      "id": "voice.gemini.flash", "title": "Gemini 3.8 Flash TTS · voice-over", "family": "gemini-tts", "variant": "flash", "kind": "voice", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 9, "usdPerUnit": 0.045 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "values": ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"] } },
+      "offerings": [{ "provider": "fal", "providerModel": "google/gemini-3.8-flash-tts", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.045, "priority": 1 }]
+    },
+    {
+      "id": "voice.elevenlabs.v4turbo", "title": "ElevenLabs v4 Turbo · voice-over (price unverified)", "family": "elevenlabs-tts", "variant": "v4turbo", "kind": "voice", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 14.4, "usdPerUnit": 0.08 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "free": true }, "language": { "values": ["en", "ru", "uz", "kk", "ky", "tr", "uk", "de", "fr", "es", "it", "pt", "pl", "ar", "hi", "ja", "ko", "zh"] } },
+      "offerings": [{ "provider": "fal", "providerModel": "elevenlabs/tts/eleven-v4-turbo", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.08, "priority": 1 }]
+    },
+    {
+      "id": "voice.elevenlabs.v3", "title": "ElevenLabs v3 · voice-over (price unverified)", "family": "elevenlabs-tts", "variant": "v3", "kind": "voice", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 18, "usdPerUnit": 0.1 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "free": true }, "language": { "values": ["en", "ru", "uz", "kk", "ky", "tr", "uk", "de", "fr", "es", "it", "pt", "pl", "ar", "hi", "ja", "ko", "zh"] } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/elevenlabs/tts/eleven-v3", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.1, "priority": 1 }]
+    },
+    {
+      "id": "voice.elevenlabs.multilingual2", "title": "ElevenLabs Multilingual v2 · voice-over (price unverified)", "family": "elevenlabs-tts", "variant": "multilingual2", "kind": "voice", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 18, "usdPerUnit": 0.1 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "free": true }, "language": { "values": ["en", "ru", "uz", "kk", "ky", "tr", "uk", "de", "fr", "es", "it", "pt", "pl", "ar", "hi", "ja", "ko", "zh"] } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/elevenlabs/tts/multilingual-v2", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.1, "priority": 1 }]
+    },
+    {
+      "id": "voice.minimax.speech28hd", "title": "MiniMax Speech 2.8 HD · voice-over (price unverified)", "family": "minimax-speech", "variant": "28hd", "kind": "voice", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 14.4, "usdPerUnit": 0.08 },
+      "inputs": { "prompt": { "max": 4000, "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/minimax/speech-2.8-hd", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.08, "priority": 1 }]
+    },
+    {
+      "id": "voice.minimax.speech28turbo", "title": "MiniMax Speech 2.8 Turbo · voice-over (price unverified)", "family": "minimax-speech", "variant": "28turbo", "kind": "voice", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 14.4, "usdPerUnit": 0.08 },
+      "inputs": { "prompt": { "max": 4000, "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/minimax/speech-2.8-turbo", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.08, "priority": 1 }]
+    },
+
+    {
+      "id": "music.lyria35", "title": "Lyria 3.5 · music track", "family": "lyria", "variant": "35", "kind": "music", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "creditsPerUnit": 20, "usdPerUnit": 0.1 },
+      "inputs": { "prompt": { "max": 2000, "required": true } },
+      "offerings": [{ "provider": "fal", "providerModel": "google/lyria-3.5", "weights": "api", "ownerTerms": "google", "estCostUsd": 0.1, "priority": 1 }]
+    },
+    {
+      "id": "music.elevenlabs.v25", "title": "ElevenLabs Music v2.5 · per started minute", "family": "elevenlabs-music", "variant": "v25", "kind": "music", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "minute", "creditsPerUnit": 108, "usdPerUnit": 0.6 },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 10, "max": 300, "default": 60 }, "instrumental": {} },
+      "offerings": [{ "provider": "fal", "providerModel": "elevenlabs/music/v2.5", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.6, "priority": 1 }]
+    },
+    {
+      "id": "music.minimax.music3", "title": "MiniMax Music 3 (price unverified)", "family": "minimax-music", "variant": "3", "kind": "music", "tier": "mid", "enabled": true, "unverified": true, "ownerLocalOnly": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 0.4, "usdPerUnit": 0.002 },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 10, "max": 240, "default": 60 } },
+      "offerings": [{ "provider": "fal", "providerModel": "minimax/music-3", "weights": "api", "ownerTerms": "minimax", "estCostUsd": 0.12, "priority": 1 }]
+    },
+
+    {
+      "id": "sfx.elevenlabs.v2", "title": "ElevenLabs Sound Effects v2", "family": "elevenlabs-sfx", "variant": "v2", "kind": "sfx", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 0.4, "usdPerUnit": 0.002, "minCredits": 1 },
+      "inputs": { "prompt": { "max": 1000, "required": true }, "durationSec": { "min": 1, "max": 22, "default": 5 } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/elevenlabs/sound-effects/v2", "weights": "api", "ownerTerms": "elevenlabs", "estCostUsd": 0.01, "priority": 1 }]
+    },
+    {
+      "id": "sfx.mirelo.sfx2", "title": "Mirelo SFX 2.0 · text to sound", "family": "mirelo-sfx", "variant": "2", "kind": "sfx", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "second", "creditsPerUnit": 3, "usdPerUnit": 0.015 },
+      "inputs": { "prompt": { "max": 1000, "required": true }, "durationSec": { "min": 1, "max": 10, "default": 5 } },
+      "offerings": [{ "provider": "fal", "providerModel": "mirelo-ai/sfx2.0/text-to-audio", "weights": "api", "estCostUsd": 0.075, "priority": 1 }]
+    },
+
+    {
+      "id": "3d.hunyuan3d31.pro", "title": "Hunyuan 3D v3.1 Pro · image to 3D (.glb)", "family": "hunyuan3d31", "variant": "pro", "kind": "3d", "tier": "mid", "enabled": true, "licence": "provider-terms", "substitutes": [],
+      "pricing": { "unit": "job", "by": ["quality", "refs"], "table": { "standard|false": 75, "pbr|false": 105, "standard|true": 105, "pbr|true": 135 }, "usdTable": { "standard|false": 0.375, "pbr|false": 0.525, "standard|true": 0.525, "pbr|true": 0.675 } },
+      "inputs": { "image": { "required": true }, "refs": { "max": 3 }, "quality": { "values": ["standard", "pbr"], "default": "standard" } },
+      "offerings": [{ "provider": "fal", "providerModel": "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d", "weights": "api", "estCostUsd": 0.375, "priority": 1 }]
+    },
+    {
+      "id": "3d.hunyuan3d21", "title": "Hunyuan3D 2.1 (deprecated by fal; not used on our GPUs: licence territory)", "kind": "3d", "tier": "own", "credits": 20, "durationSec": null, "enabled": false, "licence": "hunyuan3d-2.1", "substitutes": [],
+      "offerings": [{ "provider": "runpod", "providerModel": "hunyuan3d-2.1", "weights": "open", "serverRegion": "CA", "estCostUsd": 0.05, "priority": 1 }]
     }
   ]
 }

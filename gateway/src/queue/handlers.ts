@@ -12,6 +12,7 @@
  *   checks.sweep   checks left pending or running go back to the queue, every 5 minutes
  *   site.sync      credit grants and licence revocations from the site (E8.3), every minute
  *   moderation.purge  evidence past its retention and revocations past the longest token lifetime, daily
+ *   uploads.sweep  uploaded job inputs past their 24 h and leftovers of interrupted uploads, hourly
  *
  * Periodic jobs are singletons (`cron:<name>`): however many gateway processes run, one of each is
  * pending at a time. They are the safety nets (credits held by stale jobs, expiring bonuses, crashed
@@ -38,6 +39,7 @@ export const PERIODIC: Readonly<Record<string, number>> = {
   "checks.sweep": 5 * 60_000,
   "site.sync": 60_000,
   "moderation.purge": DAY_MS,
+  "uploads.sweep": 60 * 60_000,
 };
 
 /** Delay before the next poll of a job submitted `ageMs` ago. */
@@ -59,6 +61,8 @@ export interface HandlerDeps {
   siteSync?: () => Promise<unknown>;
   /** Moderation evidence and old revocations; absent → no-op. */
   moderationPurge?: () => Promise<unknown>;
+  /** Expired uploads (uploads/service.ts); absent → no-op. */
+  uploadsSweep?: () => Promise<unknown>;
   now: () => number;
   /** Where a failed periodic run is reported (default console.error). */
   log?: (message: string, e: unknown) => void;
@@ -112,6 +116,7 @@ export function gatewayHandlers(d: HandlerDeps): Record<string, Handler> {
     "checks.sweep": periodic("checks.sweep", async () => d.checks?.sweep(jobCheckScheduler(d.queue))),
     "site.sync": periodic("site.sync", async () => d.siteSync?.()),
     "moderation.purge": periodic("moderation.purge", async () => d.moderationPurge?.()),
+    "uploads.sweep": periodic("uploads.sweep", async () => d.uploadsSweep?.()),
   };
 }
 

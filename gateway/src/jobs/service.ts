@@ -3,7 +3,9 @@
  * automatic refunds for the narrow list of critical defects only (03 «Проверка взглядом», 04 §6.2).
  *
  *   create   duration within the price → account on hold? → prompt screen (prompt and negative
- *            prompt) → closed territory? → moderation cooldown? → external moderator → route plan
+ *            prompt) → the uploads it names (the caller's own, alive, of the right kind, inline-sized on
+ *            the owner's gateway) → closed territory? → moderation cooldown? → external moderator → the
+ *            input screen of the uploads (hash list, media moderator) → route plan
  *            (route_ok + owner terms + licence + reservation ceiling) → job row and credit reservation
  *            in one transaction → submit to the first candidate whose daily spend limit has room; an
  *            outage of one provider falls through to the next (within the reservation); a submit
@@ -33,14 +35,15 @@ import type { Ledger } from "../ledger/ledger.ts";
 import { DAY_MS, LedgerError } from "../ledger/ledger.ts";
 import { ProbeError, TIMED_KINDS, type MediaProbe } from "../media/probe.ts";
 import { isClosedRequest, type LicenceContext, type RouteRequest } from "../registry/route.ts";
-import type { LogicalModel, Registry } from "../registry/types.ts";
+import { offeringCostUsd, PriceError, priceFor } from "../registry/price.ts";
+import type { LogicalModel, ModelInputs, ModelKind, Offering, Registry } from "../registry/types.ts";
 import { int, type SqlDb } from "../storage/db.ts";
 import { lockUser } from "../storage/users.ts";
 import type { ModerationService } from "../moderation/service.ts";
 import { cleanPrompt, cleansPrompt } from "../providers/byteplus.ts";
 import { microsToUsd, usdToMicros, type SpendLimits } from "../providers/limits.ts";
 import { planRoute, type RouterDecision, type RoutePlan } from "../providers/router.ts";
-import { ProviderError, type CancelResult, type JobOutput, type JobParams, type ProviderAdapter, type ProviderJobInput, type ProviderPoll } from "../providers/types.ts";
+import { ProviderError, type CancelResult, type JobOutput, type JobParams, type ProviderAdapter, type ProviderJobInput, type ProviderMedia, type ProviderPoll } from "../providers/types.ts";
 
 export type JobStatus = "queued" | "submitted" | "succeeded" | "failed" | "refunded" | "canceled";
 
@@ -140,7 +143,14 @@ export type JobErrorCode =
   | "moderation_cooldown"
   | "cancel_limit"
   | "not_cancelable"
-  | "price_changed";
+  | "price_changed"
+  | "upload_not_found"
+  | "upload_expired"
+  | "input_too_large_local"
+  | "fal_unavailable"
+  | "fal_unpriced"
+  | "fal_not_configured"
+  | "fal_not_found";
 
 export class JobError extends Error {
   readonly code: JobErrorCode;
@@ -184,8 +194,139 @@ export interface JobServiceDeps {
   scheduleCheck?: ((jobId: string) => Promise<void>) | null;
   /** Hold, prompt screen and external moderator before a job (E22.6); provider blocks are recorded here too. */
   moderation?: ModerationService | null;
+  /** The owner-local gateway: ownerLocalOnly models are shown and served (fal ToS 4(b)(2): never to end users). */
+  ownerLocal?: boolean;
+  /**
+   * Resolves upload ids (upl_…) to addresses a provider can read, after the owner, type and moderation
+   * checks (contract A4; uploads/service.ts). Absent: jobs with uploads are refused with invalid_params.
+   */
+  uploads?: JobUploads | null;
+  /** fal.any (contract A5): the owner-local gateway with FAL_KEY only (owner/fal-any.ts); absent → unknown_model. */
+  falAny?: FalAnyJobs | null;
   now?: () => number;
   ids?: () => string;
+}
+
+/** An upload a job names, after the owner, expiry, kind and size checks (uploads/service.ts). */
+export interface UploadRef {
+  param: string;
+  id: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+  /** The media moderator that already screened the file. */
+  screenedBy: string | null;
+}
+
+/** The uploads of jobs (contract A4): every step runs before the credits are held. */
+export interface JobUploads {
+  /** The caller's own uploads, alive, of the param's kind: JobError upload_not_found / upload_expired / invalid_params / input_too_large_local. */
+  lookup(userId: string, params: JobParams): Promise<UploadRef[]>;
+  /** The same for named entries (fal.any's file fields): `kind` null takes any upload kind. */
+  lookupEntries?(userId: string, entries: Array<{ param: string; id: string; kind: "image" | "audio" | "video" | null }>): Promise<UploadRef[]>;
+  /** The input screen (hash list, media moderator): ModerationError content_refused on a hit (the upload is dropped). */
+  screen(userId: string, refs: UploadRef[], ctx: { model: string; kind: string }): Promise<void>;
+  /** What the provider reads, by upload id: a signed link (≤ 1 h) or a data URI. Never stored. */
+  addresses(refs: UploadRef[]): Promise<Map<string, string>>;
+}
+
+/** The provider addresses of a job's uploads, for the params a model gets (its own or a substitute's). */
+export function mediaFor(p: JobParams, addresses: ReadonlyMap<string, string>): ProviderMedia | undefined {
+  const at = (id: string | undefined): string | undefined => {
+    if (id === undefined) return undefined;
+    const a = addresses.get(id);
+    if (!a) throw new Error(`no address for upload ${id}`);
+    return a;
+  };
+  const m: ProviderMedia = {};
+  const put = <K extends keyof ProviderMedia>(k: K, v: ProviderMedia[K] | undefined) => {
+    if (v !== undefined) m[k] = v;
+  };
+  put("image", at(p.imageUpload));
+  put("endImage", at(p.endImageUpload));
+  if (p.refUploads?.length) m.refs = p.refUploads.map((id) => at(id)!);
+  put("audio", at(p.audioUpload));
+  put("video", at(p.videoUpload));
+  return Object.keys(m).length ? m : undefined;
+}
+
+// ----- fal.any (contract A5; owner/fal-any.ts implements FalAnyJobs) --------------------------------
+
+/** Any fal endpoint on the owner's own key: the owner-local gateway only (fal ToS 4(b)(2)). */
+export const FAL_ANY_MODEL = "fal.any";
+
+/** The params of a fal.any job after their shape check; `text`: every string of the input, for the prompt screen. */
+export interface FalAnyShaped {
+  falEndpoint: string;
+  falInput: Record<string, unknown>;
+  text: string;
+}
+
+/** What a fal.any job is, before anything is held: from the endpoint's schema and fal's estimate. */
+export interface FalAnyPlan {
+  endpointId: string;
+  kind: ModelKind;
+  /** fal's estimate at creditUsd ×1. */
+  credits: number;
+  totalUsd: number;
+  units: number;
+  unit: string;
+  /** The partner whose terms apply too (Veo → google…); null for fal's own and open models. */
+  ownerTerms: string | null;
+  /** The top-level file fields and their upload ids; fileKind null takes any upload kind. */
+  files: Array<{ field: string; ids: string[]; fileKind: "image" | "audio" | "video" | null }>;
+}
+
+export interface FalAnyJobs {
+  /** The params' shape (endpoint id pattern, falInput ≤ 64 KB, no control or bidi characters): JobError invalid_params. */
+  shape(raw: unknown): FalAnyShaped;
+  /** The schema check and fal's price: JobError invalid_params / fal_unpriced / fal_unavailable. Never calls the queue. */
+  prepare(p: FalAnyShaped): Promise<FalAnyPlan>;
+}
+
+/**
+ * The logical model of one fal.any job: one fal offering at fal's own estimate (no markup), its partner's
+ * terms, owner-local only. Built per job (and from the job row on poll: the kind is params.falKind), never
+ * in the registry: the normal gateway does not know it.
+ */
+export function falAnyModel(p: JobParams, price: { credits: number; totalUsd: number; ownerTerms: string | null } = { credits: 0, totalUsd: 0, ownerTerms: null }): LogicalModel {
+  const endpoint = p.falEndpoint ?? "";
+  return {
+    id: FAL_ANY_MODEL,
+    title: `fal · ${endpoint}`,
+    kind: p.falKind ?? "image",
+    tier: "mid",
+    family: FAL_ANY_MODEL,
+    variant: endpoint,
+    credits: price.credits,
+    durationSec: null,
+    pricing: { unit: "job", creditsPerUnit: price.credits, minCredits: price.credits, maxUnits: 1, usdPerUnit: price.totalUsd },
+    inputs: {},
+    unverified: true,
+    retireAt: null,
+    retireAtMs: null,
+    ownerLocalOnly: true,
+    enabled: true,
+    licence: "provider-terms",
+    attribution: null,
+    analogueApiUsd: null,
+    substitutes: [],
+    offerings: [{ provider: "fal", providerModel: endpoint, weights: "api", serverRegion: null, estCostUsd: price.totalUsd, priority: 1, licence: "provider-terms", ownerTerms: price.ownerTerms }],
+  };
+}
+
+/**
+ * The request body of a fal.any job: falInput as the owner sent it, each upload id of a top-level file
+ * field replaced by its address (the input check refuses upload ids anywhere else). Built at submit, never stored.
+ */
+export function falBody(input: Record<string, unknown>, addresses: ReadonlyMap<string, string> | null): Record<string, unknown> {
+  const at = (v: unknown): unknown => {
+    if (typeof v !== "string" || !UPLOAD_ID.test(v)) return v;
+    const a = addresses?.get(v);
+    if (!a) throw new Error(`no address for upload ${v}`);
+    return a;
+  };
+  return Object.fromEntries(Object.entries(input).map(([k, v]) => [k, Array.isArray(v) && v.length && v.every((x) => typeof x === "string" && UPLOAD_ID.test(x)) ? v.map(at) : at(v)]));
 }
 
 /** A poll answer that ends the job. */
@@ -251,75 +392,267 @@ const ASPECTS = new Set(["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]);
 const PROMPT_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 const usd = (n: number) => `$${n.toFixed(2).replace(".", ",")}`;
 
-export function validateParams(raw: unknown): JobParams {
+/** The longest length any model takes (music; videos stop at 20 s in their own inputs). */
+export const MAX_DURATION_SEC = 300;
+/** An upload id of POST /v1/uploads. */
+export const UPLOAD_ID = /^upl_[A-Za-z0-9_-]{8,64}$/;
+/** A setting's value (resolution, quality, voice, language): checked against the model's list. */
+const SETTING = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$/;
+
+/** Each job param and the model input it needs (contract A3); null: a flag every model takes. */
+export const PARAM_INPUTS: Readonly<Record<string, keyof ModelInputs | null>> = {
+  prompt: "prompt",
+  negativePrompt: "negative",
+  durationSec: "durationSec",
+  aspectRatio: "aspect",
+  seed: "seed",
+  resolution: "resolution",
+  quality: "quality",
+  generateAudio: "generateAudio",
+  numImages: "numImages",
+  voice: "voice",
+  language: "language",
+  instrumental: "instrumental",
+  imageUpload: "image",
+  endImageUpload: "endImage",
+  refUploads: "refs",
+  audioUpload: "audio",
+  videoUpload: "video",
+  textInPrompt: null,
+};
+const UPLOAD_PARAMS = ["imageUpload", "endImageUpload", "audioUpload", "videoUpload"] as const;
+
+/** Whether a job carries uploaded media (resolved to provider addresses before submit). */
+export const hasUploads = (p: JobParams): boolean => UPLOAD_PARAMS.some((k) => p[k] !== undefined) || (p.refUploads?.length ?? 0) > 0;
+
+/**
+ * The params of a job: shapeParams, then what the model takes (validateFor); without a model the prompt
+ * is required (every model of contract v1 had one). Errors are invalid_params with `field` naming the param.
+ */
+export function validateParams(raw: unknown, model?: LogicalModel): JobParams {
+  const out = shapeParams(raw);
+  if (!model && !out.prompt) throw new JobError("invalid_params", "prompt is required", { field: "prompt" });
+  return model ? validateFor(model, out) : out;
+}
+
+/** The shape of the params, whatever the model: known names only, types and global bounds (an image-to-3D job has no prompt). */
+export function shapeParams(raw: unknown): JobParams {
   const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
-  const bad = (msg: string): never => {
-    throw new JobError("invalid_params", msg);
+  const bad = (msg: string, field?: string): never => {
+    throw new JobError("invalid_params", msg, field ? { field } : {});
   };
   if (!p) return bad("params must be an object");
-  if (typeof p.prompt !== "string" || !p.prompt.trim()) bad("prompt is required");
-  if ((p.prompt as string).length > 4000) bad("prompt is longer than 4000 characters");
-  if (PROMPT_CONTROL.test(p.prompt as string)) bad("prompt holds control characters (only tab and line breaks are allowed)");
-  const out: JobParams = { prompt: (p.prompt as string).trim() };
+  for (const k of Object.keys(p)) {
+    if (k === "imageUrl") bad("imageUrl is not taken any more: upload the image (POST /v1/uploads) and send its id as imageUpload", k);
+    if (!(k in PARAM_INPUTS)) bad(`${k} is not a job param (known: ${Object.keys(PARAM_INPUTS).join(", ")})`, k);
+  }
+  const prompt = p.prompt === undefined ? "" : p.prompt;
+  if (typeof prompt !== "string") bad("prompt must be a string", "prompt");
+  if ((prompt as string).length > 4000) bad("prompt is longer than 4000 characters", "prompt");
+  if (PROMPT_CONTROL.test(prompt as string)) bad("prompt holds control characters (only tab and line breaks are allowed)", "prompt");
+  const out: JobParams = { prompt: (prompt as string).trim() };
   if (p.negativePrompt !== undefined) {
-    if (typeof p.negativePrompt !== "string" || p.negativePrompt.length > 2000) bad("negativePrompt must be a string up to 2000 characters");
-    if (PROMPT_CONTROL.test(p.negativePrompt as string)) bad("negativePrompt holds control characters (only tab and line breaks are allowed)");
+    if (typeof p.negativePrompt !== "string" || p.negativePrompt.length > 2000) bad("negativePrompt must be a string up to 2000 characters", "negativePrompt");
+    if (PROMPT_CONTROL.test(p.negativePrompt as string)) bad("negativePrompt holds control characters (only tab and line breaks are allowed)", "negativePrompt");
     out.negativePrompt = p.negativePrompt as string;
   }
   if (p.durationSec !== undefined) {
-    if (typeof p.durationSec !== "number" || !(p.durationSec > 0 && p.durationSec <= 20)) bad("durationSec must be in (0, 20]");
+    if (typeof p.durationSec !== "number" || !(p.durationSec > 0 && p.durationSec <= MAX_DURATION_SEC)) bad(`durationSec must be in (0, ${MAX_DURATION_SEC}]`, "durationSec");
     out.durationSec = p.durationSec as number;
   }
   if (p.aspectRatio !== undefined) {
-    if (typeof p.aspectRatio !== "string" || !ASPECTS.has(p.aspectRatio)) bad(`aspectRatio must be one of ${[...ASPECTS].join(", ")}`);
+    if (typeof p.aspectRatio !== "string" || !ASPECTS.has(p.aspectRatio)) bad(`aspectRatio must be one of ${[...ASPECTS].join(", ")}`, "aspectRatio");
     out.aspectRatio = p.aspectRatio as string;
   }
   if (p.seed !== undefined) {
-    if (typeof p.seed !== "number" || !Number.isSafeInteger(p.seed) || p.seed < 0) bad("seed must be a non-negative integer");
+    if (typeof p.seed !== "number" || !Number.isSafeInteger(p.seed) || p.seed < 0) bad("seed must be a non-negative integer", "seed");
     out.seed = p.seed as number;
   }
-  if (p.imageUrl !== undefined) {
-    if (typeof p.imageUrl !== "string" || !/^https:\/\//.test(p.imageUrl) || p.imageUrl.length > 2048) bad("imageUrl must be an https URL");
-    out.imageUrl = p.imageUrl as string;
+  for (const k of ["resolution", "quality", "voice", "language"] as const) {
+    if (p[k] === undefined) continue;
+    if (typeof p[k] !== "string" || !SETTING.test(p[k] as string)) bad(`${k} must be a short name (letters, digits, . _ - and spaces)`, k);
+    out[k] = p[k] as string;
+  }
+  for (const k of ["generateAudio", "instrumental"] as const) {
+    if (p[k] === undefined) continue;
+    if (typeof p[k] !== "boolean") bad(`${k} must be true or false`, k);
+    out[k] = p[k] as boolean;
+  }
+  if (p.numImages !== undefined) {
+    if (typeof p.numImages !== "number" || !Number.isInteger(p.numImages) || p.numImages < 1 || p.numImages > 8) bad("numImages must be an integer 1..8", "numImages");
+    out.numImages = p.numImages as number;
+  }
+  for (const k of UPLOAD_PARAMS) {
+    if (p[k] === undefined) continue;
+    if (typeof p[k] !== "string" || !UPLOAD_ID.test(p[k] as string)) bad(`${k} must be an upload id (upl_…) from POST /v1/uploads`, k);
+    out[k] = p[k] as string;
+  }
+  if (p.refUploads !== undefined) {
+    const refs = p.refUploads;
+    if (!Array.isArray(refs) || refs.length > 16 || refs.some((x) => typeof x !== "string" || !UPLOAD_ID.test(x))) bad("refUploads must be a list of up to 16 upload ids (upl_…)", "refUploads");
+    if (new Set(refs as string[]).size !== (refs as string[]).length) bad("refUploads lists an upload twice", "refUploads");
+    if ((refs as string[]).length) out.refUploads = [...(refs as string[])];
   }
   if (p.textInPrompt !== undefined) out.textInPrompt = p.textInPrompt === true;
   return out;
 }
 
 /**
- * Tie the request to the price: a model's price covers `durationSec` (5 s, 6.7 s for LTX-2), so a
- * longer clip is refused and a missing duration becomes the model's own — providers always get the
- * length explicitly (Veo would default to 8 s). Models without a duration (images) drop the field.
- * The result has a fixed key order: it is stored and compared for idempotent replays.
+ * What one model takes (contract A3): a param whose input the model lacks is refused, named in `field`
+ * (never dropped); values must be in the model's lists and ranges; required media must be there; the
+ * price table must offer the combination.
+ */
+export function validateFor(model: LogicalModel, p: JobParams): JobParams {
+  const inp = model.inputs;
+  const bad = (msg: string, field: string, extra: Record<string, unknown> = {}): never => {
+    throw new JobError("invalid_params", msg, { field, ...extra });
+  };
+  for (const [param, input] of Object.entries(PARAM_INPUTS)) {
+    const v = (p as unknown as Record<string, unknown>)[param];
+    if (v === undefined || input === null || (param === "prompt" && v === "")) continue;
+    if (!inp[input]) bad(`${model.id} does not take ${param}`, param, { model: model.id });
+  }
+  if (inp.prompt?.required && !p.prompt) bad("prompt is required", "prompt");
+  if (inp.prompt && p.prompt.length > inp.prompt.max) bad(`${model.id} takes a prompt of up to ${inp.prompt.max} characters`, "prompt", { max: inp.prompt.max });
+  if (inp.negative && p.negativePrompt !== undefined && p.negativePrompt.length > inp.negative.max) bad(`${model.id} takes a negative prompt of up to ${inp.negative.max} characters`, "negativePrompt");
+  const d = inp.durationSec;
+  if (d && p.durationSec !== undefined) {
+    const extra = { maxDurationSec: d.max, minDurationSec: d.min, ...(d.values ? { values: d.values } : {}) };
+    if (p.durationSec > d.max + 1e-9) {
+      bad(model.pricing.unit === "job" ? `${model.id} makes clips up to ${d.max} s for ${model.credits} credits` : `${model.id} makes up to ${d.max} s`, "durationSec", extra);
+    }
+    if (p.durationSec < d.min - 1e-9) bad(`${model.id} makes at least ${d.min} s`, "durationSec", extra);
+    if (d.values && !d.values.includes(p.durationSec)) bad(`${model.id} makes ${d.values.join(", ")} s`, "durationSec", extra);
+  }
+  const oneOf = (param: keyof JobParams, values: readonly string[] | undefined) => {
+    const v = p[param];
+    if (v !== undefined && values && !values.includes(v as string)) bad(`${param} of ${model.id} is one of ${values.join(", ")}`, param, { values });
+  };
+  oneOf("aspectRatio", inp.aspect?.values);
+  oneOf("resolution", inp.resolution?.values);
+  oneOf("quality", inp.quality?.values);
+  oneOf("language", inp.language?.values);
+  if (p.voice !== undefined && inp.voice) {
+    if (inp.voice.values && !inp.voice.values.includes(p.voice) && !inp.voice.free) bad(`voice of ${model.id} is one of ${inp.voice.values.join(", ")}`, "voice", { values: inp.voice.values });
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(p.voice)) bad("voice is a voice id: letters, digits, _ and -", "voice");
+  }
+  if (p.numImages !== undefined && inp.numImages && p.numImages > inp.numImages.max) bad(`${model.id} makes up to ${inp.numImages.max} images per job`, "numImages", { max: inp.numImages.max });
+  if (p.refUploads && inp.refs && p.refUploads.length > inp.refs.max) bad(`${model.id} takes up to ${inp.refs.max} references`, "refUploads", { max: inp.refs.max });
+  if (inp.image?.required && !p.imageUpload) bad(`${model.id} needs an image: imageUpload`, "imageUpload");
+  if (inp.endImage?.required && !p.endImageUpload) bad(`${model.id} needs a last frame: endImageUpload`, "endImageUpload");
+  if (inp.audio?.required && !p.audioUpload) bad(`${model.id} needs audio: audioUpload`, "audioUpload");
+  if (inp.video?.required && !p.videoUpload) bad(`${model.id} needs a video: videoUpload`, "videoUpload");
+  try {
+    priceFor(model, p);
+  } catch (e) {
+    if (e instanceof PriceError) bad(e.message, e.field);
+    throw e;
+  }
+  return p;
+}
+
+/**
+ * Tie the request to the price: the defaults the price assumed become explicit params (the length,
+ * resolution, quality, sound, image count, aspect where the model has a default), so providers never
+ * fall back to defaults of their own (Veo would make 8 s). The result has a fixed key order: it is
+ * stored and compared for idempotent replays. Idempotent: fitParams(m, fitParams(m, p)) equals it.
  */
 export function fitParams(model: LogicalModel, p: JobParams): JobParams {
-  let durationSec: number | undefined;
-  if (model.durationSec !== null) {
-    if (p.durationSec !== undefined && p.durationSec > model.durationSec + 1e-9) {
-      throw new JobError("invalid_params", `${model.id} makes clips up to ${model.durationSec} s for ${model.credits} credits`, {
-        maxDurationSec: model.durationSec,
-      });
-    }
-    durationSec = p.durationSec ?? model.durationSec;
-  }
+  const inp = model.inputs;
   const out: JobParams = { prompt: p.prompt };
   if (p.negativePrompt !== undefined) out.negativePrompt = p.negativePrompt;
+  const durationSec = inp.durationSec ? (p.durationSec ?? inp.durationSec.default) : undefined;
   if (durationSec !== undefined) out.durationSec = durationSec;
-  if (p.aspectRatio !== undefined) out.aspectRatio = p.aspectRatio;
+  const aspect = p.aspectRatio ?? inp.aspect?.default;
+  if (aspect !== undefined) out.aspectRatio = aspect;
   if (p.seed !== undefined) out.seed = p.seed;
+  const resolution = p.resolution ?? inp.resolution?.default;
+  if (resolution !== undefined) out.resolution = resolution;
+  const quality = p.quality ?? inp.quality?.default;
+  if (quality !== undefined) out.quality = quality;
+  const generateAudio = p.generateAudio ?? inp.generateAudio?.default;
+  if (generateAudio !== undefined) out.generateAudio = generateAudio;
+  const numImages = p.numImages ?? (inp.numImages ? 1 : undefined);
+  if (numImages !== undefined) out.numImages = numImages;
+  if (p.voice !== undefined) out.voice = p.voice;
+  if (p.language !== undefined) out.language = p.language;
+  if (p.instrumental !== undefined) out.instrumental = p.instrumental;
+  for (const k of UPLOAD_PARAMS) if (p[k] !== undefined) out[k] = p[k];
+  if (p.refUploads?.length) out.refUploads = [...p.refUploads];
   if (p.imageUrl !== undefined) out.imageUrl = p.imageUrl;
   if (p.textInPrompt !== undefined) out.textInPrompt = p.textInPrompt;
   return out;
 }
 
-/** What the serving model gets: a substitute with a shorter clip makes its own length (never longer). */
-export function servedParams(p: JobParams, served: LogicalModel | undefined): JobParams {
-  if (!served) return p;
-  if (served.durationSec === null) {
-    const { durationSec: _drop, ...rest } = p;
-    return rest;
+/**
+ * The params of a job on another model (a substitute), or null when that model cannot make it: the
+ * content (prompt, media, image count, voice, language, instrumental) must be taken as it is; settings
+ * it does not take (negative prompt, seed, aspect, resolution, quality, sound) give way to its own
+ * defaults; the length moves into its range (a shorter clip, never a longer one than it makes).
+ */
+export function adaptParams(p: JobParams, m: LogicalModel): JobParams | null {
+  const inp = m.inputs;
+  if (p.prompt && (!inp.prompt || p.prompt.length > inp.prompt.max)) return null;
+  const out: JobParams = { prompt: inp.prompt ? p.prompt : "" };
+  if (p.negativePrompt !== undefined && inp.negative && p.negativePrompt.length <= inp.negative.max) out.negativePrompt = p.negativePrompt;
+  const d = inp.durationSec;
+  if (d) {
+    let want = Math.min(Math.max(p.durationSec ?? d.default, d.min), d.max);
+    if (d.values) want = [...d.values].sort((a, b) => a - b).find((v) => v >= want - 1e-9) ?? Math.max(...d.values);
+    out.durationSec = want;
   }
-  return { ...p, durationSec: Math.min(p.durationSec ?? served.durationSec, served.durationSec) };
+  if (p.aspectRatio !== undefined && inp.aspect?.values.includes(p.aspectRatio)) out.aspectRatio = p.aspectRatio;
+  if (p.seed !== undefined && inp.seed) out.seed = p.seed;
+  if (p.resolution !== undefined && inp.resolution?.values.includes(p.resolution)) out.resolution = p.resolution;
+  if (p.quality !== undefined && inp.quality?.values.includes(p.quality)) out.quality = p.quality;
+  if (p.generateAudio !== undefined && inp.generateAudio) out.generateAudio = p.generateAudio;
+  if (p.numImages !== undefined && p.numImages > 1 && !(inp.numImages && inp.numImages.max >= p.numImages)) return null;
+  if (p.numImages !== undefined && inp.numImages) out.numImages = p.numImages;
+  if (p.voice !== undefined) {
+    if (!inp.voice || (inp.voice.values && !inp.voice.values.includes(p.voice) && !inp.voice.free)) return null;
+    out.voice = p.voice;
+  }
+  if (p.language !== undefined) {
+    if (!inp.language?.values.includes(p.language)) return null;
+    out.language = p.language;
+  }
+  if (p.instrumental === true && !inp.instrumental) return null;
+  if (p.instrumental !== undefined && inp.instrumental) out.instrumental = p.instrumental;
+  const media: Array<[(typeof UPLOAD_PARAMS)[number], keyof ModelInputs]> = [
+    ["imageUpload", "image"],
+    ["endImageUpload", "endImage"],
+    ["audioUpload", "audio"],
+    ["videoUpload", "video"],
+  ];
+  for (const [k, input] of media) {
+    if (p[k] === undefined) continue;
+    if (!inp[input]) return null;
+    out[k] = p[k];
+  }
+  if (p.refUploads?.length) {
+    if (!inp.refs || inp.refs.max < p.refUploads.length) return null;
+    out.refUploads = [...p.refUploads];
+  }
+  if (inp.image?.required && !out.imageUpload) return null;
+  if (inp.endImage?.required && !out.endImageUpload) return null;
+  if (inp.audio?.required && !out.audioUpload) return null;
+  if (inp.video?.required && !out.videoUpload) return null;
+  if (p.imageUrl !== undefined) out.imageUrl = p.imageUrl; // jobs stored before contract A3
+  if (p.textInPrompt !== undefined) out.textInPrompt = p.textInPrompt;
+  const fitted = fitParams(m, out);
+  try {
+    priceFor(m, fitted);
+  } catch {
+    return null;
+  }
+  return fitted;
+}
+
+/** What the serving model gets: the job's own params on its model, adapted ones on a substitute. */
+export function servedParams(p: JobParams, served: LogicalModel | undefined): JobParams {
+  // fal.any has no substitute and no inputs list: its params are what it sends.
+  if (!served || p.falEndpoint !== undefined) return p;
+  return adaptParams(p, served) ?? p;
 }
 
 interface JobRow {
@@ -404,20 +737,24 @@ export class JobService {
 
   // ----- price before launch ------------------------------------------------------------------
 
-  quote(model: LogicalModel): Quote {
-    const ourUsd = model.credits * this.d.registry.creditUsd;
-    const api = model.offerings.filter((o) => o.weights === "api");
-    const wholesaleUsd = model.tier === "own" || !api.length ? null : Math.min(...api.map((o) => o.estCostUsd));
+  /**
+   * The price line at the default inputs (the catalogue) or for given params: «оптом $X · у нас N кр.»
+   * — the wholesale price of these units at the reference API offering (own models: the API analogue).
+   */
+  quote(model: LogicalModel, params?: JobParams): Quote {
+    const price = priceFor(model, params ?? {});
+    const ourUsd = price.credits * this.d.registry.creditUsd;
+    const wholesaleUsd = model.tier === "own" ? null : price.wholesaleUsd;
     const display =
       wholesaleUsd !== null
-        ? `оптом ${usd(wholesaleUsd)} · у нас ${model.credits} кр. (≈ ${usd(ourUsd)})`
-        : `у нас ${model.credits} кр. (≈ ${usd(ourUsd)})${model.analogueApiUsd ? ` · похожая модель по API ≈ ${usd(model.analogueApiUsd[0])}–${usd(model.analogueApiUsd[1]).slice(1)}` : ""}`;
+        ? `оптом ${usd(wholesaleUsd)} · у нас ${price.credits} кр. (≈ ${usd(ourUsd)})`
+        : `у нас ${price.credits} кр. (≈ ${usd(ourUsd)})${model.analogueApiUsd ? ` · похожая модель по API ≈ ${usd(model.analogueApiUsd[0])}–${usd(model.analogueApiUsd[1]).slice(1)}` : ""}`;
     return {
       model: model.id,
       title: model.title,
       kind: model.kind,
       tier: model.tier,
-      credits: model.credits,
+      credits: price.credits,
       ourUsd,
       wholesaleUsd,
       analogueApiUsd: model.analogueApiUsd,
@@ -426,8 +763,32 @@ export class JobService {
     };
   }
 
-  plan(model: LogicalModel, location: RouteRequest, allowSubstitute: boolean | string = true): RoutePlan {
-    return planRoute(this.d.registry, model, location, { allowSubstitute, adapters: new Set(this.d.adapters.keys()), licence: this.d.licence });
+  /** Shown and served here: not retired (the injected clock), owner-local-only models only on the owner's gateway. */
+  visible(model: LogicalModel): boolean {
+    if (model.retireAtMs !== null && this.now() >= model.retireAtMs) return false;
+    return !model.ownerLocalOnly || this.d.ownerLocal === true;
+  }
+
+  /**
+   * The route for a request. `params` (fitted to `model`): every model is priced for them — the
+   * requested one as they are, a substitute for its adapted params (one that cannot take them, or would
+   * cost more, is skipped); without params the catalogue prices (default inputs) apply.
+   */
+  plan(model: LogicalModel, location: RouteRequest, allowSubstitute: boolean | string = true, params?: JobParams): RoutePlan {
+    const priceOn = params
+      ? (m: LogicalModel) => {
+          if (!this.visible(m)) return null;
+          const sp = m.id === model.id ? params : adaptParams(params, m);
+          if (!sp) return null;
+          return { credits: priceFor(m, sp).credits, costUsd: (o: Offering) => offeringCostUsd(m, o, sp) };
+        }
+      : (m: LogicalModel) => (this.visible(m) ? { credits: m.credits, costUsd: (o: Offering) => o.estCostUsd } : null);
+    // A job with uploads goes only to adapters that place uploaded media (never a silent drop of the input),
+    // a fal.any job only to one that sends its body as it is.
+    const media = !!params && hasUploads(params);
+    const passthrough = params?.falEndpoint !== undefined;
+    const adapters = new Set([...this.d.adapters].filter(([, a]) => (!media || a.media === true) && (!passthrough || a.passthrough === true)).map(([id]) => id));
+    return planRoute(this.d.registry, model, location, { allowSubstitute, adapters, licence: this.d.licence, priceOn });
   }
 
   // ----- reads ----------------------------------------------------------------------------------
@@ -469,14 +830,25 @@ export class JobService {
   // ----- create ---------------------------------------------------------------------------------
 
   async create(input: CreateJobInput): Promise<Job> {
-    const requestParams = validateParams(input.params);
+    if (input.model === FAL_ANY_MODEL) return this.createFalAny(input);
+    const shaped = shapeParams(input.params);
     if (!input.idempotencyKey || input.idempotencyKey.length > 200) throw new JobError("invalid_params", "Idempotency-Key (1-200 characters) is required");
     const model = this.d.registry.models.get(input.model);
     if (!model) throw new JobError("unknown_model", `unknown model ${input.model}`);
-    const params = fitParams(model, requestParams);
     const db = this.d.db;
+    // The replay first: a retry of a job that runs must find it even after the model's retireAt day or a
+    // change of its price table — unknown_model / invalid_params are not-started codes, so the app would
+    // give back the allowance of a job that is charged.
     const prior = await db.get<JobRow>("SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?", [input.userId, input.idempotencyKey]);
-    if (prior) return this.replay(prior, input.model, params);
+    if (prior) return this.replay(prior, input.model, fitParams(model, shaped));
+    // Retired models and owner-local-only models elsewhere do not exist for this gateway.
+    if (!this.visible(model)) throw new JobError("unknown_model", `unknown model ${input.model}`);
+    const params = fitParams(model, validateFor(model, shaped));
+    // Uploaded media are resolved (owner, type, moderation) before any provider sees them.
+    const uploads = hasUploads(params) ? (this.d.uploads ?? null) : null;
+    if (hasUploads(params) && !uploads) {
+      throw new JobError("invalid_params", "uploaded media are not taken by this gateway (no upload store: GATEWAY_UPLOAD_DIR)", { field: UPLOAD_PARAMS.find((k) => params[k] !== undefined) ?? "refUploads" });
+    }
     // E22.6: an account on hold gets nothing new; the free prompt screen (prompt and negative prompt)
     // runs first, the external moderator (paid per call) after the free checks below; both before
     // anything is reserved (a refused prompt never becomes a job row).
@@ -485,6 +857,8 @@ export class JobService {
       await this.d.moderation.assertNotHeld(input.userId);
       await this.d.moderation.screenLocal(screenInput);
     }
+    // The caller's own uploads, alive, of the right kind (and inline-sized on the owner's gateway): free checks first.
+    const refs = uploads ? await uploads.lookup(input.userId, params) : [];
 
     const substitute = input.allowSubstitute ?? null;
     if (substitute !== null && !model.substitutes.includes(substitute)) {
@@ -500,21 +874,27 @@ export class JobService {
     if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
     await this.checkModerationCooldown(input.userId);
     if (this.d.moderation) await this.d.moderation.screenExternal(screenInput);
+    // The input screen before any provider sees a file: the hash list again (it may have grown), the media moderator once per file.
+    if (uploads && refs.length) await uploads.screen(input.userId, refs, { model: model.id, kind: model.kind });
 
-    const plan = this.plan(model, input.location, substitute ?? false);
-    if (!plan.served) {
+    const plan = this.plan(model, input.location, substitute ?? false, params);
+    if (!plan.served || plan.servedCredits === null) {
       await db.tx((q) => this.logRoutes(q, plan.decisions, input.location, null));
-      const substitutes = this.availableSubstitutes(model, input.location);
+      const substitutes = this.availableSubstitutes(model, input.location, params);
       throw new JobError("no_route", `no provider may serve ${model.id} for this request`, {
         reasons: plan.decisions.filter((d) => d.model === model.id).map((d) => ({ provider: d.provider, reason: d.reason, basis: d.route.basis })),
         substitutes,
       });
     }
     const served = plan.served;
+    // priceFor(served model, its params): what the creator saw before launch and what is reserved.
+    const price = plan.servedCredits;
     // The price the client showed is a ceiling: a dearer route is refused here, before the reserve (no job row).
-    if (typeof input.maxCredits === "number" && served.credits > input.maxCredits) {
-      throw new JobError("price_changed", `${served.id} costs ${served.credits} credits now, more than the ${input.maxCredits} the client agreed to`, { price: served.credits, maxCredits: input.maxCredits, model: served.id });
+    if (typeof input.maxCredits === "number" && price > input.maxCredits) {
+      throw new JobError("price_changed", `${served.id} costs ${price} credits now, more than the ${input.maxCredits} the client agreed to`, { price, maxCredits: input.maxCredits, model: served.id });
     }
+    // The provider addresses of the uploads (a signed link or a data URI): built before the hold, never stored.
+    const addresses = uploads && refs.length ? await uploads.addresses(refs) : null;
     const jobId = this.ids();
     const now = this.now();
 
@@ -526,21 +906,123 @@ export class JobService {
         await q.run(
           `INSERT INTO jobs (id, user_id, model, served_model, status, params, price_credits, idempotency_key, attempt, regeneration_of, created_at, updated_at)
            VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          [jobId, input.userId, model.id, served.id, JSON.stringify(params), served.credits, input.idempotencyKey, Math.max(1, Math.floor(input.attempt ?? 1)), input.regenerationOf ?? null, now, now],
+          [jobId, input.userId, model.id, served.id, JSON.stringify(params), price, input.idempotencyKey, Math.max(1, Math.floor(input.attempt ?? 1)), input.regenerationOf ?? null, now, now],
         );
-        const res = await this.d.ledger.reserve({ userId: input.userId, amount: served.credits, idempotencyKey: `job:${jobId}`, jobId, meta: { model: served.id } });
+        const res = await this.d.ledger.reserve({ userId: input.userId, amount: price, idempotencyKey: `job:${jobId}`, jobId, meta: { model: served.id } });
         await q.run("UPDATE jobs SET reservation_id = ? WHERE id = ?", [res.id, jobId]);
         await this.logRoutes(q, plan.decisions, input.location, jobId);
         return toJob(await this.mustGet(q, jobId));
       });
     } catch (e) {
       if (e instanceof LedgerError && e.code === "insufficient_credits") {
-        throw new JobError("insufficient_credits", e.message, { ...e.details, price: served.credits, model: served.id });
+        throw new JobError("insufficient_credits", e.message, { ...e.details, price, model: served.id });
       }
       throw e;
     }
     if (job.id !== jobId) return job; // a concurrent duplicate won the race
-    return this.submit(job, plan);
+    return this.submit(job, plan, addresses);
+  }
+
+  /**
+   * A fal.any job (contract A5, owner-local only): idempotent replay → FAL_KEY (503 fal_not_configured) →
+   * shape → hold and prompt screen over every text of the input → region → cooldown → the endpoint's schema
+   * (404 fal_not_found when fal does not list it) and fal's estimate (platform calls,
+   * never the queue) → the uploads of its file fields (the caller's own, alive, of the field's kind) →
+   * external moderator → input screen → route (fal, the partner's terms) → maxCredits (409 before the
+   * hold) → job row and reservation → submit with the body as the owner sent it (uploads as addresses).
+   */
+  private async createFalAny(input: CreateJobInput): Promise<Job> {
+    // The normal gateway does not know fal.any at all (fal ToS 4(b)(2)).
+    if (this.d.ownerLocal !== true) throw new JobError("unknown_model", `unknown model ${input.model}`);
+    if (!input.idempotencyKey || input.idempotencyKey.length > 200) throw new JobError("invalid_params", "Idempotency-Key (1-200 characters) is required");
+    if (input.allowSubstitute) throw new JobError("invalid_params", `${FAL_ANY_MODEL} has no substitutes`, { substitutes: [] });
+    const db = this.d.db;
+    // The replay before anything that may change between two tries (the key, fal's catalogue): the params
+    // as they were sent (shaping keeps falInput as it is).
+    const prior = await db.get<JobRow>("SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?", [input.userId, input.idempotencyKey]);
+    const raw = input.params && typeof input.params === "object" && !Array.isArray(input.params) ? (input.params as Record<string, unknown>) : {};
+    if (prior) return this.replayFal(prior, { falEndpoint: raw.falEndpoint, falInput: raw.falInput });
+    const fal = this.d.falAny;
+    if (!fal) throw new JobError("fal_not_configured", `${FAL_ANY_MODEL} needs FAL_KEY on the owner's gateway`);
+    const shaped = fal.shape(input.params);
+    const screenInput = { userId: input.userId, model: FAL_ANY_MODEL, kind: "any", prompt: shaped.text, negativePrompt: null };
+    if (this.d.moderation) {
+      await this.d.moderation.assertNotHeld(input.userId);
+      await this.d.moderation.screenLocal(screenInput);
+    }
+    const closed = isClosedRequest(this.d.registry, input.location);
+    if (closed.closed) throw new JobError("region_closed", "no cloud service for this territory", { by: closed.by });
+    await this.checkModerationCooldown(input.userId);
+    const prepared = await fal.prepare(shaped);
+    const params: JobParams = {
+      prompt: typeof shaped.falInput.prompt === "string" ? shaped.falInput.prompt.trim().slice(0, 4000) : "",
+      falEndpoint: shaped.falEndpoint,
+      falInput: shaped.falInput,
+      falKind: prepared.kind,
+    };
+    const entries = prepared.files.flatMap((f) => f.ids.map((id) => ({ param: `falInput.${f.field}`, id, kind: f.fileKind })));
+    const uploads = entries.length ? (this.d.uploads ?? null) : null;
+    if (entries.length && !uploads?.lookupEntries) throw new JobError("invalid_params", "uploaded files are not taken by this gateway (no upload store)", { field: entries[0].param });
+    const refs = uploads?.lookupEntries ? await uploads.lookupEntries(input.userId, entries) : [];
+    if (this.d.moderation) await this.d.moderation.screenExternal({ ...screenInput, kind: prepared.kind });
+    if (uploads && refs.length) await uploads.screen(input.userId, refs, { model: FAL_ANY_MODEL, kind: prepared.kind });
+
+    const model = falAnyModel(params, prepared);
+    const plan = this.plan(model, input.location, false, params);
+    if (!plan.served || plan.servedCredits === null) {
+      await db.tx((q) => this.logRoutes(q, plan.decisions, input.location, null));
+      throw new JobError("no_route", `no provider may serve ${shaped.falEndpoint} for this request`, {
+        reasons: plan.decisions.map((d) => ({ provider: d.provider, reason: d.reason, basis: d.route.basis })),
+        substitutes: [],
+      });
+    }
+    const price = plan.servedCredits;
+    if (typeof input.maxCredits === "number" && price > input.maxCredits) {
+      throw new JobError("price_changed", `${shaped.falEndpoint} costs ${price} credits now (fal's estimate $${prepared.totalUsd}), more than the ${input.maxCredits} the client agreed to`, {
+        price,
+        maxCredits: input.maxCredits,
+        model: FAL_ANY_MODEL,
+        totalUsd: prepared.totalUsd,
+      });
+    }
+    const addresses = uploads && refs.length ? await uploads.addresses(refs) : null;
+    const jobId = this.ids();
+    const now = this.now();
+    let job: Job;
+    try {
+      job = await db.tx(async (q) => {
+        const again = await q.get<JobRow>(`SELECT * FROM jobs WHERE user_id = ? AND idempotency_key = ?${q.forUpdate}`, [input.userId, input.idempotencyKey]);
+        if (again) return this.replayFal(again, shaped);
+        await q.run(
+          `INSERT INTO jobs (id, user_id, model, served_model, status, params, price_credits, idempotency_key, attempt, regeneration_of, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 1, NULL, ?, ?)`,
+          [jobId, input.userId, FAL_ANY_MODEL, FAL_ANY_MODEL, JSON.stringify(params), price, input.idempotencyKey, now, now],
+        );
+        const res = await this.d.ledger.reserve({ userId: input.userId, amount: price, idempotencyKey: `job:${jobId}`, jobId, meta: { model: FAL_ANY_MODEL, falEndpoint: shaped.falEndpoint } });
+        await q.run("UPDATE jobs SET reservation_id = ? WHERE id = ?", [res.id, jobId]);
+        await this.logRoutes(q, plan.decisions, input.location, jobId);
+        return toJob(await this.mustGet(q, jobId));
+      });
+    } catch (e) {
+      if (e instanceof LedgerError && e.code === "insufficient_credits") throw new JobError("insufficient_credits", e.message, { ...e.details, price, model: FAL_ANY_MODEL });
+      throw e;
+    }
+    if (job.id !== jobId) return job;
+    return this.submit(job, plan, addresses);
+  }
+
+  /** The same Idempotency-Key again: the same fal.any job (endpoint and input as sent), else a conflict. */
+  private replayFal(prior: JobRow, sent: { falEndpoint: unknown; falInput: unknown }): Job {
+    const p = JSON.parse(prior.params) as JobParams;
+    if (prior.model !== FAL_ANY_MODEL || p.falEndpoint !== sent.falEndpoint || JSON.stringify(p.falInput) !== JSON.stringify(sent.falInput)) {
+      throw new JobError("idempotency_conflict", "this Idempotency-Key was used for a different job", { jobId: prior.id });
+    }
+    return toJob(prior);
+  }
+
+  /** The logical model of a job row: the registry's, or fal.any's built from the row's params. */
+  private modelOf(id: string, params: JobParams): LogicalModel | undefined {
+    return id === FAL_ANY_MODEL ? falAnyModel(params) : this.d.registry.models.get(id);
   }
 
   /**
@@ -579,29 +1061,38 @@ export class JobService {
     return toJob(prior);
   }
 
-  private availableSubstitutes(model: LogicalModel, location: RouteRequest): Array<{ model: string; credits: number; note: string }> {
+  /** Substitutes that could serve this job here, each priced for its own params (never dearer than the job). */
+  private availableSubstitutes(model: LogicalModel, location: RouteRequest, params: JobParams): Array<{ model: string; credits: number; note: string }> {
     const out: Array<{ model: string; credits: number; note: string }> = [];
+    const ceiling = priceFor(model, params).credits;
     for (const id of model.substitutes) {
       const sub = this.d.registry.models.get(id);
-      if (!sub) continue;
-      if (this.plan(sub, location, false).served) out.push({ model: sub.id, credits: sub.credits, note: substitutionText(model, sub) });
+      const sp = sub ? adaptParams(params, sub) : null;
+      if (!sub || !sp) continue;
+      const plan = this.plan(sub, location, false, sp);
+      if (plan.served && plan.servedCredits !== null && plan.servedCredits <= ceiling) out.push({ model: sub.id, credits: plan.servedCredits, note: substitutionText(model, sub, plan.servedCredits) });
     }
     return out;
   }
 
-  private async submit(job: Job, plan: RoutePlan): Promise<Job> {
+  private async submit(job: Job, plan: RoutePlan, addresses: ReadonlyMap<string, string> | null = null): Promise<Job> {
     const db = this.d.db;
     const attempts: Array<{ provider: string; result: string }> = [];
     for (const c of plan.candidates) {
       const adapter = this.d.adapters.get(c.offering.provider);
       if (!adapter) continue;
-      const est = usdToMicros(c.offering.estCostUsd);
+      // A fal.any body goes only to an adapter that sends it as it is (checked before any budget is held).
+      if (job.params.falEndpoint !== undefined && adapter.passthrough !== true) continue;
+      const est = usdToMicros(c.estCostUsd);
       const budget = await db.tx((q) => this.d.limits.tryReserve(q, c.offering.provider, est));
       if (!budget.ok) {
         attempts.push({ provider: c.offering.provider, result: "daily_limit" });
         continue;
       }
-      const input: ProviderJobInput = { jobId: job.id, kind: c.model.kind, providerModel: c.offering.providerModel, params: servedParams(job.params, c.model) };
+      const params = servedParams(job.params, c.model);
+      const media = addresses ? mediaFor(params, addresses) : undefined;
+      const passthrough = params.falInput ? falBody(params.falInput, addresses) : undefined;
+      const input: ProviderJobInput = { jobId: job.id, kind: c.model.kind, providerModel: c.offering.providerModel, params, ...(media ? { media } : {}), ...(passthrough ? { passthrough } : {}) };
       let providerJobId: string;
       try {
         providerJobId = (await adapter.submit(input)).providerJobId;
@@ -652,10 +1143,10 @@ export class JobService {
         licence: c.offering.licence,
         attribution: c.model.attribution,
         substitutedFrom: c.substitutedFrom,
-        substitutionNote: c.substitutedFrom ? substitutionText(plan.requested, c.model) : null,
+        substitutionNote: c.substitutedFrom ? substitutionText(plan.requested, c.model, job.priceCredits) : null,
         routeSnapshot: decision?.route.snapshotId ?? null,
         ownerTermsSnapshot: decision?.ownerRoute?.snapshotId ?? null,
-        priceCredits: c.model.credits,
+        priceCredits: job.priceCredits,
         createdAt: this.now(),
       };
       const marked = await db.run(
@@ -691,8 +1182,9 @@ export class JobService {
   // ----- poll and settle ------------------------------------------------------------------------
 
   private inputOf(row: JobRow): ProviderJobInput {
-    const model = this.d.registry.models.get(row.served_model ?? row.model);
-    return { jobId: row.id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(JSON.parse(row.params) as JobParams, model) };
+    const params = JSON.parse(row.params) as JobParams;
+    const model = this.modelOf(row.served_model ?? row.model, params);
+    return { jobId: row.id, kind: model?.kind ?? "video", providerModel: row.provider_model ?? "", params: servedParams(params, model) };
   }
 
   /**
@@ -776,7 +1268,7 @@ export class JobService {
     const kind = served?.kind ?? "video";
     if (!output || !output.url) return "empty_output";
     if (output.bytes !== undefined && output.bytes <= 0) return "broken_file";
-    const family = kind === "video" ? "video/" : kind === "image" ? "image/" : kind === "voice" || kind === "music" ? "audio/" : null;
+    const family = kind === "video" ? "video/" : kind === "image" ? "image/" : kind === "voice" || kind === "music" || kind === "sfx" ? "audio/" : kind === "3d" ? "model/" : null;
     if (family && output.mime && !output.mime.startsWith(family)) return "wrong_format";
     const want = servedParams(job.params, served).durationSec;
     if (kind === "video" && want && output.durationSec !== undefined) {
@@ -809,7 +1301,7 @@ export class JobService {
       const row = await this.mustGet(q, id, true);
       if (row.status !== "submitted") return; // another poll settled it first
       const job = toJob(row);
-      const model = this.d.registry.models.get(row.served_model ?? row.model);
+      const model = this.modelOf(row.served_model ?? row.model, job.params);
       const est = int(row.est_cost_micros);
       const canceled = poll.status === "failed" && job.cancelRequestedAt !== null;
       const blocked = poll.status === "failed" && poll.error === MODERATION_BLOCK;
@@ -1073,7 +1565,8 @@ export class JobService {
 }
 
 /** Text (д) of note 23 §2.5. */
-export function substitutionText(requested: LogicalModel, served: LogicalModel): string {
+/** Text (д) of note 23 §2.5; `credits`: the substitute's price for this job (the catalogue price by default). */
+export function substitutionText(requested: LogicalModel, served: LogicalModel, credits: number = served.credits): string {
   const where = served.tier === "own" ? " на наших серверах" : "";
-  return `Модель ${requested.title} через Gargona в вашем регионе недоступна: её поставщик не обслуживает пользователей, которые там находятся. Похожий результат даст ${served.title}${where} — ${served.credits} кр. В паспорте клипа будет отметка о замене.`;
+  return `Модель ${requested.title} через Gargona в вашем регионе недоступна: её поставщик не обслуживает пользователей, которые там находятся. Похожий результат даст ${served.title}${where} — ${credits} кр. В паспорте клипа будет отметка о замене.`;
 }

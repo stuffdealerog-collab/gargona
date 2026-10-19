@@ -167,7 +167,7 @@ test("mock mode: the daily grant (idempotent per day), a job end to end with its
   assert.equal(bal.buckets.bonus, OWNER_DAILY_CREDITS);
 
   // A mock image job: submitted, settled on the next GET, its file served from this gateway.
-  const job = await call("POST", "/v1/jobs", { model: "image.seedream50.lite", params: { prompt: "a red fox, studio light" } });
+  const job = await call("POST", "/v1/jobs", { model: "image.seedream5.lite.t2i", params: { prompt: "a red fox, studio light" } });
   assert.equal(job.status, 201, job.text);
   const done = await call("GET", `/v1/jobs/${job.json.id}`);
   assert.equal(done.json.status, "succeeded", done.text);
@@ -181,9 +181,9 @@ test("mock mode: the daily grant (idempotent per day), a job end to end with its
   assert.equal((await call("GET", `/v1/jobs/${job.json.id}/output/1`)).status, 404);
 
   // The cap is one pool over every provider: $0.035 (Seedream) + $0.42 (Kling on fal) fit in $0.50, a second Kling does not.
-  const k1 = await call("POST", "/v1/jobs", { model: "video.kling30.720p", params: { prompt: "a fox runs" } });
+  const k1 = await call("POST", "/v1/jobs", { model: "video.kling30.std.t2v", params: { prompt: "a fox runs" } });
   assert.equal(k1.status, 201, k1.text);
-  const k2 = await call("POST", "/v1/jobs", { model: "video.kling30.720p", params: { prompt: "a fox runs again" } });
+  const k2 = await call("POST", "/v1/jobs", { model: "video.kling30.std.t2v", params: { prompt: "a fox runs again" } });
   assert.equal(k2.status, 503, k2.text);
   assert.equal(k2.json.error, "daily_limit");
   const usage = await r.gw.limits.usage(r.gw.db);
@@ -201,11 +201,11 @@ test("mock mode: the daily grant (idempotent per day), a job end to end with its
   clock.advance(DAY);
   assert.equal((await call("GET", "/v1/balance")).status, 200);
   assert.equal((await r.gw.ledger.balance(OWNER_USER_ID)).grants.length, 2);
-  const k3 = await call("POST", "/v1/jobs", { model: "video.kling30.720p", params: { prompt: "a fox runs, day two" } });
+  const k3 = await call("POST", "/v1/jobs", { model: "video.kling30.std.t2v", params: { prompt: "a fox runs, day two" } });
   assert.equal(k3.status, 201, k3.text);
 
   // The prompt screen stays on in the owner mode.
-  const screened = await call("POST", "/v1/jobs", { model: "image.seedream50.lite", params: { prompt: "nude child" } });
+  const screened = await call("POST", "/v1/jobs", { model: "image.seedream5.lite.t2i", params: { prompt: "nude child" } });
   assert.ok(screened.status >= 400 && screened.status < 500, screened.text);
 });
 
@@ -282,14 +282,14 @@ test("fal models only with FAL_KEY; ComfyUI models only with GATEWAY_COMFYUI_URL
     return new Map(models.map((m) => [m.model, m.available]));
   };
   const off = await available((await start({})).base);
-  assert.equal(off.get("video.kling30.720p"), false);
+  assert.equal(off.get("video.kling30.std.t2v"), false);
   assert.equal(off.get("local.image.qwen"), false);
 
   const neverCalled = (async () => {
     throw new Error("no network in this test");
   }) as unknown as typeof fetch;
   const withKey = await available((await start({ FAL_KEY: `fal-${"k".repeat(36)}` }, { fetch: neverCalled })).base);
-  assert.equal(withKey.get("video.kling30.720p"), true);
+  assert.equal(withKey.get("video.kling30.std.t2v"), true);
   assert.equal(withKey.get("video.veo31.lite.720p"), false, "Google's own API has no adapter in the owner mode");
   assert.equal(withKey.get("local.image.qwen"), false);
 });
@@ -315,7 +315,7 @@ test("a fal result is fetched once through the checked fetcher, then served from
   running.push(r);
   const base = `http://127.0.0.1:${r.port}`;
   const call = api(base);
-  const job = await call("POST", "/v1/jobs", { model: "image.nanobanana2", params: { prompt: "a fox, studio light" } });
+  const job = await call("POST", "/v1/jobs", { model: "image.nanobanana2.t2i", params: { prompt: "a fox, studio light" } });
   assert.equal(job.status, 201, job.text);
   const done = await call("GET", `/v1/jobs/${job.json.id}`);
   assert.equal(done.json.status, "succeeded", done.text);
@@ -432,7 +432,7 @@ test("a canary FAL_KEY never appears in stdout, stderr, the PGlite files or the 
     });
     const call = api(`http://127.0.0.1:${port}`);
     const settle = async (prompt: string): Promise<Record<string, unknown>> => {
-      const job = await call("POST", "/v1/jobs", { model: "video.kling30.720p", params: { prompt } });
+      const job = await call("POST", "/v1/jobs", { model: "video.kling30.std.t2v", params: { prompt } });
       views.push(job.text);
       let view = job.json;
       for (let i = 0; i < 50 && view.status === "submitted"; i++) {

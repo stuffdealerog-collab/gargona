@@ -7,7 +7,9 @@
  *   - one daily provider cap in USD over all providers together (GATEWAY_OWNER_DAILY_USD, default $5);
  *     local ComfyUI jobs cost $0 and never count against it;
  *   - the prompt screen and the CSAM policy stay on (the same ModerationService as production);
- *   - fal only with FAL_KEY (from the environment, never printed, logged or stored); ComfyUI only with
+ *   - fal only with FAL_KEY (from the environment, never printed, logged or stored), and with it fal.any:
+ *     any fal endpoint at fal's own price, plus fal's catalogue, schemas and estimates (owner/fal-any.ts,
+ *     contract A5 — never on the normal gateway, fal ToS 4(b)(2)); ComfyUI only with
  *     GATEWAY_COMFYUI_URL; GATEWAY_OWNER_MOCK=1: mocks for every provider (no network at all);
  *   - PGlite at GATEWAY_OWNER_DATA/pglite; delivered files served from this origin
  *     (GET /v1/jobs/:id/output/:n), https results cached in GATEWAY_OWNER_DATA/outputs.
@@ -23,6 +25,7 @@ import type { Job } from "../jobs/service.ts";
 import { DAY_MS } from "../ledger/ledger.ts";
 import { COMFYUI_PROVIDER, createComfyuiAdapter, isLoopbackHostname, loadComfyWorkflows, loopbackBaseUrl, type ComfyuiAdapter } from "../providers/comfyui.ts";
 import { createFalAdapter } from "../providers/fal.ts";
+import type { FalPlatform } from "../providers/fal-platform.ts";
 import { utcDay } from "../providers/limits.ts";
 import { createMockProvider } from "../providers/mock.ts";
 import { ProviderError, type ProviderAdapter } from "../providers/types.ts";
@@ -52,12 +55,16 @@ export interface OwnerSettings {
   fal: boolean;
   /** Tests only: a loopback fake of fal's queue API (GATEWAY_OWNER_FAL_URL, honoured only with GATEWAY_OWNER_TEST_HOOKS=1). */
   falBaseUrl: string | null;
+  /** Tests only: a loopback fake of fal's Platform APIs (GATEWAY_OWNER_FAL_API_URL, the same rule; №425). */
+  falApiBaseUrl: string | null;
   comfyui: { url: string; dryRun: boolean } | null;
   /** Declared and IP location of the owner (GATEWAY_OWNER_GEO, default UZ): routing (E6.5) still applies. */
   location: Location;
   pollMinIntervalMs: number;
   registryDir: string | null;
   workflowDir: string | null;
+  /** The input hash list of uploads (GATEWAY_INPUT_HASHLIST): the same screen as on the server (№413). */
+  inputHashList: string | null;
 }
 
 function number(env: NodeJS.ProcessEnv, name: string, fallback: number, opts: { integer?: boolean; max?: number } = {}): number {
@@ -95,6 +102,11 @@ export function parseOwnerEnv(env: NodeJS.ProcessEnv): OwnerSettings {
     throw new OwnerConfigError("GATEWAY_OWNER_FAL_URL is a test hook and is refused without GATEWAY_OWNER_TEST_HOOKS=1: fal's key only ever goes to fal");
   }
   const falBaseUrl = falRaw ? wrap(() => loopbackBaseUrl(falRaw, "GATEWAY_OWNER_FAL_URL")) : null;
+  const falApiRaw = env.GATEWAY_OWNER_FAL_API_URL?.trim() || null;
+  if (falApiRaw && env.GATEWAY_OWNER_TEST_HOOKS !== "1") {
+    throw new OwnerConfigError("GATEWAY_OWNER_FAL_API_URL is a test hook and is refused without GATEWAY_OWNER_TEST_HOOKS=1: fal's key only ever goes to fal");
+  }
+  const falApiBaseUrl = falApiRaw ? wrap(() => loopbackBaseUrl(falApiRaw, "GATEWAY_OWNER_FAL_API_URL")) : null;
   const location = parseLocation(env.GATEWAY_OWNER_GEO?.trim() || "UZ");
   if (!location) throw new OwnerConfigError('GATEWAY_OWNER_GEO must be a country code ("UZ") or country/region ("RU/RU-MOW")');
   return {
@@ -107,11 +119,13 @@ export function parseOwnerEnv(env: NodeJS.ProcessEnv): OwnerSettings {
     // Mocks never take a real key: GATEWAY_OWNER_MOCK=1 makes no network call at all.
     fal: !mock && !!env.FAL_KEY?.trim(),
     falBaseUrl,
+    falApiBaseUrl,
     comfyui: comfyUrl ? { url: comfyUrl, dryRun } : null,
     location,
     pollMinIntervalMs: number(env, "GATEWAY_POLL_MIN_INTERVAL_MS", 3000),
     registryDir: env.GATEWAY_REGISTRY_DIR?.trim() || null,
     workflowDir: env.GATEWAY_COMFYUI_WORKFLOWS?.trim() || null,
+    inputHashList: env.GATEWAY_INPUT_HASHLIST?.trim() || null,
   };
 }
 
@@ -128,6 +142,7 @@ export function ownerGatewayConfig(s: OwnerSettings): GatewayConfig {
     GATEWAY_POLL_MIN_INTERVAL_MS: String(s.pollMinIntervalMs),
     GATEWAY_FFPROBE: "off",
     ...(s.registryDir ? { GATEWAY_REGISTRY_DIR: s.registryDir } : {}),
+    ...(s.inputHashList ? { GATEWAY_INPUT_HASHLIST: s.inputHashList } : {}),
   });
   const live = !s.mock && (s.fal || s.comfyui !== null);
   return {
@@ -137,6 +152,8 @@ export function ownerGatewayConfig(s: OwnerSettings): GatewayConfig {
     providersMode: live ? "live" : "mock",
     dailyLimitsUsd: {},
     monthlyLimitsUsd: {},
+    // Loopback: no provider can fetch from here, so uploaded inputs travel inside the request (data URIs ≤ 5 MB).
+    uploads: { dir: path.join(s.dataDir, "uploads"), delivery: "inline" },
     ownerLocal: { dailyUsd: s.dailyUsd },
   };
 }
@@ -210,20 +227,32 @@ export function ownerRegistry(dir: string | null, location: Location): Registry 
 
 /**
  * fal only with its key, ComfyUI only with its URL; mocks for everything with GATEWAY_OWNER_MOCK=1.
- * `falKey` comes straight from the environment and is kept only in the fal adapter's closure.
+ * `falKey` comes straight from the environment and is kept only in the fal adapter's closure; `falPlatform`
+ * (fal's Platform APIs for fal.any) is that same closure's.
  */
 export function ownerAdapters(
   s: OwnerSettings,
   registry: Registry,
   opts: { falKey?: string | null; fetch?: typeof fetch; log?: (line: string) => void } = {},
-): { adapters: Map<string, ProviderAdapter>; comfyui: ComfyuiAdapter | null } {
+): { adapters: Map<string, ProviderAdapter>; comfyui: ComfyuiAdapter | null; falPlatform: FalPlatform | null } {
   const adapters = new Map<string, ProviderAdapter>();
   if (s.mock) {
     for (const p of registry.providers.values()) if (p.adapter) adapters.set(p.id, createMockProvider(p.id));
-    return { adapters, comfyui: null };
+    return { adapters, comfyui: null, falPlatform: null };
   }
   const falKey = s.fal ? opts.falKey?.trim() || null : null;
-  if (falKey) adapters.set("fal", createFalAdapter({ apiKey: falKey, live: true, fetch: opts.fetch, ...(s.falBaseUrl ? { baseUrl: s.falBaseUrl } : {}) }));
+  let falPlatform: FalPlatform | null = null;
+  if (falKey) {
+    const fal = createFalAdapter({
+      apiKey: falKey,
+      live: true,
+      fetch: opts.fetch,
+      ...(s.falBaseUrl ? { baseUrl: s.falBaseUrl } : {}),
+      ...(s.falApiBaseUrl ? { platformBaseUrl: s.falApiBaseUrl } : {}),
+    });
+    adapters.set("fal", fal);
+    falPlatform = fal.platform;
+  }
   let comfyui: ComfyuiAdapter | null = null;
   if (s.comfyui) {
     comfyui = createComfyuiAdapter({
@@ -235,7 +264,7 @@ export function ownerAdapters(
     });
     adapters.set(COMFYUI_PROVIDER, comfyui);
   }
-  return { adapters, comfyui };
+  return { adapters, comfyui, falPlatform };
 }
 
 /**

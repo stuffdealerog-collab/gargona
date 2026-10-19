@@ -28,9 +28,12 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 - **Длина ролика измеряется** (ffprobe) до списания: ролик не той длины, без видео или битый — возврат автоматически.
 - Реестр стран и лицензий — файлы `registry/*.json`. Новая проверка списка — **новый файл** `snapshots/<поставщик>-<дата>.json` (вторая проверка в тот же день — `-2`) и его id в `providers.json`; старые не правим. `npm run registry:check` проверяет, `npm run registry:table` печатает таблицу для Obsidian.
 - **Списки стран 18.10 сверены с живыми страницами.** OpenAI (208 стран) и Google Gemini API (230) — теперь `confirmed`, маршрут идёт по всему списку. Anthropic (185 стран + зависимые территории) — подтверждённый снимок лежит в `registry/staged/` и включается вместе с зеркалом в облачном мозге (передача потоку 5); до этого облако через Anthropic — только UZ, KZ, KG, UA. BytePlus: список платформы (185 стран) сверен, но Seedance, похоже, «ограниченная модель» со своим списком — маршрут по-прежнему UZ, KZ, KG; страны вне списка платформы теперь явно исключены. MiniMax (страница не читается без JavaScript), Kling (стран не называет) и Lava сверить не удалось — без изменений.
+- **Каталог «Спиры» (спринт 5a): все модели стратегии** — видео, картинки, голос, музыка, звуковые эффекты (`sfx`) и 3D, цена за единицу с открытой наценкой (раздел «Каталог Спиры: цены 19.10» ниже). Непроверенные модели (`unverified`) видны и работают только в вашем owner-local.
+- **Загрузки для «картинка → видео», правок, референсов и первого/последнего кадра** (`POST /v1/uploads`, бесплатно, живут 24 ч): тип файла проверяется по содержимому, лимиты 20 / 50 / 200 МБ. Каждый файл до сохранения и ещё раз перед генерацией сверяется со списком хэшей (`GATEWAY_INPUT_HASHLIST`) по той же политике CSAM, что и промпты. На сервере нужны три переменные вместе: `GATEWAY_UPLOAD_DIR` (папка), `GATEWAY_PUBLIC_URL` (адрес шлюза снаружи, https) и `GATEWAY_UPLOAD_SIGNING_KEY` (≥ 32 символов) — поставщик забирает файл по подписанной ссылке на час. В owner-local файл до 5 МБ уходит прямо в запросе, больше — отказ без списания.
 - `/health` показывает базу, вход по лицензии, мозг, очередь и возраст снимков (старше 30 дней — предупреждение).
 - Живые вызовы поставщиков только с `GATEWAY_PROVIDERS=live` и ключами; у каждого поставщика дневной лимит трат (`providers.json`, переопределение `GATEWAY_DAILY_LIMITS`).
 - **Свой генератор у вас на компьютере** (owner-local): `npm run owner-local` с `GATEWAY_OWNER_TOKEN` (≥ 32 символов) и `GATEWAY_OWNER_DATA` (папка базы и готовых файлов). Слушает только 127.0.0.1, пользователь один — «owner», счёта нет: каждые сутки сам себе выдаёт бонус-кредиты, а настоящие деньги ограничены одним дневным потолком на всех поставщиков вместе (`GATEWAY_OWNER_DAILY_USD`, по умолчанию $5). fal — только с `FAL_KEY` (ключ не печатается, не пишется в журнал и в базу); ComfyUI на вашей RTX 5080 — `GATEWAY_COMFYUI_URL=http://127.0.0.1:8188` (что скачать и как запустить — `infra/comfyui/README.md`); `GATEWAY_OWNER_MOCK=1` — всё на заглушках. Список запретов и политика CSAM включены и здесь. Приложение (поток 5) запускает его само и ждёт строку `{"gargonaGateway":"ready","port":N}`.
+- **Любая модель fal у вас дома (`fal.any`, только owner-local)**: с `FAL_KEY` шлюз показывает весь каталог fal (`GET /v1/owner/fal/models`), поля любой модели (`/schema`) и цену до запуска по оценке самого fal (`POST /v1/owner/fal/estimate`) — без наценки, 1 кр. = $0,01 вашего ключа; задача — `model: "fal.any"` с `falEndpoint` и `falInput`. Считается в тот же дневной потолок $5. На боевом шлюзе этого нет совсем (условия fal запрещают открывать их API пользователям): маршруты — 404, модель — неизвестна. Модели, которые fal считает по времени работы («compute seconds»), не запускаются: цену заранее не узнать.
 - RunPod (E6.3): `npm run runpod:endpoint` проверяет настройки эндпоинта и печатает запросы для RunPod; `npm run runpod:measure` — замер G2 (без ключа и `--live --yes --max-usd` — только план, код выхода 2 при попытке живого запуска).
 
 ## Layout
@@ -42,9 +45,10 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 | `registry/snapshots/*.json` | one file per check: allow/deny list, verification, excluded regions, pending countries, KYB flag, confirmed facts, source |
 | `registry/staged/*.json` | checked snapshots waiting for activation (not loaded): the confirmed Anthropic list |
 | `registry/licences.json`, `registry/models.json` | model licences with territory clauses; logical models, prices, offerings |
-| `src/registry/` | loader with validation, `routeOk`, closed territories, licence checks, the table |
+| `src/registry/` | loader with validation (inputs, pricing, the 04 §4.2 floor at the most units), `routeOk`, closed territories, licence checks, the table; `price.ts` — priceFor (contract A2, mirrored in `cloud/brain/src/cloud-head.ts`, one fixture table `test/fixtures/price-cases.json` for both) |
 | `src/ledger/ledger.ts` | grant → reserve → capture / release / refund, expiry, subscription renewal, revoke (site), audit |
-| `moderation/denylist.json`, `src/moderation/` | E22.6: the prompt screen (deny list), holds, cases and the owner's review, the external-moderator hook |
+| `moderation/denylist.json`, `src/moderation/` | E22.6: the prompt screen (deny list), the input screen of uploads (`hashes.ts`: exact SHA-256 list; the media-moderator hook), holds, cases and the owner's review, the external-moderator hook |
+| `src/uploads/` | contract A4: `POST /v1/uploads` (magic-byte sniffing, caps, one upload per user and digest), a job's uploads (owner, expiry, kind, inline size), signed provider links / data URIs, the sweep |
 | `src/check/` | E1.3: download of a result (pinned public https), the judge's check-generation as a process (stream 4's worker protocol), decisions, regeneration, labels |
 | `src/site/` | E8.3: contract v1 with the site, its client, the credit-grant sync, the licence revocation list |
 | `src/alerts.ts` | the owner's alerts (log, Telegram) |
@@ -125,6 +129,41 @@ async SQL interface: **Postgres in production** (`pg`), `node:sqlite` for local 
 - Jobs are polled **server-side** by the queue (`job.poll`: 5 s, then 10 s, then 30 s): credits are
   captured or refunded even when the app is closed. Clients may still poll `GET /v1/jobs/:id`; the
   provider is asked at most every `GATEWAY_POLL_MIN_INTERVAL_MS` (3 s) per job.
+
+## Uploads: media inputs of jobs (contract A4, `src/uploads/`)
+
+- **`POST /v1/uploads`** (users): the raw file, `Content-Type` image/png | jpeg | webp, audio/mpeg | wav,
+  video/mp4 | webm, and `X-Content-Sha256` (hex) → `201 { uploadId: "upl_…", mime, bytes, expiresAt }`.
+  The type comes from the magic bytes (`sniff.ts`) and the header must agree; caps 20 / 50 / 200 MB
+  (a `Content-Length` over the cap is refused before the body is read, a chunked body is stopped at the
+  cap). Refusals are `400 invalid_upload` with `reason` (`type`, `magic`, `too_large`, `empty`,
+  `sha_required`, `sha_mismatch`) and keep nothing: the bytes stream into `<dir>/.tmp/…part`, which is
+  removed. The same file of the same user is the same upload (`200`, its 24 h renewed); another user's
+  upload is 404 everywhere (`GET /v1/uploads/:id`, jobs). Uploads are free. An account on hold gets 403,
+  a closed territory 403 `region_closed`, a full quota (200 live files or 2 GB per user) 429 `upload_quota`,
+  a gateway without an upload store 503 `uploads_unavailable`.
+- **Input screen before anything keeps or sends the file**: the input hash list (`GATEWAY_INPUT_HASHLIST`,
+  exact SHA-256, `moderation/hashes.ts`) and a media moderator when one is configured (`MediaModerationHook`,
+  asked once per file: `uploads.screened_by`). A hit is the prompt screen's policy: 422 `content_refused`
+  (`input: true`), a case (`source: input_screen`, the digest in `promptSha256`, never the file), `csam` →
+  account hold and the owner's critical alert; `deny` / moderator flags count towards the cooldown. A job
+  screens its uploads again (the list may have grown); a hit then drops the upload.
+- **A job's uploads** (`imageUpload`, `endImageUpload`, `refUploads`, `audioUpload`, `videoUpload`), all
+  before the hold: the caller's own and alive (404 `upload_not_found`, 410 `upload_expired`, with `field`),
+  of the param's kind (400 `invalid_params`), on the owner's gateway ≤ 5 MB (413 `input_too_large_local`) →
+  the input screen → the addresses. Only adapters that place media (`ProviderAdapter.media`: fal, mocks)
+  are candidates; fal puts every medium in its family's documented field (`FAL_MEDIA_FIELDS`) or refuses
+  the job (never a silent drop). The job row keeps the ids; an idempotent replay returns its job even
+  after the upload expired.
+- **How a provider reads the file**: the server signs a link on `GATEWAY_PUBLIC_URL` —
+  `/v1/uploads/<id>/<exp>.<HMAC-SHA256>` (≤ 1 h, `GATEWAY_UPLOAD_SIGNING_KEY`), served without a bearer
+  token; a tampered, foreign or longer-lived signature is 403 `forbidden`, an old one 403 `link_expired`.
+  The owner-local gateway (loopback: fal cannot reach it) sends a data URI instead. Links and data URIs are
+  built per submit, never stored; provider texts are cut with `redactMedia` like the key. **Caddy**: the
+  path of `GET /v1/uploads/<id>/<sig>` is a bearer for up to an hour — keep it out of the access log
+  (`log_skip` for that path, or a filter that cuts the last segment).
+- **Sweep**: `uploads.sweep` (hourly) deletes rows and files past their 24 h, temporary files of
+  interrupted uploads and files without a row older than an hour.
 
 ## Routing rules
 
@@ -322,7 +361,9 @@ still shows them; deleting the marks re-pushes everything harmlessly). The app r
   (also fal's `has_nsfw_concepts`, a fal status whose `error_type`/`error` is a policy violation, a Veo
   operation stopped for "usage guidelines") settles as `content_blocked` too. Both are `provider_block`
   cases and count towards the moderation cooldown, as do the screen's refusals.
-- **Not covered yet**: images given to image-to-video (no hash database access yet, 14 §4.12),
+- **Inputs**: uploaded files are screened by the exact input hash list and, when configured, a media
+  moderator (see «Uploads»). **Not covered yet**: perceptual hash matching of input images (PhotoDNA and
+  the like need database access, 14 §4.12; an edited copy of a listed file passes the exact list),
   prompts in other languages on our own GPUs (an external moderator closes it), output moderation of our
   own GPUs, complaints and the takedown process, repeat offenders by the rights journal (February); a
   deny list is a keyword screen: paraphrases without any listed word pass it (the provider's moderation
@@ -384,6 +425,7 @@ it, and no production variable leaks in (the config is built from a clean enviro
 | `GATEWAY_OWNER_MOCK=1` | mocks for every provider (and ComfyUI): no network, no key used |
 | `GATEWAY_OWNER_GEO` | UZ: declared and IP location of the owner — routing (E6.5) and the licence checks still apply |
 | `GATEWAY_OWNER_FAL_URL` | tests only: a loopback fake of fal's queue API; refused (exit 2) unless `GATEWAY_OWNER_TEST_HOOKS=1` |
+| `GATEWAY_OWNER_FAL_API_URL` | tests only: a loopback fake of fal's Platform APIs (models, pricing, estimate); the same rule (№425) |
 
 - stdout carries one line, `{"gargonaGateway":"ready","port":N}`; all logs go to stderr with the token and the key redacted.
   Exit: stdin closes (the app's pipe), SIGINT or SIGTERM → 0; a refused setting → 2 before any listening.
@@ -397,6 +439,53 @@ it, and no production variable leaks in (the config is built from a clean enviro
   downloaded once through the checked https fetcher, or a 1×1 PNG for a mock image (other mock kinds: 404).
 - The prompt screen, the CSAM policy (hold + case) and the provider-block cooldown are the production ones.
   There is no admin token, so a hold on `owner` stays until the data folder is replaced (decision 58).
+
+## Owner-local: any fal endpoint (`fal.any`, contract A5, `src/owner/fal-any.ts`)
+
+Only the owner's own gateway, on the owner's own `FAL_KEY` (fal ToS 4(b)(2): fal's API is never exposed to
+end users). The normal gateway answers every `/v1/owner/*` path with 404 before it reads the token, and
+`fal.any` is `unknown_model` there; on owner-local without `FAL_KEY` the routes and a `fal.any` job answer 503
+`fal_not_configured`.
+
+| Route | Answer |
+|---|---|
+| `GET /v1/owner/fal/models?q&category&status&cursor&limit` | `{ models: [{ endpointId, displayName, category, description, status, tags, thumbnailUrl, unverified? }], nextCursor, hasMore }` — fal's `GET /v1/models`; limit 1–50 (default 20); cached 10 min per query; `unverified`: fal only echoed the id |
+| `GET /v1/owner/fal/schema?endpointId=` | `{ endpointId, inputs: [{ name, type, required, default, enum, min, max, exclusiveMin?, exclusiveMax?, description, fileKind }], outputKind }` — fal's `GET /v1/models?endpoint_id=…&expand=openapi-3.0`, simplified; cached 1 h |
+| `POST /v1/owner/fal/estimate { endpointId, input }` | `{ unitPriceUsd, unit, units, totalUsd, credits }` — fal's price per unit (`/v1/models/pricing`, cached 1 h), the units counted from the input, fal's own total (`/v1/models/pricing/estimate`), credits = ceil(total / creditUsd), at least 1 |
+| `POST /v1/jobs { model: "fal.any", params: { falEndpoint, falInput }, maxCredits }` | a job like any other; its kind comes from the endpoint's output |
+
+- **Schema**: `type` is `string | number | integer | boolean | enum | file | files | object | array`; every key is
+  present (null when the schema sets none); `min`/`max` are a number's range, a string's length or a list's
+  count; `exclusiveMin` / `exclusiveMax` (present only when true; OpenAPI 3.0's flag or 3.1's bound) make a
+  number's bound strict. Fields named `*_url`, `*_urls`, `url`, `file(s)` or with `format: uri` are files; `fileKind` (`image |
+  video | audio`, null = any) from the name, else the description. `anyOf` fields (fal's `image_size`: a preset or
+  `{width, height}`) show the enum and accept either shape. `outputKind`: `video`, `3d` (model_glb…), `audio` or
+  `image` from the response schema; null → a job on it is refused (no file to deliver).
+- **A job's checks, before anything is held**: the idempotent replay first (a retry finds its job even without
+  the key now); the key (503 `fal_not_configured`); the endpoint id (2–6 segments of `[A-Za-z0-9._-]`), falInput a
+  JSON object ≤ 56 KB (under the 64 KB body limit of `/v1/jobs`, so the refusal names the field) with no control or
+  bidi characters at any depth; only the endpoint's fields (an unknown one → 400 `invalid_params`, `field:
+  "falInput.<name>"`), required ones present, values by type, enum and range (exclusive bounds strict); file fields
+  take upload ids only (resolved, kind-checked and screened as in part 2; ≤ 5 MB each and ≤ 20 MB per job, as data
+  URIs); no other field may hold a link or an upload id; `sync_mode: true` is refused; **one file per run**: a job
+  delivers one file, so `num_images`, `num_outputs`, `num_videos`, `num_samples`, `n`, `batch_size`… must be 1,
+  asked or by the endpoint's default (400 naming the field). Then the prompt screen over every text of the input,
+  region, cooldown, the media screen, the route (fal, plus the partner's terms for Veo / Nano Banana / Lyria /
+  Gemini → google, Kling, MiniMax, OpenAI, ElevenLabs), `maxCredits` → 409 `price_changed`, the hold, the owner's
+  pooled cap (503 `daily_limit`).
+- **Units of fal's price** (`falUnits`), never a guess below fal's bill: images → the files of the run;
+  megapixels → `image_size` (a preset, `{width, height}` or `"WxH"`) or width × height, from the input or the
+  schema's default, 2^20 pixels, each image rounded up — no size (an edit or upscale whose output follows its
+  input image) → unpriced; seconds → `duration` ("5", "8s", 5), `duration_seconds`, `num_frames / fps`, rounded up;
+  minutes → begun minutes; characters / 1000 characters → the text's length; per video / request → 1; every unit
+  × the files of the run. Any other count-like integer (`num_*` but a sampler's `*steps`) above 1, or `num_frames`
+  above the schema's default on a non-time unit, compute seconds, tokens or a length the input does not give →
+  422 `fal_unpriced`: nothing starts without a price.
+- **Refusals**: the routes — 404 `fal_not_found`, 400 `fal_refused`, 429 `fal_rate_limited`, 503
+  `fal_not_configured`, 502 `fal_unavailable`; jobs — 503 `fal_not_configured` (no key, or fal refused it), 404
+  `fal_not_found` (`field: falEndpoint`), 400 `invalid_params`, 422 `fal_unpriced`, 503 `fal_unavailable`; nothing
+  is started on any of them. fal's messages are redacted (key, upload addresses) before they are cut to 200
+  characters; a platform answer is read up to 8 MB (a larger one is `fal_unavailable`, never parsed).
 
 ## Geo headers (Caddy in front of the gateway)
 
@@ -497,19 +586,98 @@ reachable around Caddy; a missing or unusable header means "IP location unknown"
 70. **`GATEWAY_OWNER_FAL_URL` — только с `GATEWAY_OWNER_TEST_HOOKS=1`**: иначе отказ (код 2), чтобы ключ fal никогда не ушёл по http на чужой адрес. `FAL_KEY` больше не лежит в `OwnerSettings` (там `fal: boolean`): ключ идёт из окружения прямо в замыкание адаптера, копия окружения после старта очищается.
 71. **`ourUsd` округляется один раз на транзакцию**: цена транзакции в центах (целые микродоллары, половина вверх) делится по строкам корзин пропорционально, остаток — последней; так суммы строк совпадают с ценой при любой цене кредита (шаг 0.0001), не только $0.01.
 
+## Каталог Спиры: цены 19.10 (спринт 5a, контракт A)
+
+Цена — за единицу: секунда ролика (вверх до целой), минута трека (начатая), 1000 символов текста, мегапиксель (вверх до целого) или задача; одна задача — одна картинка (`numImages` ≤ 1: задача отдаёт один файл, пока нет многих выходов); кредиты = max(минимум, вверх(единицы × ставка)), 1 кр. = $0,01. Ставка = оптовая цена fal 19.10 × множитель уровня: премиум ×1,5 (никогда ниже ×1,4 при самой длинной задаче), средний API ×1,8–2, наши GPU ×2–4. Загрузчик реестра проверяет и пол, и потолок: при любом числе единиц цена не выше вверх(×1,5) премиум / вверх(×2) средний от оптовой (только округление до целого кредита). `GET /v1/models` отдаёт `pricing` (с оптовой ценой за единицу — «оптом $X»), `inputs` (ровно то, что модель принимает: один узел Спиры на модель), `family`, `variant`, флаги. Параметр, которого нет во `inputs`, — 400 `invalid_params` с его именем, а не молчаливый пропуск.
+
+Что изменилось против 04 §4.3:
+
+| Модель | Было (04 §4.3) | Стало (19.10) | Почему |
+|---|---|---|---|
+| Seedance 2.5 · 720p · 5 с | 175 кр. | 355 кр. (70,95 кр./с) | fal 19.10: $0,473 за секунду 720p × 1,5 ровно (480p — 33,075 кр./с) |
+| Nano Banana 2 · 1K | 13 кр. | 16 кр. | fal $0,08 × 2 (средний уровень не ниже ×1,8) |
+| Lyria (трек) | 16 кр. | 20 кр. | fal $0,10 × 2 |
+| ElevenLabs, 1000 символов | v3: 18 кр. | v4: 14,4 кр. | v4 на fal $0,08 × 1,8; v3 без проверенной цены — только owner-local, заглушка 18 |
+
+По ревью спринта 5a (решения 100–102):
+
+| Модель | Было (часть 1) | Стало | Почему |
+|---|---|---|---|
+| MiniMax H3 · за секунду 480p / 768p / 2K / 4K | премиум: 7,5 / 9 / 19,5 / 24 кр. | средний: 10 / 12 / 26 / 32 кр. | лицензия MiniMax не решена → API по средней цене (04 §4.2): $0,05 / 0,06 / 0,13 / 0,16 × 2 |
+| MiniMax H3 Max · за секунду 480p / 768p / 2K+4K | премиум: 7,5 / 12 / 24 кр. | средний: 10 / 16 / 32 кр. | то же: $0,05 / 0,08 / 0,16 × 2 |
+| GPT Image 2 · low / medium 1K | 2 / 11 кр. | 1 / 8 кр. | премиум ×1,5: $0,006 → 0,9 → 1; $0,053 → 7,95 → 8 (high 32 / 61 — ×1,5 с округлением вверх) |
+| Seedream 5 Flash (t2i и edit) | 6 кр. | 5 кр. | $0,027 × 1,85 (6 кр. было ×2,22) |
+| Seedance 2.5 · 720p · 20 с | 1420 кр. | 1419 кр. | ставка ровно ×1,5 (70,95, а не 71) |
+
+**`unverified`** — у модели не подтверждён на странице fal 19.10 адрес (id) или цена (или fal сам помечает цену предварительной): такая модель включается только вместе с `ownerLocalOnly` (боевой шлюз её не показывает и не продаёт — загрузчик отказывает) по цене-заглушке не ниже самой высокой проверенной ставки своего семейства.
+
+## Решения спринта 5a (поток 6, часть 1 — каталог)
+
+72. **Цена — за единицу, считается одной функцией в двух копиях** (контракт A2): `src/registry/price.ts` и `cloud/brain/src/cloud-head.ts` — один и тот же код; общая таблица `test/fixtures/price-cases.json` (55 случаев) гоняется в обоих наборах, плюс каждая модель реестра сверяется копией приложения. Округление: сначала до 6 знаков (`15 × 25,2` = 378, а не 379), потом вверх. Минута — начатая (если fal считает посекундно, мы не теряем деньги; уточнить по первому счёту). Текст без длины (каталог) — цена 1000 символов.
+73. **Резерв, `maxCredits` и потолки трат идут от цены задачи**, а не от цены модели: `priceFor(обслуживающая модель, её параметры)`; оценка нашей стоимости у поставщика масштабируется так же, как оптовая цена (`offeringCostUsd`). №450: `maxCredits` ниже — 409 `price_changed` до резерва, тест проверяет, что строки удержания нет.
+74. **Замена дороже задачи не предлагается**: маршрутизатор считает цену каждой модели для этого запроса (`priceOn`); замена, которая не может принять содержимое (медиа, число картинок, голос, язык), пропускается; настройки, которых у неё нет (разрешение, звук, seed, negative), уступают её значениям по умолчанию; длина сдвигается в её диапазон.
+75. **Параметры строго по модели** (A3): неизвестный ключ, параметр вне `inputs`, значение вне списка, длина вне диапазона или не из `values` (Veo: 4/6/8 с), нет обязательного медиа, комбинация вне таблицы — 400 с `field`. `imageUrl` больше не принимается (медиа — только через загрузки с модерацией, часть 2); задачи с `upl_…` до части 2 — 400. Значения по умолчанию, на которые рассчитана цена, становятся явными параметрами для поставщика.
+76. **Прямые поставщики (BytePlus, Google, Kling, MiniMax, OpenAI) убраны из новых записей**, пока их адаптеры не переводят все входы: иначе задача за 1080p могла бы уйти туда, где разрешение не передаётся. Старые записи «за ролик» с несколькими поставщиками живут как тестовые фикстуры (`test/fixtures/legacy-models.json`) для механики маршрутизатора; в реестре остались свои GPU, `video.h3.turbo` и `video.veo31.lite.720p`.
+77. **H3 Max по ставкам после 31.10, консервативно**: разрешения fal не названы, поэтому $0,05 / $0,08 / $0,16 легли на 480p / 768p / 2K+4K — каждое разрешение не дешевле любой возможной ставки. I2V — `unverified`.
+78. **Многосегментные id fal** (`bytedance/seedance-2.5/us/…`) опрашиваются по `response_url` из ответа fal — только если он на том же origin, что очередь, путь вида `/…/requests/<этот id>` без query; путь хранится в id задачи (`<request_id>@/<путь>`). Иначе — корень приложения, как раньше; ключ никуда больше не уходит.
+79. **Поля fal — только документированные, по семействам** (`falFamily`): Seedance — `duration` строкой, `resolution`, `aspect_ratio`, `generate_audio` (без negative); Nano Banana — `resolution`, `num_images`; GPT Image — `image_size`, `quality` (никакого `openai_api_key`); TTS — `text` (+ `voice`, `language_code`); SFX — `text` + `duration_seconds` (ElevenLabs), `prompt` + `duration` (Mirelo); музыка — `prompt` и длина. Имена полей Veo (`"8s"`), H3 (`"768P"`), LTX, Mirelo, Gemini TTS и размеры GPT Image 4K записаны по страницам fal без живого вызова — сверить схемой owner-local (часть 3) до первого живого запуска.
+80. **Veo 3.1 скрывается с 2026-11-17** (`retireAt`, часы шлюза): и в каталоге, и для новых задач (`unknown_model`); тем же днём — Veo 3.1 Lite. Hunyuan3D 2.1 выключен (fal снял модель с продажи), вместо него Hunyuan 3D v3.1 Pro (75 кр. + 30 за PBR, + 30 за виды с других сторон; свой счёт граней в контракте A не выражается и не предлагается).
+
+## Решения спринта 5a (поток 6, часть 2 — загрузки)
+
+81. **Тип файла решают магические байты**, `Content-Type` должен с ними совпасть (PNG, JPEG, WebP, MP3, WAV, MP4, WebM); GIF и прочее — 400 `invalid_upload` (`reason: type`). Тело пишется во временный файл только после проверки первых байтов; превышение лимита или несовпадение SHA-256 удаляет его — ни строки, ни файла. `Content-Length` больше лимита — отказ до чтения тела.
+82. **Одна загрузка на (пользователь, SHA-256)**: тот же файл ещё раз — тот же `uploadId` с продлёнными 24 ч (иначе клиент на 23:59 получал бы ту же истекающую загрузку по кругу). Чужая загрузка — 404 и в `GET /v1/uploads/:id`, и в задаче (`upload_not_found`, как несуществующая); своя истёкшая — 410 `upload_expired`. Повтор задачи с тем же ключом идемпотентности возвращает её и после истечения загрузки.
+83. **Проверка входов = политика промптов** (№413): точный список хэшей (`GATEWAY_INPUT_HASHLIST`: `csam` → удержание аккаунта и критический алерт, `deny` → отказ) и модератор медиа (`MediaModerationHook`, не подключён — выбор поставщика открыт, 04; спрашивается один раз на файл). Проверка при загрузке (до сохранения) и снова при задаче (список мог вырасти) — до резерва и до поставщика. **Файл не храним как улику**: случай держит SHA-256 (`promptSha256`) и правило; при попадании во время задачи загрузка удаляется. Перцептивных хэшей (PhotoDNA) нет — нужен доступ к базе (14 §4.12). Если владелец решит хранить файлы CSAM-случаев для отчёта — отдельная карантинная папка с тем же сроком, что у улик (№312).
+84. **Поля fal для медиа** (`FAL_MEDIA_FIELDS`): Seedance — `image_url`, `end_image_url`, reference-to-video — `reference_image_urls`; Kling 3.0 — `start_image_url`, `end_image_url`, motion control — `image_url` + `video_url`; Veo — `image_url`, первый/последний кадр — `first_frame_url` / `last_frame_url`; H3 — `image_url`, `end_image_url`; Wan, LTX — `image_url`; Seedream / Nano Banana / GPT Image edit — `image_urls` (картинка первой, потом референсы); Krea 2 Large — `image_urls`; Hunyuan 3D — `input_image_url` + виды `back_image_url`, `left_image_url`, `right_image_url`. Записаны по страницам fal без живого вызова (Kling 3.0 и Hunyuan 3D v3.1 — наименее уверенно) — сверить `GET /v1/owner/fal/schema` (часть 3) до первого живого запуска. Медиа без поля у семейства — отказ `rejected` (следующий поставщик, деньги не берутся), не тихий пропуск; задача с загрузками идёт только к адаптерам с `media: true` (fal, моки).
+85. **Сервер: подписанная ссылка на шлюзе**, `GATEWAY_PUBLIC_URL/v1/uploads/<id>/<exp>.<HMAC-SHA256>`, ≤ 1 ч, ключ `GATEWAY_UPLOAD_SIGNING_KEY` (≥ 32 символа, один на все процессы за origin; три переменные — вместе или никак). Подпись покрывает id и срок: подмена, чужой id, срок длиннее часа — 403 `forbidden`, истёкшая — 403 `link_expired`. Ссылка строится при отправке и нигде не хранится (в строке задачи — только `upl_…`); `redactMedia` вырезает подпись и тело data URI из текстов поставщика вместе с ключом. Риск: задача, которая простоит в очереди fal дольше часа до скачивания входа, упадёт с ошибкой поставщика — возврат кредитов.
+86. **Owner-local: data URI ≤ 5 МБ**, файлы — в `GATEWAY_OWNER_DATA/uploads`. Больше — 413 `input_too_large_local` до резерва и без вызова поставщика. **Загрузку в хранилище fal не используем**: сверить её с fal.ai/docs/model-apis/model-endpoints/file-uploads в этой сессии было нечем (нет сети), а непроверенный вызов ушёл бы с ключом владельца. То, что fal принимает data URI во входах-файлах, тоже взято из документации без живого вызова.
+87. **Мягкая квота на пользователя**: не больше 200 живых загрузок и 2 ГБ одновременно (429 `upload_quota`; проверка до чтения тела по `Content-Length` и после — до платного модератора). Один аккаунт не заполнит диск шлюза; повтор уже загруженного файла места не требует. Подпись ссылки сравнивается как канонический текст base64url (у последнего символа два лишних бита — иначе изменённый символ проходил бы).
+88. **Загрузки из закрытой территории не принимаются** (403 `region_closed`, 23 §2.1: облачной услуги там нет, хранение файлов — тоже услуга); аккаунт на удержании — 403. Загрузки бесплатны.
+
+## Решения спринта 5a (поток 6, часть 3 — fal.any)
+
+89. **Ключ — в одном замыкании**: платформенные API fal (`providers/fal-platform.ts`) получают от адаптера fal только функцию запроса и функцию вырезания; заголовок `Key` добавляется там же, где для очереди, и только для origin платформы (`https://api.fal.ai` или петлевой фейк тестов). Каждая строка ответа платформы (описания, OpenAPI-схема, сообщения ошибок) проходит вырезание ключа до выдачи; адрес результата очереди с ключом или не https не сохраняется (задача — `empty_output`, оценка учтена: fal списал).
+90. **`GATEWAY_OWNER_FAL_API_URL` — по правилу №425**: только с `GATEWAY_OWNER_TEST_HOOKS=1` и только на loopback (иначе код 2); сам адаптер тоже отказывает в любой другой базе платформы.
+91. **fal.any не в реестре**: модель строится на каждую задачу (`falAnyModel`: одно предложение fal по оценке fal, лицензия `provider-terms`, `ownerLocalOnly`), а при опросе — из строки задачи (`params.falKind`). Боевой шлюз не знает её вовсе; `createGateway` берёт сервис fal.any только при конфигурации owner-local. В каталоге `GET /v1/models` её нет: у неё нет постоянного вида, цены и входов — каталог для неё `/v1/owner/fal/*`.
+92. **Цена = оценка fal, ×1**: кредиты = ceil(total_cost / creditUsd), минимум 1 — ключ владельца, наценки нет. Единицы считаем сами из входа (без живой сверки, решение 95); если вход не говорит, сколько единиц (compute seconds, токены, нет длины), — 422 `fal_unpriced`, а не запуск «на авось». Цена в валюте не USD — тоже отказ.
+93. **Файлы — только верхнеуровневые поля-файлы и только `upl_…`**: ссылка или id загрузки в текстовом поле, во вложенном объекте или списке — 400 (fal скачал бы непроверенный файл мимо проверки входов). Поэтому LoRA по URL и вложенные кадры (Kling `elements`) через fal.any пока не идут. `sync_mode: true` — отказ: результат data URI лёг бы в строку задачи.
+94. **Партнёрские условия по префиксу id**: `veo`, `nano-banana`, `imagen`, `gemini`, `lyria`, `google/…` → снимок google; `kling` → kling; `minimax`, `hailuo` → minimax; `openai`, `gpt-image`, `sora` → openai; `elevenlabs` → elevenlabs — та же проверка маршрута, что у моделей реестра (№416/№417). ByteDance на fal — без партнёрского снимка, как в реестре; его промпт чистится от «--» команд и в fal.any.
+95. **Формы платформенных API fal взяты из документации 19.10 без живого вызова** (ключа нет): `GET /v1/models` (`endpoint_id` повторяемым параметром, `expand=openapi-3.0`), `GET /v1/models/pricing?endpoint_id=`, `POST /v1/models/pricing/estimate`, ошибки `{error:{type,message}}`. Пути входа/выхода в OpenAPI: `POST /<id>` (requestBody) и `GET /<id>/requests/{request_id}` (200), запасной вариант — схемы `…Input` / `…Output`. Первый живой запуск владельца — сверка этих форм и поля `units` с первым счётом fal.
+96. **Кэш**: список — 10 мин на запрос, схема и цена за единицу — 1 ч на endpoint, ≤ 200 записей каждого, один запрос на ключ одновременно; ошибки не кэшируются, «нет такой модели» — кэшируется на час.
+97. **Порядок проверок задачи fal.any**: форма → повтор по ключу идемпотентности (до любых сетевых вызовов: повтор не зовёт fal) → удержание аккаунта и экран промпта по всем текстам входа → закрытая территория → кулдаун → схема и оценка (платформа, не очередь) → загрузки → внешний модератор → экран медиа → маршрут → `maxCredits` (409 до удержания) → строка и резерв → отправка. Повтор с тем же ключом и другим входом — 409 `idempotency_conflict`.
+98. **Инструменты облака**: `cloud_fal_models` / `cloud_fal_schema` (поток «cloud») добавлены в бесплатные инструменты политики облачного мозга; у каждого `cloud_generate_*` поле `fal_input` проверяется как свободные параметры — любой абсолютный путь на любой глубине должен быть внутри проекта.
+99. **5xx при отправке в очередь fal по-прежнему «неизвестно»** (№400): по документации fal ответ ≥ 500 не оплачивается, но таймаут или обрыв выглядят так же, поэтому оценка остаётся учтённой в пуле владельца (`submit_unknown`), кредиты задачи возвращаются. Пул может недоиспользоваться на эту оценку — это строже, не мягче.
+
+## Решения по ревью спринта 5a (поток 6)
+
+100. **Одна задача — один файл, пока нет многих выходов** (вариант (a) ревью): `ProviderPoll`, строка задачи и вид задачи несут один выход, поэтому `numImages` в реестре — не больше 1 (загрузчик отказывает в большем: `MAX_IMAGES_PER_JOB`), а fal.any отказывает в `num_images` / `num_outputs` / `num_videos` / `num_samples` / `n` / `batch_size` больше 1 — и заданных, и по умолчанию схемы (400 с полем). Механика «цена × картинки» в `priceFor` осталась (её проверяет общая таблица): многие выходы — аддитивно `outputs[]` в опросе, строке, виде и `/v1/jobs/:id/output/:n`; тогда поднимается и предел. Приложение уже знает: `count` > 1 даст 400 `invalid_params` (`numImages`).
+101. **Открытая наценка — и пол, и потолок** (04 §4.2): загрузчик проверяет каждую модель с `pricing` при любом числе единиц запроса (каждая секунда, каждый размер картинки, каждая длина текста — не только крайние): цена не выше вверх(×1,5) премиум / вверх(×2) средний от оптовой, минимум (`minCredits`) тоже. Округление до целого кредита допускается: 6 кр. за $0,027 = вверх(5,4) проходит загрузчик, поэтому Seedream 5 Flash (5 кр., ×1,85) закреплён тестом каталога. Легаси-записи («за ролик», оценка нашей себестоимости вместо опубликованной оптовой) проверяются только на пол; две боевые (H3 turbo, Veo 3.1 Lite) — ровно ×2, это проверяет тест. Seedance 2.5 переведён на ставки ровно ×1,5 (33,075 / 70,95 / 174,6 кр./с): 71 кр./с давало 1420 кр. за 20 с при потолке 1419.
+102. **MiniMax H3 и H3 Max на fal — средний уровень** (лицензия MiniMax не решена → API по средней цене, ×2): H3 — 10 / 12 / 26 / 32 кр./с, H3 Max — 10 / 16 / 32 / 32. GPT Image 2 — премиум ×1,5: low 1K — 1 кр., medium 1K — 8 кр. (high 32 / 61 — ×1,5 с округлением вверх). Если владелец захочет исключение из полосы — записать отдельным решением.
+103. **fal.any без размера не продаётся за 1 МП** (решение 92 дословно): единица «мегапиксель» без `image_size` или ширины × высоты (во входе или по умолчанию схемы) — 422 `fal_unpriced` (редактор и апскейлер, чей выход следует за входной картинкой, больше не резервируются за 1 МП). Любое другое «счётное» целое (`num_*`, кроме `*steps`) больше 1 — тоже 422; `num_frames` на не-временной единице — только не длиннее значения по умолчанию. Все единицы × число файлов запуска (после решения 100 — всегда 1).
+104. **Коды fal.any в задачах — как в контракте** (выбран вариант «поменять коды», а не документацию: потоки cloud и spira-engine уже пишут код по документации): без `FAL_KEY` на шлюзе владельца — 503 `fal_not_configured` (и когда fal отверг ключ: 401/403), endpoint, которого fal не знает, — 404 `fal_not_found` с `field: falEndpoint`. `FAL_ANY.notStarted` теперь точен для `POST /v1/jobs`; ответы чтений `/v1/owner/fal/*` — в `FAL_ANY.ownerReadErrors`. На боевом шлюзе fal.any — по-прежнему `unknown_model`.
+105. **Повтор по ключу идемпотентности — первым** (до видимости модели и проверки по таблице цен): повтор задачи после дня `retireAt` (Veo 3.1 — 2026-11-17) или после смены таблицы находит свою задачу, а не `unknown_model` / `invalid_params` (это коды «не начато» — приложение вернуло бы лимит за списанную задачу). Модель должна быть в реестре; сравнение — `fitParams(модель, параметры)` без `visible()` и `validateFor`. В fal.any повтор идёт до проверки ключа: повтор без `FAL_KEY` тоже находит задачу.
+106. **falInput ≤ 56 КБ** (тело `POST /v1/jobs` — 64 КБ: у границы был голый 413 без поля). Зеркало — `FAL_ANY.maxInputBytes`.
+107. **Ответ платформы fal — не больше 8 МБ** (`readCapped`): больший `Content-Length` — отказ до чтения, длиннее поток — обрыв и отказ (`fal_unavailable`), текст ошибки потока не выводится (он не проходил вырезание ключа).
+108. **Все файлы задачи в одном запросе owner-local — не больше 20 МБ** (каждый ≤ 5 МБ, одна и та же загрузка считается один раз): иначе 16 × 5 МБ давали ~107 МБ base64 в памяти на одну отправку. Больше — 413 `input_too_large_local` (`totalBytes`, `maxTotalBytes`) до удержания. Зеркало — `CLOUD_UPLOADS.inlineMaxTotalBytes`.
+109. **MP4 — только по основному бренду `ftyp`** (`isom`, `iso2`–`iso6`, `mp41`, `mp42`, `avc1`, `M4V `, `dash`): HEIC, AVIF, QuickTime и 3GP делят тот же ящик и раньше проходили как видео — теперь отказ по типу.
+110. **Строгие границы схемы fal**: `exclusiveMinimum` / `exclusiveMaximum` (флаг OpenAPI 3.0 и граница 3.1) сравниваются строго и показываются в схеме (`exclusiveMin` / `exclusiveMax`, только когда истинны) — значение на границе отказывается у нас, а не у fal после отправки.
+111. **Маршрут fal.any проверен сквозным тестом**: закрытая территория (Крым) — 403 `region_closed` без единого вызова fal (№417); Kling на fal из Германии (снимок Kling пропускает только UZ, KZ, KG) — 409 `no_route` без строки задачи, резерва и отправки, а endpoint без партнёра на том же шлюзе — 201 (№416).
+112. **Оценка fal.any с полями файлов — правило контракта** (интеграция спринта 5a, по передаче потока cloud): `POST /v1/owner/fal/estimate` проверяет вход как у задачи, но загрузки не открывает. В поле файла можно положить любой id по шаблону загрузки — приложение кладёт заглушки `FAL_ANY.estimateStandIn-<n>` (`upl_gargona-estimate-1`…), потому что медиа уходят только после «да». Входные файлы — не единицы цены fal (`falUnits`), поэтому оценка равна цене задачи. Проверено в fal-any.test.ts.
+113. **Невидимые символы во входе fal.any — как в приложении** (`FAL_UNSAFE`): отказ на `\p{Cc}` (кроме табуляции и переводов строки), на любой `\p{Cf}` (bidi, нулевой ширины U+200B–U+200D и U+2060–U+2064, BOM, теги U+E0000–U+E007F) и на U+2028 / U+2029. Тексты каталога fal (`cleanText`) чистятся тем же классом. Эмодзи с ZWJ и персидский ZWNJ во входе fal.any теперь — отказ: принято ради защиты от скрытого текста, как и в приложении.
+
 ## Not done yet
 
 Provider webhooks (the queue polls); storage of results in R2 / re-hosting (E6.2: results are measured
 and checked where the provider keeps them); output moderation of our own GPUs and the choice of a
-moderation provider (04); complaints, takedown and repeat offenders (E22.6, February); hash matching of
-input images (14 §4.12); the blind judge's call itself (stream 5 calls `POST /v1/jobs/:id/check/blind`);
+moderation provider (04) and of a media moderator for uploads; complaints, takedown and repeat offenders (E22.6, February); perceptual
+hash matching of input images (14 §4.12; the exact hash list is in); the blind judge's call itself (stream 5 calls `POST /v1/jobs/:id/check/blind`);
 the user's «брак» button on premium models (04 §6.2); sanctions screening of LTX-2 buyers; H3 `outputsRestrictedOutsideTerritory`
 (recorded, not enforced); the weekly snapshot hash check (23 §3.13); the site's side of the owner's passkey decisions (stream 7: contract §3)
 and of the ledger lines (contract §4; until then the push is recorded as 404 and everything goes out once the route is served);
 the site's `country` claim in licence tokens (without it a licence user has no declared country and nothing routes until the
 account row is set); `wholesaleUsd` of cloud-brain lines;
-Veo's allowed lengths (4/6/8 s)
-against our 5 s price; the server-side machine binding (`fph`); recovering a job a lost submit answer may
+fal.any: a live check of fal's Platform API shapes and of our unit counts against the first invoice (decision 95), nested
+file fields and LoRA URLs (decision 93), endpoints billed per compute second; fal's storage upload for owner-local inputs over 5 MB (decision 86); the server-side machine binding (`fph`); recovering a job a lost submit answer may
 have created (no provider gives us a client reference to look it up by; journaled as `submit_unknown`); feeding provider spend
 into stream 5's SpendMonitor (E22.3); lists that could not be verified on 2026-10-18 — MiniMax (the terms page needs JavaScript),
 Kling (its user policy names no countries; the API contract is separate), Lava (payments), and

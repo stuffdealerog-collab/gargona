@@ -24,17 +24,24 @@ export interface RouteCandidate {
   model: LogicalModel;
   offering: Offering;
   substitutedFrom: string | null;
+  /** Our estimated cost of this job on this offering (the spend caps reserve it). */
+  estCostUsd: number;
 }
 
 export interface RoutePlan {
   requested: LogicalModel;
   /** The model that will be served (the requested one or a substitute); null → no route. */
   served: LogicalModel | null;
+  /** The job's price on the served model, in credits (what is reserved); null → no route. */
+  servedCredits: number | null;
   substitutedFrom: string | null;
   candidates: RouteCandidate[];
   /** Every offering considered, for route.decided events. */
   decisions: RouterDecision[];
 }
+
+/** The job's price on a model and each offering's cost for it; null: the model cannot take this job. */
+export type PriceOn = (model: LogicalModel) => { credits: number; costUsd: (o: Offering) => number } | null;
 
 export interface PlanOptions {
   /** true: any listed substitute (catalogue view); a model id: only that substitute (a client's consent). */
@@ -42,33 +49,45 @@ export interface PlanOptions {
   /** Provider ids with a configured adapter. */
   adapters: ReadonlySet<string>;
   licence?: LicenceContext;
+  /** Default: the catalogue price (model.credits) and each offering's estimate as it is. */
+  priceOn?: PriceOn;
 }
+
+const CATALOGUE: PriceOn = (m) => ({ credits: m.credits, costUsd: (o) => o.estCostUsd });
 
 export function planRoute(reg: Registry, requested: LogicalModel, req: RouteRequest, opts: PlanOptions): RoutePlan {
   const decisions: RouterDecision[] = [];
-  const consider = (model: LogicalModel): RouteCandidate[] => {
+  const priceOn = opts.priceOn ?? CATALOGUE;
+  const consider = (model: LogicalModel, price: { credits: number; costUsd: (o: Offering) => number }): RouteCandidate[] => {
     const out: RouteCandidate[] = [];
-    const ceilingUsd = model.credits * reg.creditUsd;
+    const ceilingUsd = price.credits * reg.creditUsd;
     for (const offering of model.offerings) {
       const d: RouterDecision = offeringOk(reg, model, offering, req, opts.licence);
+      const estCostUsd = price.costUsd(offering);
       if (d.ok && !opts.adapters.has(offering.provider)) d.reason = "no_adapter";
-      else if (d.ok && offering.estCostUsd > ceilingUsd + 1e-9) d.reason = "over_reservation";
+      else if (d.ok && estCostUsd > ceilingUsd + 1e-9) d.reason = "over_reservation";
       d.ok = d.reason === "ok";
       decisions.push(d);
-      if (d.ok) out.push({ model, offering, substitutedFrom: model.id === requested.id ? null : requested.id });
+      if (d.ok) out.push({ model, offering, substitutedFrom: model.id === requested.id ? null : requested.id, estCostUsd });
     }
     return out;
   };
-  const own = consider(requested);
-  if (own.length || !opts.allowSubstitute) {
-    return { requested, served: own.length ? requested : null, substitutedFrom: null, candidates: own, decisions };
+  const none = (): RoutePlan => ({ requested, served: null, servedCredits: null, substitutedFrom: null, candidates: [], decisions });
+  const own = priceOn(requested);
+  if (!own) return none();
+  const mine = consider(requested, own);
+  if (mine.length || !opts.allowSubstitute) {
+    return { requested, served: mine.length ? requested : null, servedCredits: mine.length ? own.credits : null, substitutedFrom: null, candidates: mine, decisions };
   }
   const allowed = typeof opts.allowSubstitute === "string" ? requested.substitutes.filter((id) => id === opts.allowSubstitute) : requested.substitutes;
   for (const id of allowed) {
     const sub = reg.models.get(id);
     if (!sub) continue;
-    const c = consider(sub);
-    if (c.length) return { requested, served: sub, substitutedFrom: requested.id, candidates: c, decisions };
+    // A substitute that cannot make this job, or would cost more than the model it replaces, is never offered.
+    const price = priceOn(sub);
+    if (!price || price.credits > own.credits) continue;
+    const c = consider(sub, price);
+    if (c.length) return { requested, served: sub, servedCredits: price.credits, substitutedFrom: requested.id, candidates: c, decisions };
   }
-  return { requested, served: null, substitutedFrom: null, candidates: [], decisions };
+  return none();
 }

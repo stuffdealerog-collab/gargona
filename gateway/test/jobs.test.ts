@@ -13,7 +13,7 @@ import { JobError, servedParams } from "../src/jobs/service.ts";
 import { createMockProvider, type MockProvider } from "../src/providers/mock.ts";
 import { ProviderError } from "../src/providers/types.ts";
 import type { RouteRequest } from "../src/registry/route.ts";
-import { createClock, DAY, openTestDb, seqIds } from "./helpers.ts";
+import { createClock, DAY, openTestDb, seqIds, testRegistry } from "./helpers.ts";
 
 interface H {
   gw: Gateway;
@@ -27,6 +27,7 @@ async function harness(env: Record<string, string> = {}): Promise<H> {
   const mocks: Record<string, MockProvider> = {};
   for (const id of ["runpod", "fal", "google", "byteplus", "minimax"]) mocks[id] = createMockProvider(id);
   const gw = await createGateway({
+    registry: testRegistry(),
     config: loadConfig({ GATEWAY_PROVIDERS: "mock", ...env }),
     db: await openTestDb(),
     adapters: new Map(Object.entries(mocks)),
@@ -597,7 +598,7 @@ test("quote: price before launch «оптом / у нас» for API models, the 
   assert.equal(wan.display, "у нас 8 кр. (≈ $0,08) · похожая модель по API ≈ $0,25–0,50");
 });
 
-test("the clip length is bound to the price: longer than the model's clip → invalid_params; missing → the model's own; images drop it", async () => {
+test("the clip length is bound to the price: longer than the model's clip → invalid_params; missing → the model's own; an image model refuses a length", async () => {
   const h = await harness();
   await fund(h, "u1", 500);
   await assert.rejects(
@@ -618,7 +619,12 @@ test("the clip length is bound to the price: longer than the model's clip → in
   const shorter = await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt({ durationSec: 3 }), location: h.uz, idempotencyKey: "short" });
   assert.equal(shorter.priceCredits, 8, "a shorter clip costs the same: the price is per clip up to its length");
 
-  const img = await h.gw.jobs.create({ userId: "u1", model: "image.seedream50.lite", params: prompt({ durationSec: 5 }), location: h.uz, idempotencyKey: "img" });
+  // Contract A3: a param the model does not take is refused and named, never dropped.
+  await assert.rejects(
+    h.gw.jobs.create({ userId: "u1", model: "image.seedream50.lite", params: prompt({ durationSec: 5 }), location: h.uz, idempotencyKey: "img" }),
+    (e: unknown) => jobErr("invalid_params")(e) && (e as JobError).details.field === "durationSec",
+  );
+  const img = await h.gw.jobs.create({ userId: "u1", model: "image.seedream50.lite", params: { prompt: "a fox" }, location: h.uz, idempotencyKey: "img2" });
   assert.equal(img.params.durationSec, undefined);
   assert.equal(h.mocks.byteplus.submits.at(-1)!.params.durationSec, undefined);
   await auditOk(h);
@@ -659,7 +665,7 @@ test("partner models follow their owner's terms: Veo and Nano Banana on fal are 
     const where: RouteRequest = { declared: { country: c }, ip: { country: c }, at: h.clock.now };
     await fund(h, `u-${c}`, 200);
     for (const model of ["video.veo31.fast.720p", "image.nanobanana2"]) {
-      await assert.rejects(h.gw.jobs.create({ userId: `u-${c}`, model, params: prompt(), location: where, idempotencyKey: `${c}-${model}` }), (e: unknown) => {
+      await assert.rejects(h.gw.jobs.create({ userId: `u-${c}`, model, params: model.startsWith("image.") ? { prompt: "a fox" } : prompt(), location: where, idempotencyKey: `${c}-${model}` }), (e: unknown) => {
         const reasons = (e as JobError).details.reasons as Array<{ provider: string; reason: string }>;
         return jobErr("no_route")(e) && reasons.every((r) => r.reason === "country_excluded") && reasons.some((r) => r.provider === "fal");
       });
@@ -752,4 +758,20 @@ test("moderation blocks: refunded, but after 3 in 24 hours the user's new jobs w
   h.clock.advance(DAY);
   assert.equal((await h.gw.jobs.create({ userId: "u1", model: "video.wan22.720p", params: prompt(), location: h.uz, idempotencyKey: "b4" })).status, "submitted");
   await auditOk(h);
+});
+
+test("an idempotent retry finds its job after the model's retireAt day: never unknown_model for a job that runs (the app would give back a charged allowance)", async () => {
+  const h = await harness();
+  await fund(h, "u1", 1000);
+  const veo = (key: string, extra: Record<string, unknown> = {}) =>
+    h.gw.jobs.create({ userId: "u1", model: "video.veo31.fast.t2v", params: { prompt: "a red fox runs through snow", durationSec: 4, ...extra }, location: h.uz, idempotencyKey: key });
+  const job = await veo("retry-1");
+  assert.equal(job.model, "video.veo31.fast.t2v");
+  h.clock.set(Date.UTC(2026, 10, 17, 0, 0, 1)); // Veo 3.1 retires on 2026-11-17 (UTC)
+  const again = await veo("retry-1");
+  assert.deepEqual([again.id, again.priceCredits], [job.id, job.priceCredits], "the same job, not unknown_model");
+  // Another request under the same key is still a conflict; a new key finds no model.
+  await assert.rejects(veo("retry-1", { durationSec: 8 }), jobErr("idempotency_conflict"));
+  await assert.rejects(veo("retry-2"), jobErr("unknown_model"));
+  assert.equal((await h.gw.db.all("SELECT id FROM jobs")).length, 1);
 });

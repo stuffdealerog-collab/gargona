@@ -52,6 +52,62 @@ export interface CloudQuote {
   /** Served for the creator's location as asked (false: a substitute or nothing). */
   available?: boolean;
   substitute?: { model: string; credits: number } | null;
+  // Contract A1 (sprint 5a «Спира»: one node per model). `credits` above is the price at the default inputs.
+  family?: string;
+  variant?: string;
+  /** The price per unit: priceFor(model, params) gives a job's price before launch. */
+  pricing?: CloudPricing;
+  /** Per-second models: the rate at the default inputs and the longest clip. */
+  creditsPerSecond?: number;
+  maxDurationSec?: number;
+  /** Exactly what the model takes (a param outside these is refused by the gateway). */
+  inputs?: CloudModelInputs;
+  /** The price or the endpoint is not confirmed: listed only by the owner's local gateway. */
+  unverified?: true;
+  /** YYYY-MM-DD: the gateway hides the model from that day on. */
+  retireAt?: string;
+  /** Listed only by the owner's local gateway. */
+  ownerLocalOnly?: true;
+}
+
+/** Units of a price (gateway registry PriceUnit). */
+export type CloudPriceUnit = "job" | "second" | "1k_chars" | "minute" | "megapixel";
+
+/**
+ * gateway Pricing as GET /v1/models shows it: `table` (rates by the values of the `by` inputs joined
+ * with "|", a missing key = not offered) replaces `creditsPerUnit`; usdPerUnit / usdTable are the
+ * wholesale price per unit («оптом»), null on our own models.
+ */
+export interface CloudPricing {
+  unit: CloudPriceUnit;
+  creditsPerUnit: number;
+  by?: readonly string[];
+  table?: Readonly<Record<string, number>>;
+  minCredits: number;
+  maxUnits: number;
+  usdPerUnit?: number | null;
+  usdTable?: Readonly<Record<string, number>>;
+}
+
+/** gateway ModelInputs: the controls of a model's Spira node. */
+export interface CloudModelInputs {
+  prompt?: { max: number; required: boolean };
+  negative?: { max: number };
+  durationSec?: { min: number; max: number; values?: readonly number[]; default: number };
+  aspect?: { values: readonly string[]; default?: string };
+  resolution?: { values: readonly string[]; default: string };
+  quality?: { values: readonly string[]; default: string };
+  seed?: Record<string, never>;
+  generateAudio?: { default: boolean };
+  numImages?: { max: number };
+  image?: { required: boolean };
+  endImage?: { required?: boolean };
+  refs?: { max: number };
+  audio?: { required: boolean };
+  video?: { required: boolean };
+  voice?: { values?: readonly string[]; free?: boolean };
+  language?: { values: readonly string[] };
+  instrumental?: Record<string, never>;
 }
 
 /** gateway JobOutput. */
@@ -100,47 +156,234 @@ export interface CloudJob {
   updatedAt: number;
 }
 
-/** gateway JobParams: what POST /v1/jobs takes as `params` (validateParams). */
+/**
+ * gateway JobParams: what POST /v1/jobs takes as `params` (validateParams, contract A3). Every param must
+ * be an input of the model (CloudQuote.inputs): the gateway answers 400 invalid_params naming any other.
+ * Upload ids come from POST /v1/uploads (upl_…); imageUrl is no longer taken.
+ */
 export interface CloudJobParams {
   prompt: string;
   negativePrompt?: string;
   durationSec?: number;
   aspectRatio?: string;
   seed?: number;
-  imageUrl?: string;
+  resolution?: string;
+  quality?: string;
+  generateAudio?: boolean;
+  numImages?: number;
+  voice?: string;
+  language?: string;
+  instrumental?: boolean;
+  imageUpload?: string;
+  endImageUpload?: string;
+  refUploads?: string[];
+  audioUpload?: string;
+  videoUpload?: string;
   textInPrompt?: boolean;
 }
 
 /** 1 credit = $0.01 in a subscription (gateway registry creditUsd). */
 export const CREDIT_USD = 0.01;
 
-/** gateway validateParams limits. */
+/** gateway validateParams limits (each model's inputs narrow them: CloudQuote.inputs). */
 export const CLOUD_PARAM_LIMITS = {
   promptChars: 4000,
   negativePromptChars: 2000,
+  /** The longest video any model makes (Seedance 2.5: 20 s). */
   maxDurationSec: 20,
+  /** The longest length the gateway takes at all (music tracks; MAX_DURATION_SEC). */
+  maxAudioDurationSec: 300,
   aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+  /** numImages of one job. */
+  maxImages: 8,
+  /** refUploads of one job. */
+  maxRefs: 16,
   /** cloud_job waits at most this long per call (the app's MCP answers within ~45 s). */
   maxWaitSec: 40,
 } as const;
+
+const MB = 1024 * 1024;
+
+/**
+ * POST /v1/uploads (contract A4): the raw file with its Content-Type and X-Content-Sha256 (hex). The bytes
+ * decide the type (the header must agree); caps per kind; an upload lives 24 h and the same file again is
+ * the same uploadId (its life renewed). Refusals: 400 invalid_upload { reason: type | magic | too_large |
+ * empty | sha_required | sha_mismatch }, 422 content_refused (the input screen), 403 account_on_hold /
+ * region_closed, 429 upload_quota (live uploads per user), 503 uploads_unavailable. Uploads are free.
+ * Answer: CloudUpload.
+ */
+export const CLOUD_UPLOADS = {
+  types: { "image/png": "image", "image/jpeg": "image", "image/webp": "image", "audio/mpeg": "audio", "audio/wav": "audio", "video/mp4": "video", "video/webm": "video" },
+  maxBytes: { image: 20 * MB, audio: 50 * MB, video: 200 * MB },
+  ttlMs: 24 * 60 * 60_000,
+  /** The owner's local gateway sends files up to this inside the request; a larger one is input_too_large_local. */
+  inlineMaxBytes: 5 * MB,
+  /** ...and all of one job's files (each upload counted once) up to this; more is input_too_large_local too. */
+  inlineMaxTotalBytes: 20 * MB,
+  /** Live uploads one user may hold at once. */
+  quota: { files: 200, bytes: 2048 * MB },
+  shaHeader: "X-Content-Sha256",
+  /** The kind each job param takes. */
+  params: { imageUpload: "image", endImageUpload: "image", refUploads: "image", audioUpload: "audio", videoUpload: "video" },
+} as const;
+
+/** What POST /v1/uploads (and GET /v1/uploads/:id, for its owner) answers. */
+export interface CloudUpload {
+  uploadId: string;
+  mime: string;
+  bytes: number;
+  expiresAt: number;
+}
+
+/**
+ * The gateway's refusals of a job's uploads, all before anything is held (nothing started): a missing or
+ * another user's upload (404 upload_not_found), an expired one (410 upload_expired), one too large to
+ * travel from the owner's local gateway (413 input_too_large_local); each names the param in `field`. The
+ * app's lists take them together (sprint 5a integration: cloud.ts NOT_STARTED, the Spira executor's
+ * CLOUD_REFUSALS, the card's words). Not in CLOUD_NOT_STARTED: the cloud brain keeps such credits counted
+ * (the safe side) until its allowance takes them too.
+ */
+export const CLOUD_UPLOAD_NOT_STARTED: readonly string[] = ["upload_not_found", "upload_expired", "input_too_large_local"];
+
+// -----------------------------------------------------------------------------------------------
+// Owner-local only: any fal endpoint (contract A5; gateway/src/owner/fal-any.ts)
+
+/**
+ * fal.any: any fal endpoint at fal's own price on the owner's own FAL_KEY, served only by the owner's local
+ * gateway (fal ToS 4(b)(2): the normal gateway answers 404 on /v1/owner/* and unknown_model on the model).
+ *   GET  /v1/owner/fal/models?q&category&status&cursor&limit≤50   → CloudFalModelPage (cached 10 min)
+ *   GET  /v1/owner/fal/schema?endpointId=                          → CloudFalSchema (cached 1 h)
+ *   POST /v1/owner/fal/estimate { endpointId, input }              → CloudFalEstimate (credits = ceil(totalUsd / creditUsd), no markup)
+ *   POST /v1/jobs { model: "fal.any", params: CloudFalParams, maxCredits }   (Idempotency-Key; the job's kind
+ *        comes from the endpoint's output: image | video | voice | music | sfx | 3d)
+ * falInput: only the endpoint's own fields (400 invalid_params with field "falInput.<name>"), ≤ 56 KB, no control
+ * or invisible characters (\p{Cc} but tab and line breaks, every \p{Cf} — bidi, zero-width, BOM, tag characters —
+ * and U+2028 / U+2029: the app's FAL_UNSAFE); file and files fields take upload ids (upl_…, POST /v1/uploads, ≤ 5 MB each and ≤ 20 MB per
+ * job on the owner's gateway) and nothing else takes a link or an upload id; sync_mode is refused; a job delivers
+ * one file, so num_images and its kin (outputCountPattern) must be 1 — asked or by the endpoint's default (400
+ * invalid_params naming the field). POST /v1/jobs with fal.any starts nothing on: 503 fal_not_configured (no
+ * FAL_KEY on the owner's gateway, or fal refused it), 404 fal_not_found (fal does not list the endpoint; field
+ * falEndpoint), 422 fal_unpriced (fal bills per compute second or token, or the input does not say how many units
+ * — e.g. a megapixel price without an image size), 503 fal_unavailable, 409 price_changed (maxCredits), 503
+ * daily_limit (the owner's pool), and the usual CLOUD_NOT_STARTED codes. The /v1/owner/fal/* reads answer 404
+ * fal_not_found, 400 fal_refused, 429 fal_rate_limited, 503 fal_not_configured, 502 fal_unavailable (ownerReadErrors).
+ * The estimate checks the input as a job's would but never opens an upload: a file field may hold any id of the
+ * upload pattern (the app sends stand-ins, estimateStandIn-<n>, because its media go up only after the yes), and
+ * input files are never units of fal's price, so the estimate is the job's price (gateway test: fal-any.test.ts).
+ * On the normal gateway fal.any is 404 unknown_model and /v1/owner/* is 404.
+ */
+export const FAL_ANY = {
+  model: "fal.any",
+  endpointPattern: /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){1,5}$/,
+  maxInputBytes: 56 * 1024,
+  /** Input fields that set how many files one run makes: at most 1 (a job delivers one file). */
+  outputCountPattern: /^(?:num_(?:images|outputs|videos|samples|generations|variations|results|audios|songs|tracks|clips)|n|batch_size|number_of_images)$/,
+  /** What an estimate may hold in a file field before the media go up (followed by -<n>): an id of the upload pattern no upload has. */
+  estimateStandIn: "upl_gargona-estimate",
+  listLimit: 50,
+  listTtlMs: 10 * 60_000,
+  schemaTtlMs: 60 * 60_000,
+  paths: { models: "/v1/owner/fal/models", schema: "/v1/owner/fal/schema", estimate: "/v1/owner/fal/estimate" },
+  /** Refusals of POST /v1/jobs with fal.any (beyond CLOUD_NOT_STARTED): nothing was started. */
+  notStarted: ["fal_unpriced", "fal_unavailable", "fal_not_configured", "fal_not_found"],
+  /** Refusals of the /v1/owner/fal/* reads (they never start anything). */
+  ownerReadErrors: ["fal_not_found", "fal_refused", "fal_rate_limited", "fal_not_configured", "fal_unavailable"],
+} as const;
+
+/** The params of a fal.any job. */
+export interface CloudFalParams {
+  falEndpoint: string;
+  falInput: Record<string, unknown>;
+}
+
+/** One endpoint of fal's catalogue (GET /v1/owner/fal/models). `unverified`: fal only echoed the id. */
+export interface CloudFalModel {
+  endpointId: string;
+  displayName: string | null;
+  category: string | null;
+  description: string | null;
+  status: string | null;
+  tags: string[];
+  thumbnailUrl: string | null;
+  unverified?: true;
+}
+
+export interface CloudFalModelPage {
+  models: CloudFalModel[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export type CloudFalFieldType = "string" | "number" | "integer" | "boolean" | "enum" | "file" | "files" | "object" | "array";
+
+/**
+ * One input of an endpoint (GET /v1/owner/fal/schema): every key is always present (null when the schema sets
+ * none). min / max: the range of a number, the length of a string, the count of files or of an array.
+ * fileKind of a file field: image | video | audio, null for any of them.
+ */
+export interface CloudFalField {
+  name: string;
+  type: CloudFalFieldType;
+  required: boolean;
+  default: unknown;
+  enum: Array<string | number> | null;
+  min: number | null;
+  max: number | null;
+  /** Numbers only, present only when true: the value must be strictly above min / below max. */
+  exclusiveMin?: true;
+  exclusiveMax?: true;
+  description: string | null;
+  fileKind: "image" | "video" | "audio" | null;
+}
+
+export interface CloudFalSchema {
+  endpointId: string;
+  inputs: CloudFalField[];
+  /** null: the endpoint delivers no file the gateway takes (a fal.any job on it is refused). */
+  outputKind: "image" | "video" | "audio" | "3d" | null;
+}
+
+export interface CloudFalEstimate {
+  unitPriceUsd: number;
+  unit: string;
+  units: number;
+  totalUsd: number;
+  credits: number;
+}
 
 // -----------------------------------------------------------------------------------------------
 // From a tool call to the gateway's job (contract for the desktop's cloud.generate, src/main/cloud*.ts)
 
 /** The kind a generate tool makes ("cloud_generate_video" → "video"), or null. */
 export function generateKind(tool: string): CloudKind | null {
-  const m = /^cloud_generate_([a-z]+)$/.exec(tool);
+  const m = /^cloud_generate_([a-z0-9]+)$/.exec(tool);
   return m && (CLOUD_KINDS as readonly string[]).includes(m[1]) ? (m[1] as CloudKind) : null;
 }
 
 /**
  * The gateway's `params` for a generate call, from the tool's inputs as stream 1 registers them
- * (prompt / text, negative, duration, aspect, seed). Media the call takes (refs, frames, masks,
- * control and guide videos, a chained shot) need an upload the gateway does not have yet: see
+ * (prompt / text, negative, duration, aspect, seed, resolution, quality, generate_audio, count, voice,
+ * language, instrumental). Media the call takes (MEDIA_UPLOAD_INPUTS) go up first (POST /v1/uploads,
+ * CLOUD_UPLOADS) and travel as upload ids (MEDIA_UPLOAD_PARAMS); scene controls no model takes yet are
  * unsupportedInputs().
  */
 /** Inputs of the generate tools that jobParams() turns into the gateway's params. */
-export const JOB_PARAM_INPUTS: readonly string[] = ["prompt", "text", "negative", "duration", "aspect", "seed", "textInPrompt"];
+export const JOB_PARAM_INPUTS: readonly string[] = ["prompt", "text", "negative", "duration", "aspect", "seed", "textInPrompt", "resolution", "quality", "generate_audio", "voice", "language", "instrumental", "count"];
+/**
+ * Media inputs of the generate tools and the job param each upload id goes to (contract A3/A4): the app
+ * uploads the project's file after the creator's yes and sends the uploadId (first_frame is image,
+ * last_frame is end_image).
+ */
+export const MEDIA_UPLOAD_PARAMS: Readonly<Record<string, "imageUpload" | "endImageUpload" | "refUploads" | "audioUpload" | "videoUpload">> = {
+  image: "imageUpload",
+  first_frame: "imageUpload",
+  end_image: "endImageUpload",
+  last_frame: "endImageUpload",
+  refs: "refUploads",
+  audio: "audioUpload",
+  video: "videoUpload",
+};
+export const MEDIA_UPLOAD_INPUTS: readonly string[] = Object.keys(MEDIA_UPLOAD_PARAMS);
 /** Inputs that place the result in the project (stream 1's `placement`): the app's, never the gateway's. */
 export const PLACEMENT_INPUTS: readonly string[] = ["name", "start", "trackId"];
 /**
@@ -156,22 +399,32 @@ export function jobParams(input: Record<string, unknown>): CloudJobParams {
   if (typeof input.duration === "number") out.durationSec = input.duration;
   if (typeof input.aspect === "string" && input.aspect) out.aspectRatio = input.aspect;
   if (typeof input.seed === "number") out.seed = input.seed;
+  if (typeof input.resolution === "string" && input.resolution) out.resolution = input.resolution;
+  if (typeof input.quality === "string" && input.quality) out.quality = input.quality;
+  if (typeof input.generate_audio === "boolean") out.generateAudio = input.generate_audio;
+  if (typeof input.voice === "string" && input.voice) out.voice = input.voice;
+  if (typeof input.language === "string" && input.language) out.language = input.language;
+  if (typeof input.instrumental === "boolean") out.instrumental = input.instrumental;
+  if (typeof input.count === "number") out.numImages = input.count;
   // Text in the frame makes garbled text a refundable defect: only when the call says so, never guessed.
   if (input.textInPrompt === true) out.textInPrompt = true;
   return out;
 }
 
 /**
- * Inputs of the Cloud head's tools that the gateway's job (v0) cannot take: the app answers them with
- * an error, not a silent drop. With JOB_PARAM_INPUTS, PLACEMENT_INPUTS and "model" this covers every
- * input of stream 1's generate tools (test/cloud-head.test.ts fails on a new one nobody handles).
+ * Inputs of the Cloud head's tools that the gateway's job cannot take from a tool call yet: the app
+ * answers them with an error, not a silent drop. With JOB_PARAM_INPUTS, MEDIA_UPLOAD_INPUTS,
+ * PLACEMENT_INPUTS and "model" this covers every input of stream 1's generate tools
+ * (test/cloud-head.test.ts fails on a new one nobody handles). Scene controls (keyframes, control passes
+ * and masks, camera text, a chained shot, a guide video) have no model yet; width / height are the
+ * model's resolution and aspect; speed has no model yet.
  */
-export const UNSUPPORTED_INPUTS: readonly string[] = ["refs", "first_frame", "last_frame", "keyframes", "control", "control_video", "control_masks", "camera_text", "chain", "guide_video", "width", "height", "count", "resolution", "voice", "language", "speed", "instrumental"];
+export const UNSUPPORTED_INPUTS: readonly string[] = ["keyframes", "control", "control_video", "control_masks", "camera_text", "chain", "guide_video", "width", "height", "speed"];
 
 /**
- * The inputs of a generate call the gateway's job cannot carry yet (v0: prompt, negative, length,
- * aspect and seed only; media inputs wait for an upload endpoint on the gateway, voice and music
- * settings for their models). Empty when the call can go as it is.
+ * The inputs of a generate call the gateway's job cannot carry yet (scene controls, width / height,
+ * speed; media go up as uploads: MEDIA_UPLOAD_INPUTS). Empty when the call can go as it is; whether the chosen model takes each
+ * param is the gateway's check (400 invalid_params naming it) and CloudQuote.inputs says it before.
  */
 export function unsupportedInputs(input: Record<string, unknown>): string[] {
   return UNSUPPORTED_INPUTS.filter((k) => input[k] !== undefined && input[k] !== null && !(Array.isArray(input[k]) && !(input[k] as unknown[]).length));
@@ -258,6 +511,123 @@ export function priceLine(q: Pick<CloudQuote, "credits" | "wholesaleUsd" | "anal
   if (q.wholesaleUsd !== null && q.wholesaleUsd !== undefined) return `${w.wholesale} ${usdText(q.wholesaleUsd, lang)} · ${ours}`;
   if (q.analogueApiUsd) return `${ours} · ${w.analogue} ≈ ${usdText(q.analogueApiUsd[0], lang)}–${usdText(q.analogueApiUsd[1], lang).slice(1)}`;
   return ours;
+}
+
+/** The price line of a model for the params a Spira node or a tool call chose (priceFor, then priceLine). */
+export function priceLineFor(q: CloudPricedModel & Pick<CloudQuote, "analogueApiUsd">, params: CloudPriceParams = {}, langIn?: string): string {
+  const p = priceFor(q, params);
+  return priceLine({ credits: p.credits, wholesaleUsd: p.wholesaleUsd, analogueApiUsd: q.analogueApiUsd }, langIn);
+}
+
+// -----------------------------------------------------------------------------------------------
+// The price of a job before launch (contract A2). The same code as gateway/src/registry/price.ts:
+// gateway/test/fixtures/price-cases.json is the one table both suites run, so the copies cannot drift.
+
+/** What priceFor reads of a model: its pricing and inputs as GET /v1/models shows them. */
+export interface CloudPricedModel {
+  pricing: CloudPricing;
+  inputs: CloudModelInputs;
+}
+
+/** The job params a price depends on. */
+export type CloudPriceParams = Partial<Omit<CloudJobParams, "refUploads">> & { refUploads?: readonly string[] };
+
+export interface CloudPrice {
+  credits: number;
+  units: number;
+  unit: CloudPriceUnit;
+  /** The wholesale price of these units («оптом»); null on our own models. */
+  wholesaleUsd: number | null;
+}
+
+/** A request the price table cannot price: `field` names the param (the gateway answers invalid_params). */
+export class PriceError extends Error {
+  readonly field: string;
+  constructor(field: string, message: string) {
+    super(`${field}: ${message}`);
+    this.field = field;
+  }
+}
+
+/** Long edge in pixels of an image resolution label. */
+export const IMAGE_EDGE: Readonly<Record<string, number>> = { "0.5K": 512, "1K": 1024, "1.5K": 1536, "2K": 2048, "4K": 4096 };
+const ASPECT_SIDES: Readonly<Record<string, readonly [number, number]>> = { "1:1": [1, 1], "16:9": [16, 9], "9:16": [9, 16], "4:3": [4, 3], "3:4": [3, 4], "21:9": [21, 9] };
+
+/** The pixel size of an image: the resolution's long edge (1K when none) in the aspect (1:1 when none). */
+export function imageSize(resolution?: string, aspect?: string): { width: number; height: number } {
+  const edge = IMAGE_EDGE[resolution ?? "1K"] ?? 1024;
+  const [a, b] = ASPECT_SIDES[aspect ?? "1:1"] ?? [1, 1];
+  return a >= b ? { width: edge, height: Math.round((edge * b) / a) } : { width: Math.round((edge * a) / b), height: edge };
+}
+
+const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
+
+/** The value of one `by` input in a table key ("720p", "true"): the param, else the input's default. */
+export function priceKeyPart(name: string, inputs: CloudModelInputs, p: CloudPriceParams): string {
+  switch (name) {
+    case "resolution":
+      return p.resolution ?? inputs.resolution?.default ?? "";
+    case "quality":
+      return p.quality ?? inputs.quality?.default ?? "";
+    case "aspect":
+      return p.aspectRatio ?? inputs.aspect?.default ?? "";
+    case "generateAudio":
+      return String(p.generateAudio ?? inputs.generateAudio?.default ?? false);
+    case "instrumental":
+      return String(p.instrumental === true);
+    case "image":
+      return String(!!p.imageUpload);
+    case "endImage":
+      return String(!!p.endImageUpload);
+    case "refs":
+      return String((p.refUploads?.length ?? 0) > 0);
+    case "audio":
+      return String(!!p.audioUpload);
+    case "video":
+      return String(!!p.videoUpload);
+    default:
+      return "";
+  }
+}
+
+/** The param that sets a unit's count (named in the error when there are too many units). */
+const UNIT_FIELD: Readonly<Record<CloudPriceUnit, string>> = { job: "numImages", second: "durationSec", minute: "durationSec", "1k_chars": "prompt", megapixel: "resolution" };
+
+/**
+ * The price of a job on a model: { credits, units, unit, wholesaleUsd }, credits = max(minCredits,
+ * ceil(units × rate)). Missing params take the model's defaults (priceFor(model, {}) is the catalogue
+ * price); a 1k_chars model without a text is priced for 1000 characters. Throws PriceError for more
+ * units than the model makes or a combination its table does not offer.
+ */
+export function priceFor(model: CloudPricedModel, params: CloudPriceParams = {}): CloudPrice {
+  const pr = model.pricing;
+  const inp = model.inputs;
+  const images = inp.numImages ? (params.numImages ?? 1) : 1;
+  const seconds = params.durationSec ?? inp.durationSec?.default ?? 0;
+  let units: number;
+  if (pr.unit === "second") units = Math.ceil(round6(seconds));
+  else if (pr.unit === "minute") units = Math.ceil(round6(seconds / 60));
+  else if (pr.unit === "1k_chars") units = params.prompt === undefined ? 1 : round6(params.prompt.length / 1000);
+  else if (pr.unit === "megapixel") {
+    const size = imageSize(params.resolution ?? inp.resolution?.default, params.aspectRatio ?? inp.aspect?.default);
+    units = Math.ceil(round6((size.width * size.height) / 1048576)) * images;
+  } else units = images;
+  if (units > pr.maxUnits + 1e-9) throw new PriceError(UNIT_FIELD[pr.unit], `${units} units (${pr.unit}) is more than this model's ${pr.maxUnits}`);
+  let rate = pr.creditsPerUnit;
+  let usd = pr.usdPerUnit ?? null;
+  if (pr.by && pr.by.length && pr.table) {
+    const key = pr.by.map((name) => priceKeyPart(name, inp, params)).join("|");
+    const found = pr.table[key];
+    if (found === undefined) throw new PriceError(pr.by[0], `the combination ${pr.by.join(" + ")} = ${key} is not offered`);
+    rate = found;
+    usd = pr.usdTable ? (pr.usdTable[key] ?? null) : usd;
+  }
+  return {
+    credits: Math.max(pr.minCredits, Math.ceil(round6(units * rate))),
+    units,
+    unit: pr.unit,
+    wholesaleUsd: usd === null ? null : round6(units * usd),
+  };
 }
 
 // -----------------------------------------------------------------------------------------------

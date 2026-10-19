@@ -17,7 +17,7 @@ import { falInput } from "../src/providers/fal.ts";
 import { SpendLimits, usdToMicros } from "../src/providers/limits.ts";
 import { createMockProvider, type MockProvider } from "../src/providers/mock.ts";
 import type { RouteRequest } from "../src/registry/route.ts";
-import { createClock, DAY, openTestDb, seqIds } from "./helpers.ts";
+import { createClock, DAY, openTestDb, seqIds, testRegistry } from "./helpers.ts";
 
 interface H {
   gw: Gateway;
@@ -31,6 +31,7 @@ async function harness(env: Record<string, string> = {}): Promise<H> {
   const mocks: Record<string, MockProvider> = {};
   for (const id of ["runpod", "fal", "google", "byteplus", "minimax"]) mocks[id] = createMockProvider(id);
   const gw = await createGateway({
+    registry: testRegistry(),
     config: loadConfig({ GATEWAY_PROVIDERS: "mock", GATEWAY_TOKENS: "tok-u1=user:u1:UZ,tok-u2=user:u2:UZ", ...env }),
     db: await openTestDb(),
     adapters: new Map(Object.entries(mocks)),

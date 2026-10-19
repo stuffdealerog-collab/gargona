@@ -7,16 +7,24 @@ import {
   CLOUD_MEDIA_TYPES,
   CLOUD_NOT_STARTED,
   CLOUD_PARAM_LIMITS,
+  CLOUD_UPLOAD_NOT_STARTED,
+  CLOUD_UPLOADS,
   cloudText,
+  FAL_ANY,
   generateKind,
   generationNotStarted,
   genPassport,
   importPlan,
   JOB_PARAM_INPUTS,
   jobParams,
+  MEDIA_UPLOAD_INPUTS,
+  MEDIA_UPLOAD_PARAMS,
   MAX_CLOUD_FILE_BYTES,
   PLACEMENT_INPUTS,
+  priceFor,
+  PriceError,
   priceLine,
+  priceLineFor,
   safeDownloadUrl,
   trustedLocalUrl,
   UNSUPPORTED_INPUTS,
@@ -24,11 +32,18 @@ import {
   unsupportedInputs,
   usdText,
   type CloudJob,
+  type CloudPricedModel,
 } from "../src/cloud-head.ts";
 import { CHECKED_FIELDS, CLOUD_HEAD_GENERATE, CLOUD_HEAD_TOOLSET, CLOUD_KINDS, decideCloudTool, CREATIVE_TOOLSET, isAbsolutePath } from "../src/policy.ts";
 import { exportedList, registrations, topLevelKeys } from "./mcp-shapes.ts";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+/**
+ * Tools the policy knows before stream 1 registers them (sprint 5a: CLOUD_KINDS gained 3d; the
+ * cloud_generate_3d tool is stream «cloud»'s handoff). Checked like the others once registered.
+ */
+const PENDING_TOOLS: ReadonlySet<string> = new Set(["cloud_generate_3d"]);
 
 const JOB: CloudJob = {
   id: "job_7f3a9c21-55",
@@ -64,15 +79,19 @@ describe("Cloud head tools (stream 1's src/mcp/cloud-tools.ts) under the cloud p
     const reg = registrations();
     const names = [...reg.keys()].filter((n) => n.startsWith("cloud_")).sort();
     if (!names.length) return t.skip("src/mcp registers no cloud_* tools");
-    assert.deepEqual(names, [...CLOUD_HEAD_TOOLSET], "update CLOUD_HEAD_TOOLSET in src/policy.ts");
-    assert.deepEqual([...(exportedList("CLOUD_TOOLS") ?? names)].sort(), names);
+    assert.deepEqual(names, CLOUD_HEAD_TOOLSET.filter((n) => names.includes(n) || !PENDING_TOOLS.has(n)), "update CLOUD_HEAD_TOOLSET in src/policy.ts");
+    // CLOUD_TOOLS plus fal.any's catalogue tools (CLOUD_FAL_TOOLS: registered on the owner's local mode only).
+    const listed = [...(exportedList("CLOUD_TOOLS") ?? names), ...(exportedList("CLOUD_FAL_TOOLS") ?? [])];
+    assert.deepEqual(listed.filter((n) => names.includes(n) || !PENDING_TOOLS.has(n)).sort(), names);
     for (const k of CLOUD_KINDS) {
+      if (!reg.has(`cloud_generate_${k}`) && PENDING_TOOLS.has(`cloud_generate_${k}`)) continue;
       const shape = reg.get(`cloud_generate_${k}`)!.shape;
       assert.match(shape, /\bmodel\s*:\s*z\.string\(\)/, `${k}: model`);
       assert.match(shape, /\b(prompt|text)\s*:\s*z\.string\(\)/, `${k}: prompt or text`);
       assert.equal(generateKind(`cloud_generate_${k}`), k);
     }
-    assert.equal(generateKind("cloud_generate_3d"), null);
+    assert.equal(generateKind("cloud_generate_3d"), "3d");
+    assert.equal(generateKind("cloud_generate_4d"), null);
     assert.equal(generateKind("cloud_models"), null);
   });
 
@@ -253,15 +272,18 @@ describe("a finished job becomes a media file with its passport (contract for st
 });
 
 describe("from a tool call to the gateway's job", () => {
-  it("maps stream 1's inputs to the gateway's params: prompt or text, negative, duration, aspect, seed", () => {
-    assert.deepEqual(jobParams({ model: "video.kling30.720p", prompt: "  закат  ", negative: "люди", duration: 5, aspect: "9:16", seed: 3, resolution: "720p", name: "закат", start: 2 }), {
+  it("maps stream 1's inputs to the gateway's params: prompt or text, negative, duration, aspect, seed, resolution, voice, language, instrumental, count", () => {
+    assert.deepEqual(jobParams({ model: "video.kling30.std.t2v", prompt: "  закат  ", negative: "люди", duration: 5, aspect: "9:16", seed: 3, resolution: "720p", name: "закат", start: 2 }), {
       prompt: "закат",
       negativePrompt: "люди",
       durationSec: 5,
       aspectRatio: "9:16",
       seed: 3,
+      resolution: "720p",
     });
-    assert.deepEqual(jobParams({ text: "Салом, дўстлар!", voice: "v1" }), { prompt: "Салом, дўстлар!" });
+    assert.deepEqual(jobParams({ text: "Салом, дўстлар!", voice: "v1", language: "uz" }), { prompt: "Салом, дўстлар!", voice: "v1", language: "uz" });
+    assert.deepEqual(jobParams({ prompt: "lo-fi", duration: 90, instrumental: true }), { prompt: "lo-fi", durationSec: 90, instrumental: true });
+    assert.deepEqual(jobParams({ prompt: "fox", count: 3 }), { prompt: "fox", numImages: 3 });
     assert.equal(jobParams({ prompt: "Надпись «ПЛОВ» на казане" }).textInPrompt, undefined, "never guessed from the words");
     assert.equal(jobParams({ prompt: "x", textInPrompt: true }).textInPrompt, true);
   });
@@ -269,9 +291,10 @@ describe("from a tool call to the gateway's job", () => {
   it("every input of stream 1's generate tools is handled: a job param, placement, the model, or named as not supported yet", (t) => {
     const reg = registrations();
     if (!reg.has("cloud_generate_video")) return t.skip("src/mcp registers no cloud_* tools");
-    const handled = new Set(["model", ...JOB_PARAM_INPUTS, ...PLACEMENT_INPUTS, ...ROUTING_INPUTS, ...UNSUPPORTED_INPUTS]);
+    const handled = new Set(["model", ...JOB_PARAM_INPUTS, ...MEDIA_UPLOAD_INPUTS, ...PLACEMENT_INPUTS, ...ROUTING_INPUTS, ...UNSUPPORTED_INPUTS]);
     const unhandled: string[] = [];
     for (const name of CLOUD_HEAD_GENERATE) {
+      if (!reg.has(name) && PENDING_TOOLS.has(name)) continue;
       const keys = topLevelKeys(reg.get(name)!.shape);
       assert.ok(keys.includes("model") && (keys.includes("prompt") || keys.includes("text")), `${name}: ${keys.join(", ")}`);
       for (const k of keys) if (!handled.has(k)) unhandled.push(`${name}.${k}`);
@@ -279,11 +302,28 @@ describe("from a tool call to the gateway's job", () => {
     assert.deepEqual(unhandled, [], "a new input would be dropped silently: map it in jobParams() or add it to UNSUPPORTED_INPUTS (src/cloud-head.ts)");
     // Review (sprint 3): no generate tool takes a per-call cap, so neither the policy nor the app reads one
     // (the editor's MCP server would strip an unknown key without a word).
-    for (const name of CLOUD_HEAD_GENERATE) assert.ok(!topLevelKeys(reg.get(name)!.shape).includes("maxCredits"), `${name}: maxCredits is back; decide whether policy.ts and app-client.ts enforce it`);
+    for (const name of CLOUD_HEAD_GENERATE.filter((n) => reg.has(n))) assert.ok(!topLevelKeys(reg.get(name)!.shape).includes("maxCredits"), `${name}: maxCredits is back; decide whether policy.ts and app-client.ts enforce it`);
     assert.deepEqual(topLevelKeys(`{ a: z.object({ b: z.string() }), c: z.array(z.object({ d: z.number() })), e: z.string().describe("f: g") }{ h: z.number() }`), ["a", "c", "e", "h"]);
   });
 
-  it("CLOUD_PARAM_LIMITS are the gateway's validateParams: aspect ratios, 4000 / 2000 characters, 20 s", async (t) => {
+  it("CLOUD_UPLOADS and CLOUD_UPLOAD_NOT_STARTED are the gateway's uploads: types and kinds, caps, life, the inline limit, the refusal codes", async (t) => {
+    const sniff = path.join(repo, "gateway", "src", "uploads", "sniff.ts");
+    const svc = path.join(repo, "gateway", "src", "uploads", "service.ts");
+    const jobs = path.join(repo, "gateway", "src", "jobs", "service.ts");
+    if (!fs.existsSync(sniff) || !fs.existsSync(path.join(repo, "gateway", "node_modules"))) return t.skip("gateway not present");
+    const s: any = await import(pathToFileURL(sniff).href);
+    const u: any = await import(pathToFileURL(svc).href);
+    assert.deepEqual(Object.fromEntries(Object.entries(s.UPLOAD_TYPES).map(([mime, v]: [string, any]) => [mime, v.kind])), CLOUD_UPLOADS.types);
+    assert.deepEqual(s.UPLOAD_CAPS, CLOUD_UPLOADS.maxBytes);
+    assert.equal(u.UPLOAD_TTL_MS, CLOUD_UPLOADS.ttlMs);
+    assert.equal(u.INLINE_MAX_BYTES, CLOUD_UPLOADS.inlineMaxBytes);
+    assert.deepEqual(u.UPLOAD_QUOTA, CLOUD_UPLOADS.quota);
+    const src = fs.readFileSync(jobs, "utf8");
+    for (const code of CLOUD_UPLOAD_NOT_STARTED) assert.ok(src.includes(`| "${code}"`), `${code} is a JobErrorCode of the gateway`);
+    for (const p of Object.keys(CLOUD_UPLOADS.params)) assert.ok(src.includes(`${p}: "`), `${p} is a job param`);
+  });
+
+  it("CLOUD_PARAM_LIMITS are the gateway's validateParams: aspect ratios, 4000 / 2000 characters, 300 s at most (videos stop at 20 s in their inputs)", async (t) => {
     const jobs = path.join(repo, "gateway", "src", "jobs", "service.ts");
     if (!fs.existsSync(jobs) || !fs.existsSync(path.join(repo, "gateway", "node_modules"))) return t.skip("gateway not present");
     const svc: any = await import(pathToFileURL(jobs).href);
@@ -304,7 +344,16 @@ describe("from a tool call to the gateway's job", () => {
     assert.deepEqual([...aspects![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort(), [...L.aspectRatios].sort());
     assert.ok(ok({ prompt: "п".repeat(L.promptChars) }) && !ok({ prompt: "п".repeat(L.promptChars + 1) }), "prompt length");
     assert.ok(ok({ negativePrompt: "н".repeat(L.negativePromptChars) }) && !ok({ negativePrompt: "н".repeat(L.negativePromptChars + 1) }), "negative prompt length");
-    assert.ok(ok({ durationSec: L.maxDurationSec }) && !ok({ durationSec: L.maxDurationSec + 0.01 }), "longest clip");
+    assert.ok(ok({ durationSec: L.maxAudioDurationSec }) && !ok({ durationSec: L.maxAudioDurationSec + 0.01 }), "longest length");
+    assert.equal(svc.MAX_DURATION_SEC, L.maxAudioDurationSec);
+    assert.ok(ok({ numImages: L.maxImages }) && !ok({ numImages: L.maxImages + 1 }), "images per job");
+    assert.ok(ok({ refUploads: Array.from({ length: L.maxRefs }, (_, i) => `upl_ref000${String(i).padStart(2, "0")}`) }), "references per job");
+    assert.equal(ok({ imageUrl: "https://example.com/a.png" }), false, "imageUrl is not taken any more");
+    assert.equal(ok({ size: "big" }), false, "an unknown param is refused, never dropped");
+    // The longest video of the registry is CLOUD_PARAM_LIMITS.maxDurationSec.
+    const load: any = await import(pathToFileURL(path.join(repo, "gateway", "src", "registry", "load.ts")).href);
+    const videos = [...load.loadRegistry().models.values()].filter((m: any) => m.kind === "video" && m.enabled);
+    assert.equal(Math.max(...videos.map((m: any) => m.inputs.durationSec?.max ?? 0)), L.maxDurationSec);
   });
 
   it("cloud.generate's not-started codes: only these give the credits back", () => {
@@ -323,9 +372,114 @@ describe("from a tool call to the gateway's job", () => {
 
   it("names the inputs the gateway's job cannot carry yet, so the app refuses them instead of dropping them", () => {
     assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", duration: 5, aspect: "9:16", seed: 1, name: "x", start: 3, trackId: "v1" }), []);
-    assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", refs: ["m1"], first_frame: "m2", chain: { from: "m3", frames: 4 } }), ["refs", "first_frame", "chain"]);
-    assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", refs: [] }), [], "an empty list is nothing");
-    assert.deepEqual(unsupportedInputs({ text: "t", voice: "v1", speed: 1.2 }), ["voice", "speed"]);
+    assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", refs: ["m1"], first_frame: "m2", chain: { from: "m3", frames: 4 } }), ["chain"], "media go up as uploads; scene controls have no model");
+    assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", keyframes: [] }), [], "an empty list is nothing");
+    assert.deepEqual(jobParams({ model: "m", prompt: "p", quality: "high", generate_audio: false }), { prompt: "p", quality: "high", generateAudio: false });
+    assert.deepEqual(MEDIA_UPLOAD_INPUTS.map((k) => MEDIA_UPLOAD_PARAMS[k]), ["imageUpload", "imageUpload", "endImageUpload", "endImageUpload", "refUploads", "audioUpload", "videoUpload"]);
+    assert.deepEqual(unsupportedInputs({ text: "t", voice: "v1", speed: 1.2 }), ["speed"], "voices are a model input now");
+    assert.deepEqual(unsupportedInputs({ model: "m", prompt: "p", resolution: "1080p", count: 2, language: "uz", instrumental: true }), []);
     assert.match(cloudText("mediaInputs", "ru"), /появится позже/);
+  });
+});
+
+describe("the price of a job before launch (contract A2: the same priceFor as the gateway)", () => {
+  const fixture = path.join(repo, "gateway", "test", "fixtures", "price-cases.json");
+  type Case = { name: string; model: string; params: Record<string, unknown>; expect?: Record<string, unknown>; error?: string };
+  const load = () => JSON.parse(fs.readFileSync(fixture, "utf8")) as { models: Record<string, CloudPricedModel>; cases: Case[] };
+  /** `promptLength: n` in the shared table stands for a prompt of n characters. */
+  const paramsOf = (p: Record<string, unknown>) => {
+    const { promptLength, ...rest } = p;
+    return typeof promptLength === "number" ? { ...rest, prompt: "a".repeat(promptLength) } : rest;
+  };
+
+  it("every case of the shared table (gateway/test/fixtures/price-cases.json) gives the same credits, units and wholesale", (t) => {
+    if (!fs.existsSync(fixture)) return t.skip("gateway not present");
+    const { models, cases } = load();
+    assert.ok(cases.length >= 30, `${cases.length} cases`);
+    for (const c of cases) {
+      if (c.error) {
+        assert.throws(() => priceFor(models[c.model], paramsOf(c.params)), (e: unknown) => e instanceof PriceError && e.field === c.error, c.name);
+        continue;
+      }
+      assert.deepEqual(priceFor(models[c.model], paramsOf(c.params)), c.expect, c.name);
+    }
+  });
+
+  it("the price line for chosen params: «оптом» for the units asked, our own models with their API analogue", (t) => {
+    if (!fs.existsSync(fixture)) return t.skip("gateway not present");
+    const { models } = load();
+    assert.equal(priceLineFor({ ...models.seedance, analogueApiUsd: null }, { durationSec: 10, resolution: "1080p" }, "ru"), "оптом $11,64 · у нас 1746 кр. (≈ $17,46)");
+    assert.equal(priceLineFor({ ...models.veo, analogueApiUsd: null }, { generateAudio: false, durationSec: 4 }, "en"), "wholesale $0.40 · with us 60 cr. (≈ $0.60)");
+    assert.equal(priceLineFor({ ...models.legacyOwn, analogueApiUsd: [0.25, 0.5] }, {}, "ru"), "у нас 8 кр. (≈ $0,08) · похожая модель по API ≈ $0,25–0,50");
+  });
+
+  it("every model of the gateway's catalogue: this copy prices its view exactly as the gateway prices the model", async (t) => {
+    const priceTs = path.join(repo, "gateway", "src", "registry", "price.ts");
+    const loadTs = path.join(repo, "gateway", "src", "registry", "load.ts");
+    if (!fs.existsSync(priceTs) || !fs.existsSync(path.join(repo, "gateway", "node_modules"))) return t.skip("gateway not present");
+    const gwPrice: any = await import(pathToFileURL(priceTs).href);
+    const registry = (await import(pathToFileURL(loadTs).href)).loadRegistry();
+    let n = 0;
+    for (const m of registry.models.values()) {
+      const view = gwPrice.modelSpec(m) as CloudPricedModel;
+      const variants: Array<Record<string, unknown>> = [{}];
+      const d = m.inputs.durationSec;
+      if (d) variants.push({ durationSec: d.max }, { durationSec: d.values ? d.values[0] : d.min });
+      for (const r of m.inputs.resolution?.values ?? []) variants.push({ resolution: r });
+      if (m.inputs.generateAudio) variants.push({ generateAudio: !m.inputs.generateAudio.default });
+      if (m.inputs.numImages) variants.push({ numImages: m.inputs.numImages.max });
+      if (m.inputs.prompt) variants.push({ prompt: "п".repeat(m.inputs.prompt.max) });
+      for (const v of variants) {
+        let mine: unknown;
+        let theirs: unknown;
+        try {
+          mine = priceFor(view, v);
+        } catch (e) {
+          mine = (e as PriceError).field;
+        }
+        try {
+          theirs = gwPrice.priceFor(m, v);
+        } catch (e) {
+          theirs = (e as { field: string }).field;
+        }
+        assert.deepEqual(mine, theirs, `${m.id} ${JSON.stringify(v).slice(0, 60)}`);
+        n++;
+      }
+      assert.equal(priceFor(view).credits, m.credits, `${m.id}: the catalogue's credits are the price at the default inputs`);
+    }
+    assert.ok(n > 200, `${n} prices compared`);
+  });
+});
+
+describe("fal.any (contract A5, owner-local only)", () => {
+  it("names the model, the routes and the limits the owner's gateway enforces", () => {
+    assert.equal(FAL_ANY.model, "fal.any");
+    for (const ok of ["fal-ai/flux/dev", "bytedance/seedance-2.5/us/text-to-video", "fal-ai/kling-video/v3/pro/text-to-video"]) assert.ok(FAL_ANY.endpointPattern.test(ok), ok);
+    for (const bad of ["flux", "fal-ai/../x", "/fal-ai/x", "fal-ai//x", "fal-ai/x?y=1", "a/b/c/d/e/f/g"]) assert.ok(!FAL_ANY.endpointPattern.test(bad), bad);
+    // Under the 64 KB body of POST /v1/jobs, so the refusal names falInput instead of a bare 413.
+    assert.equal(FAL_ANY.maxInputBytes, 56 * 1024);
+    assert.equal(FAL_ANY.listLimit, 50);
+    assert.deepEqual(Object.values(FAL_ANY.paths), ["/v1/owner/fal/models", "/v1/owner/fal/schema", "/v1/owner/fal/estimate"]);
+    // None of fal.any's refusals is a started job; the jobs path and the reads name their codes apart.
+    for (const code of FAL_ANY.notStarted) assert.ok(!["submitted", "succeeded"].includes(code));
+    assert.deepEqual([...FAL_ANY.notStarted].sort(), ["fal_not_configured", "fal_not_found", "fal_unavailable", "fal_unpriced"]);
+    assert.ok(FAL_ANY.ownerReadErrors.includes("fal_refused") && FAL_ANY.ownerReadErrors.includes("fal_rate_limited"));
+    // The estimate's stand-in upload ids follow the gateway's upload pattern (jobs/service.ts UPLOAD_ID), so it checks them as a job's.
+    for (let n = 1; n <= 16; n++) assert.match(`${FAL_ANY.estimateStandIn}-${n}`, /^upl_[A-Za-z0-9_-]{8,64}$/);
+    // One file per run: the fields that would make more.
+    for (const f of ["num_images", "num_outputs", "num_videos", "n", "batch_size", "num_samples"]) assert.ok(FAL_ANY.outputCountPattern.test(f), f);
+    for (const f of ["num_inference_steps", "num_frames", "image_size", "seed"]) assert.ok(!FAL_ANY.outputCountPattern.test(f), f);
+  });
+
+  it("states the owner gateway's sources: the same limits, the same output-count fields", async (t) => {
+    const fa = path.join(repo, "gateway", "src", "owner", "fal-any.ts");
+    const up = path.join(repo, "gateway", "src", "uploads", "service.ts");
+    if (!fs.existsSync(fa) || !fs.existsSync(path.join(repo, "gateway", "node_modules"))) return t.skip("gateway not present");
+    const g = (await import(pathToFileURL(fa).href)) as { FAL_INPUT_MAX_BYTES: number; OUTPUT_COUNT: RegExp; FAL_ENDPOINT: RegExp };
+    const u = (await import(pathToFileURL(up).href)) as { INLINE_TOTAL_MAX_BYTES: number };
+    assert.equal(g.FAL_INPUT_MAX_BYTES, FAL_ANY.maxInputBytes);
+    assert.equal(g.OUTPUT_COUNT.source, FAL_ANY.outputCountPattern.source);
+    assert.equal(g.FAL_ENDPOINT.source, FAL_ANY.endpointPattern.source);
+    assert.equal(u.INLINE_TOTAL_MAX_BYTES, CLOUD_UPLOADS.inlineMaxTotalBytes);
   });
 });

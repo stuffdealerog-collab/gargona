@@ -77,8 +77,9 @@ test("models carry 04 §4.3 prices and resolved licences per offering", () => {
   const h3 = reg.models.get("video.h3.turbo")!;
   assert.equal(h3.offerings.find((o) => o.weights === "open")!.licence, "minimax-h3");
   assert.equal(h3.offerings.find((o) => o.weights === "api")!.licence, "provider-terms");
-  assert.equal(reg.models.get("video.seedance25.720p")!.credits, 175);
-  assert.equal(reg.models.get("video.kling30.720p")!.credits, 65);
+  // 19.10 costs × tier (sprint 5a): Seedance 2.5 720p 5 s = 5 × 71, Kling 3.0 Standard 5 s silent = 5 × 12.6.
+  assert.equal(reg.models.get("video.seedance25.t2v")!.credits, 355);
+  assert.equal(reg.models.get("video.kling30.std.t2v")!.credits, 63);
 });
 
 function raw() {
@@ -129,10 +130,10 @@ test("an unreferenced snapshot and a partial-list mistake are reported", () => {
 test("loader: substitutes never cost more, owner terms name a provider with a snapshot, verified countries only where they mean something", () => {
   const r = raw();
   const models = (r.models as any).models as any[];
-  models.find((m) => m.id === "video.wan22.720p.now").substitutes = ["video.seedance25.720p"];
-  models.find((m) => m.id === "video.veo31.fast.720p").offerings[1].ownerTerms = "googel";
-  models.find((m) => m.id === "image.nanobanana2").offerings[1].ownerTerms = "youtube_api";
-  models.find((m) => m.id === "video.kling30.720p").offerings[0].ownerTerms = "fal";
+  models.find((m) => m.id === "video.wan22.720p.now").substitutes = ["video.seedance25.t2v"];
+  models.find((m) => m.id === "video.veo31.fast.t2v").offerings[0].ownerTerms = "googel";
+  models.find((m) => m.id === "image.nanobanana2.t2i").offerings[0].ownerTerms = "youtube_api";
+  models.find((m) => m.id === "video.kling30.std.t2v").offerings[0].ownerTerms = "fal";
   const snaps = r.snapshots as any[];
   snaps.find((s) => s.id === "runpod-2026-10-18").verifiedCountries = ["UZ"];
   snaps.find((s) => s.id === "minimax-2026-10-18").verifiedCountries.push("CU");
@@ -144,7 +145,7 @@ test("loader: substitutes never cost more, owner terms name a provider with a sn
   }
   assert.ok(err instanceof RegistryError);
   const all = err.problems.join("\n");
-  assert.match(all, /substitute video\.seedance25\.720p costs 175 credits, more than 12/);
+  assert.match(all, /substitute video.seedance25.t2v costs 355 credits, more than 12/);
   assert.match(all, /ownerTerms provider googel does not exist/);
   assert.match(all, /ownerTerms provider youtube_api has no dated snapshot/);
   assert.match(all, /ownerTerms names the offering's own provider/);

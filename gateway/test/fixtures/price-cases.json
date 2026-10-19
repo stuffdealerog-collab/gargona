@@ -1,0 +1,114 @@
+{
+  "$comment": "One table for both copies of priceFor (contract A2): gateway/src/registry/price.ts (gateway/test/price.test.ts) and cloud/brain/src/cloud-head.ts (cloud/brain/test/cloud-head.test.ts). Each case prices `params` on the model spec named by `model` and expects { credits, units, unit, wholesaleUsd } or an error naming the param (`error`); `promptLength: n` stands for a prompt of n characters. Units: per second (rounded up), per minute (rounded up), per 1K characters (exact; no text = one unit), per megapixel (each image rounded up, × images), per job (× images); credits = max(minCredits, ceil(units × rate)).",
+  "models": {
+    "seedance": {
+      "pricing": { "unit": "second", "creditsPerUnit": 70.95, "by": ["resolution"], "table": { "480p": 33.075, "720p": 70.95, "1080p": 174.6 }, "minCredits": 1, "maxUnits": 20, "usdPerUnit": 0.473, "usdTable": { "480p": 0.2205, "720p": 0.473, "1080p": 1.164 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 4, "max": 20, "default": 5 }, "resolution": { "values": ["480p", "720p", "1080p"], "default": "720p" }, "generateAudio": { "default": true } }
+    },
+    "veo": {
+      "pricing": { "unit": "second", "creditsPerUnit": 22.5, "by": ["resolution", "generateAudio"], "table": { "720p|false": 15, "720p|true": 22.5, "1080p|false": 15, "1080p|true": 22.5, "4k|false": 45, "4k|true": 52.5 }, "minCredits": 1, "maxUnits": 8, "usdPerUnit": 0.15, "usdTable": { "720p|false": 0.1, "720p|true": 0.15, "1080p|false": 0.1, "1080p|true": 0.15, "4k|false": 0.3, "4k|true": 0.35 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 4, "max": 8, "values": [4, 6, 8], "default": 8 }, "resolution": { "values": ["720p", "1080p", "4k"], "default": "720p" }, "generateAudio": { "default": true } }
+    },
+    "kling": {
+      "pricing": { "unit": "second", "creditsPerUnit": 16.8, "by": ["generateAudio"], "table": { "false": 16.8, "true": 25.2 }, "minCredits": 1, "maxUnits": 15, "usdPerUnit": 0.112, "usdTable": { "false": 0.112, "true": 0.168 } },
+      "inputs": { "prompt": { "max": 2500, "required": true }, "durationSec": { "min": 3, "max": 15, "default": 5 }, "generateAudio": { "default": false } }
+    },
+    "tts": {
+      "pricing": { "unit": "1k_chars", "creditsPerUnit": 14.4, "minCredits": 1, "maxUnits": 4, "usdPerUnit": 0.08 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "voice": { "free": true } }
+    },
+    "music": {
+      "pricing": { "unit": "minute", "creditsPerUnit": 108, "minCredits": 1, "maxUnits": 5, "usdPerUnit": 0.6 },
+      "inputs": { "prompt": { "max": 2000, "required": true }, "durationSec": { "min": 10, "max": 300, "default": 60 }, "instrumental": {} }
+    },
+    "qwen": {
+      "pricing": { "unit": "megapixel", "creditsPerUnit": 4, "minCredits": 1, "maxUnits": 16, "usdPerUnit": 0.02 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1K", "2K"], "default": "1K" }, "numImages": { "max": 4 } }
+    },
+    "kreaTurbo": {
+      "pricing": { "unit": "megapixel", "creditsPerUnit": 1.6, "minCredits": 2, "maxUnits": 4, "usdPerUnit": 0.008 },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "aspect": { "values": ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9"], "default": "1:1" }, "resolution": { "values": ["1K", "2K"], "default": "1K" } }
+    },
+    "sfx": {
+      "pricing": { "unit": "second", "creditsPerUnit": 0.4, "minCredits": 1, "maxUnits": 22, "usdPerUnit": 0.002 },
+      "inputs": { "prompt": { "max": 1000, "required": true }, "durationSec": { "min": 1, "max": 22, "default": 5 } }
+    },
+    "nano": {
+      "pricing": { "unit": "job", "creditsPerUnit": 16, "by": ["resolution"], "table": { "0.5K": 12, "1K": 16, "2K": 24, "4K": 32 }, "minCredits": 1, "maxUnits": 4, "usdPerUnit": 0.08, "usdTable": { "0.5K": 0.06, "1K": 0.08, "2K": 0.12, "4K": 0.16 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "resolution": { "values": ["0.5K", "1K", "2K", "4K"], "default": "1K" }, "numImages": { "max": 4 } }
+    },
+    "gpt": {
+      "pricing": { "unit": "job", "creditsPerUnit": 8, "by": ["quality", "resolution"], "table": { "low|1K": 1, "medium|1K": 8, "high|1K": 32, "high|4K": 61 }, "minCredits": 1, "maxUnits": 1, "usdPerUnit": 0.053, "usdTable": { "low|1K": 0.006, "medium|1K": 0.053, "high|1K": 0.211, "high|4K": 0.401 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "quality": { "values": ["low", "medium", "high"], "default": "medium" }, "resolution": { "values": ["1K", "4K"], "default": "1K" } }
+    },
+    "hunyuan": {
+      "pricing": { "unit": "job", "creditsPerUnit": 75, "by": ["quality", "refs"], "table": { "standard|false": 75, "pbr|false": 105, "standard|true": 105, "pbr|true": 135 }, "minCredits": 1, "maxUnits": 1, "usdPerUnit": 0.375, "usdTable": { "standard|false": 0.375, "pbr|false": 0.525, "standard|true": 0.525, "pbr|true": 0.675 } },
+      "inputs": { "image": { "required": true }, "refs": { "max": 3 }, "quality": { "values": ["standard", "pbr"], "default": "standard" } }
+    },
+    "legacyOwn": {
+      "pricing": { "unit": "job", "creditsPerUnit": 8, "minCredits": 8, "maxUnits": 1, "usdPerUnit": null },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "durationSec": { "min": 1, "max": 5, "default": 5 } }
+    },
+    "seedreamPro": {
+      "pricing": { "unit": "job", "creditsPerUnit": 11, "by": ["resolution"], "table": { "1.5K": 11, "2K": 21 }, "minCredits": 1, "maxUnits": 4, "usdPerUnit": 0.0675, "usdTable": { "1.5K": 0.0675, "2K": 0.135 } },
+      "inputs": { "prompt": { "max": 4000, "required": true }, "resolution": { "values": ["1.5K", "2K"], "default": "1.5K" }, "numImages": { "max": 4 } }
+    }
+  },
+  "cases": [
+    { "name": "per second, table, defaults (Seedance 720p 5 s)", "model": "seedance", "params": {}, "expect": { "credits": 355, "units": 5, "unit": "second", "wholesaleUsd": 2.365 } },
+    { "name": "per second, 1080p 10 s", "model": "seedance", "params": { "durationSec": 10, "resolution": "1080p" }, "expect": { "credits": 1746, "units": 10, "unit": "second", "wholesaleUsd": 11.64 } },
+    { "name": "per second, 480p 4 s rounds the credits up", "model": "seedance", "params": { "durationSec": 4, "resolution": "480p" }, "expect": { "credits": 133, "units": 4, "unit": "second", "wholesaleUsd": 0.882 } },
+    { "name": "per second, 4.2 s is 5 whole seconds", "model": "seedance", "params": { "durationSec": 4.2, "resolution": "480p" }, "expect": { "credits": 166, "units": 5, "unit": "second", "wholesaleUsd": 1.1025 } },
+    { "name": "per second, the longest clip", "model": "seedance", "params": { "durationSec": 20, "resolution": "720p" }, "expect": { "credits": 1419, "units": 20, "unit": "second", "wholesaleUsd": 9.46 } },
+    { "name": "per second, 1080p 7 s", "model": "seedance", "params": { "durationSec": 7, "resolution": "1080p" }, "expect": { "credits": 1223, "units": 7, "unit": "second", "wholesaleUsd": 8.148 } },
+    { "name": "per second, more seconds than the model makes", "model": "seedance", "params": { "durationSec": 21 }, "error": "durationSec" },
+    { "name": "table lookup, a resolution not offered", "model": "seedance", "params": { "resolution": "4K" }, "error": "resolution" },
+    { "name": "two-key table, defaults (Veo Fast 720p with sound, 8 s)", "model": "veo", "params": {}, "expect": { "credits": 180, "units": 8, "unit": "second", "wholesaleUsd": 1.2 } },
+    { "name": "two-key table, silent 4 s", "model": "veo", "params": { "generateAudio": false, "durationSec": 4 }, "expect": { "credits": 60, "units": 4, "unit": "second", "wholesaleUsd": 0.4 } },
+    { "name": "two-key table, 4k with sound 6 s", "model": "veo", "params": { "resolution": "4k", "generateAudio": true, "durationSec": 6 }, "expect": { "credits": 315, "units": 6, "unit": "second", "wholesaleUsd": 2.1 } },
+    { "name": "two-key table, 4k silent 8 s", "model": "veo", "params": { "resolution": "4k", "generateAudio": false, "durationSec": 8 }, "expect": { "credits": 360, "units": 8, "unit": "second", "wholesaleUsd": 2.4 } },
+    { "name": "boolean table, sound off by default (Kling Pro)", "model": "kling", "params": {}, "expect": { "credits": 84, "units": 5, "unit": "second", "wholesaleUsd": 0.56 } },
+    { "name": "boolean table, with sound 10 s", "model": "kling", "params": { "generateAudio": true, "durationSec": 10 }, "expect": { "credits": 252, "units": 10, "unit": "second", "wholesaleUsd": 1.68 } },
+    { "name": "boolean table, with sound 3 s rounds up", "model": "kling", "params": { "generateAudio": true, "durationSec": 3 }, "expect": { "credits": 76, "units": 3, "unit": "second", "wholesaleUsd": 0.504 } },
+    { "name": "boolean table, 15 s × 25.2 stays 378 (no float creep)", "model": "kling", "params": { "generateAudio": true, "durationSec": 15 }, "expect": { "credits": 378, "units": 15, "unit": "second", "wholesaleUsd": 2.52 } },
+    { "name": "per 1K characters, no text: the catalogue price of 1K", "model": "tts", "params": {}, "expect": { "credits": 15, "units": 1, "unit": "1k_chars", "wholesaleUsd": 0.08 } },
+    { "name": "per 1K characters, 250 characters", "model": "tts", "params": { "promptLength": 250 }, "expect": { "credits": 4, "units": 0.25, "unit": "1k_chars", "wholesaleUsd": 0.02 } },
+    { "name": "per 1K characters, one character: minCredits", "model": "tts", "params": { "prompt": "a" }, "expect": { "credits": 1, "units": 0.001, "unit": "1k_chars", "wholesaleUsd": 0.00008 } },
+    { "name": "per 1K characters, empty text: minCredits", "model": "tts", "params": { "prompt": "" }, "expect": { "credits": 1, "units": 0, "unit": "1k_chars", "wholesaleUsd": 0 } },
+    { "name": "per 1K characters, 350 characters: 5.04 → 6", "model": "tts", "params": { "promptLength": 350 }, "expect": { "credits": 6, "units": 0.35, "unit": "1k_chars", "wholesaleUsd": 0.028 } },
+    { "name": "per 1K characters, 1000 characters", "model": "tts", "params": { "promptLength": 1000 }, "expect": { "credits": 15, "units": 1, "unit": "1k_chars", "wholesaleUsd": 0.08 } },
+    { "name": "per 1K characters, the longest text", "model": "tts", "params": { "promptLength": 4000 }, "expect": { "credits": 58, "units": 4, "unit": "1k_chars", "wholesaleUsd": 0.32 } },
+    { "name": "per 1K characters, longer than maxUnits", "model": "tts", "params": { "promptLength": 4001 }, "error": "prompt" },
+    { "name": "per minute, the default minute", "model": "music", "params": {}, "expect": { "credits": 108, "units": 1, "unit": "minute", "wholesaleUsd": 0.6 } },
+    { "name": "per minute, 61 s are two started minutes", "model": "music", "params": { "durationSec": 61 }, "expect": { "credits": 216, "units": 2, "unit": "minute", "wholesaleUsd": 1.2 } },
+    { "name": "per minute, 30 s is one started minute", "model": "music", "params": { "durationSec": 30 }, "expect": { "credits": 108, "units": 1, "unit": "minute", "wholesaleUsd": 0.6 } },
+    { "name": "per minute, five minutes", "model": "music", "params": { "durationSec": 300 }, "expect": { "credits": 540, "units": 5, "unit": "minute", "wholesaleUsd": 3 } },
+    { "name": "per minute, past the longest track", "model": "music", "params": { "durationSec": 301 }, "error": "durationSec" },
+    { "name": "per megapixel, 1K square is one", "model": "qwen", "params": {}, "expect": { "credits": 4, "units": 1, "unit": "megapixel", "wholesaleUsd": 0.02 } },
+    { "name": "per megapixel, 2K square is four", "model": "qwen", "params": { "resolution": "2K" }, "expect": { "credits": 16, "units": 4, "unit": "megapixel", "wholesaleUsd": 0.08 } },
+    { "name": "per megapixel, 2K 16:9 is 2.25 → 3", "model": "qwen", "params": { "resolution": "2K", "aspectRatio": "16:9" }, "expect": { "credits": 12, "units": 3, "unit": "megapixel", "wholesaleUsd": 0.06 } },
+    { "name": "per megapixel, × images", "model": "qwen", "params": { "resolution": "2K", "numImages": 4 }, "expect": { "credits": 64, "units": 16, "unit": "megapixel", "wholesaleUsd": 0.32 } },
+    { "name": "per megapixel, 21:9 at 1K", "model": "qwen", "params": { "aspectRatio": "21:9" }, "expect": { "credits": 4, "units": 1, "unit": "megapixel", "wholesaleUsd": 0.02 } },
+    { "name": "per megapixel, minCredits 2 (Krea Turbo)", "model": "kreaTurbo", "params": {}, "expect": { "credits": 2, "units": 1, "unit": "megapixel", "wholesaleUsd": 0.008 } },
+    { "name": "per megapixel, 2K: 6.4 → 7", "model": "kreaTurbo", "params": { "resolution": "2K" }, "expect": { "credits": 7, "units": 4, "unit": "megapixel", "wholesaleUsd": 0.032 } },
+    { "name": "per second, sound effect default", "model": "sfx", "params": {}, "expect": { "credits": 2, "units": 5, "unit": "second", "wholesaleUsd": 0.01 } },
+    { "name": "per second, one second: 0.4 → 1", "model": "sfx", "params": { "durationSec": 1 }, "expect": { "credits": 1, "units": 1, "unit": "second", "wholesaleUsd": 0.002 } },
+    { "name": "per second, 22 s: 8.8 → 9", "model": "sfx", "params": { "durationSec": 22 }, "expect": { "credits": 9, "units": 22, "unit": "second", "wholesaleUsd": 0.044 } },
+    { "name": "per second, 2.5 s is 3 whole seconds", "model": "sfx", "params": { "durationSec": 2.5 }, "expect": { "credits": 2, "units": 3, "unit": "second", "wholesaleUsd": 0.006 } },
+    { "name": "per job, table, defaults (Nano Banana 1K)", "model": "nano", "params": {}, "expect": { "credits": 16, "units": 1, "unit": "job", "wholesaleUsd": 0.08 } },
+    { "name": "per job, 4K × 3 images", "model": "nano", "params": { "resolution": "4K", "numImages": 3 }, "expect": { "credits": 96, "units": 3, "unit": "job", "wholesaleUsd": 0.48 } },
+    { "name": "per job, 0.5K × 4 images", "model": "nano", "params": { "resolution": "0.5K", "numImages": 4 }, "expect": { "credits": 48, "units": 4, "unit": "job", "wholesaleUsd": 0.24 } },
+    { "name": "per job, more images than maxUnits", "model": "nano", "params": { "numImages": 5 }, "error": "numImages" },
+    { "name": "partial table, defaults (GPT Image medium)", "model": "gpt", "params": {}, "expect": { "credits": 8, "units": 1, "unit": "job", "wholesaleUsd": 0.053 } },
+    { "name": "partial table, low", "model": "gpt", "params": { "quality": "low" }, "expect": { "credits": 1, "units": 1, "unit": "job", "wholesaleUsd": 0.006 } },
+    { "name": "partial table, high 4K", "model": "gpt", "params": { "quality": "high", "resolution": "4K" }, "expect": { "credits": 61, "units": 1, "unit": "job", "wholesaleUsd": 0.401 } },
+    { "name": "partial table, low 4K is not offered", "model": "gpt", "params": { "quality": "low", "resolution": "4K" }, "error": "quality" },
+    { "name": "media presence in the key, defaults (Hunyuan 3D)", "model": "hunyuan", "params": {}, "expect": { "credits": 75, "units": 1, "unit": "job", "wholesaleUsd": 0.375 } },
+    { "name": "media presence in the key, PBR", "model": "hunyuan", "params": { "quality": "pbr" }, "expect": { "credits": 105, "units": 1, "unit": "job", "wholesaleUsd": 0.525 } },
+    { "name": "media presence in the key, PBR + multi-view", "model": "hunyuan", "params": { "quality": "pbr", "refUploads": ["upl_aaaaaaaa"] }, "expect": { "credits": 135, "units": 1, "unit": "job", "wholesaleUsd": 0.675 } },
+    { "name": "media presence in the key, an empty list is none", "model": "hunyuan", "params": { "refUploads": [] }, "expect": { "credits": 75, "units": 1, "unit": "job", "wholesaleUsd": 0.375 } },
+    { "name": "legacy per clip on our GPUs: no wholesale", "model": "legacyOwn", "params": {}, "expect": { "credits": 8, "units": 1, "unit": "job", "wholesaleUsd": null } },
+    { "name": "legacy per clip: a shorter clip costs the same", "model": "legacyOwn", "params": { "durationSec": 3 }, "expect": { "credits": 8, "units": 1, "unit": "job", "wholesaleUsd": null } },
+    { "name": "per job, 2K × 2 images (Seedream Pro)", "model": "seedreamPro", "params": { "resolution": "2K", "numImages": 2 }, "expect": { "credits": 42, "units": 2, "unit": "job", "wholesaleUsd": 0.27 } }
+  ]
+}

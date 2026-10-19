@@ -8,6 +8,11 @@
  *                  is wired by default, the choice of provider is open in 04) → the job may reserve credits
  *   providers      a provider's moderation refusing at submit or blocking the result is recorded as a
  *                  `provider_block` event (the job itself keeps `content_blocked` and the cooldown)
+ *   inputs         an uploaded file (POST /v1/uploads) is screened before it is stored and again before a
+ *                  job uses it: the input hash list (exact SHA-256, hashes.ts) and a media moderator when one
+ *                  is configured (MediaModerationHook) — the same categories, case, hold and alert as the
+ *                  prompt screen (source `input_screen`); the case keeps the file's digest as its
+ *                  reference, never the file (it is not stored)
  *
  * CSAM policy (content rules: «любые материалы сексуального характера с участием несовершеннолетних,
  * в том числе сгенерированные»; offer: suspension for a material breach):
@@ -26,10 +31,11 @@
  */
 import type { OwnerAlerts } from "../alerts.ts";
 import { int, type SqlDb } from "../storage/db.ts";
+import type { InputHashList } from "./hashes.ts";
 import { requestSha256, screenRequest, type DenyList, type ScreenCategory } from "./screen.ts";
 
 export type ModerationCategory = ScreenCategory | "external" | "provider_block";
-export type ModerationSource = "prompt_screen" | "external" | "provider_submit" | "provider_output" | "owner";
+export type ModerationSource = "prompt_screen" | "external" | "provider_submit" | "provider_output" | "input_screen" | "owner";
 export type ModerationStatus = "open" | "confirmed" | "false_positive" | "reported" | "closed";
 
 /**
@@ -40,6 +46,29 @@ export type ModerationStatus = "open" | "confirmed" | "false_positive" | "report
 export interface ModerationHook {
   readonly id: string;
   screen(text: string, ctx: { model: string; kind: string; negativePrompt?: string | null }): Promise<{ flagged: boolean; csam?: boolean; categories?: string[] }>;
+}
+
+/**
+ * A media moderator (an image / audio / video moderation API, paid per call): flags an uploaded file,
+ * optionally as CSAM. Asked once per file (the upload remembers who screened it); none is wired by default.
+ */
+export interface MediaModerationHook {
+  readonly id: string;
+  screen(file: { mime: string; bytes: number; sha256: string; read(): Promise<Buffer> }, ctx: { kind: string; model: string | null }): Promise<{ flagged: boolean; csam?: boolean; categories?: string[] }>;
+}
+
+/** An uploaded file to screen: at upload (model null) or when a job uses it. */
+export interface MediaScreenInput {
+  userId: string;
+  sha256: string;
+  mime: string;
+  bytes: number;
+  read: () => Promise<Buffer>;
+  /** image | audio | video (the upload's kind). */
+  kind: string;
+  model: string | null;
+  /** The media moderator that already screened this file: not asked (and paid) again. */
+  screenedBy?: string | null;
 }
 
 export interface ScreenInput {
@@ -98,6 +127,10 @@ export interface ModerationDeps {
   db: SqlDb;
   denyList: DenyList;
   hook?: ModerationHook | null;
+  /** SHA-256 digests of refused input files (GATEWAY_INPUT_HASHLIST); read on every check, so a reload is seen at once. */
+  inputHashes?: InputHashList | null;
+  /** A media moderator for uploaded files (none by default). */
+  mediaHook?: MediaModerationHook | null;
   alerts?: OwnerAlerts | null;
   /** Evidence of a case not preserved by the owner is purged after this many days (default 90). */
   retainDays?: number;
@@ -121,6 +154,12 @@ const REFUSAL_TEXT: Record<string, string> = {
   csam_suspect: "Запрос не выполнен: в нём сочетаются упоминание детей или подростков и слова сексуального характера. Такие материалы Gargona не создаёт (Правила контента). Если это ошибка, переформулируйте запрос.",
   deny: "Запрос не выполнен по Правилам контента Gargona.",
   external: "Запрос отклонён модерацией (Правила контента).",
+};
+/** Refusals of an uploaded file (the screen never says what matched). */
+const MEDIA_REFUSAL_TEXT: Record<string, string> = {
+  csam: "Файл не принят по Правилам контента: такие материалы Gargona не обрабатывает. Облачные генерации аккаунта приостановлены до проверки.",
+  deny: "Файл не принят по Правилам контента Gargona.",
+  external: "Файл отклонён модерацией (Правила контента).",
 };
 const HOLD_TEXT = "Облачные генерации аккаунта приостановлены до проверки модерацией. Если это ошибка, напишите в поддержку.";
 
@@ -192,6 +231,14 @@ export class ModerationService {
 
   get hookId(): string | null {
     return this.d.hook?.id ?? null;
+  }
+
+  get mediaHookId(): string | null {
+    return this.d.mediaHook?.id ?? null;
+  }
+
+  get inputHashListVersion(): string | null {
+    return this.d.inputHashes?.version ?? null;
   }
 
   // ----- holds ----------------------------------------------------------------------------------
@@ -311,9 +358,46 @@ export class ModerationService {
     await this.screenExternal(input);
   }
 
-  /** Record the refusal (with the evidence of a CSAM case, and the hold of a strong one) and throw 422. */
-  private async refuse(input: ScreenInput, category: ModerationCategory, rule: string, source: ModerationSource, promptSha256: string): Promise<never> {
-    const evidence = EVIDENCE.has(category);
+  /**
+   * An uploaded file, before it is stored and again before a job uses it: the input hash list (free),
+   * then the media moderator unless it already screened this file. A hit is refused like a prompt (422,
+   * a case with the file's digest, the hold and the alert of a CSAM hit); a moderator that cannot answer
+   * is 503 moderation_unavailable. Returns the moderator that screened the file (null: none configured).
+   */
+  async screenMedia(input: MediaScreenInput): Promise<{ screenedBy: string | null }> {
+    const list = this.d.inputHashes;
+    const who = { userId: input.userId, model: input.model, media: true };
+    if (list?.csam.has(input.sha256)) await this.refuse(who, "csam", `hash:${list.version}`, "input_screen", input.sha256);
+    if (list?.deny.has(input.sha256)) await this.refuse(who, "deny", `hash:${list.version}`, "input_screen", input.sha256);
+    const hook = this.d.mediaHook;
+    if (!hook) return { screenedBy: null };
+    if (input.screenedBy === hook.id) return { screenedBy: hook.id };
+    let verdict: Awaited<ReturnType<MediaModerationHook["screen"]>>;
+    try {
+      verdict = await hook.screen({ mime: input.mime, bytes: input.bytes, sha256: input.sha256, read: input.read }, { kind: input.kind, model: input.model });
+    } catch (e) {
+      console.warn(`[gateway] media moderation ${hook.id} failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw new ModerationError("moderation_unavailable", "Модерация сейчас недоступна, файл не принят. Повторите позже.", { moderator: hook.id });
+    }
+    if (verdict.flagged) {
+      const rule = `${hook.id}:${(verdict.categories ?? []).slice(0, 5).join(",") || "flagged"}`.slice(0, 200);
+      await this.refuse(who, verdict.csam ? "csam" : "external", rule, "input_screen", input.sha256);
+    }
+    return { screenedBy: hook.id };
+  }
+
+  /**
+   * Record the refusal (with the evidence of a CSAM case, and the hold of a strong one) and throw 422.
+   * A prompt's evidence is its text; a file's is its digest (`promptSha256`): the file itself is not kept.
+   */
+  private async refuse(
+    input: { userId: string; model: string | null; prompt?: string; negativePrompt?: string | null; media?: boolean },
+    category: ModerationCategory,
+    rule: string,
+    source: ModerationSource,
+    promptSha256: string,
+  ): Promise<never> {
+    const evidence = EVIDENCE.has(category) && !input.media;
     const hold = category === "csam";
     const eventId = await this.d.db.tx(async (q) => {
       const id = await this.insertEvent(q, {
@@ -323,7 +407,7 @@ export class ModerationService {
         rule,
         model: input.model,
         promptSha256,
-        prompt: evidence ? input.prompt : null,
+        prompt: evidence ? (input.prompt ?? null) : null,
         negativePrompt: evidence ? (input.negativePrompt ?? null) : null,
       });
       if (hold) await this.setHoldIn(q, input.userId, "csam", id);
@@ -336,11 +420,12 @@ export class ModerationService {
         key: `moderation.csam:${eventId}`,
         level: "critical",
         subject: "Gargona: запрос заблокирован по политике CSAM",
-        text: `Шлюз отказал в генерации (случай ${eventId}, правило ${rule}). Облачные услуги аккаунта приостановлены до разбора. Разбор: GET /admin/moderation/events/${eventId}; решение — ${this.d.decideOnSite ? "в админке сайта, с passkey" : `POST /admin/moderation/events/${eventId}/review`}.`,
+        text: `Шлюз отказал в ${input.media ? "приёме файла" : "генерации"} (случай ${eventId}, правило ${rule}). Облачные услуги аккаунта приостановлены до разбора. Разбор: GET /admin/moderation/events/${eventId}; решение — ${this.d.decideOnSite ? "в админке сайта, с passkey" : `POST /admin/moderation/events/${eventId}/review`}.`,
       });
       alert?.catch((e: unknown) => console.error(`[gateway] CSAM alert ${eventId} failed: ${e instanceof Error ? e.message : String(e)}`));
     }
-    throw new ModerationError("content_refused", REFUSAL_TEXT[category] ?? REFUSAL_TEXT.deny, { category: category === "external" ? "moderation" : category, case: eventId });
+    const text = input.media ? (MEDIA_REFUSAL_TEXT[category] ?? MEDIA_REFUSAL_TEXT.deny) : (REFUSAL_TEXT[category] ?? REFUSAL_TEXT.deny);
+    throw new ModerationError("content_refused", text, { category: category === "external" ? "moderation" : category, case: eventId, ...(input.media ? { input: true } : {}) });
   }
 
   /** Times of the user's refusals since `since` (the moderation cooldown counts them with blocked jobs). */

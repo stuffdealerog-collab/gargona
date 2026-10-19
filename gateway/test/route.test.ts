@@ -121,7 +121,7 @@ test("only verified countries route: a reconstructed list passes the countries o
 });
 
 test("partner models on fal carry their owner's terms: Veo for China or Hong Kong is refused by Google's list, Seedance on fal by fal's", () => {
-  const veo = reg.models.get("video.veo31.fast.720p")!;
+  const veo = reg.models.get("video.veo31.fast.t2v")!;
   const viaFal = veo.offerings.find((o) => o.provider === "fal")!;
   assert.equal(viaFal.ownerTerms, "google");
   for (const c of ["CN", "HK"]) {
@@ -134,9 +134,16 @@ test("partner models on fal carry their owner's terms: Veo for China or Hong Kon
   }
   const uz = offeringOk(reg, veo, viaFal, req(L("UZ"), L("UZ")));
   assert.deepEqual([uz.ok, uz.route.provider, uz.ownerRoute?.provider], [true, "fal", "google"]);
-  const seedance = reg.models.get("video.seedance25.720p")!.offerings.find((o) => o.provider === "fal")!;
+  const seedance = reg.models.get("video.seedance25.t2v")!.offerings.find((o) => o.provider === "fal")!;
   assert.equal(seedance.ownerTerms, null, "fal distributes Seedance as ByteDance's partner (decision of 2026-10-18)");
-  assert.equal(reg.models.get("video.kling30.720p")!.offerings.find((o) => o.provider === "fal")!.ownerTerms, "kling");
+  assert.equal(reg.models.get("video.kling30.std.t2v")!.offerings.find((o) => o.provider === "fal")!.ownerTerms, "kling");
+  // Partner models of sprint 5a carry their owner: Google (Veo, Nano Banana, Lyria, Gemini TTS), Kling, MiniMax, OpenAI, ElevenLabs.
+  const owner = (id: string) => reg.models.get(id)!.offerings[0].ownerTerms;
+  assert.deepEqual(
+    ["image.nanobanana2.t2i", "music.lyria35", "voice.gemini.flash", "video.h3.t2v", "image.gptimage2.t2i", "voice.elevenlabs.v4", "sfx.elevenlabs.v2", "music.elevenlabs.v25"].map(owner),
+    ["google", "google", "google", "minimax", "openai", "elevenlabs", "elevenlabs", "elevenlabs"],
+  );
+  assert.deepEqual(["image.seedream5.lite.t2i", "video.ltx25.fast.t2v", "image.krea2.large", "3d.hunyuan3d31.pro", "sfx.mirelo.sfx2"].map(owner), [null, null, null, null, null]);
 });
 
 test("providers without a dated snapshot are never routed (YouTube API, connectors)", () => {

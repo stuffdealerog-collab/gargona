@@ -104,8 +104,61 @@ export interface Licence {
   notes: string;
 }
 
-export type ModelKind = "video" | "image" | "voice" | "music" | "3d";
+export type ModelKind = "video" | "image" | "voice" | "music" | "sfx" | "3d";
 export type ModelTier = "own" | "mid" | "premium";
+
+/** What one unit of a model's price is (04 §4.2: the open markup is per unit). */
+export type PriceUnit = "job" | "second" | "1k_chars" | "minute" | "megapixel";
+
+/**
+ * A model's price per unit (contract A1; registry/price.ts computes a job's price from it).
+ *   job        one request; × numImages when the model takes numImages
+ *   second     the clip length, rounded up to whole seconds
+ *   minute     the track length, rounded up to whole minutes
+ *   1k_chars   the text length / 1000 (exact; no text given → one unit, the catalogue price)
+ *   megapixel  each image's pixels / 2^20, rounded up, × numImages
+ * `table` (rates by the values of the `by` inputs, joined with "|": "720p|true") replaces
+ * `creditsPerUnit` when set; a key missing from it is a combination not offered. `usdPerUnit` /
+ * `usdTable`: the wholesale price per unit of the reference API offering (null on own models, which
+ * show the API analogue instead). credits = max(minCredits, ceil(units × rate)).
+ */
+export interface Pricing {
+  unit: PriceUnit;
+  /** The rate at the default inputs. */
+  creditsPerUnit: number;
+  by?: readonly string[];
+  table?: Readonly<Record<string, number>>;
+  minCredits: number;
+  maxUnits: number;
+  usdPerUnit: number | null;
+  usdTable?: Readonly<Record<string, number>>;
+}
+
+/**
+ * The inputs a model takes (contract A1): one Spira node per model shows exactly these. A job param
+ * whose input is absent is refused (400 invalid_params naming it), never dropped.
+ */
+export interface ModelInputs {
+  prompt?: { max: number; required: boolean };
+  negative?: { max: number };
+  durationSec?: { min: number; max: number; values?: readonly number[]; default: number };
+  aspect?: { values: readonly string[]; default?: string };
+  resolution?: { values: readonly string[]; default: string };
+  quality?: { values: readonly string[]; default: string };
+  seed?: Record<string, never>;
+  generateAudio?: { default: boolean };
+  /** max ≤ MAX_IMAGES_PER_JOB (1): a job delivers one file until multi-output exists (registry/load.ts). */
+  numImages?: { max: number };
+  image?: { required: boolean };
+  endImage?: { required?: boolean };
+  refs?: { max: number };
+  audio?: { required: boolean };
+  video?: { required: boolean };
+  /** A list of voices, or `free`: any voice id of the provider (letters, digits, _ and -). */
+  voice?: { values?: readonly string[]; free?: boolean };
+  language?: { values: readonly string[] };
+  instrumental?: Record<string, never>;
+}
 
 export interface Offering {
   provider: string;
@@ -130,8 +183,22 @@ export interface LogicalModel {
   title: string;
   kind: ModelKind;
   tier: ModelTier;
+  /** The model family and its variant (one Spira node per model: "seedance25" / "t2v"). */
+  family: string;
+  variant: string;
+  /** The price at the default inputs (priceFor(model, {})). */
   credits: number;
+  /** The default clip length (inputs.durationSec.default), null for models without a length. */
   durationSec: number | null;
+  pricing: Pricing;
+  inputs: ModelInputs;
+  /** The price or the endpoint was not confirmed: allowed only together with ownerLocalOnly (or disabled). */
+  unverified: boolean;
+  /** YYYY-MM-DD: from this UTC day on the model is hidden and takes no new jobs. */
+  retireAt: string | null;
+  retireAtMs: number | null;
+  /** Shown and served only by the owner-local gateway (fal ToS 4(b)(2); unverified models). */
+  ownerLocalOnly: boolean;
   enabled: boolean;
   licence: string;
   attribution: string | null;

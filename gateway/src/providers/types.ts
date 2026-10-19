@@ -5,16 +5,56 @@
  */
 import type { ModelKind } from "../registry/types.ts";
 
+/**
+ * A job's params (contract v1 + A3). The job service validates them against the model's inputs (a
+ * param the model does not take is refused, never dropped) and fills the defaults the price assumed,
+ * so every adapter sends explicit values. Upload ids (`upl_…`, POST /v1/uploads) stay ids here (they are
+ * what the job row keeps); their provider-readable addresses come in ProviderJobInput.media at submit.
+ */
 export interface JobParams {
+  /** The prompt, or the text a voice model speaks ("" for models without a prompt input: image-to-3D). */
   prompt: string;
   negativePrompt?: string;
   durationSec?: number;
   aspectRatio?: string;
   seed?: number;
-  /** Image-to-video / edit input (an https URL the provider can fetch). */
+  resolution?: string;
+  quality?: string;
+  generateAudio?: boolean;
+  numImages?: number;
+  voice?: string;
+  language?: string;
+  instrumental?: boolean;
+  imageUpload?: string;
+  endImageUpload?: string;
+  refUploads?: string[];
+  audioUpload?: string;
+  videoUpload?: string;
+  /** Legacy (contract v1): never accepted from clients any more (inputs are moderated uploads); kept for adapters' own tests. */
   imageUrl?: string;
   /** The prompt asks for text in the frame: "garbled text" becomes an auto-refund code (04 §6.2). */
   textInPrompt?: boolean;
+  /**
+   * fal.any only (the owner-local gateway, contract A5): the fal endpoint, its input as the owner sent it
+   * (file fields hold upload ids) and the kind of its output (set by the gateway from the endpoint's schema,
+   * never by the client). No other model takes them (400 invalid_params).
+   */
+  falEndpoint?: string;
+  falInput?: Record<string, unknown>;
+  falKind?: ModelKind;
+}
+
+/**
+ * The uploaded inputs of one submit, as addresses the provider reads: a signed URL on the gateway (≤ 1 h)
+ * or a data URI (the owner-local gateway). Built at submit only, never stored: a signature never reaches a
+ * job row, a log line or a job view. An adapter must place every one of them or refuse the job.
+ */
+export interface ProviderMedia {
+  image?: string;
+  endImage?: string;
+  refs?: string[];
+  audio?: string;
+  video?: string;
 }
 
 export interface ProviderJobInput {
@@ -23,6 +63,13 @@ export interface ProviderJobInput {
   /** The provider's own model or endpoint id from the registry offering. */
   providerModel: string;
   params: JobParams;
+  /** Submit only (absent on poll and cancel): the addresses of the job's uploads (params.imageUpload…). */
+  media?: ProviderMedia;
+  /**
+   * Submit only, fal.any: the request body as it is — params.falInput with its upload ids replaced by
+   * their addresses. Built at submit, never stored; only an adapter with `passthrough` takes it.
+   */
+  passthrough?: Record<string, unknown>;
 }
 
 export interface JobOutput {
@@ -77,6 +124,10 @@ export class ProviderError extends Error {
 
 export interface ProviderAdapter {
   readonly id: string;
+  /** The adapter places uploaded media (ProviderJobInput.media); a job with uploads never routes to one without. */
+  readonly media?: boolean;
+  /** The adapter sends ProviderJobInput.passthrough as the request body (fal: fal.any); a fal.any job never routes to one without. */
+  readonly passthrough?: boolean;
   submit(input: ProviderJobInput): Promise<{ providerJobId: string }>;
   poll(providerJobId: string, input: ProviderJobInput): Promise<ProviderPoll>;
   /** Throws ProviderError when the request did not get through (treated like `requested`). */
@@ -102,6 +153,17 @@ export function redactKey(text: string, apiKey: string | null | undefined): stri
   return apiKey && apiKey.length >= 4 ? text.split(apiKey).join("[redacted]") : text;
 }
 
+/**
+ * Upload addresses never travel back out of a provider's answer: a signed gateway URL keeps its id and
+ * loses its signature, a data URI loses its payload (a provider that echoes its input in an error would
+ * otherwise put the signature in a job row or a log line). Run with redactKey, before any cut.
+ */
+export function redactMedia(text: string): string {
+  return text
+    .replace(/(\/v1\/uploads\/upl_[A-Za-z0-9_-]{8,64}\/)[^\s"'<>\\]+/g, "$1[signature]")
+    .replace(/data:([a-z]+\/[a-z0-9.+-]+);base64,[A-Za-z0-9+/=_-]+/gi, "data:$1;base64,[…]");
+}
+
 /** Shared guard + JSON fetch for the HTTP adapters. */
 export async function providerFetch(
   provider: string,
@@ -120,7 +182,7 @@ export async function providerFetch(
 ): Promise<Record<string, unknown>> {
   if (!opts.live || !opts.apiKey) throw new ProviderError(provider, "not_configured", "live calls are off (set GATEWAY_PROVIDERS=live and the API key)");
   const f = opts.fetch ?? fetch;
-  const safe = (text: string) => redactKey(text, opts.apiKey);
+  const safe = (text: string) => redactMedia(redactKey(text, opts.apiKey));
   let res: Response;
   try {
     res = await f(url, {

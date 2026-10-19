@@ -57,6 +57,8 @@ export function createMockProvider(id: string, fallback: MockScript = {}): MockP
   let n = 0;
   const p: MockProvider = {
     id,
+    // Mocks stand in for any provider, also one that takes uploaded media.
+    media: true,
     queue: [],
     fallback,
     submits: [],
@@ -79,15 +81,18 @@ export function createMockProvider(id: string, fallback: MockScript = {}): MockP
       if (j.polls <= (j.script.pollsUntilDone ?? 0)) return { status: "running" };
       const cost = j.script.costUsd;
       const want = j.input.params.durationSec;
-      const video = j.input.kind === "video";
+      const kind = j.input.kind;
+      const video = kind === "video";
+      const audio = kind === "voice" || kind === "music" || kind === "sfx";
       const reported = j.script.durationSec === null ? undefined : (j.script.durationSec ?? want);
+      // What each kind delivers: a clip, a picture, a sound (mp3) or a 3D model (.glb).
+      const [ext, mime] = video ? ["mp4", "video/mp4"] : audio ? ["mp3", "audio/mpeg"] : kind === "3d" ? ["glb", "model/gltf-binary"] : ["png", "image/png"];
       const output = (over: Partial<JobOutput> = {}): JobOutput => ({
-        url: `mock://${id}/${j.input.jobId}.${video ? "mp4" : "png"}`,
-        mime: video ? "video/mp4" : "image/png",
+        url: `mock://${id}/${j.input.jobId}.${ext}`,
+        mime,
         bytes: 1_048_576,
         durationSec: video ? reported : undefined,
-        width: 1280,
-        height: 720,
+        ...(video || kind === "image" ? { width: 1280, height: 720 } : {}),
         ...over,
       });
       switch (j.script.outcome ?? "ok") {

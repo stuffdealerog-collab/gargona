@@ -86,7 +86,7 @@ test("fal: queue submit, status on the app root, result parsing", async () => {
   assert.deepEqual(await fal.submit(input), { providerJobId: "req-1" });
   assert.equal(calls[0].url, "https://queue.fal.run/fal-ai/kling-video/v3/standard/text-to-video");
   assert.equal(calls[0].headers.authorization, "Key FAL-KEY");
-  assert.deepEqual(calls[0].body, { prompt: "a fox in snow", duration: "5", aspect_ratio: "16:9", seed: 42 });
+  assert.deepEqual(calls[0].body, { prompt: "a fox in snow", duration: "5", aspect_ratio: "16:9" }, "Kling takes no seed: only its documented fields");
   assert.deepEqual(await fal.poll("req-1", input), { status: "running" });
   assert.equal(calls[1].url, "https://queue.fal.run/fal-ai/kling-video/requests/req-1/status");
   status = "COMPLETED";

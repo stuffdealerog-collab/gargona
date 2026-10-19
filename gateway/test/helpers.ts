@@ -6,7 +6,12 @@
  * executor. One migrated template per process is cloned per database; all of them are closed after
  * the file's tests (an open PGlite keeps the process alive).
  */
+import fs from "node:fs";
+import path from "node:path";
 import { after } from "node:test";
+import { fileURLToPath } from "node:url";
+import { buildRegistry, DEFAULT_REGISTRY_DIR, readRawRegistry } from "../src/registry/load.ts";
+import type { Registry } from "../src/registry/types.ts";
 import { openSqlite, type SqlDb } from "../src/storage/db.ts";
 import { migrate } from "../src/storage/migrations.ts";
 import { createPostgresDb } from "../src/storage/postgres.ts";
@@ -71,6 +76,17 @@ export async function openTestDb(file = ":memory:"): Promise<SqlDb> {
   const db = openSqlite(file);
   await migrate(db);
   return db;
+}
+
+/**
+ * The shipped registry plus the legacy per-job models of test/fixtures/legacy-models.json (several
+ * providers per model: the router's mechanics) and any `extra` raw models.
+ */
+export function testRegistry(extra: unknown[] = []): Registry {
+  const raw = readRawRegistry(DEFAULT_REGISTRY_DIR);
+  const legacy = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "legacy-models.json"), "utf8")) as { models: unknown[] };
+  const doc = raw.models as { models: unknown[] };
+  return buildRegistry({ ...raw, models: { ...doc, models: [...doc.models, ...legacy.models, ...extra] } }, DEFAULT_REGISTRY_DIR);
 }
 
 /** Sequential readable ids ("id-1", "id-2", ...) so failures are easy to read. */

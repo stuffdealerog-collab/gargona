@@ -44,6 +44,13 @@
  *   GATEWAY_COMPANY_REVENUE_USD_12M     revenue of the company over 12 months (Krea 2 < $1M, LTX-2 < $10M)
  *   GATEWAY_DENYLIST                    the prompt screen's deny list (default moderation/denylist.json; E22.6)
  *   GATEWAY_MODERATION_RETAIN_DAYS      90: evidence of a CSAM case not preserved by the owner is purged after this
+ *   GATEWAY_INPUT_HASHLIST              JSON { version, csam: [sha256…], deny: [sha256…] }: uploaded files refused as job
+ *                                       inputs (moderation/hashes.ts); unset → an empty list
+ *   GATEWAY_UPLOAD_DIR, GATEWAY_PUBLIC_URL, GATEWAY_UPLOAD_SIGNING_KEY
+ *                                       uploads (contract A4, POST /v1/uploads): the folder of the files, this gateway's
+ *                                       public origin (https; http only on loopback) where providers fetch them by a
+ *                                       signed URL (/v1/uploads/:id/:sig, ≤ 1 h), and the HMAC key of those URLs (≥ 32
+ *                                       characters, the same on every process behind the origin); all three or none
  *   GATEWAY_ALERT_TELEGRAM_TOKEN, GATEWAY_ALERT_TELEGRAM_CHAT
  *                                       the owner's alerts (CSAM case, site grant held for review) by Telegram; always logged
  *   GATEWAY_SITE_URL, GATEWAY_SITE_SYNC_TOKEN
@@ -147,7 +154,13 @@ export interface GatewayConfig {
   runpodEndpoints: Record<string, string>;
   runpodGpuUsdPerSec: number;
   runpodWorkflowDir: string;
-  moderation: { denyListFile: string; retainDays: number };
+  moderation: { denyListFile: string; retainDays: number; inputHashListFile: string | null };
+  /**
+   * Uploads (contract A4): where the files live and how a provider reads them. `signed`: a short-lived
+   * HMAC-signed URL on this gateway's public origin (the server); `inline`: a data URI of a file ≤ 5 MB (the
+   * owner-local gateway listens on loopback, providers cannot reach it). null: no uploads on this gateway.
+   */
+  uploads: UploadConfig | null;
   alerts: { telegram: { botToken: string; chatId: string } | null };
   /** The site's internal API for the gateway (null: no sync). */
   site: { url: string; token: string } | null;
@@ -157,6 +170,22 @@ export interface GatewayConfig {
   genCheck: { mode: "off" | "craft"; script: string; maxBytes: number; freeRegenerationsPerMonth: number };
   /** Set only by the owner-local entry (src/owner/mode.ts): no billing, one daily USD cap over all providers. */
   ownerLocal?: { dailyUsd: number } | null;
+}
+
+export type UploadConfig = { dir: string; delivery: "signed"; publicUrl: string; signingKey: string } | { dir: string; delivery: "inline" };
+
+/** The public origin providers fetch signed upload URLs from: https, or http on a loopback host (tests); no query. */
+export function publicBaseUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error("GATEWAY_PUBLIC_URL must be a URL (https://gateway.example)");
+  }
+  const loopback = LOOPBACK.has(u.hostname);
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) throw new Error("GATEWAY_PUBLIC_URL must be https (http only on a loopback host)");
+  if (u.search || u.hash || u.username || u.password) throw new Error("GATEWAY_PUBLIC_URL takes an origin and an optional path, nothing else");
+  return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -268,6 +297,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const tgToken = env.GATEWAY_ALERT_TELEGRAM_TOKEN?.trim() || null;
   const tgChat = env.GATEWAY_ALERT_TELEGRAM_CHAT?.trim() || null;
   if (!!tgToken !== !!tgChat) throw new Error("GATEWAY_ALERT_TELEGRAM_TOKEN and GATEWAY_ALERT_TELEGRAM_CHAT go together");
+  const uploadDir = env.GATEWAY_UPLOAD_DIR?.trim() || null;
+  const publicUrl = env.GATEWAY_PUBLIC_URL?.trim() || null;
+  const signingKey = env.GATEWAY_UPLOAD_SIGNING_KEY?.trim() || null;
+  if ((uploadDir || publicUrl || signingKey) && !(uploadDir && publicUrl && signingKey)) {
+    throw new Error("GATEWAY_UPLOAD_DIR, GATEWAY_PUBLIC_URL and GATEWAY_UPLOAD_SIGNING_KEY go together (uploads need the folder, the origin providers fetch from and the URL signing key)");
+  }
+  if (signingKey && signingKey.length < 32) throw new Error("GATEWAY_UPLOAD_SIGNING_KEY must be at least 32 characters");
+  const uploads: UploadConfig | null = uploadDir && publicUrl && signingKey ? { dir: path.resolve(uploadDir), delivery: "signed", publicUrl: publicBaseUrl(publicUrl), signingKey } : null;
   const genCheckMode = env.GATEWAY_GEN_CHECK === "craft" ? "craft" : "off";
   if (env.GATEWAY_GEN_CHECK && env.GATEWAY_GEN_CHECK !== "craft" && env.GATEWAY_GEN_CHECK !== "off") throw new Error("GATEWAY_GEN_CHECK must be off or craft");
 
@@ -318,7 +355,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     moderation: {
       denyListFile: env.GATEWAY_DENYLIST || path.join(ROOT, "moderation", "denylist.json"),
       retainDays: Math.max(1, Math.floor(nonNegative(env, "GATEWAY_MODERATION_RETAIN_DAYS", 90))),
+      inputHashListFile: env.GATEWAY_INPUT_HASHLIST?.trim() || null,
     },
+    uploads,
     alerts: { telegram: tgToken && tgChat ? { botToken: tgToken, chatId: tgChat } : null },
     site: siteUrl && siteToken ? { url: siteOrigin(siteUrl), token: siteToken } : null,
     ownerDecisions: ownerDecisionsRaw,
